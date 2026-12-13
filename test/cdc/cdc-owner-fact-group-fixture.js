@@ -45,6 +45,8 @@ import {QUERY_RESPONSE_TYPE} from '../../src/query/query-constants.js';
 import {QueryExecutor} from '../../src/query/query-executor.js';
 import {createDefaultPartitionRequestBuilder} from
   '../../src/query/query-executor-partition-request-builders.js';
+import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js';
+import {RealTimeSource} from '../../src/time/time-source.js';
 import {createPortAllocator} from '../../src/test-helpers/port-allocator.js';
 import {MessageRouter} from '../../src/transport/message-router.js';
 import {buildDeliveryEnvelope, deliveryAnswerOf} from
@@ -53,7 +55,6 @@ import {createCommittedServeEligibilityOwner} from
   '../control-plane/serve-eligibility-test-support.js';
 import {formAdmittedGroup} from '../partition/partition-admitted-group-fixture.js';
 import {
-  COMMIT_CARRYING,
   awaitKnownLeader,
   createHeldRaftNetwork,
   freshLeaderBehindCommit,
@@ -103,6 +104,61 @@ const HOSTED_BY = Object.freeze({
 const REFUSES_CREATION = () => {
   throw new Error('the read fixture creates no replica');
 };
+const SLICE_FILLER_BYTES = 270 * 1024;
+const SLICE_YIELD_ADVANCE_MS = 20;
+
+// Real system clock that can hold the cooperative multi-slice apply yield
+// (`yieldTimeSourceTurn` -> `setTimeout(fn, 0)`) on a named replica while its
+// commit index is ahead of its applied index.
+function createSliceYieldHoldTimeSource() {
+  const base = new RealTimeSource();
+  let offsetMs = 0;
+  let hold = null;
+  const isBehindTarget = (state) => {
+    const auth = state.service.raft.observeCurrentAuthority();
+    return Number(auth.commitIndex) >= state.targetIndex &&
+      Number(auth.appliedIndex) < state.targetIndex;
+  };
+  const releaseHold = () => {
+    const active = hold;
+    hold = null;
+    if (!active) return;
+    for (const entry of active.callbacks.splice(0)) {
+      if (!entry.cancelled) entry.run();
+    }
+  };
+  return {
+    now() {
+      if (hold && isBehindTarget(hold)) offsetMs += SLICE_YIELD_ADVANCE_MS;
+      return base.now() + offsetMs;
+    },
+    setTimeout(fn, delayMs, ...args) {
+      if (hold && delayMs === 0 && isBehindTarget(hold)) {
+        const entry = {cancelled: false, run: () => fn(...args)};
+        hold.callbacks.push(entry);
+        hold.resolveEntered();
+        return entry;
+      }
+      return base.setTimeout(fn, delayMs, ...args);
+    },
+    clearTimeout(handle) {
+      if (handle && typeof handle === 'object' && 'cancelled' in handle) {
+        handle.cancelled = true;
+        return;
+      }
+      base.clearTimeout(handle);
+    },
+    setInterval: (fn, delayMs, ...args) => base.setInterval(fn, delayMs, ...args),
+    clearInterval: (handle) => base.clearInterval(handle),
+    arm(service, targetIndex) {
+      releaseHold();
+      const entered = Promise.withResolvers();
+      hold = {service, targetIndex, resolveEntered: entered.resolve, callbacks: []};
+      return Object.freeze({entered: entered.promise, release: releaseHold});
+    },
+    releaseHold,
+  };
+}
 
 /**
  * The owner-fact request the read arms send a replica, built by the query
@@ -158,8 +214,10 @@ async function openLedgerGroupSurface(t, testFileUrl, ledger = LEDGER_TABLE) {
   const redirects = new Map();
   const transit = [];
   const raft = createHeldRaftNetwork();
+  const sliceClock = createSliceYieldHoldTimeSource();
   let group = null;
   t.teardown(async () => {
+    sliceClock.releaseHold();
     raft.releasePending();
     try {
       await Promise.all([...routers.values()].map((router) => router.shutdown()));
@@ -174,7 +232,8 @@ async function openLedgerGroupSurface(t, testFileUrl, ledger = LEDGER_TABLE) {
   });
   group = await formAdmittedGroup({
     partitionId: partition, members, tempPrefix: 'owner-fact-group-',
-    serviceOptions: {tableId: table, tableName: table, schema: ledger.schema},
+    serviceOptions: {tableId: table, tableName: table, schema: ledger.schema,
+      timeSource: sliceClock},
     budgetMs: FORMATION_BUDGET_MS, transport: raft.network,
   });
   const {services} = group;
@@ -351,14 +410,40 @@ async function openLedgerGroupSurface(t, testFileUrl, ledger = LEDGER_TABLE) {
       return leader.executeQuery(ledger.insertSql, ledger.rowParams(operationId, leader.replicaId),
         {entryId: `owner-fact-write-${operationId}`});
     },
-    // Hold, pending, the leader's sends that tell a follower the commit
-    // index reached `index`: the turn that advanced its commit pends at that
-    // send, before it applies the entries it committed.
-    holdCommitAdvanceOf(service, index) {
+    // Commit a byte-capped filler entry alongside `operationId` in one Ready
+    // and hold the leader at the cooperative multi-slice apply yield before
+    // `operationId` applies: `commitIndex >= index` while `appliedIndex < index`
+    // mid-turn until `release()` lets slice 2 apply `operationId`.
+    async holdCommitAdvanceOf(service, operationId) {
+      await openWriteAdmission(service);
       const peer = peerOf(service);
-      return raft.holdPending((_address, packet) => String(packet?.from) === peer &&
-        COMMIT_CARRYING.has(packet?.message?.msgType) &&
-        Number(packet.message.commit) >= index);
+      const fillerIndex = Number(service.raft.readStatus().lastIndex) + 1;
+      const targetIndex = fillerIndex + 1;
+      raft.hold((_address, packet) => String(packet?.to) === peer &&
+        packet?.message?.msgType === RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE &&
+        Number(packet?.message?.index) < targetIndex);
+      const respHold = raft.holdPending((_address, packet) => String(packet?.to) === peer &&
+        packet?.message?.msgType === RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE &&
+        Number(packet?.message?.index) >= targetIndex);
+      const filler = service.executeQuery(ledger.insertSql,
+        ledger.rowParams(`${operationId}-slice-filler`, 'x'.repeat(SLICE_FILLER_BYTES)),
+        {entryId: `owner-fact-slice-filler-${operationId}`});
+      const written = service.executeQuery(ledger.insertSql,
+        ledger.rowParams(operationId, service.replicaId),
+        {entryId: `owner-fact-write-${operationId}`});
+      await respHold.entered;
+      const sliceHold = sliceClock.arm(service, targetIndex);
+      raft.release();
+      return Object.freeze({
+        index: targetIndex,
+        written,
+        entered: sliceHold.entered,
+        release() {
+          raft.release();
+          sliceHold.release();
+          filler.catch(() => undefined);
+        },
+      });
     },
     // Hold, pending, every raft message `service` sends that `predicate`
     // accepts ({msgType, term, commit, ...}).

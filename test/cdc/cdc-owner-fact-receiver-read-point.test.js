@@ -385,9 +385,8 @@ test('readOwnerFact: a leader whose commit index has advanced past its applied p
   const [leader] = group.services;
   await group.settleLeader(leader);
   const operationId = `${OPERATION}-mid-turn`;
-  const index = await group.nextWriteIndex(leader);
-  const held = group.holdCommitAdvanceOf(leader, index);
-  const written = group.issueWrite(leader, operationId);
+  const held = await group.holdCommitAdvanceOf(leader, operationId);
+  const {index, written} = held;
   await held.entered;
   t.equal(
     Number(leader.raft.observeCurrentAuthority().commitIndex) >= index &&

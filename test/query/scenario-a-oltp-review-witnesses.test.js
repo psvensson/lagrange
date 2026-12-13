@@ -711,6 +711,7 @@ test('Review Witness 7: routine wire auth, service dispatch, queries, conflict r
     assert.equal((await send(leader, beginMessage(txB))).success, true);
     assert.equal((await send(leader, queryMessage(txB, INSERT_SQL, ['k-2', 'v-b']))).success, true);
     const prepBP = send(leader, prepareMessage(txB));
+    await Promise.resolve();
     proposed.at(-1).preparedDigest = '0'.repeat(64);
     await applyProposal(leader, proposed,
       (e) => e.transactionId === txB.transactionId && isPrepareCommand(e));

@@ -1151,7 +1151,6 @@ function persistMemCommitIndex(group, expectedGeneration, lightValue) {
 }
 
 const LIGHT_READY_PERSISTENCE_PHASE = 'light-ready-persistence';
-
 function persistLightCommitOrFail(group, pendingCommit, phase = LIGHT_READY_PERSISTENCE_PHASE) {
   try {
     const write = () => group.store.putCommitIndex(group.groupId, pendingCommit);
@@ -1185,16 +1184,13 @@ function finishLightReady(group, expectedGeneration, lightValue) {
     if (coalesce) persistLightCommitOrFail(group, pendingCommit);
     return settledTurn(memCommitted.result);
   }
-  const lightSent = sendMessages(group, lightValue.messages);
-  return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => continueTurn(
-    applyLightEntries(group, expectedGeneration, lightValue.committedEntries,
-      pendingCommit, coalesce),
-    (lightApplied) => {
+  return continueTurn(sendMessages(group, lightValue.messages), () => whenPersistenceAdmitted(
+    group, () => continueTurn(applyLightEntries(group, expectedGeneration,
+      lightValue.committedEntries, pendingCommit, coalesce), (lightApplied) => {
       if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
       const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
       return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
-    },
-  ), admissionWaitOutcomes(group)));
+    }), admissionWaitOutcomes(group)));
 }
 
 function advanceReadyAppend(group, expectedGeneration, drainState) {
@@ -1202,6 +1198,14 @@ function advanceReadyAppend(group, expectedGeneration, drainState) {
   if (!light.ok) return settledTurn(light.result);
   if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
   return finishLightReady(group, expectedGeneration, light.value);
+}
+
+function continueCoalescedApplied(group, gen, outbound, admit, advance, applied) {
+  if (applied.phase === RUNTIME_PHASE.READY_PERSISTENCE) return settledTurn(applied);
+  const sent = sendMessages(group, outbound);
+  if (!sent.settled && applied.outcome === CORE_OK) settleStatusObservation(group, gen);
+  return continueTurn(sent, () => (applied.outcome !== CORE_OK ?
+    settledTurn(applied) : admit(advance)));
 }
 
 function finishReady(group, expectedGeneration, ready, drainState, coalesceCommitIndex = null) {
@@ -1216,14 +1220,12 @@ function finishReady(group, expectedGeneration, ready, drainState, coalesceCommi
   }
   const outbound = readyOutboundMessages(ready);
   const advance = () => advanceReadyAppend(group, expectedGeneration, drainState);
-  const admitAfterSend = (work) => whenPersistenceAdmitted(
-    group, work, admissionWaitOutcomes(group));
+  const admit = (work) => whenPersistenceAdmitted(group, work, admissionWaitOutcomes(group));
   const continuation = coalesceCommitIndex !== null ?
     continueTurn(applyLightEntries(group, expectedGeneration, ready.committedEntries,
       coalesceCommitIndex, true, RUNTIME_PHASE.READY_PERSISTENCE), (applied) =>
-      (applied.outcome !== CORE_OK ? settledTurn(applied) :
-        continueTurn(sendMessages(group, outbound), () => admitAfterSend(advance)))) :
-    continueTurn(sendMessages(group, outbound), () => admitAfterSend(() =>
+      continueCoalescedApplied(group, expectedGeneration, outbound, admit, advance, applied)) :
+    continueTurn(sendMessages(group, outbound), () => admit(() =>
       continueTurn(applyEntries(group, expectedGeneration, ready.committedEntries), (applied) =>
         (applied.outcome !== CORE_OK ? settledTurn(applied) : advance()))));
   return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
@@ -1265,17 +1267,14 @@ function processReadyCycle(group, expectedGeneration, drainState) {
       group.groupId, taken.value, persistenceAdmitted(group));
     if (persisted.coalesced) coalesceCommitIndex = persisted.commitIndex;
     group.walCheckpoint.observePersistedReady(taken.value);
-    const snapSynced = syncTakenSnapshot(
-      group, expectedGeneration, taken.value.snapshot?.metadata);
+    const snapSynced = syncTakenSnapshot(group, expectedGeneration, taken.value.snapshot?.metadata);
     if (!snapSynced.ok) return {done: true, result: snapSynced.result};
-    group.persistedLastIndex = persistedLastIndexAfter(
-      group.persistedLastIndex, taken.value);
+    group.persistedLastIndex = persistedLastIndexAfter(group.persistedLastIndex, taken.value);
   } catch (error) {
     return {done: true, result: groupHostFailure(group, RUNTIME_PHASE.READY_PERSISTENCE, error)};
   }
-  const finished = finishReady(
-    group, expectedGeneration, taken.value, drainState, coalesceCommitIndex);
-  return {done: false, finished};
+  return {done: false, finished: finishReady(
+    group, expectedGeneration, taken.value, drainState, coalesceCommitIndex)};
 }
 
 function finishAnnounceOnDrain(group, expectedGeneration, state) {

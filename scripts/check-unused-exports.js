@@ -34,7 +34,9 @@ import {
 // PUBLICATION_RECOVERY_TERMINAL_PUBLICATION_STATUSES.
 // 2026-12-08 (Track C control-plane amplification fix): tightened 1283 -> 1282
 // on the checker hint after consuming resolveMembershipEvidenceAuthoritativeReadMode.
-const BASELINE_UNUSED_EXPORT_COUNT = 1282;
+// 2026-12-13 (Stage 5 Multi-Raft Inc1): tightened 1282 -> 1281 after de-exporting
+// answerCommittedMembership.
+const BASELINE_UNUSED_EXPORT_COUNT = 1281;
 const EXIT_FAILURE = 1;
 const ZERO_COUNT = 0;
 const JSON_INDENT = 2;
