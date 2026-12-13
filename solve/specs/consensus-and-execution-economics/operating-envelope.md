@@ -5,7 +5,7 @@ documentClass: planning
 
 # Operating envelope and roadmap decision proposal
 
-Status: proposal for operator decision, not an adopted release sequence. The approved [roadmap](../../../roadmap.md), [AGPL feature map](../../../docs/development/agpl-feature-map.md), [visibility roadmap](../../../docs/development/product-roadmap.md), [edition matrix](../../../edition-matrix.md) and [roadmap policy](../../../docs/development/roadmap-policy.md) retain authority. Stable row identities and historical evidence are not rewritten.
+Status: proposal for operator decision, not an adopted release sequence. The canonical [AGPL feature map](../../../docs/development/agpl-feature-map.md), [visibility roadmap](../../../docs/development/product-roadmap.md), [edition matrix](../../../edition-matrix.md) and [roadmap policy](../../../docs/development/roadmap-policy.md) retain authority. Stable row identities and historical evidence are not rewritten.
 
 ## Product rationale
 
