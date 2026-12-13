@@ -48,10 +48,8 @@ import {
 } from './raft-rs-peer-identity-constants.js';
 import {CORE_OPERATION, RUNTIME_COMMAND, RUNTIME_PHASE, RUNTIME_REASON} from
   './raft-rs-runtime-owner-constants.js';
-import {
-  decodeCommittedProposal,
-  encodeProposal,
-} from './raft-rs-proposal-codec.js';
+import {decodeCommittedProposal, encodeProposal} from './raft-rs-proposal-codec.js';
+import {executeProposalBatch} from './raft-rs-proposal-term.js';
 import {normalizedTransferRequest} from './raft-rs-leadership-transfer.js';
 import {normalizeMembershipTransition} from
   './raft-rs-membership-transition.js';
@@ -673,9 +671,9 @@ function createRaftRsOperationPort(request) {
   const port = createRaftOperationPort({
     subscribe,
     step: enqueueStep,
-    propose: (value) => executeTurn({
-      type: 'propose', bytes: encodeProposal(value),
-    }),
+    propose: (value) => executeTurn({type: 'propose', bytes: encodeProposal(value)}),
+    proposeBatch: (values) => executeProposalBatch({
+      values, encodeProposal, executeTurn, protocolTurn, dispatcher}),
     proposeConfChange: (change) => protocolTurn(() => {
       const normalized = normalizedConfChange(change, registry);
       return normalized.refusal === undefined ? dispatcher.execute({

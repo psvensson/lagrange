@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import {readRaftDurabilityClockMs, recordRaftApplySlice, recordRaftGroupClosed, recordRaftGroupOpened, recordRaftInboundDrainTurn, recordRaftInboundEnvelopeStepped, recordRaftInboundReady, recordRaftProposalBatch} from '../diagnostics/raft-durability-census.js';
 import {readStateField} from '../utils/state-field-read.js';
-import {COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE, PARTICIPATION_GATE} from './raft-committed-membership-constants.js';
+import {COMMITTED_MEMBERSHIP_READ_PURPOSE, PARTICIPATION_GATE} from './raft-committed-membership-constants.js';
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {foldDecodedCommandsMaxHlc} from './raft-rs-snapshot-witness.js';
@@ -37,12 +37,12 @@ import {
   reseedHoldStatus, shouldAnnounceOnDrain, validateDistinctPeers,
 } from './raft-rs-status-observation.js';
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
-import {PROPOSE_COMMAND, proposeUnderSubmittedTerm, withSubmittedTerm} from './raft-rs-proposal-term.js';
+import {PROPOSE_COMMAND, finishBatchedPropose, proposeUnderSubmittedTerm, stampProposalBatch, withSubmittedTerm} from './raft-rs-proposal-term.js';
 import {confChangeSettlement, evaluateTenureCatchUpOnDrain} from './raft-rs-conf-change-admission.js';
 import {answerConfChangeRefusal, executeTypedConfChangeOperation, refusedConfChange} from './raft-rs-conf-change-refusal-answer.js';
 import {raftRsConfStateKey} from './raft-rs-conf-state-key.js';
 import {admitsReplica, createdParticipationGate, recordAppliedEntry, durableRecordIncompatible, identityUnrecorded, participationGateClosed, participationGateColumns, participationObservation, openingWithoutRecordRefusal, restoreAppliedTerm, restoredParticipationGate, recordIdentity, settleParticipationGate, snapshotAdmitsReplica, withIdentityRecord} from './raft-rs-participation-gate.js';
-import {answerCommittedMembership, answerCommittedLearnerAction, projectPeerRole, readCommittedMembershipView} from './raft-rs-committed-membership-read.js';
+import {answerCommittedLearnerAction, answerCommittedMembershipCommand, projectPeerRole} from './raft-rs-committed-membership-read.js';
 import {committedMembershipContext} from './raft-rs-committed-membership-context.js';
 import {
   APPLY_SLICE_YIELD_BUDGET_MS, MAX_NORMAL_APPLY_SLICE, MAX_NORMAL_APPLY_SLICE_BYTES,
@@ -1712,7 +1712,14 @@ function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) 
     const extra = Array.isArray(command.extraBatch) ? command.extraBatch : null;
     recordRaftProposalBatch(extra ? 1 + extra.length : 1);
     if (extra && extra.length > 0) {
-      return finishBatchedPropose(group, expectedGeneration, invoked, extra);
+      return finishBatchedPropose({
+        firstInvoked: invoked,
+        extraBatch: extra,
+        invokeProposal: (item) => invokePrimitive(
+          group, expectedGeneration, item, [PROPOSE_COMMAND, [item.bytes]]),
+        answerRefused: (refused) => answerRefusedProposal(group, expectedGeneration, refused),
+        drainReady: () => drainReady(group, expectedGeneration),
+      });
     }
   }
   if (invoked.ok) {
@@ -1776,28 +1783,6 @@ function performCommand(group, command, expectedGeneration) {
   }
   const invoked = invokePrimitive(group, expectedGeneration, command, primitive);
   return settlePrimitiveInvocation(group, command, expectedGeneration, invoked);
-}
-
-function finishBatchedPropose(group, expectedGeneration, firstInvoked, extraBatch) {
-  let anyAccepted = firstInvoked.ok;
-  const extraResults = extraBatch.map((item) => {
-    const res = invokePrimitive(group, expectedGeneration, item, [PROPOSE_COMMAND, [item.bytes]]);
-    if (res.ok) anyAccepted = true;
-    return res;
-  });
-  const settleExtras = (readyOutcome) => {
-    for (let i = 0; i < extraBatch.length; i += 1) {
-      const res = extraResults[i];
-      extraBatch[i].deferred.resolve(res.ok ? readyOutcome :
-        answerRefusedProposal(group, expectedGeneration, res.result));
-    }
-    return firstInvoked.ok ? readyOutcome :
-      answerRefusedProposal(group, expectedGeneration, firstInvoked.result);
-  };
-  return anyAccepted ?
-    continueTurn(drainReady(group, expectedGeneration),
-      (readyOutcome) => settledTurn(settleExtras(readyOutcome))) :
-    settledTurn(settleExtras(null));
 }
 
 function acknowledgePendingSnapshot(group, expectedGeneration, message) {
@@ -2017,45 +2002,60 @@ function runScheduledInboundDrain(group, passBudget = null) {
   }
 }
 
+const NOOP_BATCH_DEFERRED = Object.freeze({resolve() {}, reject() {}});
+
+function runProposalBatchTurn(group, first, rest, firstDeferred) {
+  const turn = !persistenceAdmitted(group) || group.closed ?
+    perform(group, first) : perform(group, {...first, extraBatch: rest});
+  return settleBatchTurn(rest, firstDeferred, turn);
+}
+
 function drainQueuedProposalBatch(group) {
   const batch = group.queuedProposals.splice(0, group.queuedProposals.length);
   if (batch.length === 0) return settledTurn(null);
   const [first, ...rest] = batch;
-  if (!persistenceAdmitted(group) || group.closed) {
-    return settleBatchTurn(rest, first.deferred, perform(group, first));
+  return runProposalBatchTurn(group, first, rest, first.deferred);
+}
+
+function executeProposeBatch(group, command) {
+  const {first, rest} = stampProposalBatch(group, command);
+  if (group.tail !== null) {
+    const firstDeferred = Promise.withResolvers();
+    const wasEmpty = group.queuedProposals.length === 0;
+    group.queuedProposals.push({...first, deferred: firstDeferred}, ...rest);
+    if (wasEmpty) enqueue(group, () => drainQueuedProposalBatch(group));
+    return pendingTurn(firstDeferred.promise);
   }
-  return settleBatchTurn(rest, first.deferred, perform(group, {...first, extraBatch: rest}));
+  return enqueue(group, () => runProposalBatchTurn(group, first, rest, NOOP_BATCH_DEFERRED));
+}
+
+function settleReplacingCommand(group, command, type) {
+  const refused = runtimeRecoveryOutcome(group);
+  if (type === RUNTIME_COMMAND.PROPOSE_BATCH) {
+    for (const item of command.extraBatch) item.deferred.resolve(refused);
+  }
+  return settledTurn(refused);
 }
 
 // A status read and non-LEARNER_ACTION committed-membership reads answer from
 // the settled observation without queueing; every other command takes the turn.
 function executeCommand(group, command) {
-  if (command?.type === RUNTIME_COMMAND.READ_STATUS) return readStatusNow(group);
-  if (command?.type === RUNTIME_COMMAND.READ_COMMITTED_MEMBERSHIP &&
+  const type = command?.type;
+  if (type === RUNTIME_COMMAND.READ_STATUS) return readStatusNow(group);
+  if (type === RUNTIME_COMMAND.READ_COMMITTED_MEMBERSHIP &&
       command.purpose !== COMMITTED_MEMBERSHIP_READ_PURPOSE.LEARNER_ACTION) {
-    return continueTurn(readStatusNow(group), (status) => {
-      const committed = answerCommittedMembership(group, status, command.purpose);
-      if (committed.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED ||
-          (command.replicaIdentity === undefined &&
-            command.peerId === undefined &&
-            command.includeRole !== true)) {
-        return settledTurn(committed);
-      }
-      return settledTurn(readCommittedMembershipView(committed, {
-        replicaIdentity: command.replicaIdentity,
-        peerId: command.peerId,
-        confState: status?.confState,
-      }));
-    });
+    return continueTurn(readStatusNow(group), (status) =>
+      settledTurn(answerCommittedMembershipCommand(group, status, command)));
   }
-  if (runtimeHealth === REPLACING) return settledTurn(runtimeRecoveryOutcome(group));
-  if (command?.type === PROPOSE_COMMAND && group.tail !== null) {
+  if (runtimeHealth === REPLACING) return settleReplacingCommand(group, command, type);
+  if (type === RUNTIME_COMMAND.PROPOSE_BATCH) return executeProposeBatch(group, command);
+  if (type === PROPOSE_COMMAND && group.tail !== null) {
     const deferred = Promise.withResolvers();
     group.queuedProposals.push({...withSubmittedTerm(group, command), deferred});
     if (group.queuedProposals.length === 1) enqueue(group, () => drainQueuedProposalBatch(group));
     return pendingTurn(deferred.promise);
   }
-  return enqueue(group, countedTick(group, command?.type === TICK_COMMAND, () =>
+  return enqueue(group, countedTick(group, type === TICK_COMMAND, () =>
     perform(group, withSubmittedTerm(group, command))));
 }
 

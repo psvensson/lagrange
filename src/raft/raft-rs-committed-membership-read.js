@@ -421,9 +421,25 @@ function answerCommittedLearnerAction(group, status, query) {
   }
 }
 
+function answerCommittedMembershipCommand(group, status, command) {
+  const committed = answerCommittedMembership(group, status, command.purpose);
+  if (committed.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED ||
+      (command.replicaIdentity === undefined &&
+        command.peerId === undefined &&
+        command.includeRole !== true)) {
+    return committed;
+  }
+  return readCommittedMembershipView(committed, {
+    replicaIdentity: command.replicaIdentity,
+    peerId: command.peerId,
+    confState: status?.confState,
+  });
+}
+
 export {
   COMMITTED_REPLICA_ROLE,
   answerCommittedLearnerAction,
+  answerCommittedMembershipCommand,
   normalizeCommittedLearnerRead,
   projectPeerRole,
   projectReplicaRole,

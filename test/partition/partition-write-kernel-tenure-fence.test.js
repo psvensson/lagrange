@@ -626,3 +626,54 @@ async () => {
     `retry delay, ${RETRY_MAX_DELAY_MS} ms), released NOT_LEADER at its retry, never ` +
     `proposed; ${JSON.stringify({withWrite, control})}`);
 });
+
+test('write-commit microtask coalescer batches same-turn concurrent writes through ' +
+  'proposeBatch with zero ms timer while preserving tenure fence before flush',
+() => withVirtualKernelLeader(async ({leader, clock}) => {
+  const batchSizes = [];
+  leader.controllablePort.setProposeHandler((entry) => {
+    applyCommitted(leader, entry);
+    return null;
+  });
+  const realPort = leader.raft;
+  leader.raft = createRaftOperationPort({
+    ...realPort,
+    propose: (entry) => {
+      batchSizes.push(1);
+      return realPort.propose(entry);
+    },
+    proposeBatch: (entries) => {
+      batchSizes.push(entries.length);
+      return realPort.proposeBatch(entries);
+    },
+  });
+  const clockStartMs = clock.timeSource.now();
+  const writes = [
+    leader.executeQuery(INSERT_SQL, [101, 'b1'], {entryId: 'coal-1'}),
+    leader.executeQuery(INSERT_SQL, [102, 'b2'], {entryId: 'coal-2'}),
+    leader.executeQuery(INSERT_SQL, [103, 'b3'], {entryId: 'coal-3'}),
+    leader.executeQuery(INSERT_SQL, [104, 'b4'], {entryId: 'coal-4'}),
+  ];
+  // Flush runs via queueMicrotask with zero virtual-clock delay needed.
+  const answers = await Promise.all(writes);
+  await settleTicks();
+  assert.deepEqual(batchSizes, [4],
+    '4 concurrent same-turn writes coalesced into a single proposeBatch(4) call');
+  for (const answer of answers) {
+    assert.equal(answer.success, true);
+  }
+  assert.equal(clock.timeSource.now(), clockStartMs,
+    'microtask coalescer flushed with zero virtual-clock advancement (no ms timer)');
+  assert.equal(leader.proposalQueue.size, 0, 'all coalesced writes settled and cleared queue');
+
+  // Tenure renewal BEFORE the microtask flush fires must release the queued
+  // write NOT_LEADER and never hand it to propose/proposeBatch.
+  batchSizes.length = 0;
+  const staleWrite = leader.executeQuery(INSERT_SQL, [105, 'stale'], {entryId: 'coal-stale'});
+  renewWithoutRoleEdge(leader);
+  const staleAnswer = await staleWrite;
+  assert.deepEqual(batchSizes, [],
+    'write whose tenure ended before microtask flush was never handed to Raft');
+  assert.equal(staleAnswer.success, false);
+  assert.equal(staleAnswer.failureCode, NOT_LEADER);
+}));

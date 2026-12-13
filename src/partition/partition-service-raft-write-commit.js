@@ -118,27 +118,96 @@ function releasedOnEndedTenure(service, handoff) {
       {cause: PARTITION_WRITE_RELEASE_CAUSE.LEADERSHIP_LOST}));
 }
 
-// One proposal of a write to consensus: the first, every one after a port
-// deferral and the readmit of a parked write all come here. The tenure fence
-// runs in the same synchronous step as the proposal; a write whose
-// registration this hand-off no longer owns (released, answered, or
-// registered again) is never handed over. A typed deferral of the port leaves
-// the write queued, as the retryable result the canonical retry owner re-runs.
-async function proposeUnlessDeferred(service, handoff) {
-  const {entry} = handoff;
-  if (!ownsPendingWrite(service, handoff) || releasedOnEndedTenure(service, handoff) ||
-      !service.markCommittedWriteProposal(entry.entryId,
-        PROPOSAL_QUEUE_PROPOSAL_STATE.PROPOSED)) {
-    return PROPOSAL_NOT_MADE;
+const MAX_WRITE_PROPOSAL_BATCH = 64;
+
+function proposalBatchStateOf(service) {
+  if (!service.pendingProposalBatch) {
+    service.pendingProposalBatch = {queue: [], scheduled: false};
   }
-  if (entry.type === PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY &&
-      isVersionedSourceCustodyAction(entry.action) && !sourceSnapshotBuildGrantIsCurrent(service)) {
+  return service.pendingProposalBatch;
+}
+
+function admitProposalForFlush(service, handoff) {
+  const {entry} = handoff;
+  let admitted = ownsPendingWrite(service, handoff) &&
+    !releasedOnEndedTenure(service, handoff) &&
+    service.markCommittedWriteProposal(entry.entryId,
+      PROPOSAL_QUEUE_PROPOSAL_STATE.PROPOSED);
+  if (admitted &&
+      entry.type === PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY &&
+      isVersionedSourceCustodyAction(entry.action) &&
+      !sourceSnapshotBuildGrantIsCurrent(service)) {
     service.resolveCommittedWrite(entry.entryId, {success: false,
       reason: SOURCE_PIN_REFUSAL.BUILD});
+    admitted = false;
+  }
+  return admitted;
+}
+
+function submitCoalescedProposalSlice(service, slice) {
+  let turns = null;
+  try {
+    turns = slice.length === 1 ?
+      [service.raft.propose(slice[0].handoff.entry)] :
+      service.raft.proposeBatch(slice.map((item) => item.handoff.entry));
+  } catch (error) {
+    for (const item of slice) item.deferred.reject(error);
+  }
+  if (turns !== null) {
+    for (let i = 0; i < slice.length; i += 1) {
+      Promise.resolve(turnChainValue(turns[i])).then(
+        slice[i].deferred.resolve,
+        slice[i].deferred.reject,
+      );
+    }
+  }
+}
+
+function flushProposalBatch(service) {
+  const state = service.pendingProposalBatch;
+  if (!state) return;
+  state.scheduled = false;
+  const queued = state.queue.splice(0, state.queue.length);
+  const itemsToSubmit = [];
+  for (const item of queued) {
+    if (admitProposalForFlush(service, item.handoff)) {
+      itemsToSubmit.push(item);
+    } else {
+      item.deferred.resolve(PROPOSAL_NOT_MADE);
+    }
+  }
+  for (let offset = 0; offset < itemsToSubmit.length; offset += MAX_WRITE_PROPOSAL_BATCH) {
+    submitCoalescedProposalSlice(
+      service, itemsToSubmit.slice(offset, offset + MAX_WRITE_PROPOSAL_BATCH));
+  }
+}
+
+function enqueueCoalescedProposal(service, handoff) {
+  const state = proposalBatchStateOf(service);
+  const deferred = Promise.withResolvers();
+  state.queue.push({handoff, deferred});
+  if (!state.scheduled) {
+    state.scheduled = true;
+    queueMicrotask(() => flushProposalBatch(service));
+  }
+  return deferred.promise;
+}
+
+// One proposal of a write to consensus: the first, every one after a port
+// deferral and the readmit of a parked write all come here. Concurrent writes
+// arriving in the same microtask turn naturally coalesce into one proposeBatch
+// call (zero millisecond timer); the tenure fence runs in the same synchronous
+// flush step as the proposal, so a write whose registration this hand-off no
+// longer owns (released, answered, or registered again) is never handed over.
+// A typed deferral of the port leaves the write queued, as the retryable result
+// the canonical retry owner re-runs.
+async function proposeUnlessDeferred(service, handoff) {
+  const {entry} = handoff;
+  if (!ownsPendingWrite(service, handoff) || releasedOnEndedTenure(service, handoff)) {
     return PROPOSAL_NOT_MADE;
   }
-  const proposed = await turnChainValue(service.raft.propose(entry));
-  const admission = portDeferralOf(proposed);
+  const proposed = await enqueueCoalescedProposal(service, handoff);
+  const admission = proposed === PROPOSAL_NOT_MADE ? null : portDeferralOf(proposed);
   if (admission === null) {
     return proposed;
   }

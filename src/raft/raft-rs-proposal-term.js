@@ -17,7 +17,16 @@ import {
   RAFT_OPERATION_OUTCOME,
   RAFT_PROPOSAL_REFUSAL,
 } from './raft-operation-port-constants.js';
-import {ROLE, ROLE_LEADER} from './raft-rs-runtime-owner-constants.js';
+import {
+  ROLE,
+  ROLE_LEADER,
+  RUNTIME_COMMAND,
+} from './raft-rs-runtime-owner-constants.js';
+import {
+  continueTurn,
+  pendingTurn,
+  settledTurn,
+} from './raft-rs-turn-answer.js';
 
 // The runtime commands, and the core primitive, that propose an entry.
 const PROPOSE_COMMAND = 'propose';
@@ -104,9 +113,72 @@ function proposeUnderSubmittedTerm(core, proposal) {
   return core(PROPOSE_COMMAND, proposal.bytes);
 }
 
+function stampProposalBatch(group, command) {
+  const first = withSubmittedTerm(group, {type: PROPOSE_COMMAND, bytes: command.bytes});
+  const rest = command.extraBatch.map((item) => ({
+    ...withSubmittedTerm(group, {type: PROPOSE_COMMAND, bytes: item.bytes}),
+    deferred: item.deferred,
+  }));
+  return {first, rest};
+}
+
+function finishBatchedPropose({
+  firstInvoked, extraBatch, invokeProposal, answerRefused, drainReady,
+}) {
+  let anyAccepted = firstInvoked.ok;
+  const extraResults = extraBatch.map((item) => {
+    const res = invokeProposal(item);
+    if (res.ok) anyAccepted = true;
+    return res;
+  });
+  const settleExtras = (readyOutcome) => {
+    for (let i = 0; i < extraBatch.length; i += 1) {
+      const res = extraResults[i];
+      extraBatch[i].deferred.resolve(res.ok ? readyOutcome : answerRefused(res.result));
+    }
+    return firstInvoked.ok ? readyOutcome : answerRefused(firstInvoked.result);
+  };
+  return anyAccepted ?
+    continueTurn(drainReady(), (readyOutcome) => settledTurn(settleExtras(readyOutcome))) :
+    settledTurn(settleExtras(null));
+}
+
+function executeProposalBatch({
+  values, encodeProposal, executeTurn, protocolTurn, dispatcher,
+}) {
+  if (!Array.isArray(values) || values.length === 0) return [];
+  if (values.length === 1) {
+    return [executeTurn({type: PROPOSE_COMMAND, bytes: encodeProposal(values[0])})];
+  }
+  const bytesList = values.map((value) => encodeProposal(value));
+  const extras = [];
+  for (let i = 1; i < bytesList.length; i += 1) {
+    extras.push({bytes: bytesList[i], deferred: Promise.withResolvers()});
+  }
+  let dispatched = false;
+  const firstTurn = protocolTurn(() => {
+    dispatched = true;
+    return dispatcher.execute({
+      type: RUNTIME_COMMAND.PROPOSE_BATCH,
+      bytes: bytesList[0],
+      extraBatch: extras,
+    });
+  });
+  if (!dispatched) {
+    return bytesList.map(() => firstTurn);
+  }
+  if (firstTurn.settled) {
+    for (const item of extras) item.deferred.resolve(firstTurn.result);
+  }
+  return [firstTurn, ...extras.map((item) => pendingTurn(item.deferred.promise))];
+}
+
 export {
   PROPOSE_COMMAND,
   confChangeTermRefusal,
+  executeProposalBatch,
+  finishBatchedPropose,
   proposeUnderSubmittedTerm,
+  stampProposalBatch,
   withSubmittedTerm,
 };

@@ -324,6 +324,12 @@ export class ControllableConsensusPort {
     // Every protocol operation answers the port's named turn
     // (raft-rs-turn-answer.js); a handler's answer is foreign to the double,
     // so it is named once, where the double receives it.
+    const propose = (entry) => pendingTurn((async () => {
+      const result = this.proposeHandler ?
+        await this.proposeHandler(entry) :
+        null;
+      return result?.outcome ? result : testCoreOk();
+    })());
     return createRaftOperationPort({
       subscribe,
       step: (envelope) => {
@@ -331,12 +337,9 @@ export class ControllableConsensusPort {
         const result = this.stepHandler ? this.stepHandler(envelope) : null;
         return settledTurn(result?.outcome ? result : testCoreOk());
       },
-      propose: (entry) => pendingTurn((async () => {
-        const result = this.proposeHandler ?
-          await this.proposeHandler(entry) :
-          null;
-        return result?.outcome ? result : testCoreOk();
-      })()),
+      propose,
+      proposeBatch: (entries) =>
+        (Array.isArray(entries) ? entries.map((entry) => propose(entry)) : []),
       proposeConfChange: (change) => {
         this.confChanges.push({...change});
         // A handler answers for the port (a refusal, a deferral, a queued

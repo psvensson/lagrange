@@ -23,7 +23,15 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {DELIVERED_TO_PEER, PartitionNodeCluster} from './partition-node-cluster.js';
+import {
+  diffRaftDurabilityCensusSnapshots,
+  readRaftDurabilityCensusSnapshot,
+} from '../../../src/diagnostics/raft-durability-census.js';
 import {RAFT_ROLE} from '../../../src/raft/constants.js';
+import {
+  RAFT_OPERATION_OUTCOME,
+  RAFT_PROPOSAL_REFUSAL,
+} from '../../../src/raft/raft-operation-port-constants.js';
 import {turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
 
 const REPLICAS = Object.freeze(['queued-fence-a', 'queued-fence-b', 'queued-fence-c']);
@@ -110,6 +118,72 @@ test('port: a proposal queued behind a busy turn does not enter consensus under 
       one.term !== submittedTerm).map((one) => `${one.replicaId}@${one.term}`), [],
     `the proposal submitted while ${leader} led at term ${submittedTerm} entered consensus ` +
       `under another leadership; ${report}`);
+  } finally {
+    cluster.dispose();
+  }
+});
+
+test('port: proposeBatch submits concurrent proposals in one multi-entry leader sync ' +
+  'preserving order, individual settlement, empty/single/closed handling, and term fence',
+async () => {
+  const cluster = new PartitionNodeCluster({
+    partitionId: 'propose-batch-contract',
+    replicaIds: ['pb-a', 'pb-b', 'pb-c'],
+  });
+  try {
+    assert.equal(cluster.settle(() => cluster.leaderReplicaId() !== null), true,
+      'setup: group elects a leader');
+    const leader = cluster.leaderReplicaId();
+    const follower = ['pb-a', 'pb-b', 'pb-c'].find((id) => id !== leader);
+    const leaderPort = cluster.node(leader);
+    const followerPort = cluster.node(follower);
+
+    assert.deepEqual(leaderPort.proposeBatch([]), [], 'empty batch returns []');
+    const singleTurns = leaderPort.proposeBatch(['single-item']);
+    assert.equal(singleTurns.length, 1);
+    assert.equal((await turnChainValue(singleTurns[0])).outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+
+    // Idle leader proposeBatch of 4 commands shares 1 proposal turn and 1 leader FULL sync.
+    const censusBefore = readRaftDurabilityCensusSnapshot();
+    const batchCmds = ['batch-0', 'batch-1', 'batch-2', 'batch-3'];
+    const turns = leaderPort.proposeBatch(batchCmds);
+    assert.equal(turns.length, batchCmds.length, 'one turn per batched proposal');
+    const answers = await Promise.all(turns.map((turn) => turnChainValue(turn)));
+    for (const answer of answers) {
+      assert.equal(answer.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    }
+    const afterPropose = diffRaftDurabilityCensusSnapshots(
+      readRaftDurabilityCensusSnapshot(), censusBefore);
+    assert.equal(afterPropose.proposals.turnCount, 1, '1 batched proposal turn ran');
+    assert.equal(afterPropose.proposals.batchedTurnCount, 1, 'counted as a batched turn');
+    assert.equal(afterPropose.proposals.extraBatchedCount, 3, '3 extra batched proposals');
+    assert.equal(afterPropose.sync.multiEntryReadyCount, 1, 'leader persisted 1 multi-entry Ready');
+
+    assert.equal(cluster.settle(() => ['pb-a', 'pb-b', 'pb-c'].every((id) =>
+      cluster.replica(id).appliedCommands.length === 5), {rounds: COMMIT_ROUNDS}), true,
+    'all 5 entries committed and applied across all replicas');
+    assert.deepEqual(
+      cluster.replica(leader).appliedCommands.slice(1),
+      batchCmds,
+      'committed-entry order matches exact proposeBatch submission order',
+    );
+
+    // Non-leader proposeBatch refuses every item individually with SUBMITTING_LEADERSHIP_ENDED.
+    const followerAnswers = await Promise.all(
+      followerPort.proposeBatch(['f-1', 'f-2']).map((turn) => turnChainValue(turn)));
+    for (const answer of followerAnswers) {
+      assert.equal(answer.outcome, RAFT_OPERATION_OUTCOME.CORE_REFUSED);
+      assert.equal(answer.reason, RAFT_PROPOSAL_REFUSAL.SUBMITTING_LEADERSHIP_ENDED);
+    }
+
+    // Closed port refuses every item in proposeBatch with zero hanging promises.
+    followerPort.close();
+    const closedTurns = followerPort.proposeBatch(['c-1', 'c-2', 'c-3']);
+    assert.equal(closedTurns.length, 3);
+    for (const turn of closedTurns) {
+      assert.equal(turn.settled, true);
+      assert.equal(turn.result.outcome, RAFT_OPERATION_OUTCOME.CORE_REFUSED);
+    }
   } finally {
     cluster.dispose();
   }

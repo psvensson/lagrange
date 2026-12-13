@@ -12,6 +12,7 @@ const RAFT_OPERATION_PORT_METHODS = Object.freeze([
   'subscribe',
   'step',
   'propose',
+  'proposeBatch',
   'proposeConfChange',
   'transferLeadership',
   'probePeerProgress',
