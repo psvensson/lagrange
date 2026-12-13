@@ -1217,7 +1217,7 @@ function finishReady(group, gen, ready, drainState, coalesceCommit = null) {
   const outbound = readyOutboundMessages(ready);
   const advance = () => advanceReadyAppend(group, gen, drainState);
   const admit = (work) => whenPersistenceAdmitted(group, work, admissionWaitOutcomes(group));
-  const deferred = coalesceCommit !== null && outbound.length > 0 ?
+  const deferred = coalesceCommit !== null && outbound !== null ?
     createDeferredAfterCommitEffects(group.runAfterCommitEffects) : null;
   const continuation = coalesceCommit !== null ?
     continueTurn(applyLightEntries(group, gen, ready.committedEntries,
