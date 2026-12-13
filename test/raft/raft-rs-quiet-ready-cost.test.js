@@ -26,6 +26,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {RAFT_ROLE} from '../../src/raft/constants.js';
+import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {tuningOf} from '../../src/raft/raft-rs-runtime-tuning.js';
 import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js';
 import {setActualCoreEntryObserver} from '../../src/raft/raft-rs-runtime-owner.js';
@@ -325,20 +326,29 @@ test('(h)(i) anchor: a heartbeat that advances the commit index persists ' +
         lost.map((item) => item.envelope.message.msgType))})`);
     const measured = await scenario.measuredHeartbeat();
     const facts = scenario.followerFacts();
+    const durableCommit = RaftRsDurableStore.readDurableRecordIn(
+      scenario.cluster.replica(FOLLOWER).db, PARTITION_ID).hardState.commit;
     const observed = {transactions: measured.transactions,
       applications: measured.applications,
       status: measured.entries.get(CORE_OPERATION.STATUS) ?? 0,
-      commitIndex: facts.commitIndex};
+      commitIndex: facts.commitIndex,
+      durableCommit};
     const report = `measured ${JSON.stringify(observed)}`;
     assert.ok(facts.commitIndex > commitBefore,
       `the heartbeat advanced the follower's commit index: ${report}`);
+    assert.equal(durableCommit, String(facts.commitIndex),
+      `the advanced commit index persisted durably to SQLite: ${report}`);
     assert.equal(measured.applications, 1,
       `the follower applied the committed entry once: ${report}`);
+    // Explicit R09 supersession (Track B Increment 1b, 2026-12-13): commit-only
+    // HardState with normal committedEntries coalesces into the single apply
+    // SQLite transaction (transactions === 1, applications === 1) instead of
+    // opening a second standalone transaction.
     assert.deepEqual({
-      readyPersistence: measured.transactions - measured.applications,
+      transactions: measured.transactions,
       status: observed.status,
-    }, {readyPersistence: 1, status: 1},
-    `the Ready that moved the commit index persisted once and announced once: ${report}`);
+    }, {transactions: 1, status: 1},
+    `the Ready that moved the commit index persisted once (coalesced with apply) and announced once: ${report}`);
   } finally {
     scenario.dispose();
   }

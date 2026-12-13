@@ -18,6 +18,16 @@
 // message of that Ready leaves, at FULL when raft-rs requires a sync and at
 // NORMAL for commit-only hard state (mustSync === false).
 //
+// Explicit R09 supersession (Track B Increment 1b, 2026-12-13,
+// solve/specs/consensus-and-execution-economics/multi-raft-economics.md):
+// a commit-only narrow Ready (`mustSync === false`, term/vote unchanged, no
+// snapshot/entries) carrying non-empty normal `committedEntries` coalesces its
+// `commit_index` write into the `NORMAL` apply transaction via
+// `withCoalescedCommitIndex` BEFORE `sendMessages`. Persistence-before-send is
+// preserved 100% strictly (`COMMITTED` at `NORMAL` precedes every `SEND`),
+// every `mustSync` Ready still commits at `FULL` inside `persistReady` before
+// send, and uncoalesced `COMMIT_ONLY` Readies still commit standalone at `NORMAL`.
+//
 // Everything is measured on the real connection: the observer reads
 // `PRAGMA synchronous` on the replica's own SQLite connection inside each
 // transaction immediately before COMMIT, and the expected answer comes from
@@ -104,7 +114,7 @@ function assertPersistDurability(events, label) {
   const pairs = persistCommits(events);
   assert.ok(pairs.length > 0, `${label}: persists were observed`);
   const shapes = new Map();
-  for (const {persist, commit, end} of pairs) {
+  for (const {persist, commit, coalescedCommit, end} of pairs) {
     const required = raftRsRequiresSync(persist);
     const shape = readyShape(persist);
     shapes.set(shape, (shapes.get(shape) ?? 0) + 1);
@@ -113,6 +123,16 @@ function assertPersistDurability(events, label) {
     if (shape === READY_SHAPE.NO_STORAGE) {
       assert.equal(commit, null,
         `${label}: an empty (${shape}) Ready opens no SQLite transaction`);
+    } else if (persist.coalesced === true) {
+      assert.equal(shape, READY_SHAPE.COMMIT_ONLY,
+        `${label}: only COMMIT_ONLY Readies may coalesce into apply`);
+      assert.equal(required, false,
+        `${label}: coalesced Ready must never require FULL sync`);
+      assert.equal(commit, null,
+        `${label}: coalesced COMMIT_ONLY opens no standalone persist transaction`);
+      assert.ok(coalescedCommit !== null &&
+        coalescedCommit.level === SQLITE_SYNCHRONOUS.NORMAL,
+      `${label}: coalesced COMMIT_ONLY commits inside its NORMAL apply transaction`);
     } else {
       assert.ok(commit !== null, `${label}: persist of ${shape} committed`);
       assert.equal(commit.level >= SQLITE_SYNCHRONOUS.FULL, required,

@@ -111,6 +111,7 @@ function createRoleBucketState() {
     readyTotalCount: 0,
     readySyncedCommitCount: 0,
     readyUnsyncedStorageCount: 0,
+    readyCoalescedCommitCount: 0,
     readyEmptyCount: 0,
     batchedEntryCount: 0,
     multiEntryReadyCount: 0,
@@ -127,6 +128,7 @@ const state = {
     totalCount: 0,
     syncedCommitCount: 0,
     unsyncedStorageCount: 0,
+    coalescedCommitCount: 0,
     emptyCount: 0,
     snapshotCount: 0,
   },
@@ -253,6 +255,7 @@ function recordRaftPersistReady({
   snapshot,
   entriesCount,
   syncDurationMs,
+  coalesced = false,
 }) {
   const bucket = roleBucketForRaftState(raftState);
   state.readies.totalCount += 1;
@@ -261,6 +264,11 @@ function recordRaftPersistReady({
   if (!storageBearing) {
     state.readies.emptyCount += 1;
     bucket.readyEmptyCount += 1;
+    return;
+  }
+  if (coalesced) {
+    state.readies.coalescedCommitCount += 1;
+    bucket.readyCoalescedCommitCount += 1;
     return;
   }
   if (!synced) {
@@ -370,6 +378,7 @@ function snapshotRoleBucket(bucket) {
     readyTotalCount: bucket.readyTotalCount,
     readySyncedCommitCount: bucket.readySyncedCommitCount,
     readyUnsyncedStorageCount: bucket.readyUnsyncedStorageCount,
+    readyCoalescedCommitCount: bucket.readyCoalescedCommitCount,
     readyEmptyCount: bucket.readyEmptyCount,
     batchedEntryCount: bucket.batchedEntryCount,
     multiEntryReadyCount: bucket.multiEntryReadyCount,
@@ -502,7 +511,7 @@ function diffHistogram(laterHist, earlierHist, expectedBuckets, sumField) {
 const GROUP_MONOTONIC_FIELDS = Object.freeze(['openedTotal', 'closedTotal']);
 const READY_FIELDS = Object.freeze([
   'totalCount', 'syncedCommitCount', 'unsyncedStorageCount',
-  'emptyCount', 'snapshotCount',
+  'coalescedCommitCount', 'emptyCount', 'snapshotCount',
 ]);
 const SYNC_MONOTONIC_FIELDS = Object.freeze([
   'commitCount', 'failureCount', 'totalMs',
@@ -510,7 +519,8 @@ const SYNC_MONOTONIC_FIELDS = Object.freeze([
 ]);
 const ROLE_BUCKET_FIELDS = Object.freeze([
   'readyTotalCount', 'readySyncedCommitCount', 'readyUnsyncedStorageCount',
-  'readyEmptyCount', 'batchedEntryCount', 'multiEntryReadyCount', 'totalSyncMs',
+  'readyCoalescedCommitCount', 'readyEmptyCount', 'batchedEntryCount',
+  'multiEntryReadyCount', 'totalSyncMs',
 ]);
 const PROPOSAL_MONOTONIC_FIELDS = Object.freeze([
   'turnCount', 'batchedTurnCount', 'submittedCount', 'extraBatchedCount',

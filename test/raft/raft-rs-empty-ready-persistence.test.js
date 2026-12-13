@@ -7,9 +7,15 @@
 // Invariants witnessed:
 //   1. Empty heartbeat Readies open 0 SQLite transactions while stepping and
 //      answering every heartbeat.
-//   2. Commit-only HardState changes (`mustSync === false`) still open a
-//      SQLite transaction and persist the updated commit index to disk (never
-//      skipped merely because `mustSync === false`).
+// Explicit R09 supersession (Track B Increment 1b, 2026-12-13,
+// solve/specs/consensus-and-execution-economics/multi-raft-economics.md):
+// commit-only HardState Readies (`mustSync === false`, term/vote unchanged)
+// carrying non-empty normal `committedEntries` coalesce their `commit_index`
+// write into the `NORMAL` apply transaction via `withCoalescedCommitIndex`
+// BEFORE `sendMessages`. In (i-2) that reduces follower SQLite transactions
+// from 2 to 1 (`measured.transactions === 1`, `measured.applications === 1`,
+// `durableCommitAfter === factsAfter.commitIndex`), while fallback flush
+// guarantees durability whenever apply throws or skips `putAppliedState`.
 //   3. Term/vote changes, log entries, configuration changes, commit-only
 //      hard state, and snapshots retain their persistence-before-send
 //      ordering, while empty Readies open 0 transactions before send.
@@ -31,7 +37,10 @@ import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js'
 import {
   RAFT_RS_CONF_CHANGE_ENTRY_TYPES,
 } from '../../src/raft/raft-rs-ready-loop-constants.js';
-import {setActualCoreEntryObserver} from '../../src/raft/raft-rs-runtime-owner.js';
+import {
+  setActualCoreEntryObserver,
+  setCoreFaultInjector,
+} from '../../src/raft/raft-rs-runtime-owner.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 import {REPLICA_DB_PRAGMA} from '../../src/storage/storage-constants.js';
 import {
@@ -61,7 +70,7 @@ function settleHost() {
 }
 
 class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
-  constructor() {
+  constructor({replicaIds = FOUNDING, onFollowerApply = null} = {}) {
     super({leaderId: LEADER, settleLimit: SETTLE_LIMIT});
     this.database = {transactions: 0, prepares: 0, pragmas: 0};
     this.applications = 0;
@@ -69,11 +78,14 @@ class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
     this.coreEntries = new Map();
     this.cluster = new PartitionNodeCluster({
       partitionId: PARTITION_ID,
-      replicaIds: FOUNDING,
+      replicaIds,
       substrateFor: () => ({timeSource: this.clock}),
       sendFor: (from, address, envelope) => this.enqueue(from, address, envelope),
-      applyFor: (replicaId) => {
-        if (replicaId === FOLLOWER) this.applications += 1;
+      applyFor: (replicaId, command, meta) => {
+        if (replicaId === FOLLOWER) {
+          if (onFollowerApply) onFollowerApply(command, meta);
+          this.applications += 1;
+        }
       },
       wrapDatabase: (replicaId, db) => {
         db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
@@ -177,7 +189,7 @@ class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
       'the follower follows it');
   }
 
-  async measuredHeartbeat() {
+  async measuredHeartbeat({settleAfter = true} = {}) {
     this.leaderTicksOneHeartbeat();
     const heartbeat = this.take((item) => item.to === FOLLOWER);
     assert.ok(heartbeat !== null &&
@@ -185,7 +197,7 @@ class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
     'the leader produced a heartbeat for the follower');
     const measured = await this.measure(() =>
       this.port(FOLLOWER).step(heartbeat.envelope));
-    this.settle();
+    if (settleAfter) this.settle();
     return measured;
   }
 
@@ -270,12 +282,44 @@ test('(i-2) commit-only HardState changes (mustSync === false) still persist ' +
       'commit-only HardState (mustSync === false) persisted the new commit index to SQLite');
     assert.equal(measured.applications, 1,
       'the newly committed entry was applied once');
-    assert.equal(measured.transactions - measured.applications, 1,
-      'persistReady opened 1 SQLite transaction for the commit-only HardState');
+    assert.equal(measured.transactions, 1,
+      'commit-only HardState coalesced into the single apply SQLite transaction');
   } finally {
     scenario.dispose();
   }
 });
+
+function assertPersistPairs(pairs) {
+  let emptyPersists = 0;
+  let commitOnlyPersists = 0;
+  let syncedPersists = 0;
+  for (const {persist, commit, coalescedCommit} of pairs) {
+    const hasStorage = persist.snapshot || persist.entries > 0 ||
+      persist.hardState !== null;
+    if (!hasStorage) {
+      emptyPersists += 1;
+      assert.equal(commit, null, 'empty Ready opens no SQLite transaction');
+    } else if (raftRsRequiresSync(persist)) {
+      syncedPersists += 1;
+      assert.ok(commit !== null && commit.level >= SQLITE_SYNCHRONOUS.FULL,
+        'must-sync Ready commits at FULL');
+    } else if (persist.coalesced === true) {
+      commitOnlyPersists += 1;
+      assert.equal(commit, null,
+        'coalesced commit-only Ready opens no standalone persist transaction');
+      assert.ok(coalescedCommit !== null &&
+        coalescedCommit.level === SQLITE_SYNCHRONOUS.NORMAL,
+      'coalesced commit-only Ready commits inside its NORMAL apply transaction');
+    } else {
+      commitOnlyPersists += 1;
+      assert.ok(commit !== null && commit.level === SQLITE_SYNCHRONOUS.NORMAL,
+        'commit-only HardState Ready commits at NORMAL');
+    }
+  }
+  assert.ok(emptyPersists > 0, 'empty Readies were observed');
+  assert.ok(commitOnlyPersists > 0, 'commit-only Readies were observed');
+  assert.ok(syncedPersists > 0, 'must-sync Readies were observed');
+}
 
 test('(i-3) term/vote changes, log entries, configuration changes, ' +
   'commit-only hard state, and snapshots retain persistence ordering before ' +
@@ -317,30 +361,7 @@ test('(i-3) term/vote changes, log entries, configuration changes, ' +
     // Quiet heartbeats produce empty Readies (NO_STORAGE) that send messages.
     cluster.settle(() => false, {rounds: SHORT_QUIET_ROUNDS});
 
-    const pairs = persistCommits(observer.events);
-    let emptyPersists = 0;
-    let commitOnlyPersists = 0;
-    let syncedPersists = 0;
-    for (const {persist, commit} of pairs) {
-      const hasStorage = persist.snapshot || persist.entries > 0 ||
-        persist.hardState !== null;
-      if (!hasStorage) {
-        emptyPersists += 1;
-        assert.equal(commit, null,
-          'empty Ready opens no SQLite transaction');
-      } else if (raftRsRequiresSync(persist)) {
-        syncedPersists += 1;
-        assert.ok(commit !== null && commit.level >= SQLITE_SYNCHRONOUS.FULL,
-          'must-sync Ready commits at FULL');
-      } else {
-        commitOnlyPersists += 1;
-        assert.ok(commit !== null && commit.level === SQLITE_SYNCHRONOUS.NORMAL,
-          'commit-only HardState Ready commits at NORMAL');
-      }
-    }
-    assert.ok(emptyPersists > 0, 'empty Readies were observed');
-    assert.ok(commitOnlyPersists > 0, 'commit-only Readies were observed');
-    assert.ok(syncedPersists > 0, 'must-sync Readies were observed');
+    assertPersistPairs(persistCommits(observer.events));
 
     // Every send after a storage-bearing Ready follows its SQLite COMMITTED
     // event; every send after an empty Ready has no transaction between
@@ -502,5 +523,192 @@ test('(i-4) committed entries apply, Ready/LightReady advancement continues, ' +
     'post-restart proposal commits and applies across all replicas');
   } finally {
     cluster.dispose();
+  }
+});
+
+const MULTI_SLICE_ENTRY_COUNT = 70;
+const FIVE_REPLICAS = Object.freeze([LEADER, FOLLOWER, OTHER, 'erp-p1-r4', 'erp-p1-r5']);
+
+async function stageUncommittedEntryOnFollower(scenario) {
+  await turnChainValue(scenario.port(LEADER).propose({op: 'single-commit-only'}));
+  scenario.deliver((item) => item.to !== LEADER);
+  scenario.deliver((item) => item.to === LEADER);
+  scenario.queue = scenario.queue.filter((item) => item.to !== FOLLOWER);
+  scenario.settle();
+}
+
+// In a 5-node cluster (quorum = 3), replicating 70 entries between LEADER and
+// FOLLOWER alone appends all 70 entries to FOLLOWER's log while commitIndex
+// stays at commitBefore. Then letting OTHER ack reaches quorum (3/5) and
+// advances LEADER's commitIndex by all 70 entries at once, while FOLLOWER
+// learns the commit only on the next commit-only heartbeat Ready.
+async function stageBulkUncommittedOnFollower(scenario, count) {
+  for (let i = 0; i < count; i += 1) {
+    await turnChainValue(scenario.port(LEADER).propose({op: `bulk-${i}`}));
+    scenario.deliver((item) => item.to === FOLLOWER);
+    scenario.deliver((item) => item.from === FOLLOWER && item.to === LEADER);
+  }
+  // Drop queued messages to FOLLOWER while letting LEADER + OTHER reach quorum.
+  scenario.queue = scenario.queue.filter((item) => item.to !== FOLLOWER);
+  for (let round = 0; round < 30; round += 1) {
+    if (scenario.queue.length === 0) break;
+    scenario.deliver((item) => item.to !== FOLLOWER);
+    scenario.queue = scenario.queue.filter((item) => item.to !== FOLLOWER);
+  }
+}
+
+test('(i-5) coalesced commit-only Ready with >64 committed entries persists ' +
+  'commit_index in slice 1 before async multi-slice completion and before send', async () => {
+  const scenario = new EmptyReadyPersistenceScenario({replicaIds: FIVE_REPLICAS});
+  try {
+    await scenario.elect();
+    const commitBefore = BigInt(scenario.followerFacts().commitIndex);
+    await stageBulkUncommittedOnFollower(scenario, MULTI_SLICE_ENTRY_COUNT);
+    assert.equal(BigInt(scenario.followerFacts().commitIndex), commitBefore,
+      'follower has all 70 entries in log but has not yet received the bulk commit advance');
+
+    const measured = await scenario.measuredHeartbeat({settleAfter: false});
+    for (let i = 0; i < 10; i += 1) {
+      await settleHost();
+      scenario.clock.advance(0);
+    }
+    const factsAfter = scenario.followerFacts();
+    const durable = scenario.durableRecordOf(FOLLOWER);
+    assert.equal(BigInt(factsAfter.commitIndex), commitBefore + BigInt(MULTI_SLICE_ENTRY_COUNT),
+      'follower committed all >64 entries in one commit-only Ready');
+    assert.equal(durable.hardState.commit, factsAfter.commitIndex,
+      'durable commit_index matches after multi-slice coalesced apply');
+    assert.equal(durable.appliedIndex, factsAfter.commitIndex,
+      'durable applied_index matches after multi-slice coalesced apply');
+    assert.equal(measured.applications, MULTI_SLICE_ENTRY_COUNT,
+      'all 70 committed entries applied across slices');
+    assert.ok(measured.transactions <= 2,
+      `multi-slice coalesced apply opened at most 2 apply txs and 0 standalone commit txs (got ${measured.transactions})`);
+  } finally {
+    scenario.dispose();
+  }
+});
+
+test('(i-6) coalesced commit-only Ready flushes commit_index durably when ' +
+  'apply throws, when persist_ready fails, and survives restart recovery', async () => {
+  let failFollowerApply = false;
+  const scenario = new EmptyReadyPersistenceScenario({
+    onFollowerApply: () => {
+      if (failFollowerApply) {
+        failFollowerApply = false;
+        throw new Error('injected-coalesced-apply-failure');
+      }
+    },
+  });
+  try {
+    await scenario.elect();
+    const commitBefore = BigInt(scenario.followerFacts().commitIndex);
+    await stageUncommittedEntryOnFollower(scenario);
+
+    // Case A: apply throws during coalesced commit-only Ready -> rollback
+    // leaves appliedIndex behind while finally flushes commit_index durably.
+    failFollowerApply = true;
+    scenario.leaderTicksOneHeartbeat();
+    const hbA = scenario.take((item) => item.to === FOLLOWER);
+    assert.ok(hbA !== null, 'leader produced commit-advancing heartbeat for Case A');
+    scenario.port(FOLLOWER).step(hbA.envelope);
+    scenario.clock.advance(0);
+    const afterThrow = scenario.durableRecordOf(FOLLOWER);
+    assert.equal(BigInt(afterThrow.hardState.commit), commitBefore + 1n,
+      'commit_index flushed durably despite apply exception');
+    assert.equal(BigInt(afterThrow.appliedIndex), commitBefore,
+      'rolled-back apply did not advance appliedIndex before recovery');
+
+    // Restarting follower recovers durable commit_index and replays the entry.
+    scenario.cluster.restart(FOLLOWER);
+    scenario.leaderTicksOneHeartbeat();
+    scenario.settle();
+    const afterRestart = scenario.durableRecordOf(FOLLOWER);
+    assert.equal(BigInt(afterRestart.hardState.commit), commitBefore + 1n,
+      'restarted follower preserved durable commit_index');
+    assert.equal(BigInt(afterRestart.appliedIndex), commitBefore + 1n,
+      'restarted follower replayed and applied the committed entry');
+
+    // Case B: persist_ready core failure flushes commit_index durably.
+    await stageUncommittedEntryOnFollower(scenario);
+    const expectedCommitB = commitBefore + 2n;
+    let injected = false;
+    setCoreFaultInjector((groupId, operation) => {
+      if (!injected && groupId === PARTITION_ID && operation === 'persist_ready') {
+        injected = true;
+        setCoreFaultInjector(null);
+        throw new Error('injected-persist-ready-failure');
+      }
+    });
+    scenario.leaderTicksOneHeartbeat();
+    const hbB = scenario.take((item) => item.to === FOLLOWER);
+    assert.ok(hbB !== null, 'leader produced commit-advancing heartbeat for Case B');
+    scenario.port(FOLLOWER).step(hbB.envelope);
+    scenario.clock.advance(0);
+    const afterPersistFail = scenario.durableRecordOf(FOLLOWER);
+    assert.equal(injected, true, 'persist_ready fault was injected on follower');
+    assert.equal(BigInt(afterPersistFail.hardState.commit), expectedCommitB,
+      'commit_index flushed durably even when persist_ready failed before apply');
+  } finally {
+    setCoreFaultInjector(null);
+    scenario.dispose();
+  }
+});
+
+test('(i-7) generation change mid-multi-slice coalesced apply preserves ' +
+  'durable commit_index written in slice 1', async () => {
+  const scenario = new EmptyReadyPersistenceScenario({replicaIds: FIVE_REPLICAS});
+  const originalConsoleError = console.error;
+  try {
+    await scenario.elect();
+    const commitBefore = BigInt(scenario.followerFacts().commitIndex);
+    await stageBulkUncommittedOnFollower(scenario, MULTI_SLICE_ENTRY_COUNT);
+    assert.equal(BigInt(scenario.followerFacts().commitIndex), commitBefore,
+      'follower has 70 uncommitted entries staged before trap test');
+
+    // Inject a core trap on the 2nd slice's conf_state read (after slice 1
+    // already committed commit_index + 64 entries durably in 1 SQLite tx).
+    let confReads = 0;
+    let trapped = false;
+    console.error = () => undefined;
+    setCoreFaultInjector((groupId, operation) => {
+      if (groupId === PARTITION_ID && operation === 'conf_state') {
+        confReads += 1;
+        if (confReads === 2) {
+          trapped = true;
+          setCoreFaultInjector(null);
+          throw new globalThis.WebAssembly.RuntimeError('injected-mid-slice-trap');
+        }
+      }
+    });
+    scenario.leaderTicksOneHeartbeat();
+    const hb = scenario.take((item) => item.to === FOLLOWER);
+    assert.ok(hb !== null, 'leader produced bulk commit-advancing heartbeat');
+    scenario.port(FOLLOWER).step(hb.envelope);
+    scenario.clock.advance(0);
+    // Slice 1 ran synchronously and scheduled slice 2 on setImmediate; run one
+    // host turn so slice 2 hits the trap BEFORE any recovery timer advances.
+    await settleHost();
+    assert.equal(trapped, true, 'mid-slice trap fired on slice 2 conf_state read');
+    const afterTrap = scenario.durableRecordOf(FOLLOWER);
+    assert.equal(BigInt(afterTrap.hardState.commit),
+      commitBefore + BigInt(MULTI_SLICE_ENTRY_COUNT),
+      'durable commit_index from slice 1 survived mid-slice generation trap');
+    assert.equal(BigInt(afterTrap.appliedIndex), commitBefore + 64n,
+      'slice 1 applied exactly 64 entries before slice 2 trapped');
+    // Now allow runtime replacement to complete and replay the remaining 6 entries.
+    for (let i = 0; i < 6; i += 1) {
+      scenario.clock.advance(0);
+      await settleHost();
+    }
+    console.error = originalConsoleError;
+    const afterRecovery = scenario.durableRecordOf(FOLLOWER);
+    assert.equal(BigInt(afterRecovery.appliedIndex),
+      commitBefore + BigInt(MULTI_SLICE_ENTRY_COUNT),
+      'runtime replacement replayed remaining slice after durable commit_index');
+  } finally {
+    console.error = originalConsoleError;
+    setCoreFaultInjector(null);
+    scenario.dispose();
   }
 });

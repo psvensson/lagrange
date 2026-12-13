@@ -24,7 +24,10 @@ import {
 } from './raft-rs-durable-store-constants.js';
 import {RAFT_RS_HOST_WRITE} from './raft-rs-host-contract.js';
 import {decodeCommittedProposal} from './raft-rs-proposal-codec.js';
-import {RAFT_RS_ENTRY_TYPE} from './raft-rs-ready-loop-constants.js';
+import {
+  RAFT_RS_CONF_CHANGE_ENTRY_TYPES,
+  RAFT_RS_ENTRY_TYPE,
+} from './raft-rs-ready-loop-constants.js';
 import {
   confStateColumns, durableRecordOf, emptyConfState,
   exactSnapshotMembershipGeneration, readDurableRecordIn,
@@ -51,6 +54,7 @@ const PAYLOAD_ENCODING = 'base64';
 const STORE_CONNECTION_PROPERTY = 'db';
 const HARD_STATE_FACT = 'raft-rs-hard-state';
 const ABSENT_HARD_STATE = Object.freeze({present: false});
+const PERSISTED_READY_OUTCOME = Object.freeze({coalesced: false, commitIndex: null});
 const LOG_AND_APPLIED_STATE_TABLE_COUNT = 2;
 
 /**
@@ -320,6 +324,45 @@ class RaftRsDurableStore {
   isCommitOnlyNarrowReady(groupId, ready, entries, synced) {
     return !synced && !ready.snapshot && entries.length === 0 &&
       Boolean(ready.hardState) && this.isTermVoteUnchanged(groupId, ready.hardState);
+  }
+
+  planLightCommitPersistence(groupId, lightValue, persistenceAdmitted) {
+    const {commitIndex} = lightValue;
+    if (commitIndex === undefined || this.isCommitIndexPersisted(groupId, commitIndex)) {
+      return {pendingCommit: null, coalesce: false};
+    }
+    return {
+      pendingCommit: commitIndex,
+      coalesce: lightValue.messages.length === 0 && lightValue.committedEntries.length > 0 &&
+        persistenceAdmitted,
+    };
+  }
+
+  canCoalesceCommitOnlyReady(groupId, ready) {
+    const committed = ready.committedEntries;
+    if (!Array.isArray(committed) || committed.length === 0) return false;
+    const entries = ready.entries || [];
+    const synced = readyCommitDurability(ready) === RAFT_RS_COMMIT_DURABILITY.SYNCED;
+    if (!this.isCommitOnlyNarrowReady(groupId, ready, entries, synced)) return false;
+    return !committed.some((entry) => RAFT_RS_CONF_CHANGE_ENTRY_TYPES.includes(entry.entryType));
+  }
+
+  deferCoalescedCommitReady(groupId, ready) {
+    const raftState = ready.softState?.raftState !== undefined ?
+      ready.softState.raftState : this.readRaftState();
+    recordRaftPersistReady({
+      raftState, storageBearing: true, synced: false, snapshot: false,
+      entriesCount: 0, syncDurationMs: 0, coalesced: true,
+    });
+  }
+
+  persistOrDeferReady(groupId, ready, persistenceAdmitted) {
+    if (persistenceAdmitted && this.canCoalesceCommitOnlyReady(groupId, ready)) {
+      this.deferCoalescedCommitReady(groupId, ready);
+      return {coalesced: true, commitIndex: ready.hardState.commit};
+    }
+    this.persistReady(groupId, ready);
+    return PERSISTED_READY_OUTCOME;
   }
 
   writeReadyMutation(groupId, ready, entries, synced, commitOnlyNarrow) {

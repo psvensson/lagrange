@@ -33,6 +33,7 @@ const DURABLE_EVENT = Object.freeze({
 const originalTransaction = Database.prototype.transaction;
 const originalPragma = Database.prototype.pragma;
 const originalPersistReady = RaftRsDurableStore.prototype.persistReady;
+const originalDeferCoalesced = RaftRsDurableStore.prototype.deferCoalescedCommitReady;
 const originalBootstrap = RaftRsDurableStore.prototype.putBootstrapAppliedState;
 
 function levelOf(db) {
@@ -126,45 +127,81 @@ function installDurableCommitObserver({onDurableCommit = null} = {}) {
         levelAfter: this.db.open ? levelOf(this.db) : null, threw});
     }
   };
+  RaftRsDurableStore.prototype.deferCoalescedCommitReady = function observedDefer(
+    groupId, ready) {
+    const prior = this.readDurableRecord(groupId).hardState;
+    events.push({
+      type: DURABLE_EVENT.PERSIST,
+      file: this.db.name,
+      groupId,
+      mustSync: ready.mustSync,
+      hardState: ready.hardState ?? null,
+      priorHardState: prior,
+      entries: (ready.entries || []).length,
+      entryTypes: (ready.entries || []).map((entry) => entry.entryType),
+      snapshot: Boolean(ready.snapshot),
+      coalesced: true,
+    });
+    let threw = false;
+    try {
+      return originalDeferCoalesced.call(this, groupId, ready);
+    } catch (error) {
+      threw = true;
+      throw error;
+    } finally {
+      events.push({type: DURABLE_EVENT.PERSIST_END, file: this.db.name,
+        levelAfter: this.db.open ? levelOf(this.db) : null, threw});
+    }
+  };
   return {
     events,
     uninstall() {
       Database.prototype.transaction = originalTransaction;
       RaftRsDurableStore.prototype.persistReady = originalPersistReady;
+      RaftRsDurableStore.prototype.deferCoalescedCommitReady = originalDeferCoalesced;
       RaftRsDurableStore.prototype.putBootstrapAppliedState = originalBootstrap;
     },
   };
 }
 
+function findCoalescedCommit(events, file, startIndex) {
+  for (let next = startIndex; next < events.length; next += 1) {
+    const candidate = events[next];
+    if (candidate.file !== file) continue;
+    if (candidate.type === DURABLE_EVENT.PERSIST) break;
+    if (candidate.type === DURABLE_EVENT.COMMIT) return candidate;
+  }
+  return null;
+}
+
 /**
  * Pair each persist event with the COMMIT that persisted it.
  * @param {Array<Object>} events - The observer's list.
- * @return {Array<Object>} {persist, commit, end, position} per persistReady.
+ * @return {Array<Object>} {persist, commit, coalescedCommit, end, position} per persistReady.
  */
 function persistCommits(events) {
   const pairs = [];
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index];
-    if (event.type !== DURABLE_EVENT.PERSIST) {
-      continue;
-    }
+    if (event.type !== DURABLE_EVENT.PERSIST) continue;
     let commit = null;
     let end = null;
+    let endIndex = -1;
     for (let next = index + 1; next < events.length; next += 1) {
       const candidate = events[next];
-      if (candidate.file !== event.file) {
-        continue;
-      }
-      if (candidate.type === DURABLE_EVENT.COMMIT && candidate.persist &&
-        commit === null) {
+      if (candidate.file !== event.file) continue;
+      if (candidate.type === DURABLE_EVENT.COMMIT && candidate.persist && commit === null) {
         commit = candidate;
       }
       if (candidate.type === DURABLE_EVENT.PERSIST_END) {
         end = candidate;
+        endIndex = next;
         break;
       }
     }
-    pairs.push({persist: event, commit, end, position: index});
+    const coalescedCommit = event.coalesced === true && endIndex >= 0 ?
+      findCoalescedCommit(events, event.file, endIndex + 1) : null;
+    pairs.push({persist: event, commit, coalescedCommit, end, position: index});
   }
   return pairs;
 }

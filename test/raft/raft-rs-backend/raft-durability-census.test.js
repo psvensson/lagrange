@@ -114,13 +114,20 @@ function summarizeObserverTruth(events) {
   const pairs = persistCommits(events);
   let syncedReadies = 0;
   let unsyncedStorageReadies = 0;
+  let coalescedCommitReadies = 0;
   let emptyReadies = 0;
   let snapshotReadies = 0;
   let syncedEntries = 0;
   let multiEntrySyncedReadies = 0;
-  for (const {persist, commit} of pairs) {
+  for (const {persist, commit, coalescedCommit} of pairs) {
     if (persist.snapshot) snapshotReadies += 1;
-    if (commit === null) {
+    if (persist.coalesced === true) {
+      assert.equal(commit, null, 'coalesced commit-only Ready opens no standalone persist tx');
+      assert.ok(coalescedCommit !== null &&
+        coalescedCommit.level === SQLITE_SYNCHRONOUS.NORMAL,
+      'coalesced commit-only Ready commits inside its NORMAL apply tx');
+      coalescedCommitReadies += 1;
+    } else if (commit === null) {
       emptyReadies += 1;
     } else if (commit.level >= SQLITE_SYNCHRONOUS.FULL) {
       syncedReadies += 1;
@@ -137,6 +144,7 @@ function summarizeObserverTruth(events) {
     totalReadies: pairs.length,
     syncedReadies,
     unsyncedStorageReadies,
+    coalescedCommitReadies,
     emptyReadies,
     snapshotReadies,
     syncedEntries,
@@ -312,7 +320,12 @@ function assertReadiesAndSyncTruth(afterCensus, beforeCensus, truth) {
   assert.equal(
     afterCensus.readies.unsyncedStorageCount - beforeCensus.readies.unsyncedStorageCount,
     truth.unsyncedStorageReadies,
-    'census unsynced storage Ready count equals observer NORMAL persistReady count',
+    'census unsynced storage Ready count equals observer standalone NORMAL persistReady count',
+  );
+  assert.equal(
+    afterCensus.readies.coalescedCommitCount - beforeCensus.readies.coalescedCommitCount,
+    truth.coalescedCommitReadies,
+    'census coalesced commit Ready count equals observer coalesced COMMIT_ONLY Ready count',
   );
   assert.equal(
     afterCensus.readies.emptyCount - beforeCensus.readies.emptyCount,
@@ -457,7 +470,8 @@ async () => {
       getSharedSyncSectionRegistry().snapshot().sites[RAFT_READY_PERSIST_SECTION] ?? null;
     const truth = summarizeObserverTruth(observer.events);
     assert.ok(truth.syncedReadies > 0 && truth.emptyReadies > 0 &&
-      truth.unsyncedStorageReadies > 0);
+      (truth.unsyncedStorageReadies + truth.coalescedCommitReadies) > 0 &&
+      truth.coalescedCommitReadies > 0);
     assert.ok(beforeCensus && afterCensus,
       'canonical host diagnostics owner (ResourceDiagnosticsSampler) must export ' +
       `latest.components.raftDurability (observer totalReadies=${truth.totalReadies})`);

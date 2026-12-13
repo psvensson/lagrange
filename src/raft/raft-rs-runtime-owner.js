@@ -1053,21 +1053,17 @@ function unresolvedCommittedEntry(group, failed) {
     failed;
 }
 
+function applyEntrySliceFailure(group, error) {
+  return {ok: false, result: groupHostFailure(group, RUNTIME_PHASE.APPLICATION,
+    applicationFailureOf(error))};
+}
+
 function resolveEntryConfStateOrFailure(group, expectedGeneration, entry) {
   try {
     return resolveCommittedEntryConfState(group, expectedGeneration, entry);
   } catch (error) {
-    return {ok: false, result: groupHostFailure(group,
-      RUNTIME_PHASE.APPLICATION, applicationFailureOf(error))};
+    return applyEntrySliceFailure(group, error);
   }
-}
-
-function applyEntrySliceFailure(group, error) {
-  return {
-    ok: false,
-    result: groupHostFailure(group, RUNTIME_PHASE.APPLICATION,
-      applicationFailureOf(error)),
-  };
 }
 
 function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
@@ -1154,42 +1150,32 @@ function persistMemCommitIndex(group, expectedGeneration, lightValue) {
       CORE_OPERATION.PERSIST_COMMIT_INDEX, lightValue.commitIndex);
 }
 
-function planLightCommitPersistence(group, lightValue) {
-  const {commitIndex} = lightValue;
-  if (commitIndex === undefined || group.store.isCommitIndexPersisted(group.groupId, commitIndex)) {
-    return {pendingCommit: null, coalesce: false};
-  }
-  return {
-    pendingCommit: commitIndex,
-    coalesce: lightValue.messages.length === 0 && lightValue.committedEntries.length > 0 &&
-      persistenceAdmitted(group),
-  };
-}
-
 const LIGHT_READY_PERSISTENCE_PHASE = 'light-ready-persistence';
 
-function persistLightCommitOrFail(group, pendingCommit) {
+function persistLightCommitOrFail(group, pendingCommit, phase = LIGHT_READY_PERSISTENCE_PHASE) {
   try {
     const write = () => group.store.putCommitIndex(group.groupId, pendingCommit);
     if (group.runPutCommitIndex) group.runPutCommitIndex(write); else write();
     return null;
   } catch (error) {
-    return groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error);
+    return groupHostFailure(group, phase, error);
   }
 }
 
-function applyLightEntries(group, expectedGeneration, entries, pendingCommit, coalesce) {
+function applyLightEntries(group, expectedGeneration, entries, pendingCommit, coalesce,
+  phase = LIGHT_READY_PERSISTENCE_PHASE) {
   const apply = () => applyEntries(group, expectedGeneration, entries);
   try {
     return coalesce ?
       group.store.withCoalescedCommitIndex(group.groupId, pendingCommit, apply) : apply();
   } catch (error) {
-    return settledTurn(groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error));
+    return settledTurn(groupHostFailure(group, phase, error));
   }
 }
 
 function finishLightReady(group, expectedGeneration, lightValue) {
-  const {pendingCommit, coalesce} = planLightCommitPersistence(group, lightValue);
+  const {pendingCommit, coalesce} = group.store.planLightCommitPersistence(
+    group.groupId, lightValue, persistenceAdmitted(group));
   if (pendingCommit !== null && !coalesce) {
     const failed = persistLightCommitOrFail(group, pendingCommit);
     if (failed !== null) return settledTurn(failed);
@@ -1211,35 +1197,44 @@ function finishLightReady(group, expectedGeneration, lightValue) {
   ), admissionWaitOutcomes(group)));
 }
 
-function finishReady(group, expectedGeneration, ready, drainState) {
+function advanceReadyAppend(group, expectedGeneration, drainState) {
+  const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
+  if (!light.ok) return settledTurn(light.result);
+  if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
+  return finishLightReady(group, expectedGeneration, light.value);
+}
+
+function finishReady(group, expectedGeneration, ready, drainState, coalesceCommitIndex = null) {
   if (isStorageBearingReady(ready)) {
     const persisted = invokeCoreAt(group, expectedGeneration, 'persist_ready');
-    if (!persisted.ok) return settledTurn(persisted.result);
+    if (!persisted.ok) {
+      if (coalesceCommitIndex !== null) {
+        persistLightCommitOrFail(group, coalesceCommitIndex, RUNTIME_PHASE.READY_PERSISTENCE);
+      }
+      return settledTurn(persisted.result);
+    }
   }
-  const sent = sendMessages(group, readyOutboundMessages(ready));
-  const continuation = continueTurn(sent, () => whenPersistenceAdmitted(group, () => continueTurn(
-    applyEntries(group, expectedGeneration, ready.committedEntries),
-    (applied) => {
-      if (applied.outcome !== CORE_OK) return settledTurn(applied);
-      const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
-      if (!light.ok) return settledTurn(light.result);
-      if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
-      return finishLightReady(group, expectedGeneration, light.value);
-    },
-  ), admissionWaitOutcomes(group)));
+  const outbound = readyOutboundMessages(ready);
+  const advance = () => advanceReadyAppend(group, expectedGeneration, drainState);
+  const admitAfterSend = (work) => whenPersistenceAdmitted(
+    group, work, admissionWaitOutcomes(group));
+  const continuation = coalesceCommitIndex !== null ?
+    continueTurn(applyLightEntries(group, expectedGeneration, ready.committedEntries,
+      coalesceCommitIndex, true, RUNTIME_PHASE.READY_PERSISTENCE), (applied) =>
+      (applied.outcome !== CORE_OK ? settledTurn(applied) :
+        continueTurn(sendMessages(group, outbound), () => admitAfterSend(advance)))) :
+    continueTurn(sendMessages(group, outbound), () => admitAfterSend(() =>
+      continueTurn(applyEntries(group, expectedGeneration, ready.committedEntries), (applied) =>
+        (applied.outcome !== CORE_OK ? settledTurn(applied) : advance()))));
   return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
     (error) => groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));
 }
 
-function syncTakenSnapshotGeneration(group, snapshot) {
+function syncTakenSnapshot(group, expectedGeneration, snapshot) {
+  if (snapshot === undefined) return ENTRY_APPLY_DURABLE_OK;
   const generation = snapshot.membershipGenerationIndex;
   group.membershipGenerationKnown = generation !== undefined && generation !== null;
   if (group.membershipGenerationKnown) group.membershipGenerationIndex = BigInt(generation);
-}
-
-function syncTakenSnapshot(group, expectedGeneration, snapshot) {
-  if (snapshot === undefined) return ENTRY_APPLY_DURABLE_OK;
-  syncTakenSnapshotGeneration(group, snapshot);
   const snapIdx = BigInt(snapshot.index || RAFT_RS_INITIAL_APPLIED);
   if (snapIdx > 0n) group.compactedSnapshotIndex = snapIdx;
   if (snapIdx <= group.appliedIndex) return ENTRY_APPLY_DURABLE_OK;
@@ -1264,8 +1259,11 @@ function processReadyCycle(group, expectedGeneration, drainState) {
   if (!taken.ok) return {done: true, result: taken.result};
   if (drainState?.inbound === true) recordRaftInboundReady();
   if (drainState && readyChangesStatus(taken.value)) drainState.readyChanged = true;
+  let coalesceCommitIndex = null;
   try {
-    group.store.persistReady(group.groupId, taken.value);
+    const persisted = group.store.persistOrDeferReady(
+      group.groupId, taken.value, persistenceAdmitted(group));
+    if (persisted.coalesced) coalesceCommitIndex = persisted.commitIndex;
     group.walCheckpoint.observePersistedReady(taken.value);
     const snapSynced = syncTakenSnapshot(
       group, expectedGeneration, taken.value.snapshot?.metadata);
@@ -1275,7 +1273,8 @@ function processReadyCycle(group, expectedGeneration, drainState) {
   } catch (error) {
     return {done: true, result: groupHostFailure(group, RUNTIME_PHASE.READY_PERSISTENCE, error)};
   }
-  const finished = finishReady(group, expectedGeneration, taken.value, drainState);
+  const finished = finishReady(
+    group, expectedGeneration, taken.value, drainState, coalesceCommitIndex);
   return {done: false, finished};
 }
 
