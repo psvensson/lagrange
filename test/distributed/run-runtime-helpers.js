@@ -525,8 +525,9 @@ function createDistributedRunRuntimeBundle(deps = {}) {
       let certificationStage = null;
       try {
         const scenarioModule = await loadScenarioModule(scenario.path);
-        const scenarioPreflight = typeof scenarioModule.preStart === 'function' ?
-          await scenarioModule.preStart() : null;
+        const hasPreStart = typeof scenarioModule.preStart === 'function';
+        const scenarioPreflight = hasPreStart ?
+          await scenarioModule.preStart() : undefined;
         const clusterConfig = dockerOperationSink ?
           {...config, dockerOperationSink} :
           config;
@@ -554,7 +555,9 @@ function createDistributedRunRuntimeBundle(deps = {}) {
         }
 
         const scenarioPayload = normalizeScenarioPayload(
-          await scenarioModule.run(cluster, scenarioPreflight),
+          hasPreStart ?
+            await scenarioModule.run(cluster, scenarioPreflight) :
+            await scenarioModule.run(cluster),
         );
         // Certification observes REAL publication convergence and a strict
         // convergence wait after the scenario, before teardown; it never

@@ -172,3 +172,47 @@ test('the runner consumes preStart before constructing and starting its cluster'
   assert.equal(result.report.scenarios[0].passed, true);
   assert.deepEqual(events.slice(0, 4), ['preStart', 'construct', 'start', 'run']);
 });
+
+test('the runner invokes scenarios without preStart without passing null options', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'lagrange-no-prestart-'));
+  const scenarioPath = path.join(dir, 'default-options-scenario.mjs');
+  await writeFile(scenarioPath, [
+    'export async function run(cluster, options = {}) {',
+    '  if (options === null || typeof options !== "object") {',
+    '    throw new TypeError("expected default object options, got " + String(options));',
+    '  }',
+    '  return {expectedNodeCount: options.expectedNodeCount ?? cluster.getNodes().length};',
+    '}',
+  ].join('\n'));
+  const cluster = {
+    setScenarioName() {},
+    async start() {},
+    async stop() {},
+    getNodes() {
+      return [{id: 'seed'}];
+    },
+    getLogCollector() {
+      return {getBuffer: () => [], writeOutput: async () => {}};
+    },
+    getLogAnalyzer() {
+      return {
+        runAnalyticalQueries: async () => ({}),
+        analyze: () => ({summary: null}),
+        writeAnalysis: async () => {},
+      };
+    },
+  };
+  try {
+    const result = await runScenarios(CONFIG, [{
+      name: 'default-options-scenario',
+      path: scenarioPath,
+    }], {
+      ...OPTIONS,
+      clusterFactory: () => cluster,
+    });
+    assert.equal(result.hasFailures, false);
+    assert.equal(result.report.scenarios[0].passed, true);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
