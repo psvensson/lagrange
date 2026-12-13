@@ -432,7 +432,27 @@ separate and gated on remaining product blockers and explicit authorization.
      `learnerPromotionTimer` and clean up `partitionServices` plus
      `partition.shutdown()` on post-`initialize()` refusal.
      Proved RED -> GREEN in
-     `test/rebalancer/replace-target-retired-and-peer-id-non-reuse.test.js`.
+     `test/rebalancer/replace-target-retired-and-peer-id-non-reuse.test.js`
+     (with `86ece3eb3` gating absent-target reconciliation strictly to
+     `ACTIVE`/`STOPPING` so pre-active `REPLACE` ops are never failed).
+     Live 7-on-3 physical-host `rolling-restart` on `86ece3eb3` converged 47/48
+     partitions to exact 3/3 and isolated the single remaining blocker
+     (`a1e97e62` `boot_incarnation=2` reaped to `NODES.status='stopped'` during
+     a 441ms socket blip, leaving `sql_write_operations-p1` at 4/3 and
+     `control_plane_publications-p1` over-target), repaired across two owners:
+     (1) `src/bootstrap/node-joining-ready-signal-readiness.js`
+     (`signalReadyForReplicas`) passes `{requireDurableVisibility: true,
+     allowReadyPromotion: true}` to `heartbeat.sendHeartbeat` (matching seed
+     READY publication) and enforces `assertJoinReadyPublicationContract` so a
+     joining node is never left in `NODES.status='joining'` when READY
+     promotion would otherwise be withheld;
+     (2) `src/control-plane/lease-service.js` (`reapStrandedJoiningRows`)
+     requires the `readyLeaseMs` activity grace bound (`lastActivityAt <= 0 ||
+     now - lastActivityAt >= readyLeaseMs`, unless an explicit lease is already
+     expired) before reaping a disconnected `joining` row to `stopped`,
+     preventing transient socket blips from terminating live joiners while
+     preserving N7 terminal reaping. Proved RED -> GREEN in
+     `test/control-plane/join-ready-promotion-and-stranded-reap-grace.test.js`.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

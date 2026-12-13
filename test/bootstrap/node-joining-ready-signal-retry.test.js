@@ -109,11 +109,11 @@ test('NodeJoiningService retries ready heartbeat before failing join readiness',
     t.same(
       sendOptions,
       [
-        {requireDurableVisibility: true},
-        {requireDurableVisibility: true},
-        {requireDurableVisibility: true},
+        {requireDurableVisibility: true, allowReadyPromotion: true},
+        {requireDurableVisibility: true, allowReadyPromotion: true},
+        {requireDurableVisibility: true, allowReadyPromotion: true},
       ],
-      'join completion always requests the durable publication boundary',
+      'join completion always requests the durable publication boundary with READY promotion',
     );
     t.equal(
       startCalls,

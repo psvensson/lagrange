@@ -18,16 +18,21 @@ import {
   readWaitClock,
   reportWaitBoundSpent,
 } from '../logging/wait-bound-spent.js';
+import {readStateField} from '../utils/state-field-read.js';
 
 const {
   CDC_REESTABLISHMENT,
+  COLUMN,
   JOINING_DEFAULT,
   JOINING_ERROR_MSG,
   JOINING_LOG_MSG,
   NODE_JOINING_SERVICE_LITERAL,
   NodeService,
+  SERVICE_STATUS,
   STARTUP_JOIN_MODE,
+  STATE,
   STRING,
+  TABLES,
   assertCritical,
   waitForLocalQueryTransportReadiness,
   waitForMetadataPublicationReadiness,
@@ -60,6 +65,32 @@ const INFRASTRUCTURE_JOIN_FAILURE_NAME_FIELD = 'name';
 // Named absence variant: the error carries no own string value for the
 // requested field (ARCH-0013 — raw null must not encode runtime state).
 const INFRASTRUCTURE_JOIN_CODE_ABSENT = null;
+const JOIN_READY_CONTRACT_ERROR_PREFIX =
+  'Join READY publication contract violated';
+
+function isJoinRowReadyInCache(joinNodeRow) {
+  return Boolean(joinNodeRow) &&
+    joinNodeRow[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE &&
+    joinNodeRow[COLUMN.CONNECTION_STATE] === STATE.READY;
+}
+
+function assertJoinReadyPublicationContract(service) {
+  const cache = service.systemTableCache;
+  if (!cache) {
+    return;
+  }
+  const joinNodeRow = cache.get(TABLES.NODES, service.nodeId);
+  if (!joinNodeRow && !service.cdcIntegrationService) {
+    return;
+  }
+  if (!isJoinRowReadyInCache(joinNodeRow)) {
+    throw new Error(
+      `${JOIN_READY_CONTRACT_ERROR_PREFIX}: nodeId=${service.nodeId} ` +
+      `status=${readStateField(joinNodeRow?.[COLUMN.STATUS])} ` +
+      `connectionState=${joinNodeRow?.[COLUMN.CONNECTION_STATE] ?? null}`,
+    );
+  }
+}
 
 function readOwnInfrastructureJoinFailureCode(error, field) {
   if (!error || typeof error !== 'object' || !objectHasOwn(error, field)) {
@@ -389,7 +420,9 @@ class NodeJoiningReadySignalReadiness
       try {
         await heartbeat.sendHeartbeat(heartbeatPayload, capabilities, {
           requireDurableVisibility: true,
+          allowReadyPromotion: true,
         });
+        assertJoinReadyPublicationContract(this);
         this.logger.info(JOINING_LOG_MSG.READY_SIGNAL_SUCCESS, {
           nodeId: this.nodeId,
           attempt,

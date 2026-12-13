@@ -58,6 +58,30 @@ function isAuthoritativeNodesReadAvailable(result) {
   return isUsableControlPlaneRowReadResult(result);
 }
 
+function resolveJoiningRowLastActivityMs(node) {
+  const candidates = [
+    Number(node?.last_heartbeat),
+    Number(node?.updated_at),
+    Number(node?.created_at),
+  ];
+  let latest = 0;
+  for (const value of candidates) {
+    if (Number.isFinite(value) && value > latest) {
+      latest = value;
+    }
+  }
+  return latest;
+}
+
+function isStrandedJoiningRowReapable(readyLeaseAuthority, node, now) {
+  if (node.status !== LEASE_REAPER.STRANDED_STATUS) return false;
+  if (readyLeaseAuthority.holdsLiveLease(node, now)) return false;
+  if (readyLeaseAuthority.isExpired(node, now)) return true;
+  const lastActivityAt = resolveJoiningRowLastActivityMs(node);
+  return lastActivityAt <= 0 ||
+    now - lastActivityAt >= readyLeaseAuthority.readyLeaseMs;
+}
+
 /**
  * How far past expiry the skipped node's lease is, and for how long this
  * sweep's decision has been taken consecutively for that node - the two
@@ -527,10 +551,8 @@ class LeaseService extends EventEmitter {
    * @private
    */
   async reapStrandedJoiningRows(nodes, now) {
-    const stranded = nodes.filter((node) => {
-      if (node.status !== LEASE_REAPER.STRANDED_STATUS) return false;
-      return !this.readyLeaseAuthority.holdsLiveLease(node, now);
-    });
+    const stranded = nodes.filter((node) =>
+      isStrandedJoiningRowReapable(this.readyLeaseAuthority, node, now));
 
     const reapedIds = [];
     for (const node of stranded) {

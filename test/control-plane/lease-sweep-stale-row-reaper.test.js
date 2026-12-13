@@ -42,7 +42,7 @@ function buildNodeRow(overrides = {}) {
     node_address: 'ws://localhost:8080',
     connection_state: STATE.DISCONNECTED,
     ready_lease_expires_at: null,
-    last_heartbeat: NOW - 5000,
+    last_heartbeat: NOW - 20000,
     status: 'joining',
     created_at: NOW - 100000,
     ...overrides,
@@ -219,7 +219,7 @@ test('a reap authorized by an expired lease L1 cannot stop a node renewed to L2'
 
     t.match(updates.find((u) => u.data?.status === 'stopped')?.whereClause, {
       node_id: 'node-renewed', status: 'joining', boot_incarnation: 3,
-      ready_lease_expires_at: NOW - 1000, last_heartbeat: NOW - 5000,
+      ready_lease_expires_at: NOW - 1000, last_heartbeat: NOW - 20000,
     }, 'the reap carries the exact lease observation that authorized it');
     t.equal(durable.get('node-renewed').status, 'joining',
       'the renewed current incarnation stays alive');
