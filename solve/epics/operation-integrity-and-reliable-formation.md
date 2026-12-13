@@ -255,7 +255,8 @@ separate and gated on remaining product blockers and explicit authorization.
      closed stranded-`REMOVING` repair.
    - **Track 1 -- Live 7-on-3 `rolling-restart` participant-release blocker
      repair (`work/track1-participant-release-20261213`, based on `origin/main`
-     `6ddb30b93`; live 7-on-3 `rolling-restart` verification follows next):**
+     `6ddb30b93`, independently `APPROVE`d by `subagent:dce4add3` at
+     `33dcb794f`):**
      Reconciled `participant-release-current-control-replay` (pre-PAUSE and
      pre-RESUME `releaseControlOwnerFirst` gates) and
      `participant-release-caller-lifetimes` (aggregate `ACTION.RELEASE` caller
@@ -284,16 +285,27 @@ separate and gated on remaining product blockers and explicit authorization.
      voter identity never leaks into a dependent partition's autonomous
      recovery;
      (4) `releaseControlOwnerFirst` threads `trace` into
-     `requestParticipantRelease` -> `askParticipantRelease` so slow release
-     logs record control `ACTION.RELEASE` hops.
+     `requestControlParticipantRelease` -> `askParticipantRelease` so slow
+     release logs record control `ACTION.RELEASE` hops.
      Prospective contract dispositions recorded in
      `test/partition/participant-release-evicted-control-owner.test.js`
      (`Witness 3B`) and
      `test/node/participant-cutover-readonly-control-stability.test.js`
      (`Witness 1`), proved RED -> GREEN in
      `test/partition/participant-release-open-control-quorum-and-priority.test.js`.
-     Independent review and live 7-on-3 `rolling-restart` verification follow
-     before publication.
+     Live 7-on-3 packed-host `rolling-restart` on `33dcb794f` (`tv-dator`,
+     `adams-gamla`, `lenovo-laptop`, 3+2+2) eliminated the
+     `controlMissingFact: replica_release_reply` deadlock, completed all 5
+     minutes of continuous load (`300` progress events) and 5/6 sequential node
+     restarts with Publication Epoch 8 `PUBLISHED`, `0` blocked/unresolved
+     partitions, `failover: closed`, `convergence: closed`, and `0` stranded
+     `removing` rows; on restart #6 (`dcdfd91b` rejoin), a separate pre-existing
+     service blocker surfaced (`dcdfd91b` stayed in
+     `joinCheckpointTarget=MEMBERSHIP_WRITTEN` while `sql_transactions-p1`
+     leader `c208fd74` hit `membership_recovery_retired_member_fenced` against
+     retired member `fa8aeaa7` across 107 attempts / 30s, returning
+     `release_generation_changed` during `pause`) and is tracked as the next
+     bounded correctness obligation without enlarging this repair.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
