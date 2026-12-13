@@ -269,6 +269,23 @@ function snapshotStatusesMatch(capabilities) {
     rep.learnerPromotion === EXPECTED_STATUS.LEARNER_PROMOTION;
 }
 
+function checkRecoveryCadenceContract(capabilities, cadence, problems) {
+  const cadenceLimitation = limitationById(
+    capabilities, AUDIT_MARKER.CADENCE_LIMITATION_ID,
+  );
+  const expectedEntries =
+    DEFAULT_CONFIG.raft.snapshotThreshold.toLocaleString(EN_US_LOCALE);
+  addProblem(problems,
+    cadence.includes(AUDIT_MARKER.CADENCE_BYTE_THRESHOLD_SOURCE) &&
+      cadenceLimitation !== null &&
+      cadenceLimitation.summary.includes(expectedEntries) &&
+      cadenceLimitation.summary.includes(AUDIT_MARKER.CADENCE_BYTE_THRESHOLD_TEXT) &&
+      !cadenceLimitation.summary.toLowerCase().includes(
+        AUDIT_MARKER.BLANKET_COMPACTION_EXCLUSION,
+      ),
+    AUDIT_MARKER.CADENCE_CONTRADICTION);
+}
+
 function checkReplicationContracts(capabilities, root, problems) {
   const replication = readText(REPLICATION_ARCHITECTURE_PATH, root);
   const messageGroupPort = readText(MESSAGE_GROUP_CONSENSUS_PORT_PATH, root);
@@ -295,20 +312,7 @@ function checkReplicationContracts(capabilities, root, problems) {
       snapshotStatusesMatch(capabilities),
     AUDIT_MARKER.REPLICATION_CONTRADICTION);
 
-  const cadenceLimitation = limitationById(
-    capabilities, AUDIT_MARKER.CADENCE_LIMITATION_ID,
-  );
-  const expectedEntries =
-    DEFAULT_CONFIG.raft.snapshotThreshold.toLocaleString(EN_US_LOCALE);
-  addProblem(problems,
-    cadence.includes(AUDIT_MARKER.CADENCE_BYTE_THRESHOLD_SOURCE) &&
-      cadenceLimitation !== null &&
-      cadenceLimitation.summary.includes(expectedEntries) &&
-      cadenceLimitation.summary.includes(AUDIT_MARKER.CADENCE_BYTE_THRESHOLD_TEXT) &&
-      !cadenceLimitation.summary.toLowerCase().includes(
-        AUDIT_MARKER.BLANKET_COMPACTION_EXCLUSION,
-      ),
-    AUDIT_MARKER.CADENCE_CONTRADICTION);
+  checkRecoveryCadenceContract(capabilities, cadence, problems);
 
   addProblem(problems,
     raftDurabilityMatchesStore(capabilities, replication, root),
