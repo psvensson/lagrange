@@ -127,11 +127,15 @@ invalid evidence before integration.
 **Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators (merged via PR #261 at `b15710d98`). It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize roadmap reallocation without owner approval.
 
 **Last reconciled:** 13 December 2026, against published baseline
-`4c4cf65d496fe4288af7569dc218645610b61394` (`v0.4.4` `dee0bcb70` plus PR #261
-`b15710d98`, PR #262 `ab57d5f3c`, and Release Apparatus v0.4.5 `4c4cf65d4`),
-under rule-set revision 6.
+`6e7cb4fcf564d0ec04304571ebec20ff20991172` (`v0.4.4` `dee0bcb70` plus PR #261
+`b15710d98`, PR #262 `ab57d5f3c`, Release Apparatus v0.4.5 `4c4cf65d4`, Core
+v0.4.5 composed stack `06fd7ab91`, and Track A durable-rejoin / retiring
+continuation repair `6e7cb4fcf`), under rule-set revision 6.
 This section indexes current observations and next actions. Linked contracts,
-Quest records and original evidence retain their authority.
+Quest records and original evidence retain their authority. Note: `v0.4.5`
+apparatus and Core changes on `main` are not equivalent to declaring `v0.4.5`
+released or fully qualified; an actual future release qualification remains
+separate and gated on remaining product blockers and explicit authorization.
 
 **Completed December milestones on `main`:**
 
@@ -174,8 +178,8 @@ Quest records and original evidence retain their authority.
 
 **Active December integration stack & parallel tracks:**
 
-1. **Core v0.4.5 composed stack (this branch):** Reconciles and integrates
-   `raft-quiet-validation-distinct-identities-045` (`27ead8536`),
+1. **Core v0.4.5 composed stack (published at `06fd7ab91`):** Reconciled and
+   integrated `raft-quiet-validation-distinct-identities-045` (`27ead8536`),
    `lab-packed-host-topology-045` (`d461266e0`), transitional
    `worker-thermal-supervision-045` (`2d6623878`), Lagrange-owned multi-round
    partial retention (`scripts/test-execution-retention.js`) + duplicate-conflict
@@ -192,12 +196,11 @@ Quest records and original evidence retain their authority.
        `PUBLISHED`, 3 stability gates + post-rebalance closure `closed`; reached
        the 180s quiet-window timeout boundary (~1s after final op at 1 CPU/node).
      - `rolling-restart`: 7 nodes formed, 211 replicas created, 126 load events,
-       Epoch 8→14 `PUBLISHED`, `failover`/`convergence` closed; exposed an open
+       Epoch 8->14 `PUBLISHED`, `failover`/`convergence` closed; exposed an open
        durable-rejoin blocker on restarted node `1b61e298` (`adams-gamla`),
        blocked >60s on 4 `replace-replica-*` entries stuck in `removing`
        (`latency_groups-p1`, `service_install_failures-p1`,
-       `service_installations-p1`, `service_instances-p1`). Recorded as a
-       separate product blocker; do not enlarge `lab-packed-host-topology-045`.
+       `service_installations-p1`, `service_instances-p1`).
    - **Live 3-physical-host Scenario A & B qualification on `1d795af79`**
      (`adams-gamla`, `lenovo-laptop`, `tv-dator` wired LAN; load generator
      `adam-laptop`; single OCI image `contentIdentity: sha256:6abfb6b6...`):
@@ -213,11 +216,63 @@ Quest records and original evidence retain their authority.
        `closureStatus: "complete"`. Its Raft durability census observed
        `4,374/4,556` (96.0%) empty Readies (`inboundEnvelopesStepped: 5,312`,
        vs `91` synced Readies) across 66 active groups on node 2 in 5s.
-2. **Substrate performance investigations (next product track):** Inexpensive
-   discriminating experiments for Multi-Raft quiet CPU and active persistence
-   (directly motivated by the 96% empty-Ready ratio observed above), followed
-   by metadata consensus and remaining substrate priorities.
-3. **Preserved dirty workspace:** Original `/home/peter/projects/lagrange`
+2. **Track A -- Durable-rejoin stranded-`REMOVING` & `STOPPING` `REPLACE`
+   replay repair (published at `6e7cb4fcf`):**
+   - Repaired pre-takeover `REMOVING` stranding and restart adoption through
+     `src/node/replica-retiring-continuation.js`,
+     `src/node/replica-removal-authority-effects.js`, and the existing single
+     `ONLINE_CLEANUP_DEBT_STATE` owner in
+     `src/node/replica-handler-removed-cleanup-sweep.js` (preserving
+     `ReplicaStateMachine` authoritative binding, strict finite `created_at`
+     generation fencing, fail-closed unavailable authority, single authorized
+     `retireReplicaRuntimeGeneration` owner, and concurrent `REMOVE_REPLICA`
+     fencing).
+   - Extended `isReplaceSourceRemovalReplayPhase` in
+     `src/rebalancer/replica-operation-step-policy.js` and all 5 control-plane
+     dispatch/replay/retry owners (including
+     `shouldExecuteOperationFromDispatchReplay`) so partition `STOPPING`
+     `REPLACE` operations wake on source/owner readiness without broadening to
+     `runtime_service` / `message_group` `STOPPING` `REPLACE`.
+   - Verified with `30/30` assertions in
+     `test/node/replica-removing-continuation-and-rejoin-recovery.test.js`,
+     `3,480/3,480` assertions across 72 related suites, independent review
+     (`subagent:dce4add3`, `APPROVE`), and canonical `npm run publish` (`5/5`
+     gate PASS, `6e7cb4fcf`). Tightened `owner_port_feature_detection`
+     (`1812 -> 1810`), `two_source_fallback_reads` (`1573 -> 1571`), and
+     `unused-exports` (`1282 -> 1281`).
+   - **Remaining separate service blocker observed in live 7-on-3
+     `rolling-restart` (`7aef0183a`, preserved at
+     `test-output/.playback/rolling-restart-7aef0183a`):** Both Track A live
+     7-on-3 runs recorded `0` stranded `removing` rows at teardown, but
+     `7aef0183a` exposed a separate pre-existing blocker during node `84acd0d9`
+     rejoin: `services-p1` leader (`1398b0a2`) remained paused under
+     `partition_write_cutover_paused` because `releaseControlOwnerFirst` RPC to
+     `sql_transactions-p1` (`aaf1c28a` / `replace-replica-a419168d...`)
+     returned `release_fact_unavailable` (`controlMissingFact:
+     replica_release_reply`). Tracked under existing open quests
+     `participant-release-current-control-replay` and
+     `participant-release-caller-lifetimes`; do not conflate this with the
+     closed stranded-`REMOVING` repair.
+3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
+   Consensus Study (this branch, independently `APPROVE`d by
+   `subagent:a3aa22a9`):**
+   - Persisted disambiguated Stage 5 baseline and full Increment 1a-1d
+     measurements in
+     [`multi-raft-economics.md`](../specs/consensus-and-execution-economics/multi-raft-economics.md)
+     (quiet 32g/64g `-15.5% / -13.4%` wall, `-18.2%` CPU; active `w=1` `-33.0%`
+     SQLite txs, `-100%` unsynced txs, `-35.4%` p50, `+63.8%` wps; real 3-node
+     `PartitionService` `proposeBatch` + zero-timer `queueMicrotask` coalescing
+     cuts leader FULL fsyncs `-50% / -75% / -87.5%` at `w=2/4/8` with zero
+     `w=1` penalty; Increment 2 WASM-side `propose_batch` & fused Ready remain
+     design-only until Increment 1 lands).
+   - Persisted adversarial failure-path Metadata Consensus audit in
+     [`metadata-consensus.md`](../specs/consensus-and-execution-economics/metadata-consensus.md)
+     (32 internal consumer registrations, 6 non-watchable surfaces, 7 live
+     cross-domain invariants including the `releaseControlOwnerFirst ->
+     sql_transactions-p1` circularity independently observed above, rejecting
+     fixed single-group `meta-tx` in favor of key-addressed sharded transaction
+     custody; design study only, migration NOT approved).
+4. **Preserved dirty workspace:** Original `/home/peter/projects/lagrange`
    (`candidate/reconciliation-20261119` @ `edbf84c2d`) remains untouched and
    durably preserved at
    `origin/wip/preserve-20261213/candidate-reconciliation-20261119`
