@@ -124,6 +124,8 @@ invalid evidence before integration.
 
 ## Current work
 
+**Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators. It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize implementation. Reconcile incumbent work first.
+
 **Last reconciled:** 26 November 2026, 16:03 CET, against published baseline
 `0e0b32412584357ce098c868f323eca2a83e4021`, under rule-set revision 5.
 This section indexes current observations and next actions. Linked contracts,

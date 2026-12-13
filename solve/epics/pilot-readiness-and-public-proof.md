@@ -70,6 +70,8 @@ doneWhen:
 
 ## Current programme continuation (20 November 2026)
 
+**Research pointer (12 December 2026; planning only):** The [operating-envelope proposal](../specs/consensus-and-execution-economics/operating-envelope.md) and [read-authority investigation](../specs/consensus-and-execution-economics/read-authority.md) record the proposed sequence and alternatives for future decisions by existing pilot/read/security owners. Existing 0.5 and later allocations and all sealed obligations remain authoritative.
+
 The [integration owner](operation-integrity-and-reliable-formation.md) reconciles
 candidate `6c0bdff11f24e32459178e9d2c0d9f563e7cd790` under rule-set revision 5.
 Items 09 and 11-14 consume the accepted formation foundation, truthful evidence,

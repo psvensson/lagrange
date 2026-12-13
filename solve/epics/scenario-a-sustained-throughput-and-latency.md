@@ -84,6 +84,8 @@ startup instructions are in [requirements](../specs/scenario-a-sustained-through
 
 ## Current work
 
+**Research continuation (12 December 2026; planning only):** Reuse the existing Raft durability and scheduling and transaction-cost/locality work for the [Multi-Raft economics](../specs/consensus-and-execution-economics/multi-raft-economics.md) and [key-addressed transaction custody](../specs/consensus-and-execution-economics/transaction-custody.md) studies. Separate latency, per-transaction work, throughput and quiet/active group costs. These proposals do not change existing Quest assignments or acceptance.
+
 Integrated on branch `work/scenario-a-sustained-throughput-20261201` (base `origin/main` `8ff84869e` + planning `0e5acd94e` + checkpoint `20fed81c8`, merged at `518b5912c`; Programme A `72a6c52b7` already patch-equivalent in `main`). Owner-quest reconciliation (`transaction-path-telemetry-export`, `transaction-redundant-progress-writes`, `physical-scenario-a-review-repair`) and read-only causal investigations (A1–A6) recorded at `30842fd82`.
 
 **Wave 1 + Wave 2 Publication Milestone (ready to publish to `main` from `03ebe3102` + reconciliation note; 6 Quests closed via canonical `solve.js land`, epic and unfinished Quests kept open for Wave 3):**

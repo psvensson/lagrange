@@ -102,6 +102,8 @@ dependencies and current ownership, not a second specification.
 
 ## Current work — 2026-12-02
 
+**Research continuation (12 December 2026; planning only):** The [read-authority and follower computation investigation](../specs/consensus-and-execution-economics/read-authority.md) preserves the proposed ReadIndex, read-view and certified-freshness discriminators; [Multi-Raft economics](../specs/consensus-and-execution-economics/multi-raft-economics.md) indexes the related substrate measurements. No follower execution or stronger read guarantee is established, and existing workload and release acceptance remain unchanged.
+
 Wave 1 (1A–1D) and Wave 2 (2A–2D) are integrated on `work/scenario-ab-convergence-20261201`
 after independent adversarial review approval on all eight batches (`fa0ca80ee` base before
 baseline tightening):

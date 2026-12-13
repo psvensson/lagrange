@@ -1,0 +1,35 @@
+---
+audience: development
+documentClass: planning
+---
+
+# Multi-Raft CPU, transport and durability economics
+
+Status: bounded research; reuse the [Scenario A Raft durability and scheduling efficiency Quest](../../quests/scenario-a-raft-durability-and-scheduling-efficiency/quest.json). Do not open a parallel Raft scheduler, persistence or snapshot owner.
+
+## Baselines and limitations
+
+- 2026-12-12 GCP Scenario B on 6378c4fa6: 7 data VMs + 1 load generator, e2-standard-4 / 100 GB pd-ssd, RF3, 1.0059 GiB / 1,245,184 rows, 53 settled user partitions; 448/448 decisions verified. At w32 15.843 decisions/s, median end-to-end 6.002 s, independently computed queue-delay median 4.73 s and execution median 1.39 s. Do not add independent percentiles. Banked TiDB 49.597/s is not a paired current run or a demonstrated capacity maximum.
+- The reported pre-sweep main-thread CPU was 70–71%, but setup and checksums were included; 767.9 s of named synchronous sections across seven nodes and a 28-minute window is about 6.5% of available main-thread elapsed time, not evidence that these functions explain 70% CPU. Distinguish live armed groups from the disk census (300 partition replica databases, 33–65 per node); the initial 455 estimate was not an exact group census.
+- The later local shared-process quiet fixture reported 15% to 77% main-thread demand as armed groups per logical node rose from 16 to 256. This is a density signal, not a production per-node slope or maximum. Retain the original local traces with their exact candidate before making causal claims.
+- The same GCP campaign reported 1.93 GB Raft log pages versus 7.19 GB previously and 34.5 MB message-group storage versus about 2.1 GB. Physical disk still about 12.05 GB, including WAL 3.46 GB and snapshots 3.13 GB; the reported component sums need the reconciled accounting basis. Source and receipt: [organic adaptation Quest](../../quests/organic-partition-adaptation-liveness-and-efficiency/evidence/receipt.json) and [checkpoint custody transition](../../quests/raft-checkpoint-publication-custody-044/transition.md). Keep all historical results under the actual SHA. These are reported campaign/fixture observations, not new certification.
+
+## CPU and protocol experiments
+
+Use fixed, observed group density (suggested 16, 32, 64, 128, 256 if thermally admissible) and three experiment families: quiet settled groups; one continuously active group among increasingly many quiet groups; fixed density with increasing offered load. Repeat on independently hosted three physical machines. If using seven logical nodes on three hosts, retain truthful host identity and distinguish loopback/physical network paths. Measure main-thread and process CPU seconds, memory per armed group, timer delays, JS/WASM crossings, logical messages per frame, empty/changed/storage-bearing Readies, proposal/Ready/apply batching, SQLite transactions and fsyncs, queueing and foreground p99. Include observer-on/off cost and controls. Do not substitute offered load for achieved throughput.
+
+The [shared tick wheel](../../../src/raft/raft-rs-tick-wheel.js), [clock obligation controller](../../../src/raft/raft-rs-current-authority.js) and transport batching already exist. Investigate unnecessary work first: status materialization, serialization/allocation, no-op step/Ready handling, repeated publication and unchanged planning. A reported planning pair reduced gate builds 163 to 149 while preserving 17/17 selections, with small CPU saving; retain the null/limited effect and revisit only if larger-scale cost merits it. Then test bounded multi-group Rust/WASM invocation, returning only material changes while preserving per-group order and generation fencing. Do not merely add a second timer or skip required consensus processing.
+
+Quiescence is a later protocol decision, not unregistering clocks for idle groups. Require an explicit state and wake protocol, election progress, membership/leader transfer, pending proposal/Ready/apply work, remote higher-term input, failure detection, reconnect and read-authority invalidation. Test a busy group beside quiescent groups, missed wake, leader failure and restart. Stable group ownership across a bounded worker pool is an alternative if measured work remains too costly; no worker per group and no competing SQLite writers. Preserve injected scheduling owners and native check-phase semantics.
+
+## Physical durability plane
+
+Quiet-group CPU and write-active-group fsync amplification are different problems. Count actual synchronization requests, bytes and timings using the existing [durability census](../../../src/diagnostics/raft-durability-census.js) and Raft Ready instrumentation. Measure fixed active density versus total density, group-local batching vs cross-group overlap, batch wait, disk saturation, CPU waiting for I/O and foreground tail latency. Do not equate elapsed sections with CPU time. First improve the existing per-group proposal and Ready batching; then compare host scheduling, a shared SQLite-backed Raft log, and a dedicated shared append-only Raft log. TiKV Raft Engine is a relevant reference, not a requirement to adopt it.
+
+Logical consensus remains independent even if a physical sync covers several groups. A durability completion is valid only for the exact writes included in that sync. Preserve O4 mustSync before dependent responses/messages, votes and log identity, applied-position and state-machine replay boundaries, snapshots, compaction, membership/generation fences, restart, shutdown, error propagation, and bounded per-group fairness. No FULL-to-NORMAL shortcut for required persistence. SQLite connections/files cannot share a logical acknowledgement just because they share a disk. A shared physical log introduces cross-store recovery and truncation obligations; test torn writes, sync failure, crash between log and state apply, old-generation retirement and recovery before recommending separation. Process death tests do not alone prove power-loss behavior.
+
+## Storage lifecycle and adaptation
+
+Retain and extend the current bounded split benchmarks, repeated ingestion/split/compaction/restart/recovery/retirement cycles and storage accounting. Distinguish allocated reusable WAL from uncheckpointed frames; live log bytes from freelist pages; required/pinned checkpoint generations from abandoned or redundant files; logical from physical and replicated bytes. Observe high-water and steady-state footprint, reclamation and failure recovery; never remove a live or sole recovery image to improve a statistic. The latest [checkpoint publication custody repair](../../quests/raft-checkpoint-publication-custody-044/transition.md) is a binding regression concern for all storage proposals.
+
+Coordinate with [metadata consensus](metadata-consensus.md) so group-count reduction and per-group efficiency are measured independently. No claim that a shared log, quiescence, worker migration or large-group density is already proven. No new GCP spend.
