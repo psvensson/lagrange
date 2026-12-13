@@ -7,9 +7,17 @@ import {TABLES} from '../constants/tables.js';
 import {INITIAL_PARTITION_IDS} from
   '../bootstrap/system-table-schemas-constants.js';
 import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
+import {
+  COMMITTED_MEMBERSHIP_ANSWER_KIND,
+  COMMITTED_MEMBERSHIP_READ_PURPOSE,
+} from '../raft/raft-committed-membership-constants.js';
 import {ROLE as RAFT_RS_ROLE} from '../raft/raft-rs-runtime-owner-constants.js';
 import {runtimeBuildProvenance, RUNTIME_BUILD_STATE} from
   '../diagnostics/runtime-build-provenance.js';
+import {readCommittedMembershipRecoveriesIn} from
+  '../partition/partition-membership-recovery-store.js';
+import {readPartitionCommittedMembership} from
+  '../partition/partition-service-raft-membership-administration.js';
 import {readPartitionWriteOrigin} from '../partition/partition-participant-transaction-store.js';
 import {invalidateParticipantReleaseAdmission, participantCutoverPauseOf} from
   '../partition/partition-participant-transaction-pause.js';
@@ -19,7 +27,10 @@ import {PARTICIPANT_CUTOVER_BOUND as BOUND, PARTICIPANT_CUTOVER_OUTCOME as OUTCO
   PRIORITY_RELEASE_PARTITION_SET} from
   '../partition/partition-participant-transaction-cutover-constants.js';
 import {runParticipantCutover} from './replica-handler-participant-cutover.js';
-import {hasAnyUnreachableOrDeadClusterNode} from './replica-handler-membership-recovery-decision.js';
+import {
+  hasAnyUnreachableOrDeadClusterNode,
+  latestActiveVoterRecovery,
+} from './replica-handler-membership-recovery-decision.js';
 import {hasUnpublishedCompletedMembershipRecovery} from
   './replica-handler-membership-recovery-publication.js';
 import {captureParticipantReleaseRecoveryDetail, createReleaseTrace} from
@@ -108,6 +119,22 @@ function statusReportOf(observation) {
     recoveryPhase: readStateField(status?.phase),
     statusOutcome: status?.outcome ?? null,
     failure: status?.failure ?? null};
+}
+
+function shouldWakeControlOwnerForRefusal(answer) {
+  if (answer.missingFact !== MISSING_FACT.CURRENT_CONTROL_OWNER) return false;
+  return answer.controlMissingFact === MISSING_FACT.REPLICA_RELEASE_REPLY ||
+    answer.controlMissingFact === MISSING_FACT.HOSTED_REPLICA ||
+    answer.controlOutcome === OUTCOME.STALE;
+}
+
+async function hasUnfinishedMembershipRecovery(leader) {
+  if (!leader || leader.isShutdown || !leader.db) return false;
+  if (readCommittedMembershipRecoveriesIn(leader).length === 0) return false;
+  const membership = await readPartitionCommittedMembership(
+    leader, COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT);
+  if (membership?.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED) return false;
+  return latestActiveVoterRecovery(leader, (membership.voters || []).map(String)) !== null;
 }
 
 function createParticipantReleaseRecovery(handler) {
@@ -281,7 +308,8 @@ function createParticipantReleaseRecovery(handler) {
     }
   }
 
-  function skipsUnpausedRecovery(leader, isPriorityPartition) {
+  function skipsUnpausedRecovery(leader, isPriorityPartition, hasUnfinishedRecovery) {
+    if (hasUnfinishedRecovery) return false;
     const voterCount = leader.raft?.readStatus?.()?.voterCount ?? 0;
     const hasUnpublishedRecovery = hasUnpublishedCompletedMembershipRecovery(
       handler,
@@ -293,11 +321,14 @@ function createParticipantReleaseRecovery(handler) {
           (voterCount <= 1 || !hasAnyUnreachableOrDeadClusterNode(handler))));
   }
 
-  async function recoverUnpausedLeader(partitionId, leader) {
+  async function recoverUnpausedLeader(partitionId, leader, hasUnfinishedRecovery = false) {
     const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(leader);
     if (recovered?.success === true) {
       enqueuePriorityHostedPartitions(0);
-    } else if (recovered?.retry === true) {
+      if (partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS]) {
+        enqueuePausedHostedPartitions(0, partitionId);
+      }
+    } else if (recovered?.retry === true || (hasUnfinishedRecovery && recovered !== null)) {
       enqueue(partitionId, BOUND.RECOVERY_RETRY_MS);
     }
   }
@@ -316,11 +347,15 @@ function createParticipantReleaseRecovery(handler) {
     const missingControlReply =
       answer.missingFact === MISSING_FACT.CURRENT_CONTROL_OWNER &&
       answer.controlMissingFact === MISSING_FACT.REPLICA_RELEASE_REPLY;
-    if (missingControlReply) {
+    if (shouldWakeControlOwnerForRefusal(answer)) {
       enqueue(INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS], 0);
     }
-    if (mayRecoverMissingReply(partitionId, leader, isPriorityPartition,
-      missingDirectReply, missingControlReply)) {
+    const hasUnfinishedRecovery = await hasUnfinishedMembershipRecovery(leader);
+    const canRecover = hasUnfinishedRecovery ?
+      isActiveHostedLeader(leader) :
+      mayRecoverMissingReply(partitionId, leader, isPriorityPartition,
+        missingDirectReply, missingControlReply);
+    if (canRecover) {
       const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(
         leader,
         missingDirectReply ? answer.inspectNodeId ?? null : null,
@@ -356,21 +391,26 @@ function createParticipantReleaseRecovery(handler) {
     }
   }
 
+  async function driveCutOverRecovery(partitionId, leader, hasUnfinishedRecovery) {
+    const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(leader);
+    if (recovered?.success === true) {
+      enqueuePriorityHostedPartitions(0);
+    } else if (recovered?.retry === true || (hasUnfinishedRecovery && recovered !== null)) {
+      enqueue(partitionId, BOUND.RECOVERY_RETRY_MS);
+    }
+  }
+
   async function reconcileCutOverMembershipRecovery(partitionId, leader, isPriorityPartition) {
-    const hasUnpublishedRecovery = hasUnpublishedCompletedMembershipRecovery(
-      handler,
-      leader,
-    );
-    if (!hasMembershipRecoveryWork(hasUnpublishedRecovery)) return;
+    const hasUnfinishedRecovery = await hasUnfinishedMembershipRecovery(leader);
+    const hasUnpublishedRecovery = hasUnpublishedCompletedMembershipRecovery(handler, leader);
+    if (!hasUnfinishedRecovery && !hasMembershipRecoveryWork(hasUnpublishedRecovery)) return;
     reassertLeaderMetadata(leader);
     if (isPriorityPartition) {
       reassertAllLocalLeadersMetadata(leader);
     }
-    if (hasUnpublishedRecovery || hasUnpersistedCompletedRecovery(leader)) {
-      const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(leader);
-      if (recovered?.retry === true) {
-        enqueue(partitionId, BOUND.RECOVERY_RETRY_MS);
-      }
+    if (hasUnfinishedRecovery || hasUnpublishedRecovery ||
+        hasUnpersistedCompletedRecovery(leader)) {
+      await driveCutOverRecovery(partitionId, leader, hasUnfinishedRecovery);
     }
   }
 
@@ -395,8 +435,9 @@ function createParticipantReleaseRecovery(handler) {
     invalidateParticipantReleaseAdmission(leader);
     const isPriorityPartition = PRIORITY_RELEASE_PARTITION_SET.has(partitionId);
     if (participantCutoverPauseOf(leader) === null) {
-      if (skipsUnpausedRecovery(leader, isPriorityPartition)) return;
-      await recoverUnpausedLeader(partitionId, leader);
+      const hasUnfinishedRecovery = await hasUnfinishedMembershipRecovery(leader);
+      if (skipsUnpausedRecovery(leader, isPriorityPartition, hasUnfinishedRecovery)) return;
+      await recoverUnpausedLeader(partitionId, leader, hasUnfinishedRecovery);
       return;
     }
     if (readPartitionWriteOrigin(leader.db) === null) {

@@ -3,6 +3,10 @@
 // publication authority, the per-partition publication chain, and the
 // completed and superseded recovery censuses that decide whether it is owed.
 
+import {
+  REPLICATION_TARGET_SOURCE,
+  resolveDesiredReplicationFactor,
+} from '../bootstrap/replication-target-authority.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {COLUMN, SERVICE_STATUS, SERVICE_TYPE, TABLES} from '../constants/index.js';
 import {CONTROL_PLANE_MUTATION_OPERATION} from '../control-plane/control-plane-system-table-gateway.js';
@@ -54,6 +58,27 @@ function committedVoterPeerIds(membership) {
   return new Set((membership.voters || []).map(String));
 }
 
+function resolveDeclaredTargetReplicaCount(leaderService) {
+  const partitionRow = leaderService?.systemTableCache?.get?.(
+    TABLES.PARTITIONS, leaderService.partitionId) ?? null;
+  const target = resolveDesiredReplicationFactor(partitionRow);
+  return target.source === REPLICATION_TARGET_SOURCE.UNDECLARED ?
+    0 : target.replicationFactor;
+}
+
+const MIN_DIRECT_RETIREMENT_VOTER_COUNT = 4;
+const QUORUM_PARITY_DIVISOR = 2;
+const ODD_QUORUM_REMAINDER = 1;
+
+function canRetireExcludedVoterDirectly(leaderService, membership) {
+  const voters = membership?.voters || [];
+  const targetReplicaCount = resolveDeclaredTargetReplicaCount(leaderService);
+  return targetReplicaCount > 0 &&
+    voters.length >= MIN_DIRECT_RETIREMENT_VOTER_COUNT &&
+    (voters.length - 1) >= targetReplicaCount &&
+    (voters.length - 1) % QUORUM_PARITY_DIVISOR === ODD_QUORUM_REMAINDER;
+}
+
 async function readRecoveryPublicationAuthority(leaderService, recovery, cache = null) {
   registerRecoveryPublicationPartitionService(leaderService, cache);
   if (!leaderService || isStoppedRecoveryLeader(leaderService)) {
@@ -80,7 +105,8 @@ async function readRecoveryPublicationAuthority(leaderService, recovery, cache =
   }
   return {
     available: true,
-    targetStillVoter: !targetReplacedLater && currentVoters.has(String(recovery.targetPeerId)),
+    targetStillVoter: isNonEmptyString(recovery.targetPeerId) &&
+      !targetReplacedLater && currentVoters.has(String(recovery.targetPeerId)),
     sourceStillAbsent,
   };
 }
@@ -99,6 +125,7 @@ function recoveryNowMs(handler) {
 }
 
 function recoveredTargetServicesRow(recovery, targetAddress, nowMs) {
+  if (!isNonEmptyString(recovery?.targetReplicaId)) return null;
   const resolvedAddress = isNonEmptyString(targetAddress) ?
     targetAddress : `${recovery.targetNodeId}/partition/${recovery.targetReplicaId}`;
   return {
@@ -218,9 +245,15 @@ async function retractAbsentRecoverySource(publication) {
   return sourceDeleted;
 }
 
-function markRecoveryPublished(leaderService, recovery) {
+function markRecoveryPublished(leaderService, recovery, targetStillVoter = true) {
   leaderService.persistedCompletedRecoveryDecisionIds ??= new Set();
   leaderService.persistedCompletedRecoveryDecisionIds.add(recovery.decisionId);
+  leaderService.retractedRecoveryTargetDecisionIds ??= new Set();
+  if (targetStillVoter) {
+    leaderService.retractedRecoveryTargetDecisionIds.delete(recovery.decisionId);
+  } else {
+    leaderService.retractedRecoveryTargetDecisionIds.add(recovery.decisionId);
+  }
   if (leaderService.lastCompletedMembershipRecovery?.decisionId === recovery.decisionId) {
     leaderService.lastCompletedMembershipRecoveryPersisted = true;
   }
@@ -230,13 +263,18 @@ async function publishRecoveredServicesRows(publication) {
   const {recovery, leaderService, cache} = publication;
   const pre = await readRecoveryPublicationAuthority(leaderService, recovery, cache);
   if (!pre.available) return false;
-  const targetPersisted = pre.targetStillVoter && !isPublishedTargetExcluded(publication) ?
-    await publishRecoveredTargetRow(publication) :
-    await retractRecoveredTargetRow(publication);
+  const hasTarget = isNonEmptyString(recovery.targetReplicaId);
+  const keepTarget = hasTarget && pre.targetStillVoter && !isPublishedTargetExcluded(publication);
+  let targetPersisted = true;
+  if (hasTarget) {
+    targetPersisted = keepTarget ?
+      await publishRecoveredTargetRow(publication) :
+      await retractRecoveredTargetRow(publication);
+  }
   const sourceDeleted = pre.sourceStillAbsent ?
     await retractAbsentRecoverySource(publication) : false;
   const fullyPublished = targetPersisted && pre.sourceStillAbsent && sourceDeleted;
-  if (leaderService && fullyPublished) markRecoveryPublished(leaderService, recovery);
+  if (leaderService && fullyPublished) markRecoveryPublished(leaderService, recovery, keepTarget);
   return pre.sourceStillAbsent ? fullyPublished : targetPersisted;
 }
 
@@ -275,14 +313,24 @@ function cachedServiceRow(cache, replicaId) {
   return cache.get(TABLES.SERVICES, replicaId) ?? null;
 }
 
-function needsCompletedRecoveryPublication(handler, leaderService, record, allRecoveries) {
+function isRecoveryTargetExpectedAbsent(leaderService, record, allRecoveries, voterPeerIds) {
+  if (isTargetSourceOfLaterRecovery(allRecoveries, record)) return true;
+  if (voterPeerIds !== null && !voterPeerIds.has(String(record.targetPeerId))) return true;
+  const retracted = leaderService?.retractedRecoveryTargetDecisionIds;
+  return retracted instanceof Set && retracted.has(record.decisionId);
+}
+
+function needsCompletedRecoveryPublication(
+  handler, leaderService, record, allRecoveries, voterPeerIds = null,
+) {
   const persistedSet = leaderService?.persistedCompletedRecoveryDecisionIds;
   if (!(persistedSet instanceof Set) || !persistedSet.has(record.decisionId)) return true;
   const cache = handler?.systemTableCache;
   if (!cache || !cache.get) return false;
   if (cachedServiceRow(cache, record.sourceReplicaId) !== null) return true;
+  if (!isNonEmptyString(record.targetReplicaId)) return false;
   const targetRow = cachedServiceRow(cache, record.targetReplicaId);
-  if (isTargetSourceOfLaterRecovery(allRecoveries, record)) {
+  if (isRecoveryTargetExpectedAbsent(leaderService, record, allRecoveries, voterPeerIds)) {
     return targetRow !== null;
   }
   return targetRow === null || targetRow[COLUMN.STATUS] !== SERVICE_STATUS.ACTIVE;
@@ -440,16 +488,20 @@ function publicationStillOwed(published, gateway) {
 }
 
 async function reconcileCompletedRecoveryRecord(
-  handler, leaderService, record, allRecoveries, gateway,
+  handler, leaderService, record, allRecoveries, gateway, voterPeerIds = null,
 ) {
   let pending = false;
   // Publish recovered SERVICES rows first so an unreachable evicted source
   // node timeout can never stall control-plane metadata convergence.
-  if (needsCompletedRecoveryPublication(handler, leaderService, record, allRecoveries)) {
+  if (needsCompletedRecoveryPublication(
+    handler, leaderService, record, allRecoveries, voterPeerIds,
+  )) {
     leaderService.lastCompletedMembershipRecovery = record;
     leaderService.lastCompletedMembershipRecoveryPersisted = false;
+    const targetAddress = isNonEmptyString(record.targetReplicaId) ?
+      `${record.targetNodeId}/partition/${record.targetReplicaId}` : null;
     const published = await persistRecoveredServicesRowsAsync(
-      handler, record, `${record.targetNodeId}/partition/${record.targetReplicaId}`, leaderService);
+      handler, record, targetAddress, leaderService);
     if (publicationStillOwed(published, gateway)) pending = true;
   }
   if (needsExcludedFenceNoticeRedrive(handler, leaderService, record)) {
@@ -475,10 +527,10 @@ async function reconcileCompletedMembershipRecoveryPublications(handler, leaderS
   }
   const voterPeerIds = committedVoterPeerIds(resolvedMembership);
   const allRecoveries = readCommittedMembershipRecoveriesIn(leaderService);
+  const latestBySource = buildLatestRecoveryBySource(allRecoveries);
   const completedRecoveries = allRecoveries.filter((record) =>
     !voterPeerIds.has(String(record.sourcePeerId)) &&
-    (voterPeerIds.has(String(record.targetPeerId)) ||
-      isTargetSourceOfLaterRecovery(allRecoveries, record)));
+    !isSupersededRecoveryRecord(latestBySource, allRecoveries, record));
   if (completedRecoveries.length === 0) return Object.freeze({pendingPublication: false});
   if (recoveryPublicationInFlightOf(handler).has(leaderService.partitionId)) {
     return Object.freeze({pendingPublication: true});
@@ -487,7 +539,7 @@ async function reconcileCompletedMembershipRecoveryPublications(handler, leaderS
   const gateway = resolveRecoveryMetadataGateway(handler);
   for (const record of completedRecoveries) {
     const recordPending = await reconcileCompletedRecoveryRecord(
-      handler, leaderService, record, allRecoveries, gateway);
+      handler, leaderService, record, allRecoveries, gateway, voterPeerIds);
     if (recordPending) pendingPublication = true;
   }
   return Object.freeze({pendingPublication});
@@ -530,7 +582,7 @@ async function retireExcludedFencedService(handler, service, _recovery = null) {
 }
 
 export {
-  collectUnsettledSupersededRecoveries, committedVoterPeerIds,
+  canRetireExcludedVoterDirectly, collectUnsettledSupersededRecoveries, committedVoterPeerIds,
   hasUnpublishedCompletedMembershipRecovery, notifyExcludedSourceFence,
   persistRecoveredServicesRowsAsync, reconcileCompletedMembershipRecoveryPublications,
   retireExcludedFencedService,

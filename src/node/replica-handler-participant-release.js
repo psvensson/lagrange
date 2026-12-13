@@ -14,6 +14,10 @@ import {authorityMatchesSettledStatus, participantCutoverPauseOf,
   '../partition/partition-participant-transaction-pause.js';
 import {enableParticipantTransactionAdmission} from
   '../partition/partition-participant-transaction-request.js';
+import {isLocalReplicaExcludedFenced} from
+  '../partition/partition-membership-recovery-store.js';
+import {PARTITION_MEMBERSHIP_RECOVERY_ERROR as RECOVERY_ERROR} from
+  '../partition/partition-membership-recovery-constants.js';
 import {PARTICIPANT_RELEASE_ACTION as ACTION, PARTICIPANT_CUTOVER_OUTCOME as OUTCOME,
   PARTICIPANT_RELEASE_MISSING_FACT as MISSING_FACT, PARTICIPANT_RELEASE_TYPE} from
   '../partition/partition-participant-transaction-cutover-constants.js';
@@ -373,6 +377,14 @@ function canFastPathPausedResume(handler, service, request) {
   }
 }
 
+function fencedReplicaReleaseRefusal(service, request) {
+  return isLocalReplicaExcludedFenced(service) ?
+    releaseAnswer(OUTCOME.UNAVAILABLE, request, {
+      missingFact: MISSING_FACT.HOSTED_REPLICA,
+      reason: RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+    }) : null;
+}
+
 async function receiveCurrentParticipantRelease(handler, service, request) {
   const purpose = request.action === ACTION.INSPECT && request.leaderCohort === true ?
     COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT :
@@ -385,6 +397,8 @@ async function receiveCurrentParticipantRelease(handler, service, request) {
     }
   }
   const facts = await readParticipantReleaseFacts(handler, service, purpose);
+  const fencedRefusal = fencedReplicaReleaseRefusal(service, request);
+  if (fencedRefusal !== null) return fencedRefusal;
   if (request.action === ACTION.INSPECT) return facts;
   const refusal = releaseRequestRefusal(handler, service, request, facts);
   return refusal ?? executeReleaseAction(handler, service, request, facts);
@@ -402,6 +416,8 @@ async function receiveParticipantRelease(handler, request,
       return releaseAnswer(OUTCOME.UNAVAILABLE, request,
         {missingFact: MISSING_FACT.HOSTED_REPLICA});
     }
+    const fencedRefusal = fencedReplicaReleaseRefusal(service, request);
+    if (fencedRefusal !== null) return fencedRefusal;
     if (request.action === ACTION.OBSERVE_APPLIED_POSITION) {
       if (!observationValidated) return releaseAnswer(OUTCOME.INVALID, request);
       return observeParticipantAppliedPosition(handler, service, request,

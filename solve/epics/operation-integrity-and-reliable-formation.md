@@ -306,6 +306,57 @@ separate and gated on remaining product blockers and explicit authorization.
      retired member `fa8aeaa7` across 107 attempts / 30s, returning
      `release_generation_changed` during `pause`) and is tracked as the next
      bounded correctness obligation without enlarging this repair.
+   - **Track 2 -- Restart #6 (`33dcb794f`) fenced-voter recovery progress
+     repair & restart-lifecycle progress census (`work/track-restart6-20261213`,
+     based on `b8596f623`):**
+     Preserved `membership_recovery_retired_member_fenced` intact and
+     discharged all five upstream progress defects observed on Restart #6
+     (`dcdfd91b` stalled at `joinCheckpointTarget=MEMBERSHIP_WRITTEN` while
+     4-voter `sql_transactions-p1` retained fenced voter `fa8aeaa7`):
+     (A) `src/node/replica-handler-membership-recovery-publication.js`,
+     `src/node/replica-handler-membership-recovery-decision.js`, and
+     `src/node/replica-handler-membership-recovery.js` add
+     `canRetireExcludedVoterDirectly(leaderService, membership)`
+     (`voters.length >= 4 && voters.length - 1 >= targetReplicaCount && (voters.length - 1) % 2 === 1`
+     using `resolveDesiredReplicationFactor`), retiring any surplus learner and
+     directly retiring the excluded source (`4 -> 3`) instead of deadlocking on
+     5th-voter `REPLACE_PROMOTE`, handling 4-node-only direct retirement
+     truthfully without synthetic target IDs, and settling direct-retirement
+     `SERVICES` publication in `reconcileCompletedMembershipRecoveryPublications`
+     and `needsCompletedRecoveryPublication`;
+     (B) `planFromLeaderStatus` pins `unfinished` committed excluded sources
+     across target-boot supersession so a restarted source node with live
+     transport can never abandon a committed Raft-log exclusion;
+     (C) `src/node/replica-handler-release-recovery.js` adds
+     `hasUnfinishedMembershipRecovery`, preventing `skipsUnpausedRecovery` and
+     `reconcileCutOverMembershipRecovery` from skipping unfinished committed
+     recoveries, waking `sql_transactions-p1` on `CURRENT_CONTROL_OWNER`
+     refusals with `controlOutcome: STALE` or `controlMissingFact: HOSTED_REPLICA`,
+     and driving autonomous recovery on refused cutovers (`STALE`/`HOSTED_REPLICA`)
+     whenever unfinished committed recovery exists;
+     (D) `applyPartitionMembershipRecoveryCommand` schedules
+     `onExcludedMemberFenced` in `afterCommit`, `receiveParticipantRelease`
+     answers `UNAVAILABLE (HOSTED_REPLICA / RETIRED_MEMBER_FENCED)` instead of
+     `STALE`, and `requestTrackedPartitionLeaderHandoff` answers
+     `NOT_APPLICABLE / REPLICA_NOT_TRACKED` (`NOT_FOUND` on `STEP_DOWN_REPLICA`);
+     (E) `src/query/query-executor-partition-delivery.js`,
+     `src/query/query-executor-partition-candidate-state.js`,
+     `src/query/query-executor-partition-failure.js`, and
+     `src/query/query-executor-recovery-read-delivery.js` quarantine
+     `RETIRED_MEMBER_FENCED` addresses via `markTemporarilyUnroutableAddress`
+     (plus session clear and bounded routing repair) on both direct and
+     redirected replies.
+     **Bounded restart-lifecycle progress census (`33dcb794f`):** (1) 4-voter
+     mid-REPLACE excluded source -> direct `4 -> 3` retirement (repaired, A);
+     (2) committed exclusion + target supersession + live source -> pinned
+     source replanning (repaired, B); (3) unpaused/refused control leader with
+     unfinished recovery -> explicit wake & recovery trigger (repaired, C);
+     (4) locally applied exclusion fence + lingering release/handoff seams ->
+     `afterCommit` teardown + fail-closed `HOSTED_REPLICA`/`NOT_APPLICABLE`
+     guards (repaired, D); (5) client/control-plane write & read retries against
+     fenced address -> temporary-unroutable quarantine (repaired, E).
+     Proved RED (6/6 fail) -> GREEN (6/6 pass) in
+     `test/node/participant-release-fenced-voter-recovery-progress.test.js`.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

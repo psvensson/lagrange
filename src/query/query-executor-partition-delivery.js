@@ -26,7 +26,7 @@ import {
   canRetryEmptyWriteCandidates,
   clearPinnedCandidateAddress,
   createPublishedLeaderRefreshState,
-  handleNoHandlerReply,
+  handleNoHandlerOrFencedReply,
   handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
   isDeterministicNonRetryableReadFailure,
@@ -51,7 +51,6 @@ import {
   withWriteEntryIdentity,
 } from './query-executor-unknown-outcome.js';
 import {
-  TRANSPORT_DELIVERY_OUTCOME_REASON_CODE,
   classifyThrownDeliveryError,
   deliveryTransportOf,
 } from '../transport/transport-semantic-outcome.js';
@@ -607,18 +606,17 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               );
               return settle(buildLastFailureResult());
             }
-            if (deliveryTransportOf(delivery).reasonCode ===
-                TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER) {
-              deliveryMayHaveReachedHandler = priorAttemptMayHaveReachedHandler;
-              sawNoHandler = true;
-              const errorMessage =
-                response.error || `${ERRORS.NO_HANDLER_FOR_ADDRESS} ${address}`;
-              const shouldRefreshBreak = await handleNoHandlerReply({
-                candidateState, serviceInfo, address, errorMessage, response,
-                forRead, requireCanonicalLeader, recordCandidateFailure,
-                tryRefreshPublishedLeader, widenWriteCandidate,
-              });
-              if (shouldRefreshBreak) break;
+            const quarantined = await handleNoHandlerOrFencedReply({
+              delivery, candidateState, serviceInfo, address, response,
+              forRead, requireCanonicalLeader, recordCandidateFailure,
+              tryRefreshPublishedLeader, widenWriteCandidate,
+            });
+            if (quarantined.handled) {
+              if (quarantined.noHandler) {
+                deliveryMayHaveReachedHandler = priorAttemptMayHaveReachedHandler;
+                sawNoHandler = true;
+              }
+              if (quarantined.shouldBreak) break;
               continue;
             }
             const errorMessage = response.error || ERRORS.QUERY_FAILED;

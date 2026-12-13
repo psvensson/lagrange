@@ -30,6 +30,7 @@ import {RUNTIME_BUILD_STATE, runtimeBuildProvenance} from
   '../diagnostics/runtime-build-provenance.js';
 import {ReplicaOperationMessageType, ReplicaOperationResponseStatus} from '../rebalancer/replica-operation-constants.js';
 import {OperationType, ReplicaStatus, isTerminalReplicaOperationRecord} from '../rebalancer/replica-operation-progress.js';
+import {canRetireExcludedVoterDirectly} from './replica-handler-membership-recovery-publication.js';
 
 const DIGEST_ALGORITHM = 'sha256';
 const DIGEST_ENCODING = 'hex';
@@ -223,10 +224,7 @@ function isTargetBootSuperseded(handler, leaderService, unfinished) {
 }
 
 function recordReportedTargetBootAndCheckSupersession(
-  handler,
-  leaderService,
-  recovery,
-  materialized,
+  handler, leaderService, recovery, materialized,
 ) {
   const actualBoot = Number(materialized?.actualTargetNodeBootIncarnation);
   if (Number.isSafeInteger(actualBoot) && actualBoot >= 1) {
@@ -249,13 +247,12 @@ function recordReportedTargetBootAndCheckSupersession(
 function isUnfinishedRecoveryTargetSuperseded(handler, leaderService, membership, unfinished) {
   if (!unfinished) return false;
   const committedPeers = new Set([
-    ...(membership.voters || []).map(String),
-    ...(membership.learners || []).map(String),
+    ...(membership.voters || []).map(String), ...(membership.learners || []).map(String),
     ...(membership.votersOutgoing || []).map(String),
     ...(membership.learnersNext || []).map(String),
   ]);
-  if (committedPeers.has(String(unfinished.targetPeerId))) return false;
-  return isTargetBootSuperseded(handler, leaderService, unfinished);
+  return !committedPeers.has(String(unfinished.targetPeerId)) &&
+    isTargetBootSuperseded(handler, leaderService, unfinished);
 }
 
 function resolvePeerNodeIdFromMetadata(handler, membership, status, peerId, replicaId) {
@@ -394,8 +391,7 @@ function recoveryPlanFor(handler, leaderService, membership, unfinished, source,
     digest, existingLearnerReplicaId, targetSelection, unfinished);
   const defaultCreatedAt = Math.max(
     sourceBinding.replicaCreatedAt + 1 + Number(membership.membershipGenerationIndex),
-    Number(unfinished?.targetReplicaCreatedAt ?? 0) + 1,
-  );
+    Number(unfinished?.targetReplicaCreatedAt ?? 0) + 1);
   const targetReplicaCreatedAt = resolveTargetCreatedAtFromMetadata(
     handler, targetReplicaId, defaultCreatedAt);
   return Object.freeze({
@@ -404,12 +400,10 @@ function recoveryPlanFor(handler, leaderService, membership, unfinished, source,
       decisionId, entryId: decisionId, partitionId: leaderService.partitionId,
       configurationKey: membership.configurationKey,
       membershipGenerationIndex: Number(membership.membershipGenerationIndex),
-      sourcePeerId, sourceReplicaId,
-      sourceReplicaCreatedAt: sourceBinding.replicaCreatedAt,
+      sourcePeerId, sourceReplicaId, sourceReplicaCreatedAt: sourceBinding.replicaCreatedAt,
       sourceNodeId, sourceNodeBootIncarnation: sourceBinding.nodeBootIncarnation,
-      targetPeerId: deriveCanonicalPeerIdString(targetReplicaId),
-      targetReplicaId, targetReplicaCreatedAt,
-      targetNodeId: targetSelection.targetNodeId,
+      targetPeerId: deriveCanonicalPeerIdString(targetReplicaId), targetReplicaId,
+      targetReplicaCreatedAt, targetNodeId: targetSelection.targetNodeId,
       targetNodeBootIncarnation: targetSelection.targetNodeBootIncarnation,
       supersededTargetReplicaId: isNonEmptyString(unfinished?.decisionId) ?
         unfinished.targetReplicaId : null,
@@ -417,58 +411,84 @@ function recoveryPlanFor(handler, leaderService, membership, unfinished, source,
   });
 }
 
-// The synchronous plan from a stable committed membership and leader status.
-function planFromLeaderStatus(handler, leaderService, membership, status, hints) {
-  const nowMs = handler.timeSource.now();
-  const voterPeerIds = (membership.voters || []).map(String);
-  const unfinished = latestActiveVoterRecovery(leaderService, voterPeerIds);
-  if (unfinished &&
-      !isUnfinishedRecoveryTargetSuperseded(
-        handler,
-        leaderService,
-        membership,
-        unfinished,
-      )) {
-    return Object.freeze({plan: unfinished, pendingExpiry: false});
+function directSourceRetirementPlanFor(leaderService, membership, source, sourceBinding) {
+  const {sourcePeerId, sourceReplicaId, sourceNodeId} = source;
+  const digest = sha256Hex(`${leaderService.partitionId}:${membership.configurationKey}:` +
+    `${membership.membershipGenerationIndex}:${sourceReplicaId}:direct-retire`)
+    .slice(0, DEFAULT_VALUE.DECISION_ID_SLICE_LEN);
+  const decisionId = `membership-recovery-${leaderService.partitionId}-` +
+    `${membership.membershipGenerationIndex}-${digest}`;
+  return Object.freeze({pendingExpiry: false, plan: Object.freeze({
+    directSourceRetirement: true, decisionId, entryId: decisionId,
+    partitionId: leaderService.partitionId, configurationKey: membership.configurationKey,
+    membershipGenerationIndex: Number(membership.membershipGenerationIndex), sourcePeerId,
+    sourceReplicaId, sourceReplicaCreatedAt: sourceBinding.replicaCreatedAt, sourceNodeId,
+    sourceNodeBootIncarnation: sourceBinding.nodeBootIncarnation,
+  })});
+}
+
+function pinnedOrSelectedRecoverySource(handler, leaderService, membership, status, voterPeerIds,
+  nowMs, hints, unfinished) {
+  if (unfinished !== null) {
+    return {
+      sourcePeerId: unfinished.sourcePeerId, sourceReplicaId: unfinished.sourceReplicaId,
+      sourceNodeId: unfinished.sourceNodeId, pendingExpiry: false,
+    };
   }
-  const source = selectPermanentLossSource(
+  return selectPermanentLossSource(
     handler, leaderService, membership, status, voterPeerIds, nowMs, hints);
+}
+
+function canReuseUnfinishedRecovery(handler, leaderService, membership, unfinished, directRetire) {
+  return unfinished !== null && (directRetire ||
+    !isUnfinishedRecoveryTargetSuperseded(handler, leaderService, membership, unfinished));
+}
+
+function resolvePlannedSourceAndTarget(
+  handler, leaderService, membership, status, voterPeerIds, nowMs, hints, unfinished, directRetire,
+) {
+  const source = pinnedOrSelectedRecoverySource(
+    handler, leaderService, membership, status, voterPeerIds, nowMs, hints, unfinished);
   const {sourcePeerId, sourceReplicaId, sourceNodeId, pendingExpiry} = source;
   if (!sourcePeerId || !sourceReplicaId || !sourceNodeId) {
     return Object.freeze({plan: null, pendingExpiry});
   }
   const sourceBinding = resolveAuthoritativeMemberBinding(
     leaderService, sourceReplicaId, sourceNodeId);
-  if (!sourceBinding.available) {
-    return Object.freeze({plan: null, pendingExpiry});
-  }
+  if (!sourceBinding.available) return Object.freeze({plan: null, pendingExpiry});
   const occupiedNodeIds = occupiedRecoveryNodeIds(
     handler, leaderService, membership, status, voterPeerIds, sourcePeerId, sourceNodeId);
   const targetSelection = selectEligibleReplacementTargetNode(
-    handler,
-    leaderService.partitionId,
-    occupiedNodeIds,
-    nowMs,
-    leaderService,
-    unfinished?.targetNodeId ?? null,
-  );
+    handler, leaderService.partitionId, occupiedNodeIds, nowMs, leaderService,
+    unfinished?.targetNodeId ?? null);
   if (!targetSelection) {
-    return Object.freeze({plan: null, pendingExpiry: true});
+    return !unfinished && directRetire ?
+      directSourceRetirementPlanFor(leaderService, membership, source, sourceBinding) :
+      Object.freeze({plan: null, pendingExpiry: true});
   }
-  return recoveryPlanFor(handler, leaderService, membership, unfinished, source, sourceBinding,
-    targetSelection);
+  return recoveryPlanFor(
+    handler, leaderService, membership, unfinished, source, sourceBinding, targetSelection);
+}
+
+// The synchronous plan from a stable committed membership and leader status.
+function planFromLeaderStatus(handler, leaderService, membership, status, hints) {
+  const nowMs = handler.timeSource.now();
+  const voterPeerIds = (membership.voters || []).map(String);
+  const unfinished = latestActiveVoterRecovery(leaderService, voterPeerIds);
+  const directRetire = canRetireExcludedVoterDirectly(leaderService, membership);
+  if (canReuseUnfinishedRecovery(handler, leaderService, membership, unfinished, directRetire)) {
+    return Object.freeze({plan: unfinished, pendingExpiry: false});
+  }
+  return resolvePlannedSourceAndTarget(
+    handler, leaderService, membership, status, voterPeerIds,
+    nowMs, hints, unfinished, directRetire);
 }
 
 async function planAutonomousPermanentLossRecovery(
-  handler,
-  leaderService,
-  hintedDeadNodeId = null,
-  hintedDeadReplicaId = null,
+  handler, leaderService, hintedDeadNodeId = null, hintedDeadReplicaId = null,
 ) {
   const membership = await readPartitionCommittedMembership(
-    leaderService,
-    COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT,
-  );
+    leaderService, COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT);
   if (lacksStableCommittedMembership(membership)) {
     return Object.freeze({plan: null, pendingExpiry: false});
   }
@@ -558,36 +578,28 @@ async function retireUnpromotedSupersededService(handler, replicaId) {
 // handleMaterializeRecoveryLearner (without its committed stamp).
 function collectKnownMemberBindings(service, recovery) {
   const bindings = [];
-  const reservations = readRaftRsPeerIdentityReservations(service.db);
-  for (const item of reservations) {
+  for (const item of readRaftRsPeerIdentityReservations(service.db)) {
     const bound = readPartitionMemberBinding(service, item.replicaIdentity);
     if (bound !== null) {
       bindings.push({
-        replicaId: bound.replicaId,
-        peerId: bound.peerId,
-        nodeId: bound.nodeId,
-        nodeBootIncarnation: bound.nodeBootIncarnation,
-        replicaCreatedAt: bound.replicaCreatedAt,
+        replicaId: bound.replicaId, peerId: bound.peerId, nodeId: bound.nodeId,
+        nodeBootIncarnation: bound.nodeBootIncarnation, replicaCreatedAt: bound.replicaCreatedAt,
       });
     }
   }
   if (recovery) {
-    bindings.push(
-      {
-        replicaId: recovery.sourceReplicaId,
-        peerId: recovery.sourcePeerId,
-        nodeId: recovery.sourceNodeId,
-        nodeBootIncarnation: recovery.sourceNodeBootIncarnation,
-        replicaCreatedAt: recovery.sourceReplicaCreatedAt,
-      },
-      {
-        replicaId: recovery.targetReplicaId,
-        peerId: recovery.targetPeerId,
-        nodeId: recovery.targetNodeId,
-        nodeBootIncarnation: recovery.targetNodeBootIncarnation,
+    bindings.push({
+      replicaId: recovery.sourceReplicaId, peerId: recovery.sourcePeerId,
+      nodeId: recovery.sourceNodeId, nodeBootIncarnation: recovery.sourceNodeBootIncarnation,
+      replicaCreatedAt: recovery.sourceReplicaCreatedAt,
+    });
+    if (isNonEmptyString(recovery.targetReplicaId)) {
+      bindings.push({
+        replicaId: recovery.targetReplicaId, peerId: recovery.targetPeerId,
+        nodeId: recovery.targetNodeId, nodeBootIncarnation: recovery.targetNodeBootIncarnation,
         replicaCreatedAt: recovery.targetReplicaCreatedAt,
-      },
-    );
+      });
+    }
   }
   return bindings;
 }
@@ -595,12 +607,9 @@ function collectKnownMemberBindings(service, recovery) {
 function recoveryMaterializePayload(leaderService, recovery, request) {
   return {
     type: ReplicaOperationMessageType.MATERIALIZE_RECOVERY_LEARNER,
-    partitionId: leaderService.partitionId,
-    tableId: leaderService.tableId,
-    tableName: leaderService.tableName,
-    schema: leaderService.schema,
-    keyRange: leaderService.keyRange,
-    targetReplicaId: recovery.targetReplicaId,
+    partitionId: leaderService.partitionId, tableId: leaderService.tableId,
+    tableName: leaderService.tableName, schema: leaderService.schema,
+    keyRange: leaderService.keyRange, targetReplicaId: recovery.targetReplicaId,
     targetNodeId: recovery.targetNodeId,
     targetNodeBootIncarnation: recovery.targetNodeBootIncarnation,
     targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
@@ -644,13 +653,10 @@ function resolveLearnerOpening(handler, validation, request, target) {
 
 function recordRecoveryMemberBindings(handler, service, memberBindings, target) {
   if (Array.isArray(memberBindings)) {
-    for (const binding of memberBindings) {
-      recordPartitionMemberBinding(service, binding);
-    }
+    for (const binding of memberBindings) recordPartitionMemberBinding(service, binding);
   }
   recordPartitionMemberBinding(service, {
-    replicaId: target.targetReplicaId,
-    nodeId: handler.nodeId,
+    replicaId: target.targetReplicaId, nodeId: handler.nodeId,
     nodeBootIncarnation: target.targetNodeBootIncarnation,
     replicaCreatedAt: target.targetReplicaCreatedAt,
   });
@@ -784,6 +790,7 @@ async function handleObserveRecoveryLearner(handler, request) {
 
 export {
   handleMaterializeRecoveryLearner, handleObserveRecoveryLearner,
-  hasAnyUnreachableOrDeadClusterNode, planAutonomousPermanentLossRecovery,
+  hasAnyUnreachableOrDeadClusterNode, latestActiveVoterRecovery,
+  planAutonomousPermanentLossRecovery,
   recordReportedTargetBootAndCheckSupersession, recoveryMaterializePayload,
 };

@@ -10,6 +10,7 @@ const {
   QUERY_EXECUTOR_ROUTING_OPTION_FIELD,
   QUERY_LOG_MSG,
   QUERY_ROUTING_REPAIR_REASON,
+  isRemovalFencedWriteFailure,
 } = QUERY_EXECUTOR_SHARED;
 
 function createPartitionCandidateEligibility(executor, partitionId, executionOptions) {
@@ -101,6 +102,38 @@ function createPartitionCandidateDeliveryState({
     routingSnapshot = refreshedResolution.routingSnapshot;
     return routingSnapshot;
   };
+  const quarantineCandidateAndMaybeRepair = async (serviceInfo, address, repairOptions = {}) => {
+    const witnessedService = executor.findRoutingSnapshotService(
+      routingSnapshot, serviceInfo, address);
+    executor.markTemporarilyUnroutableAddress(partitionId, address, witnessedService);
+    if (executor.getSessionPartitionAddress(executionOptions.sessionId, partitionId) === address) {
+      executor.clearSessionPartitionAddress(executionOptions.sessionId, partitionId);
+    }
+    if (repairOptions.skipRoutingRepair === true || runtimeRoutingRepairState.awaited === true) {
+      return;
+    }
+    const repaired = await executor.maybeAwaitRuntimeRoutingRepair(routingSnapshot, {
+      partitionId,
+      participantNodeId: serviceInfo?.nodeId || null,
+      routingReadinessDimension,
+      allowReadinessAuthoritativeRefresh,
+      requireAuthoritativeOwnerRpc: repairOptions.requireAuthoritativeOwnerRpc === true,
+      queryTimeoutMs: repairOptions.queryTimeoutMs,
+      refreshReason: QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
+    });
+    if (!repaired) return;
+    runtimeRoutingRepairState.awaited = true;
+    if (inspectEligibleCandidates || repairOptions.allowCandidateWidening === false) {
+      return; // The next inspection reads the owner again.
+    }
+    refreshRoutingSnapshot();
+    const refreshedRecoveryCandidates = executor.getLeaderRecoveryCandidates(
+      routingSnapshot, attemptedAddresses, preferSameLatencyGroup,
+      getRecoveryCandidateSelectionOptions());
+    if (refreshedRecoveryCandidates.length > 0) {
+      candidateQueue.push(...refreshedRecoveryCandidates);
+    }
+  };
 
   return {
     attemptedAddresses,
@@ -163,76 +196,32 @@ function createPartitionCandidateDeliveryState({
       );
     },
     async handleNoHandlerCandidate(serviceInfo, address, repairOptions = {}) {
-      const witnessedService = executor.findRoutingSnapshotService(
-        routingSnapshot,
-        serviceInfo,
-        address,
-      );
       executor.logger.warn(QUERY_LOG_MSG.NO_HANDLER_FOR_PARTITION, {
         partitionId,
         address,
       });
-      executor.markTemporarilyUnroutableAddress(
-        partitionId,
-        address,
-        witnessedService,
-      );
-      if (
-        executor.getSessionPartitionAddress(
-          executionOptions.sessionId,
-          partitionId,
-        ) === address
-      ) {
-        executor.clearSessionPartitionAddress(
-          executionOptions.sessionId,
-          partitionId,
-        );
-      }
-      if (repairOptions.skipRoutingRepair === true) {
-        return;
-      }
-      if (
-        runtimeRoutingRepairState.awaited !== true &&
-        (await executor.maybeAwaitRuntimeRoutingRepair(routingSnapshot, {
-          partitionId,
-          participantNodeId: serviceInfo?.nodeId || null,
-          routingReadinessDimension,
-          allowReadinessAuthoritativeRefresh,
-          requireAuthoritativeOwnerRpc:
-            repairOptions.requireAuthoritativeOwnerRpc === true,
-          queryTimeoutMs: repairOptions.queryTimeoutMs,
-          refreshReason: QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
-        }))
-      ) {
-        runtimeRoutingRepairState.awaited = true;
-        if (inspectEligibleCandidates || repairOptions.allowCandidateWidening === false) {
-          return; // The next inspection reads the owner again.
-        }
-        refreshRoutingSnapshot();
-        const refreshedRecoveryCandidates = executor.getLeaderRecoveryCandidates(
-          routingSnapshot,
-          attemptedAddresses,
-          preferSameLatencyGroup,
-          getRecoveryCandidateSelectionOptions(),
-        );
-        if (refreshedRecoveryCandidates.length > 0) {
-          candidateQueue.push(...refreshedRecoveryCandidates);
-        }
-      }
+      await quarantineCandidateAndMaybeRepair(serviceInfo, address, repairOptions);
+    },
+    async handleRemovalFencedCandidate(serviceInfo, address, repairOptions = {}) {
+      await quarantineCandidateAndMaybeRepair(serviceInfo, address, repairOptions);
     },
     async handleRedirectTransportNoHandler(
       delivery,
       serviceInfo,
       address,
       candidateIndex,
+      response = null,
     ) {
-      if (
-        deliveryTransportOf(delivery).reasonCode !==
-        TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER
-      ) {
+      const isNoHandler = deliveryTransportOf(delivery).reasonCode ===
+        TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER;
+      if (!isNoHandler && !isRemovalFencedWriteFailure(response)) {
         return false;
       }
-      await this.handleNoHandlerCandidate(serviceInfo, address);
+      if (isNoHandler) {
+        await this.handleNoHandlerCandidate(serviceInfo, address);
+      } else {
+        await this.handleRemovalFencedCandidate(serviceInfo, address);
+      }
       this.queueLeaderRecoveryCandidates(
         candidateIndex,
         serviceInfo?.nodeId || null,

@@ -222,6 +222,16 @@ function buildPartitionServiceWitnessFingerprint(service) {
  * Routes ALL queries through message router - no local vs remote distinction.
  */
 
+// A failure refused because its target member is fenced for removal or retired.
+function isRemovalFencedWriteFailure(failure) {
+  return failure?.failureCode === ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED ||
+    (typeof failure?.error === QUERY_EXECUTOR_LITERAL.STRING_STRING &&
+      (failure.error.includes(ERRORS.SERVING_ADMISSION_FENCED_FOR_REMOVAL) ||
+        failure.error.includes(
+          ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED,
+        )));
+}
+
 export const QUERY_EXECUTOR_SHARED = {
   CANONICAL_LEADER_IDENTITY_SOURCE,
   CANONICAL_LEADER_IDENTITY_STATE,
@@ -287,6 +297,7 @@ export const QUERY_EXECUTOR_SHARED = {
   evaluateEligibilityDecision,
   isDeferredReadinessPlanningSnapshot,
   isPriorityControlPlanePartition,
+  isRemovalFencedWriteFailure,
   isRetryableControlPlaneError,
   normalizeParticipantFailureString,
   normalizeParticipantRetryAfterMs,

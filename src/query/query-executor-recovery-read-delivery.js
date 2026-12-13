@@ -507,7 +507,8 @@ async function executePartitionLeaderRedirectAttempt(context) {
   }
   const unknownDecision = context.unknownOutcome.observeAnswer(redirectCompletion.response);
   await candidateState.handleRedirectTransportNoHandler(
-    redirectDelivery, nextServiceInfo, redirectAddress, candidateIndex);
+    redirectDelivery, nextServiceInfo, redirectAddress, candidateIndex,
+    redirectCompletion.response);
   const failureStep = handleFailedRedirectResponse(
     context, redirectAddress, redirectParticipantNodeId, redirectCompletion.response,
     unknownDecision,

@@ -20,19 +20,10 @@ const {
   QUERY_ROUTING_REPAIR_REASON,
   SYSTEM_TABLE_NAMES,
   TRANSPORT_ERROR_MSG,
+  isRemovalFencedWriteFailure,
   isRetryableControlPlaneError,
   normalizeParticipantRetryAfterMs,
 } = QUERY_EXECUTOR_SHARED;
-
-// A write refused because its target member is fenced for removal or retired.
-function isRemovalFencedWriteFailure(failure) {
-  return failure?.failureCode === ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED ||
-    (typeof failure?.error === QUERY_EXECUTOR_LITERAL.STRING_STRING &&
-      (failure.error.includes(ERRORS.SERVING_ADMISSION_FENCED_FOR_REMOVAL) ||
-        failure.error.includes(
-          ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED,
-        )));
-}
 
 const CONTROL_PLANE_WRITE_RETRY_DECISION_TABLE = Object.freeze([
   Object.freeze({

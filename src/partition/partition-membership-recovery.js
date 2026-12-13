@@ -304,6 +304,18 @@ function recordedMembershipRecoveryAnswerOf(service, command, settled) {
   return null;
 }
 
+function scheduleLocalExcludedFenceTeardown(service, record, afterCommit) {
+  afterCommit(() => {
+    void Promise.resolve(service.onExcludedMemberFenced?.(service, record))
+      .catch((error) => {
+        service.logger?.debug?.(ERROR.RETIRED_MEMBER_FENCED, {
+          partitionId: service.partitionId,
+          error: error?.message ?? String(error),
+        });
+      });
+  });
+}
+
 function applyPartitionMembershipRecoveryCommand(service, committed) {
   const {command, index, term, afterCommit, afterRollback} = committed;
   if (command?.partitionId !== service.partitionId ||
@@ -347,6 +359,7 @@ function applyPartitionMembershipRecoveryCommand(service, committed) {
     }
     let record = validation.record ?? null;
     let outcome = OUTCOME.REPLAYED;
+    let locallyExcludedFenced = false;
     if (record === null) {
       service.db.prepare(SQL.INSERT_RECOVERY).run(
         command.decisionId,
@@ -395,6 +408,7 @@ function applyPartitionMembershipRecoveryCommand(service, committed) {
           configurationKey: command.configurationKey,
           membershipGenerationIndex: command.membershipGenerationIndex,
         });
+        locallyExcludedFenced = true;
       }
       record = readCommittedMembershipRecoveryByIdIn(
         service.db, command.decisionId);
@@ -416,6 +430,9 @@ function applyPartitionMembershipRecoveryCommand(service, committed) {
       partitionId: service.partitionId,
       command,
     }));
+    if (locallyExcludedFenced) {
+      scheduleLocalExcludedFenceTeardown(service, record, afterCommit);
+    }
     return APPLY.APPLIED;
   } catch (error) {
     afterRollback(() => service.rejectCommittedWrite(command.entryId, error));

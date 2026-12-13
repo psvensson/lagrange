@@ -39,6 +39,7 @@ const {
   QUERY_LOG_MSG,
   QUERY_RESPONSE_TYPE,
   QUERY_ROUTING_REPAIR_REASON,
+  isRemovalFencedWriteFailure,
   normalizeParticipantRetryAfterMs,
   resolveParticipantBackpressureState,
 } = QUERY_EXECUTOR_SHARED;
@@ -372,20 +373,31 @@ function isThrownNoHandlerFailure(executor, errorMessage, error) {
       TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER;
 }
 
-async function handleNoHandlerReply({
-  candidateState, serviceInfo, address, errorMessage, response,
+async function handleNoHandlerOrFencedReply({
+  delivery, candidateState, serviceInfo, address, response,
   forRead, requireCanonicalLeader, recordCandidateFailure,
   tryRefreshPublishedLeader, widenWriteCandidate,
 }) {
-  await candidateState.handleNoHandlerCandidate(
-    serviceInfo, address, resolveNoHandlerCandidateOptions(forRead, requireCanonicalLeader),
-  );
+  const noHandler = deliveryTransportOf(delivery).reasonCode ===
+    TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER;
+  if (!noHandler && !isRemovalFencedWriteFailure(response)) {
+    return {handled: false, noHandler: false, shouldBreak: false};
+  }
+  const repairOptions = resolveNoHandlerCandidateOptions(forRead, requireCanonicalLeader);
+  const defaultError = noHandler ?
+    `${ERRORS.NO_HANDLER_FOR_ADDRESS} ${address}` : ERRORS.QUERY_FAILED;
+  const errorMessage = response.error || defaultError;
+  if (noHandler) {
+    await candidateState.handleNoHandlerCandidate(serviceInfo, address, repairOptions);
+  } else {
+    await candidateState.handleRemovalFencedCandidate(serviceInfo, address, repairOptions);
+  }
   recordCandidateFailure(errorMessage, response, serviceInfo?.nodeId, address);
   if (forRead && requireCanonicalLeader) {
-    return await tryRefreshPublishedLeader(serviceInfo);
+    return {handled: true, noHandler, shouldBreak: await tryRefreshPublishedLeader(serviceInfo)};
   }
   widenWriteCandidate(address);
-  return false;
+  return {handled: true, noHandler, shouldBreak: false};
 }
 
 async function handleNoHandlerThrownError({
@@ -581,7 +593,7 @@ export {
   canRetryEmptyWriteCandidates,
   clearPinnedCandidateAddress,
   createPublishedLeaderRefreshState,
-  handleNoHandlerReply,
+  handleNoHandlerOrFencedReply,
   handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
   isDeterministicNonRetryableReadFailure,

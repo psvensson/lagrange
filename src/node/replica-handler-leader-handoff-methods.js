@@ -23,6 +23,7 @@ import {
   RAFT_LEADERSHIP_TRANSFER_SUCCESSOR,
   RAFT_OPERATION_OUTCOME,
 } from '../raft/raft-operation-port-constants.js';
+import {isLocalReplicaExcludedFenced} from '../partition/partition-membership-recovery-store.js';
 import {ReplicaOperationReason} from '../rebalancer/replica-operation-constants.js';
 import {REPLICA_HANDLER_TYPEOF} from './replica-handler-constants.js';
 import {turnChainValue} from '../raft/raft-rs-turn-answer.js';
@@ -136,7 +137,7 @@ function assignReplicaHandlerLeaderHandoffMethods(ReplicaHandler) {
      */
     async requestTrackedPartitionLeaderHandoff(replicaId, reason = null) {
       const service = this.getTrackedService(replicaId);
-      if (!service) {
+      if (!service || isLocalReplicaExcludedFenced(service)) {
         return buildLeaderHandoffResult(
           REPLICA_HANDLER_LEADER_HANDOFF_STATE.NOT_APPLICABLE,
           REPLICA_HANDLER_LEADER_HANDOFF_BRANCH.REPLICA_NOT_TRACKED,
