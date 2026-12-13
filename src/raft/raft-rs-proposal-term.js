@@ -18,6 +18,7 @@ import {
   RAFT_PROPOSAL_REFUSAL,
 } from './raft-operation-port-constants.js';
 import {
+  CORE_OPERATION,
   ROLE,
   ROLE_LEADER,
   RUNTIME_COMMAND,
@@ -122,25 +123,53 @@ function stampProposalBatch(group, command) {
   return {first, rest};
 }
 
-function finishBatchedPropose({
-  firstInvoked, extraBatch, invokeProposal, answerRefused, drainReady,
-}) {
-  let anyAccepted = firstInvoked.ok;
-  const extraResults = extraBatch.map((item) => {
-    const res = invokeProposal(item);
-    if (res.ok) anyAccepted = true;
-    return res;
-  });
-  const settleExtras = (readyOutcome) => {
-    for (let i = 0; i < extraBatch.length; i += 1) {
-      const res = extraResults[i];
-      extraBatch[i].deferred.resolve(res.ok ? readyOutcome : answerRefused(res.result));
+function partitionProposalBatch(first, extraBatch, status) {
+  const isLeader = ROLE[status.raftState] === ROLE_LEADER;
+  const {term} = status;
+  const matching = [];
+  const firstMatched = isLeader && first.submittedTerm === term;
+  const firstRefusal = firstMatched ? undefined : submittingLeadershipEnded(first, status).result;
+  if (firstMatched) matching.push({isFirst: true, bytes: first.bytes});
+  for (const item of extraBatch) {
+    if (isLeader && item.submittedTerm === term) {
+      matching.push({isFirst: false, deferred: item.deferred, bytes: item.bytes});
+    } else {
+      item.deferred.resolve(submittingLeadershipEnded(item, status).result);
     }
-    return firstInvoked.ok ? readyOutcome : answerRefused(firstInvoked.result);
-  };
-  return anyAccepted ?
-    continueTurn(drainReady(), (readyOutcome) => settledTurn(settleExtras(readyOutcome))) :
-    settledTurn(settleExtras(null));
+  }
+  return {matching, firstMatched, firstRefusal};
+}
+
+function settleMatchingProposals(matching, firstMatched, firstRefusal, batchResult) {
+  for (const entry of matching) {
+    if (!entry.isFirst) entry.deferred.resolve(batchResult);
+  }
+  return firstMatched ? batchResult : firstRefusal;
+}
+
+function finishBatchedPropose({
+  first, extraBatch, core, answerRefused, drainReady, recordBatch,
+}) {
+  const status = core(CORE_STATUS);
+  if (!status.ok) {
+    for (const item of extraBatch) item.deferred.resolve(status.result);
+    return settledTurn(status.result);
+  }
+  const {matching, firstMatched, firstRefusal} = partitionProposalBatch(
+    first, extraBatch, status.value,
+  );
+  if (matching.length === 0) return settledTurn(firstRefusal);
+  const invoked = matching.length === 1 ?
+    core(PROPOSE_COMMAND, matching[0].bytes) :
+    core(CORE_OPERATION.PROPOSE_BATCH, matching.map((entry) => entry.bytes));
+  if (!invoked.ok) {
+    return settledTurn(
+      settleMatchingProposals(matching, firstMatched, firstRefusal, answerRefused(invoked.result)),
+    );
+  }
+  recordBatch(matching.length);
+  return continueTurn(drainReady(), (readyOutcome) =>
+    settledTurn(settleMatchingProposals(matching, firstMatched, firstRefusal, readyOutcome)));
 }
 
 function executeProposalBatch({

@@ -262,6 +262,24 @@ exports.apply_conf_change = function(handle, cc) {
 };
 
 /**
+ * @param {number} handle
+ * @param {Array<any>} entries
+ */
+exports.propose_batch = function(handle, entries) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.propose_batch(retptr, handle, addHeapObject(entries));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        if (r1) {
+            throw takeObject(r0);
+        }
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
  * @param {number} entry_type
  * @param {string | null} [data]
  * @returns {any}

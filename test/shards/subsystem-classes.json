@@ -19,16 +19,16 @@
     "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 304,
-    "storage-raft": 182,
+    "storage-raft": 183,
     "test-infrastructure": 197,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3097,
-  "digest": "fnv1a32-16af8e26",
+  "censusSize": 3098,
+  "digest": "fnv1a32-0eb31138",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f92fbd0f",
+  "observationDigest": "fnv1a32-0097d1e4",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2145,6 +2145,7 @@
     "test/raft/raft-rs-original-opening-effect-cut.test.js": "storage-raft",
     "test/raft/raft-rs-original-opening.test.js": "storage-raft",
     "test/raft/raft-rs-peer-delivery-transport-outcome.test.js": "storage-raft",
+    "test/raft/raft-rs-propose-batch.test.js": "storage-raft",
     "test/raft/raft-rs-quiet-ready-cost.test.js": "storage-raft",
     "test/raft/raft-rs-retirement-delivery-cancel.test.js": "storage-raft",
     "test/raft/raft-rs-tick-wheel-and-empty-ready-fast-path.test.js": "storage-raft",
@@ -26413,6 +26414,16 @@
         "src/raft/raft-rs-original-allocation-constants.js",
         "src/raft/raft-rs-original-allocation-preparation.js",
         "src/storage/data-directory-process-owner.js"
+      ]
+    },
+    "test/raft/raft-rs-propose-batch.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/raft/raft-rs-quiet-ready-cost.test.js": {

@@ -13,10 +13,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use js_sys::Uint8Array;
+use js_sys::{Array, Uint8Array};
 use serde::{Deserialize, Serialize};
 use serde_wasm_bindgen as swb;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 use console_error_panic_hook::set_once as set_panic_hook;
 
 use protobuf::Message as PbMessage;
@@ -1075,6 +1076,48 @@ pub fn propose(handle: u32, data: Uint8Array) -> Result<(), JsValue> {
         n.rn
             .propose(vec![], bytes)
             .map_err(|e| jserr(&format!("propose: {e}")))
+    })
+}
+
+// FORK: propose a non-empty batch of EntryNormal payloads in a single
+// MsgPropose so raft-rs appends all entries and calls bcast_append() once
+// (coalescing follower MsgAppend frames and follower FULL syncs).
+// Refuses empty batches before stepping raft-rs (which panics via fatal! on
+// empty MsgPropose), validates every item is a Uint8Array, and refuses
+// non-leaders before stepping so a follower never forwards MsgPropose.
+#[wasm_bindgen]
+pub fn propose_batch(handle: u32, entries: Array) -> Result<(), JsValue> {
+    if !Array::is_array(&entries) {
+        return Err(jserr("propose_batch: entries must be an Array"));
+    }
+    let len = entries.length();
+    if len == 0 {
+        return Err(jserr("propose_batch: empty batch"));
+    }
+    let mut pb_entries: Vec<Entry> = Vec::with_capacity(len as usize);
+    for idx in 0..len {
+        let item = entries.get(idx);
+        let bytes_arr = item.dyn_into::<Uint8Array>().map_err(|_| {
+            jserr(&format!(
+                "propose_batch: entry at index {idx} is not a Uint8Array"
+            ))
+        })?;
+        let mut e = Entry::default();
+        e.set_entry_type(EntryType::EntryNormal);
+        e.set_data(uint8_to_vec(&bytes_arr).into());
+        pb_entries.push(e);
+    }
+    with_node(handle, |n| {
+        if n.rn.raft.state != StateRole::Leader {
+            return Err(jserr("propose_batch: not leader"));
+        }
+        let mut m = Message::default();
+        m.set_msg_type(MessageType::MsgPropose);
+        m.set_from(n.rn.raft.id);
+        m.set_term(0);
+        m.set_entries(pb_entries.into());
+        n.rn.step(m)
+            .map_err(|e| jserr(&format!("propose_batch: {e}")))
     })
 }
 

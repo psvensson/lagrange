@@ -16,10 +16,11 @@ for the three-fix intermediate build), then extended with the fourth fork fix
 the fifth (a leader that applies its own removal steps down), the sixth
 (in-place `MemStorage` compaction via `compact_log`), the seventh (default
 `max_inflight_msgs = 8` matching the 8 MiB per-peer consensus buffer, with
-optional positive `maxInflightMsgs` override), and the eighth (`persist_ready`
+optional positive `maxInflightMsgs` override), the eighth (`persist_ready`
 clamping `MemStorage` `hard_state.commit` to `compacted_snapshot_index` before
-`advance_append`).
-`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in eighth
+`advance_append`), and the ninth (`propose_batch(handle, entries)` single-`MsgPropose`
+multi-entry proposal primitive).
+`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in ninth
 build attempt recorded in `artifact-digest.json`, and a test re-computes their
 digests and verifies agreement with `reproducibility.checkedInArtifactIsAttempt`.
 
@@ -120,6 +121,8 @@ with `artifact-digest.json` updated, and `cargo clean` removed `target/`.
 
 Added over upstream, all raw raft-rs operations:
 
+- `propose_batch` (multi-entry `MsgPropose` submission with empty, `Uint8Array`,
+  and `StateRole::Leader` guards)
 - `propose_conf_change_v2`, `apply_conf_change`, `decode_conf_change_entry`,
   `conf_state`, `set_conf_state`
 - `persist_commit_index` (the LightReady commit index upstream could return
@@ -202,3 +205,13 @@ Each was found by driving the binding and is measured before and after:
    when emitting `MsgSnapshot` to a lagging follower, producing a snapshot index
    ahead of the durable compacted snapshot boundary and livelocking catch-up
    acknowledgement.
+9. **`propose_batch(handle, entries)` submits a non-empty batch of
+   `EntryNormal` payloads in a single `MsgPropose`.** Calling `propose()` `k`
+   times invoked `step_leader` `k` times and emitted `k` separate 1-entry
+   `MsgAppend` messages per follower, forcing followers into `k` separate
+   `FULL` syncs. `propose_batch` refuses empty arrays (before `raft-rs`
+   `fatal!("stepped empty MsgProp")`), validates every element is a
+   `Uint8Array`, enforces `StateRole::Leader` before calling `n.rn.step(m)` (so
+   a follower never forwards `MsgPropose`), and lets `raft-rs` append all `k`
+   entries and invoke `bcast_append()` once (respecting `max_size_per_msg =
+   1 MiB`).
