@@ -6,7 +6,8 @@ import {
 } from './replica-operation-step-policy.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 import {
-  captureReplaceOwnerLevel, registerReplaceOwnerWaiter,
+  beginReplaceOwnerEvaluation, captureReplaceOwnerLevel,
+  registerReplaceOwnerWaiter, resolvePostSafeReplaceOwnerLevel,
 } from './operation-workflow-replace-owner-wake.js';
 import {
   isPartitionReplace, isReplaceRemovalIntentDurable, recordReplaceOwnerWait,
@@ -429,7 +430,7 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
       }
     }
     // Captured before the evaluation reads readiness (R-2 lost-wakeup rule).
-    let readinessEntryLevel = captureReplaceOwnerLevel(this, operation);
+    let readinessEntryLevel = beginReplaceOwnerEvaluation(this, operation);
     let removeSafetyEvaluation = await this.evaluateRemoveSafety(operation);
     if (removeSafetyEvaluation?.error) {
       if (
@@ -494,11 +495,7 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
             removeSafetyEvaluation.deferReason,
             removeSafetyEvaluation.error,
           );
-          registerReplaceOwnerWaiter(
-            this,
-            operation,
-            readinessEntryLevel,
-          );
+          registerReplaceOwnerWaiter(this, operation, readinessEntryLevel);
           return this.buildSkippedOperationResult(
             REBALANCER_SKIP_REASON.SAFETY_BLOCKED,
             operation.operationId,
@@ -519,6 +516,7 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
       }
     }
     this.clearDeferredSafetyBlockState(operation.operationId);
+    readinessEntryLevel = resolvePostSafeReplaceOwnerLevel(this, operation, readinessEntryLevel);
     const heldEffect = await holdReplaceSourceRemovalEffect(
       this, operation, replaceRemoveDispatchPhase, readinessEntryLevel);
     if (heldEffect) {

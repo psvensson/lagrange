@@ -102,9 +102,33 @@ async function readCommittedNodeFloor(owner, replicaRows) {
   return sample;
 }
 
-function committedNodeFloorLevel(owner) {
-  const sample = sampleCommittedNodeFloor(owner);
+function serializeCommittedNodeFloorLevel(sample) {
   return jsonStringify([sample.state, sample.reason ?? null, sample.level]);
 }
 
-export {readCommittedNodeFloor, committedNodeFloorLevel};
+function hasCommittedFloorNodeDegraded(baseProj, curProj) {
+  if (!curProj) return true;
+  if (baseProj.readyNow !== true) return false;
+  return curProj.readyNow !== true ||
+    curProj.statusSemantics?.state !== baseProj.statusSemantics?.state ||
+    curProj.leaseSemantics?.state !== baseProj.leaseSemantics?.state;
+}
+
+function hasCommittedNodeFloorDegraded(baseFloor, curFloor) {
+  if (baseFloor?.state !== SERVE_ELIGIBILITY_STATE.READY) return false;
+  if (curFloor?.state !== SERVE_ELIGIBILITY_STATE.READY) return true;
+  for (const [nodeId, baseProj] of baseFloor.nodeSemanticsById || []) {
+    const curProj = mapPrototypeGet(curFloor.nodeSemanticsById, nodeId);
+    if (hasCommittedFloorNodeDegraded(baseProj, curProj)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export {
+  readCommittedNodeFloor,
+  hasCommittedNodeFloorDegraded,
+  sampleCommittedNodeFloor,
+  serializeCommittedNodeFloorLevel,
+};

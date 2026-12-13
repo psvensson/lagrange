@@ -4,15 +4,15 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 22,
-    "bootstrap-membership": 378,
+    "bootstrap-membership": 379,
     "cdc-metadata": 101,
     "cli-tooling": 99,
-    "control-plane": 250,
+    "control-plane": 251,
     "convergence-topology": 88,
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 330,
+    "placement-rebalance": 333,
     "query-sql": 262,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3101,
-  "digest": "fnv1a32-283a4015",
+  "censusSize": 3106,
+  "digest": "fnv1a32-9e39a739",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4054b46c",
+  "observationDigest": "fnv1a32-73a1863f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -637,6 +637,7 @@
     "test/control-plane/heartbeat-wait-bound-spent.test.js": "control-plane",
     "test/control-plane/incarnation-reuse-cross-owner-anchor.test.js": "control-plane",
     "test/control-plane/invariant-engine.test.js": "control-plane",
+    "test/control-plane/join-ready-promotion-and-stranded-reap-grace.test.js": "control-plane",
     "test/control-plane/leader-required-no-follower-fallback.test.js": "control-plane",
     "test/control-plane/lease-sweep-expired.property.test.js": "control-plane",
     "test/control-plane/lease-sweep-serialization.test.js": "control-plane",
@@ -1436,6 +1437,7 @@
     "test/node/node-startup-natural-shutdown.test.js": "bootstrap-membership",
     "test/node/participant-cutover-readonly-control-stability.test.js": "bootstrap-membership",
     "test/node/participant-release-control-refusal-observation.test.js": "bootstrap-membership",
+    "test/node/participant-release-fenced-voter-recovery-progress.test.js": "bootstrap-membership",
     "test/node/participant-release-fresh-create-completion.test.js": "bootstrap-membership",
     "test/node/replica-cleanup-token-authority.test.js": "bootstrap-membership",
     "test/node/replica-create-abandoned-rotation-recovery.test.js": "bootstrap-membership",
@@ -2313,6 +2315,7 @@
     "test/rebalancer/planner-single-path-enforcement.test.js": "placement-rebalance",
     "test/rebalancer/planner-target-authority-divergence-probe.test.js": "placement-rebalance",
     "test/rebalancer/planning-sweep-memoization.test.js": "placement-rebalance",
+    "test/rebalancer/post-restart-convergence-progress.test.js": "placement-rebalance",
     "test/rebalancer/priority-dispatch-deferred-local-progress-outcome-coverage.test.js": "placement-rebalance",
     "test/rebalancer/priority-follow-up-target-readiness.test.js": "placement-rebalance",
     "test/rebalancer/priority-publication-per-leg-evidence-census.test.js": "placement-rebalance",
@@ -2369,6 +2372,7 @@
     "test/rebalancer/removed-replica-cleanup-debt-owner.test.js": "placement-rebalance",
     "test/rebalancer/replace-dispatch-epoch-gate-scope.test.js": "placement-rebalance",
     "test/rebalancer/replace-drain-hand-back.test.js": "placement-rebalance",
+    "test/rebalancer/replace-effect-revalidation-self-refresh.test.js": "placement-rebalance",
     "test/rebalancer/replace-in-flight-blocks-planning.test.js": "placement-rebalance",
     "test/rebalancer/replace-named-handoff-attempt.test.js": "placement-rebalance",
     "test/rebalancer/replace-owner-lease-causal.test.js": "placement-rebalance",
@@ -2390,6 +2394,7 @@
     "test/rebalancer/replace-source-planner-set-exclusion.test.js": "placement-rebalance",
     "test/rebalancer/replace-source-removal-owner.test.js": "placement-rebalance",
     "test/rebalancer/replace-target-binding-owner-fact-retry.test.js": "placement-rebalance",
+    "test/rebalancer/replace-target-retired-and-peer-id-non-reuse.test.js": "placement-rebalance",
     "test/rebalancer/replace-temporary-extra-voter-planner.test.js": "placement-rebalance",
     "test/rebalancer/replace-witness-boundary.test.js": "placement-rebalance",
     "test/rebalancer/replica-inventory.test.js": "placement-rebalance",
@@ -16763,6 +16768,28 @@
         "src/partition/partition-participant-transaction-cutover-constants.js"
       ]
     },
+    "test/node/participant-release-fenced-voter-recovery-progress.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/replica-handler-participant-release.js",
+        "src/node/replica-handler-release-recovery.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/partition/partition-service-test-support.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/node/participant-release-fresh-create-completion.test.js": {
       "files": [
         "src/node/participant-release-authorization-owner.js",
@@ -28283,6 +28310,41 @@
         "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
+    "test/rebalancer/post-restart-convergence-progress.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/message-group/message-group-service.js",
+        "src/node/replica-handler-committed-membership-methods.js",
+        "src/node/replica-handler-membership-methods.js",
+        "src/node/replica-state-machine.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-committed-membership-read.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/rebalancer/replica-operation-repository-row-methods.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/rebalancer/priority-follow-up-target-readiness.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -28883,6 +28945,17 @@
       ]
     },
     "test/rebalancer/replace-drain-hand-back.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
+    "test/rebalancer/replace-effect-revalidation-self-refresh.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-readiness-constants.js",
@@ -29621,6 +29694,35 @@
         "src/rebalancer/replica-operation-update-outcome.js"
       ]
     },
+    "test/rebalancer/replace-target-retired-and-peer-id-non-reuse.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/rebalancer/replace-temporary-extra-voter-planner.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -30092,6 +30194,7 @@
     },
     "test/rebalancer/replica-placement-owner-system-spread.test.js": {
       "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
         "src/raft/raft-rs-application-transaction-owner.js",

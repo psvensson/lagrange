@@ -453,6 +453,30 @@ separate and gated on remaining product blockers and explicit authorization.
      preventing transient socket blips from terminating live joiners while
      preserving N7 terminal reaping. Proved RED -> GREEN in
      `test/control-plane/join-ready-promotion-and-stranded-reap-grace.test.js`.
+     Subsequent `rolling-restart` runs on `1d10dce04` and `8470ebfe6` isolated
+     two additional pre-existing convergence defects, repaired after rebasing
+     onto `origin/main` (`ee43e575e`):
+     (1) `src/bootstrap/durable-rejoin-storage-admission.js` and
+     `src/bootstrap/node-joining-publication-activation.js` skip restoring only
+     replicas authoritatively absent or terminal (`removed`/`failed`) in
+     `services-p1` while continuing to abort on unavailable authority or live
+     version mismatch (`test/bootstrap/durable-rejoin-storage-admission.test.js`);
+     (2) `src/rebalancer/operation-workflow-replace-owner-wake.js`,
+     `src/rebalancer/operation-workflow-committed-node-floor.js`,
+     `src/rebalancer/operation-workflow-remove-safety-evaluator.js`,
+     `src/rebalancer/operation-workflow-dispatch-response-reconcile.js`, and
+     `src/rebalancer/operation-workflow-replace-owner.js` separate the
+     pre-evaluation R-2 waiter baseline (retained on `DEFER`) from the
+     post-`SAFE` effect-revalidation baseline (`resolvePostSafeReplaceOwnerLevel`),
+     advancing the revalidation level only when `evaluateRemoveSafety` performed
+     a non-degrading self-refresh (`committed_node_read_unavailable -> ready`
+     and/or `deferred -> admitted`) with zero consensus/concurrent-op/source-row
+     movement and zero peer degradation, while still failing closed with
+     `effect_revalidation_inputs_moved` on any adverse during-evaluation or
+     post-`SAFE` movement and clearing stale pre-turn waiters at evaluation
+     entry (`beginReplaceOwnerEvaluation`). Proved RED -> GREEN in
+     `test/rebalancer/replace-effect-revalidation-self-refresh.test.js` and
+     `test/rebalancer/replace-remove-safety-wake-property.test.js`.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

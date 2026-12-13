@@ -4,7 +4,11 @@ import {isScopedPlacementLearnerRetirement} from
   './operation-workflow-placement-learner-retirement.js';
 import {readStateField} from '../utils/state-field-read.js';
 import {copyDenseOwnDataRecordArray} from '../utils/strict-own-data.js';
-import {committedNodeFloorLevel} from './operation-workflow-committed-node-floor.js';
+import {
+  hasCommittedNodeFloorDegraded,
+  sampleCommittedNodeFloor,
+  serializeCommittedNodeFloorLevel,
+} from './operation-workflow-committed-node-floor.js';
 /**
  * Owner contract:
  * Owner: the single level-triggered wake of the REPLACE owner (quest
@@ -108,6 +112,8 @@ function readWakeState(owner) {
       // Entry levels augmented by later-observed replica nodes, keyed by the
       // captured entry-level record (released with it).
       augmentedEntryLevelByEntry: new WeakMap(),
+      // Structured baseline details keyed by captured entryLevel object.
+      entryDetailByEntry: new WeakMap(),
       // Planning, committed-node and consensus subscriptions share this lifetime.
       unsubscribes: [],
       readinessSubscribed: false,
@@ -176,17 +182,23 @@ function consensusLevelForOperation(level, operation) {
   return JSON.stringify({confKey, leaderReplicaId, term});
 }
 
-function readReplaceOwnerTailParts(owner, operation) {
+function readReplaceOwnerNonFloorTailParts(owner, operation) {
   const consensusLevel = WAKE_STATE_BY_OWNER.get(owner)
     ?.consensusLevelByPartitionId.get(operation?.partitionId) ??
     NO_CONSENSUS_OBSERVATION;
   return [
-    committedNodeFloorLevel(owner),
     consensusLevelForOperation(consensusLevel, operation),
     concurrentOperationLevel(owner, operation),
     sourceRowLevel(owner, operation),
     ...(isScopedPlacementLearnerRetirement(operation) ?
       [scopedLearnerNodeLevel(owner, operation)] : []),
+  ];
+}
+
+function readReplaceOwnerTailParts(owner, operation) {
+  return [
+    serializeCommittedNodeFloorLevel(sampleCommittedNodeFloor(owner)),
+    ...readReplaceOwnerNonFloorTailParts(owner, operation),
   ];
 }
 
@@ -276,7 +288,12 @@ function captureReplaceOwnerLevel(owner, operation) {
       readNodeLevel(owner, nodeId, readinessOptions),
     ]),
   );
-  const tailParts = readReplaceOwnerTailParts(owner, operation);
+  const committedNodeFloor = sampleCommittedNodeFloor(owner);
+  const nonFloorTailParts = readReplaceOwnerNonFloorTailParts(owner, operation);
+  const tailParts = [
+    serializeCommittedNodeFloorLevel(committedNodeFloor),
+    ...nonFloorTailParts,
+  ];
   const readinessLevel = nodeIds
     .map((nodeId) => nodeLevelById.get(nodeId))
     .join(LEVEL_NODE_SEPARATOR);
@@ -284,10 +301,19 @@ function captureReplaceOwnerLevel(owner, operation) {
     nodeIds: Object.freeze(nodeIds),
     levelKey: [readinessLevel, ...tailParts].join(LEVEL_PART_SEPARATOR),
   });
-  readWakeState(owner).lastCapturedByOperationId.set(operation.operationId, {
+  const detail = {
+    nodeLevelById: new Map(nodeLevelById),
+    committedNodeFloor,
+    evaluatedCommittedNodeFloor: null,
+    nonFloorTailParts,
+  };
+  const wakeState = readWakeState(owner);
+  wakeState.entryDetailByEntry.set(entryLevel, detail);
+  wakeState.lastCapturedByOperationId.set(operation.operationId, {
     entryLevel,
     nodeLevelById,
     tailParts,
+    detail,
   });
   return entryLevel;
 }
@@ -350,10 +376,77 @@ function noteReplaceOwnerObservedReplicaRows(owner, operation, replicaRows) {
     .join(LEVEL_NODE_SEPARATOR);
   const levelKey = [readinessLevel, ...captured.tailParts]
     .join(LEVEL_PART_SEPARATOR);
-  readWakeState(owner).augmentedEntryLevelByEntry.set(
-    captured.entryLevel,
-    Object.freeze({nodeIds, levelKey}),
-  );
+  const augmentedEntry = Object.freeze({nodeIds, levelKey});
+  const wakeState = readWakeState(owner);
+  wakeState.augmentedEntryLevelByEntry.set(captured.entryLevel, augmentedEntry);
+  if (captured.detail) {
+    captured.detail.nodeLevelById = new Map(captured.nodeLevelById);
+    wakeState.entryDetailByEntry.set(augmentedEntry, captured.detail);
+  }
+}
+
+function noteReplaceOwnerEvaluatedCommittedNodeFloor(owner, operation, committedNodeFloor) {
+  if (!owner || !operation?.operationId || !committedNodeFloor) return;
+  const captured = WAKE_STATE_BY_OWNER.get(owner)
+    ?.lastCapturedByOperationId.get(operation.operationId);
+  if (captured?.detail) {
+    captured.detail.evaluatedCommittedNodeFloor = committedNodeFloor;
+  }
+}
+
+function areTailPartsEqual(left, right) {
+  return Array.isArray(left) && Array.isArray(right) &&
+    left.length === right.length &&
+    left.every((part, index) => part === right[index]);
+}
+
+function isNodeLevelReady(level) {
+  return typeof level === 'string' && level.endsWith(LEVEL_FIELD_SEPARATOR + LEVEL_TRUE);
+}
+
+function hasNodeReadinessDegraded(preMap, curMap) {
+  for (const [nodeId, preLevel] of preMap) {
+    if (isNodeLevelReady(preLevel) && !isNodeLevelReady(curMap.get(nodeId))) return true;
+  }
+  for (const [nodeId, curLevel] of curMap) {
+    if (!preMap.has(nodeId) && !isNodeLevelReady(curLevel)) return true;
+  }
+  return false;
+}
+
+function beginReplaceOwnerEvaluation(owner, operation) {
+  if (operation?.operationId) {
+    WAKE_STATE_BY_OWNER.get(owner)?.waiterByOperationId.delete(operation.operationId);
+  }
+  return captureReplaceOwnerLevel(owner, operation);
+}
+
+function isPostSafeDetailDegraded(preDetail, curDetail) {
+  if (!preDetail || !curDetail) return true;
+  if (!areTailPartsEqual(preDetail.nonFloorTailParts, curDetail.nonFloorTailParts)) return true;
+  if (hasNodeReadinessDegraded(preDetail.nodeLevelById, curDetail.nodeLevelById)) return true;
+  if (curDetail.committedNodeFloor?.state !== SERVE_ELIGIBILITY_STATE.READY) return true;
+  return hasCommittedNodeFloorDegraded(
+    preDetail.committedNodeFloor, curDetail.committedNodeFloor) ||
+    hasCommittedNodeFloorDegraded(
+      preDetail.evaluatedCommittedNodeFloor, curDetail.committedNodeFloor);
+}
+
+function resolvePostSafeReplaceOwnerLevel(owner, operation, entryLevel) {
+  const preEval = resolveReplaceOwnerEntryLevel(owner, entryLevel);
+  if (!preEval) return null;
+  const current = captureReplaceOwnerLevel(owner, operation);
+  if (!current || current.levelKey === preEval.levelKey) return current || preEval;
+  const wakeState = WAKE_STATE_BY_OWNER.get(owner);
+  const preDetail = wakeState?.entryDetailByEntry.get(preEval);
+  const curDetail = wakeState?.entryDetailByEntry.get(current);
+  return isPostSafeDetailDegraded(preDetail, curDetail) ? preEval : current;
+}
+
+function resolvePostStoppingEffectWaitLevel(owner, operation, result, entryLevel) {
+  return result?.skipped === true ?
+    (entryLevel || null) :
+    captureReplaceOwnerLevel(owner, operation);
 }
 
 function resolveReplaceOwnerEntryLevel(owner, entryLevel) {
@@ -681,11 +774,15 @@ function shutdownReplaceOwnerWake(owner) {
 
 export {
   attachReplicaConsensusEvents,
+  beginReplaceOwnerEvaluation,
   wakeReplaceOwnersForReplicaRow,
   captureReplaceOwnerLevel,
   clearReplaceOwnerWaiter,
+  noteReplaceOwnerEvaluatedCommittedNodeFloor,
   noteReplaceOwnerObservedReplicaRows,
   registerReplaceOwnerWaiter,
+  resolvePostSafeReplaceOwnerLevel,
+  resolvePostStoppingEffectWaitLevel,
   resolveReplaceOwnerEntryLevel,
   shutdownReplaceOwnerWake,
 };

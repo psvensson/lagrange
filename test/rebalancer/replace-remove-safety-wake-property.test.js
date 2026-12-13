@@ -475,8 +475,7 @@ for (const partitionId of WAKE_PARTITIONS) {
   });
 
   test(`W7 (${partitionId}): improving owner-read refresh during evaluation ` +
-    'withholds the stale-baseline send at revalidation and progresses on the ' +
-    'immediate wake redrive without fallback advance', async (t) => {
+    'progresses immediately without spurious effect_revalidation_inputs_moved', async (t) => {
     await withScenario({
       partitionId,
       profiles: {[WAKE_NODE.SOURCE]: READINESS_PROFILE.SYSTEM_FLOOR},
@@ -489,13 +488,15 @@ for (const partitionId of WAKE_PARTITIONS) {
           return originalOwnerRead(...args);
         };
       const result = await scenario.execute();
-      t.equal(Boolean(result?.skipped), true,
-        'changed level during evaluation withholds immediate send at revalidation');
-      t.equal(result?.deferReason, 'effect_revalidation_inputs_moved',
-        'admitReplaceSourceRemovalEffect catches the level change on run 1');
+      t.not(result?.deferReason, 'effect_revalidation_inputs_moved',
+        'admitReplaceSourceRemovalEffect proceeds immediately on run 1');
+      t.equal(await scenario.readStep(), WORKFLOW_STEP.STOPPING,
+        'STOPPING intent is persisted immediately on run 1');
+      t.equal(scenario.removals.length, 1,
+        'REMOVE_REPLICA is sent immediately on run 1 without bounce');
       await settleWithoutFallback();
       t.same(await readProgress(scenario), PROGRESSED,
-        'subscribe-before-recheck redrives immediately and sends REMOVE_REPLICA');
+        'no duplicate removal or fallback advance after settling');
     });
   });
 }

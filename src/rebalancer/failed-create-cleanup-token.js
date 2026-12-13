@@ -193,7 +193,6 @@ function matchesTerminalFailedCreateAttemptToken({
 export {
   CREATE_TARGET_CLEANUP_DECISION,
   CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS,
-  ORPHANED_PRE_ACTIVE_CREATE_STATUSES,
   buildFailedCreateCleanupToken,
   buildFailedCreateRemoveToken,
   holdsReplicaRemovePrecondition,

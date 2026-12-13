@@ -39,6 +39,7 @@ import {REPLICA_OPERATION_UPDATE_DISPOSITION} from
   './replica-operation-update-disposition.js';
 import {
   captureReplaceOwnerLevel,
+  resolvePostStoppingEffectWaitLevel,
   resolveReplaceOwnerEntryLevel,
 } from './operation-workflow-replace-owner-wake.js';
 import {
@@ -605,7 +606,7 @@ async function reconcileReplaceStoppingOwner(owner, operation, context = {}) {
     // Reinstall the dispatch-cleared wait against the entry level.
     if (recordReplaceOwnerWait(owner, operation, waitReason, rowContext)) {
       owner.armReplaceOwnerWait?.(operation, waitReason,
-        context.entryLevel || null);
+        resolvePostStoppingEffectWaitLevel(owner, operation, result, context.entryLevel));
     }
     return result;
   }

@@ -1,5 +1,8 @@
 import {readCommittedNodeFloor} from './operation-workflow-committed-node-floor.js';
-import {noteReplaceOwnerObservedReplicaRows} from './operation-workflow-replace-owner-wake.js';
+import {
+  noteReplaceOwnerEvaluatedCommittedNodeFloor,
+  noteReplaceOwnerObservedReplicaRows,
+} from './operation-workflow-replace-owner-wake.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-owner.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 import {
@@ -549,6 +552,8 @@ async function evaluateRemoveSafetyWithCompetitors(context, operation, readCompe
   }
   const {removeSafetyReadiness, currentVoterReadyRows, operationReplicaId,
     projectedVoterReadyRows} = projection;
+  noteReplaceOwnerEvaluatedCommittedNodeFloor(
+    context, operation, projection.committedNodeFloor);
 
   const removingVoterReady = currentVoterReadyRows.some((row) =>
     context.isOperationReplicaRow(row, {

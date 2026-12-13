@@ -203,6 +203,22 @@ async function activateInitialReplicaLeadership(service, locallyExcludedFenced) 
   });
 }
 
+function startJoiningLearnerIfEligible(service, locallyExcludedFenced) {
+  if (!service.isJoiningExistingGroup || locallyExcludedFenced) {
+    return;
+  }
+  service.role = RaftRole.LEARNER;
+  service.seedLearnerPromotionWakeObservation();
+  service.logger.info(PARTITION_SERVICE_LOG_MSG.STARTING_AS_LEARNER, {
+    replicaId: service.replicaId,
+    partitionId: service.partitionId,
+    promotionCheckIntervalMs: service.learnerCatchUpCheckIntervalMs,
+  });
+  service.scheduleLearnerPromotion(
+    PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.INITIAL_DELAY,
+  );
+}
+
 class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
   /**
    * Resolve the current raft term when a live raft instance exists; the
@@ -520,18 +536,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         eventName === PARTITION_SERVICE_ROLE.FOLLOWER ||
         eventName === PARTITION_SERVICE_ROLE.CANDIDATE);
     };
-    if (this.isJoiningExistingGroup && !locallyExcludedFenced) {
-      this.role = RaftRole.LEARNER;
-      this.seedLearnerPromotionWakeObservation();
-      this.logger.info(PARTITION_SERVICE_LOG_MSG.STARTING_AS_LEARNER, {
-        replicaId: this.replicaId,
-        partitionId: this.partitionId,
-        promotionCheckIntervalMs: this.learnerCatchUpCheckIntervalMs,
-      });
-      this.scheduleLearnerPromotion(
-        PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.INITIAL_DELAY,
-      );
-    }
+    startJoiningLearnerIfEligible(this, locallyExcludedFenced);
     wirePartitionRaftLifecycleEvents(this, shouldIgnoreDemotionEvent);
     // The peers this replica joins are the ones its opened configuration
     // names (owner decision O1), each addressed from its committed node by
