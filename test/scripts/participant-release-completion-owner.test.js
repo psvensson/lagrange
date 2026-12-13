@@ -139,8 +139,12 @@ test('completion audit rejects a caller retry and changed nested-control routing
     '        const retryAfterMs = answer.retryAfterMs;\n' +
     '        await this.sleep(retryAfterMs);\n        completed += 1;'), SEED);
   const control = new Map(sources);
-  control.set(CONTROL, sources.get(CONTROL).replaceAll('requestParticipantRelease',
-    'completeParticipantRelease'));
+  const mutatedControl = replaceOnce(
+    sources.get(CONTROL),
+    'import {askParticipantRelease,',
+    'import {askParticipantRelease, completeParticipantRelease,',
+  ).replaceAll('await requestControlParticipantRelease(', 'await completeParticipantRelease(');
+  control.set(CONTROL, mutatedControl);
   rejectsContract(control, CONTROL);
 });
 

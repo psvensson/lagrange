@@ -82,6 +82,7 @@ function controlReleaseAnswerValid(answer, targetBuildDigest) {
     return false;
   }
   const first = census[0];
+  if (!Number.isSafeInteger(first.membership.term) || first.membership.term <= 0) return false;
   const voters = releaseMemberIds(first.membership, null);
   const votersKey = JSON.stringify(voters);
   const voterSet = new Set(voters);
