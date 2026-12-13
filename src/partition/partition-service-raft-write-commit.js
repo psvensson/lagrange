@@ -119,6 +119,7 @@ function releasedOnEndedTenure(service, handoff) {
 }
 
 const MAX_WRITE_PROPOSAL_BATCH = 64;
+const MALFORMED_BATCH_TURNS_ERROR = 'raft proposeBatch returned malformed turn list';
 
 function proposalBatchStateOf(service) {
   if (!service.pendingProposalBatch) {
@@ -145,21 +146,34 @@ function admitProposalForFlush(service, handoff) {
 }
 
 function submitCoalescedProposalSlice(service, slice) {
-  let turns = null;
   try {
-    turns = slice.length === 1 ?
+    const turns = slice.length === 1 ?
       [service.raft.propose(slice[0].handoff.entry)] :
       service.raft.proposeBatch(slice.map((item) => item.handoff.entry));
-  } catch (error) {
-    for (const item of slice) item.deferred.reject(error);
-  }
-  if (turns !== null) {
+    if (!Array.isArray(turns) || turns.length !== slice.length) {
+      throw new Error(MALFORMED_BATCH_TURNS_ERROR);
+    }
+    const chained = turns.map((turn) => turnChainValue(turn));
     for (let i = 0; i < slice.length; i += 1) {
-      Promise.resolve(turnChainValue(turns[i])).then(
+      Promise.resolve(chained[i]).then(
         slice[i].deferred.resolve,
         slice[i].deferred.reject,
       );
     }
+  } catch (error) {
+    for (const item of slice) item.deferred.reject(error);
+  }
+}
+
+function admitSingleQueuedProposal(service, item, slice) {
+  try {
+    if (admitProposalForFlush(service, item.handoff)) {
+      slice.push(item);
+    } else {
+      item.deferred.resolve(PROPOSAL_NOT_MADE);
+    }
+  } catch (error) {
+    item.deferred.reject(error);
   }
 }
 
@@ -168,17 +182,14 @@ function flushProposalBatch(service) {
   if (!state) return;
   state.scheduled = false;
   const queued = state.queue.splice(0, state.queue.length);
-  const itemsToSubmit = [];
-  for (const item of queued) {
-    if (admitProposalForFlush(service, item.handoff)) {
-      itemsToSubmit.push(item);
-    } else {
-      item.deferred.resolve(PROPOSAL_NOT_MADE);
+  let index = 0;
+  while (index < queued.length) {
+    const slice = [];
+    while (index < queued.length && slice.length < MAX_WRITE_PROPOSAL_BATCH) {
+      admitSingleQueuedProposal(service, queued[index], slice);
+      index += 1;
     }
-  }
-  for (let offset = 0; offset < itemsToSubmit.length; offset += MAX_WRITE_PROPOSAL_BATCH) {
-    submitCoalescedProposalSlice(
-      service, itemsToSubmit.slice(offset, offset + MAX_WRITE_PROPOSAL_BATCH));
+    if (slice.length > 0) submitCoalescedProposalSlice(service, slice);
   }
 }
 

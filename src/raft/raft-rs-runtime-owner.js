@@ -2002,8 +2002,6 @@ function runScheduledInboundDrain(group, passBudget = null) {
   }
 }
 
-const NOOP_BATCH_DEFERRED = Object.freeze({resolve() {}, reject() {}});
-
 function runProposalBatchTurn(group, first, rest, firstDeferred) {
   const turn = !persistenceAdmitted(group) || group.closed ?
     perform(group, first) : perform(group, {...first, extraBatch: rest});
@@ -2026,7 +2024,7 @@ function executeProposeBatch(group, command) {
     if (wasEmpty) enqueue(group, () => drainQueuedProposalBatch(group));
     return pendingTurn(firstDeferred.promise);
   }
-  return enqueue(group, () => runProposalBatchTurn(group, first, rest, NOOP_BATCH_DEFERRED));
+  return enqueue(group, () => runProposalBatchTurn(group, first, rest, null));
 }
 
 function settleReplacingCommand(group, command, type) {

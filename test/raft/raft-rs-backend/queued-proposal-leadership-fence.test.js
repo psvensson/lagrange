@@ -32,7 +32,11 @@ import {
   RAFT_OPERATION_OUTCOME,
   RAFT_PROPOSAL_REFUSAL,
 } from '../../../src/raft/raft-operation-port-constants.js';
-import {turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
+import {
+  pendingTurn,
+  settleBatchTurn,
+  turnChainValue,
+} from '../../../src/raft/raft-rs-turn-answer.js';
 
 const REPLICAS = Object.freeze(['queued-fence-a', 'queued-fence-b', 'queued-fence-c']);
 const WITNESS_COMMAND = 'proposal-submitted-under-the-previous-leadership';
@@ -183,6 +187,94 @@ async () => {
     for (const turn of closedTurns) {
       assert.equal(turn.settled, true);
       assert.equal(turn.result.outcome, RAFT_OPERATION_OUTCOME.CORE_REFUSED);
+    }
+  } finally {
+    cluster.dispose();
+  }
+});
+
+test('settleBatchTurn and idle proposeBatch reject item 0 and items 1..N-1 with the same error ' +
+  'on async rejection', async () => {
+  const expectedError = new Error('injected-async-batch-rejection');
+  const d1 = Promise.withResolvers();
+  const d2 = Promise.withResolvers();
+  const settled = settleBatchTurn(
+    [{deferred: d1}, {deferred: d2}],
+    null,
+    pendingTurn(Promise.reject(expectedError)),
+  );
+  assert.equal(settled.settled, false);
+  const [r0, r1, r2] = await Promise.allSettled([
+    turnChainValue(settled), d1.promise, d2.promise,
+  ]);
+  assert.equal(r0.status, 'rejected', 'item 0 rejected instead of fulfilling with undefined');
+  assert.strictEqual(r0.reason, expectedError);
+  assert.equal(r1.status, 'rejected');
+  assert.strictEqual(r1.reason, expectedError);
+  assert.equal(r2.status, 'rejected');
+  assert.strictEqual(r2.reason, expectedError);
+
+  // Real-port regression: idle proposeBatch awaiting a pending inbound drain whose
+  // async resume throws must reject item 0 AND items 1..N-1 with the same error.
+  let throwOnNow = false;
+  let releaseSend = null;
+  let armSend = false;
+  const cluster = new PartitionNodeCluster({
+    partitionId: 'propose-batch-async-reject',
+    replicaIds: ['pbr-a', 'pbr-b', 'pbr-c'],
+    substrateFor: (id) => ({
+      timeSource: {
+        now: () => {
+          if (id === 'pbr-a' && throwOnNow) {
+            throwOnNow = false;
+            throw expectedError;
+          }
+          return Date.now();
+        },
+        setTimeout: (fn, ms, ...args) => setTimeout(fn, ms, ...args),
+        clearTimeout: (h) => clearTimeout(h),
+        setInterval: (fn, ms, ...args) => setInterval(fn, ms, ...args),
+        clearInterval: (h) => clearInterval(h),
+        charge: () => undefined,
+      },
+    }),
+    sendFor: (from, address, packet) => {
+      if (!armSend || from !== 'pbr-a') return undefined;
+      armSend = false;
+      return new Promise((resolve) => {
+        releaseSend = () => {
+          cluster.queue(from, address, packet);
+          resolve(DELIVERED_TO_PEER);
+        };
+      });
+    },
+  });
+  try {
+    cluster.tickers = ['pbr-a'];
+    assert.equal(cluster.settle(() => cluster.leaderReplicaId() === 'pbr-a',
+      {rounds: ELECTION_ROUNDS}), true, 'setup: pbr-a elected leader');
+    const leaderPort = cluster.node('pbr-a');
+    // Queue an inbound envelope on idle leader (without firing its scheduled drain)
+    // so idle proposeBatch enters drainInbound, suspends on async send, then throws
+    // on async resume inside drainInbound's continuation.
+    await turnChainValue(leaderPort.propose('warm-for-inbound'));
+    cluster.deliverAll();
+    const hb = cluster.replica('pbr-a').inbox.shift();
+    assert.ok(hb !== undefined, 'setup: follower response queued for pbr-a');
+    leaderPort.step(hb);
+    armSend = true;
+    const turns = leaderPort.proposeBatch(['rej-0', 'rej-1', 'rej-2']);
+    assert.equal(typeof releaseSend, 'function', 'premise: idle proposeBatch suspended in drain');
+    throwOnNow = true;
+    releaseSend();
+    const outcomes = await Promise.all(turns.map((turn) => turnChainValue(turn)));
+    for (let i = 0; i < outcomes.length; i += 1) {
+      assert.equal(outcomes[i]?.outcome, RAFT_OPERATION_OUTCOME.HOST_FAILURE,
+        `real-port item ${i} contained as HOST_FAILURE (never undefined or raw throw)`);
+      assert.equal(outcomes[i].reason, expectedError.message,
+        `real-port item ${i} preserved exact failure reason`);
+      assert.strictEqual(outcomes[i], outcomes[0],
+        `real-port item ${i} matched item 0 contained outcome`);
     }
   } finally {
     cluster.dispose();

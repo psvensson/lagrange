@@ -169,8 +169,10 @@ function executeProposalBatch({
   }
   if (firstTurn.settled) {
     for (const item of extras) item.deferred.resolve(firstTurn.result);
+    return [firstTurn, ...extras.map((item) => pendingTurn(item.deferred.promise))];
   }
-  return [firstTurn, ...extras.map((item) => pendingTurn(item.deferred.promise))];
+  return [firstTurn, ...extras.map((item) =>
+    pendingTurn(item.deferred.promise.then(undefined, () => firstTurn.pending)))];
 }
 
 export {

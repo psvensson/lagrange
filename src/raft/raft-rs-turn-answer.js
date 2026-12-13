@@ -131,14 +131,15 @@ function readHostAdmission(predicate) {
 // when the turn settled, or when its pending answer does.
 function settleBatchTurn(batch, firstDeferred, turn) {
   const resolveAll = (val) => {
-    firstDeferred.resolve(val);
+    if (firstDeferred !== null) firstDeferred.resolve(val);
     for (const item of batch) item.deferred.resolve(val);
     return val;
   };
   if (!turn.settled) {
     return pendingTurn(turn.pending.then(resolveAll, (err) => {
-      firstDeferred.reject(err);
+      if (firstDeferred !== null) firstDeferred.reject(err);
       for (const item of batch) item.deferred.reject(err);
+      if (firstDeferred === null) throw err;
     }));
   }
   return settledTurn(resolveAll(turn.result));

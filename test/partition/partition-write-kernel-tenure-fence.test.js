@@ -677,3 +677,100 @@ test('write-commit microtask coalescer batches same-turn concurrent writes throu
   assert.equal(staleAnswer.success, false);
   assert.equal(staleAnswer.failureCode, NOT_LEADER);
 }));
+
+test('write-commit microtask coalescer fences >64-item slices individually when ' +
+  'tenure renews during slice 0',
+() => withVirtualKernelLeader(async ({leader}) => {
+  const SLICE_LIMIT = 64;
+  const EXTRA_WRITES = 4;
+  const TOTAL = SLICE_LIMIT + EXTRA_WRITES;
+  const batchSizes = [];
+  leader.controllablePort.setProposeHandler((entry) => {
+    applyCommitted(leader, entry);
+    return null;
+  });
+  const realPort = leader.raft;
+  leader.raft = createRaftOperationPort({
+    ...realPort,
+    propose: (entry) => {
+      batchSizes.push(1);
+      return realPort.propose(entry);
+    },
+    proposeBatch: (entries) => {
+      batchSizes.push(entries.length);
+      const turns = realPort.proposeBatch(entries);
+      // Simulate synchronous announce() tenure renewal during slice 0 submission.
+      if (batchSizes.length === 1) renewWithoutRoleEdge(leader);
+      return turns;
+    },
+  });
+  const writes = [];
+  for (let i = 0; i < TOTAL; i += 1) {
+    writes.push(leader.executeQuery(INSERT_SQL, [200 + i, `s-${i}`],
+      {entryId: `slice-fence-${i}`}));
+  }
+  const answers = await Promise.all(writes);
+  assert.deepEqual(batchSizes, [SLICE_LIMIT],
+    'only slice 0 (64 writes) was handed to Raft; slice 1 was fenced before submission');
+  for (let i = 0; i < SLICE_LIMIT; i += 1) {
+    assert.equal(answers[i].success, true, `slice 0 write ${i} succeeded`);
+  }
+  for (let i = SLICE_LIMIT; i < TOTAL; i += 1) {
+    assert.equal(answers[i].success, false, `slice 1 write ${i} did not succeed`);
+    assert.equal(answers[i].failureCode, NOT_LEADER,
+      `slice 1 write ${i} released cleanly as NOT_LEADER (never handed to Raft)`);
+  }
+}));
+
+test('write-commit microtask coalescer isolates per-item admission throws and ' +
+  'rejects malformed/short proposeBatch turn arrays without hanging siblings',
+() => withVirtualKernelLeader(async ({leader}) => {
+  const batchSizes = [];
+  leader.controllablePort.setProposeHandler((entry) => {
+    applyCommitted(leader, entry);
+    return null;
+  });
+  const realPort = leader.raft;
+  leader.raft = createRaftOperationPort({
+    ...realPort,
+    proposeBatch: (entries) => {
+      batchSizes.push(entries.length);
+      return realPort.proposeBatch(entries);
+    },
+  });
+
+  // Case A: throw inside admitProposalForFlush for item 1 isolates item 1 while
+  // siblings 0 and 2 still coalesce and commit cleanly.
+  const originalMark = leader.markCommittedWriteProposal.bind(leader);
+  leader.markCommittedWriteProposal = (entryId, state) => {
+    if (entryId === 'admit-throw-1' && state === PROPOSAL_QUEUE_PROPOSAL_STATE.PROPOSED) {
+      throw new Error('injected-admit-proposal-throw');
+    }
+    return originalMark(entryId, state);
+  };
+  const caseA = await Promise.all([
+    leader.executeQuery(INSERT_SQL, [300, 'ok0'], {entryId: 'admit-ok-0'}),
+    leader.executeQuery(INSERT_SQL, [301, 'bad1'], {entryId: 'admit-throw-1'}),
+    leader.executeQuery(INSERT_SQL, [302, 'ok2'], {entryId: 'admit-ok-2'}),
+  ]);
+  leader.markCommittedWriteProposal = originalMark;
+  assert.deepEqual(batchSizes, [2], 'healthy siblings 0 and 2 still coalesced into proposeBatch(2)');
+  assert.equal(caseA[0].success, true, 'sibling 0 committed cleanly');
+  assert.equal(caseA[1].success, false, 'throwing item 1 failed cleanly without hanging');
+  assert.equal(caseA[2].success, true, 'sibling 2 committed cleanly');
+
+  // Case B: short/malformed turns array from proposeBatch rejects all items cleanly.
+  leader.raft = createRaftOperationPort({
+    ...realPort,
+    proposeBatch: () => [realPort.propose({ignored: true})],
+  });
+  const caseB = await Promise.all([
+    leader.executeQuery(INSERT_SQL, [303, 'short0'], {entryId: 'short-0'}),
+    leader.executeQuery(INSERT_SQL, [304, 'short1'], {entryId: 'short-1'}),
+    leader.executeQuery(INSERT_SQL, [305, 'short2'], {entryId: 'short-2'}),
+  ]);
+  for (const answer of caseB) {
+    assert.equal(answer.success, false, 'short turns array settled every write cleanly as failure');
+  }
+  leader.raft = realPort;
+}));
