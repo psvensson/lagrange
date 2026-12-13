@@ -42,4 +42,56 @@ Use current public SQL paths and the existing Scenario A telemetry. Census actua
 
 Correctness controls: delayed COMMIT and ROLLBACK; lost reply before and after commit; coordinator and participant restart/leadership change; source and target split/migration while PREPARED or decided; merge with multiple sources; stale route/epoch; duplicate decision; unavailable authoritative census; rollback/lock-release progress and eventual topology convergence. Assert actual row conservation and exactly one durable decision through public clients and physical state. No extra full corpus per variant.
 
-The output is a measured choice among A–D and a justified list of removable writes/hops. A result showing a different bottleneck is acceptable. No new GCP expenditure and no change to sealed acceptance.
+The output is a measured choice among A-D and a justified list of removable writes/hops. A result showing a different bottleneck is acceptable. No new GCP expenditure and no change to sealed acceptance.
+
+## Approved Architectural Direction (2026-12-13, Design-Only -- Physical Migration Not Approved)
+
+Following the adversarial metadata audit (`metadata-consensus.md`, which refuted both zero-occurrence-consumer and zero-cross-domain-invariant assumptions and rejected concentrating transaction decisions into a single fixed `meta-tx` group) and the live 7-on-3 `rolling-restart` investigation (`7aef0183a` / `3cf5a1731`), the approved **architectural direction** is:
+
+- **Small authoritative metadata plane (`meta-core`)**: membership, placement, topology, schema lifecycle, mutable catalog, and activation/protocol-epoch authority.
+- **Independently scalable key-addressed transaction custody (`sql_transactions-s*`)**: sharded consensus ownership of transaction decisions and participant obligations, decoupling transaction write scaling from metadata authority cost.
+- **Application partitions**: independent data and compute placement.
+- **Separate bulk and observation data**: immutable artifact payloads (`artifact_payload_chunks`) and high-volume diagnostic/log records.
+
+This section establishes the **logical ownership and safety contracts** that must hold before any physical layout selection, shard-routing algorithm, or migration implementation is authorized.
+
+### Logical Ownership & Safety Contract
+
+1. **Decision and participant-set co-location**:
+   - Each transaction's decision record (`sql_transactions`) and its participant enlistment/settlement obligation rows (`sql_transaction_participants`) MUST be co-located within the same logical key-addressed custody shard (`shardKey = txCustodyKey(transactionId)`).
+   - Co-location guarantees atomic single-shard decision + participant-manifest commitment and eliminates cross-shard distributed writes during enlistment, commit/abort decision, and settlement progress updates.
+
+2. **Durable transaction identity independent of physical routing**:
+   - A transaction's canonical identity `(transactionId, custodyKey, protocolEpoch)` is immutable and independent of physical partition ID, Raft group ID, replica identity, node ID, or leader incarnation.
+   - Routing resolves `custodyKey -> current shard owner` through `meta-core` authoritative range metadata, never by encoding physical partition IDs into the transaction ID or participant recovery pointers.
+   - Participants persist `(transactionId, custodyKey, protocolEpoch)` alongside staged `PREPARE` state so any participant can rediscover the authoritative decision shard after coordinator crash, leadership change, or shard split/merge.
+
+3. **Recovery during shard movement and leadership change**:
+   - **Leadership change**: A newly elected shard leader recovers every non-terminal decision and unsettled participant obligation solely from the shard's committed Raft log / durable SQLite state; it may advance settlement or abort undecided work, but MUST NEVER overwrite an immutable `COMMITTED`/`ABORTED` decision.
+   - **Shard split / merge / replica replacement**: Any split, merge, or replacement carrying transaction custody rows MUST enforce the same pre-snapshot transaction exclusion and applied-watermark fencing established in `pre-snapshot-transaction-exclusion-045`. Moving a key range transfers both decision and participant rows atomically inside the cutover snapshot; stale-epoch coordinators referencing a moved range are fenced and refused with typed routing-stale errors (never falling back to an old shard or cached answer).
+
+4. **Retention of unresolved obligations and decision records**:
+   - Decision records and participant obligations remain durably retained until positive, verified settlement evidence is recorded for every enlisted participant (or explicit terminal retention policy is satisfied).
+   - Wall-clock timeouts NEVER grant permission to discard an unresolved decision or forget a prepared participant's obligation; garbage collection requires positive settlement closure and cannot outrun slow or partitioned participants.
+
+5. **Bounded recovery discovery without global scans**:
+   - Each transaction-custody shard maintains a local indexed view of unresolved transactions (`state IN ('PREPARING', 'COMMITTED_UNSETTLED', 'ABORTED_UNSETTLED')`, ordered by `updated_at` / `tx_seq`) so shard-local recovery scans ONLY its own unresolved working set in `O(unresolved_in_shard)`, never scanning closed history or all shards globally.
+   - Participant-side orphan recovery queries ONLY the specific custody shard owning `custodyKey` via bounded, retryable authoritative lookup -- never broadcasting across all transaction shards.
+
+6. **Narrow single-partition fast path (where semantics strictly permit)**:
+   - Eligibility requires proof BEFORE any durable side effect that the complete participant set, all locking reads, global-index work, and pre-PREPARE obligations belong to one authoritative data partition (distinguishing autocommit single-statement writes from interactive multi-statement transactions).
+   - Eligible transactions commit directly in the participant's Raft group with zero custody-shard hop; any transaction whose eligibility is unestablished or invalidated before commit enters the canonical general sharded-custody path BEFORE any conflicting effect (never switching mid-commit and never introducing a silent fallback).
+
+7. **Decoupled logical protocol barrier for partition release (`TransactionCustodyBarrier`)**:
+   - Live 7-on-3 `rolling-restart` (`7aef0183a` / `3cf5a1731`) exposed that today's `releaseControlOwnerFirst` couples the release of every dependent partition (`nodes-p1`, `services-p1`, data partitions) to synchronous availability of one physical partition (`sql_transactions-p1`).
+   - Under sharded transaction custody, partition release MUST NOT synchronously RPC a single physical transaction shard or fan out across `K` transaction shards:
+     - Define a canonical consensus-committed **`TransactionCustodyBarrier`** record in `meta-core`: `{ protocolVersion, targetBuildDigest, custodyEpoch, schemaDigest, enforcerDigest, state: RETIRED_AND_ENFORCED | MIGRATING, requiredShardSetDigest }`.
+     - During an upgrade/migration epoch, each pre-existing custody shard `S_i` independently completes local origin installation, legacy-row drain, and `ENFORCED` schema activation under `(targetBuildDigest, custodyEpoch)` and reports its fenced shard completion to `meta-core`. Only when every required shard completes does `meta-core` commit `state = RETIRED_AND_ENFORCED`.
+     - **Monotonicity invariant**: Under a fixed `targetBuildDigest`, any newly split custody shard or replacement replica bootstraps directly from a post-origin `ENFORCED` snapshot/schema; normal replica replacement, rolling restart, or shard split under the same build CANNOT resurrect pre-origin legacy transactions or regress `RETIRED_AND_ENFORCED`.
+     - **Dependent data partition release**: Pre-PAUSE and pre-RESUME, a releasing data partition verifies a **quorum-fresh `meta-core` authority read** proving `TransactionCustodyBarrier.state === RETIRED_AND_ENFORCED` for `(custodyEpoch, targetBuildDigest, schemaDigest, enforcerDigest)` with no revocation/upgrade between PAUSE and RESUME, and binds `(custodyEpoch, targetBuildDigest)` into its admission proof so any stale-epoch `PREPARE`/`COMMIT` is rejected at participant admission.
+     - **Zero circularity for `meta-core`**: System metadata partitions (`nodes`, `services`, `partitions`, `replica_operations`, `control_plane_publications`) release solely on their own committed Raft quorum, durable origin, build provenance, and local drain census -- never blocking on any physical `sql_transactions-s*` shard.
+
+### Open Prerequisites Before Selecting Physical Layout or Approving Migration
+
+- Confirm live 7-on-3 `rolling-restart` passes cleanly with the transitional quorum OPEN control repair (`work/track1-participant-release-20261213`).
+- Complete bounded logical-custody prototype and workload census (comparing single-partition vs multi-partition transaction rates, shard count elasticity, and split/merge recovery under delayed `COMMIT`/`ROLLBACK`) without starting physical metadata migration.

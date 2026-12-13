@@ -121,3 +121,50 @@ Measurement definitions (keep strictly disambiguated across all Increment 1/2 co
 | `mixed-1active-31quiet-w4` txs / p50 / wps | `200` / `36.25ms` / `115.6` | `200` / `144.82ms` / `27.5` | `136` / `19.40ms` / `204.6` | `136` / `20.84ms` / `155.2` | `-32.0%` txs / `-42.5%` p50 / `+34.3%` wps |
 | `spread-16g-1each` txs / unsynced | `80` / `16` | `80` / `16` | `64` / `0` | `64` / `0` | `-20.0%` txs / `-100%` unsynced |
 | `PartitionService` 3-node (`w2`/`w4`/`w8`, 1c) | n/a | n/a | n/a | `60`/`54`/`51` syncs (`12`/`6`/`3` leader syncs, `0` unsynced) | `-50%` / `-75%` / `-87.5%` leader syncs |
+
+## 2026-12-13 Final `6ddb30b93` Matched Baseline & Increment 2 Bounded Prototypes
+
+After publishing Increment 1 with the deferred-`afterCommit` and `canSendCoalescedOutbound` correctness repairs (`6ddb30b93`), we re-ran the exact matched local fixtures (`track-b-inc1-benchmark.mjs` and `track-b-inc1c-partition-service-bench.mjs`) on final `6ddb30b93` and separately prototyped and measured **Increment 2a (`propose_batch` only, `603ba030d`)** and **Increment 2b (Fused Per-Group Ready `F2` only, `e0a3a1950`)** on disjoint branches directly off `6ddb30b93` (zero `raft-rs` fork; no multi-group `tick_batch`).
+
+### 1. Matched Verification of Final Published `6ddb30b93` (Zero Regression vs Intermediate `9bb84c874`)
+
+- **Quiet 64-group (192 replicas, 2000ms sim, Observer-OFF):** `249.8 ms` CPU / `236.6 ms` wall / `4.88 ms` GC at `127,104` crossings (`993`/group/sim-s), matching intermediate `1c` (`247.9 ms` CPU) vs `06fd7ab91` baseline (`280.5 ms` CPU).
+- **`PartitionService` 3-node (real SQLite + loopback, 24 writes, matched runs on `6ddb30b93`):**
+  - `w=1`: `199.9 - 205.7` writes/s, `p50 4.56 - 4.74 ms`, `72` FULL syncs (`3.00`/write), `0` unsynced, `144` total SQLite txs.
+  - `w=2`: `264.9 - 266.3` writes/s, `p50 7.03 - 7.25 ms`, `60` FULL syncs (`12` leader + `48` follower), `128 - 130` total SQLite txs.
+  - `w=4`: `259.4 - 302.4` writes/s, `p50 12.74 - 12.84 ms`, `54` FULL syncs (`6` leader + `48` follower), `120` total SQLite txs.
+  - `w=8`: `258.2 - 359.5` writes/s, `p50 21.46 - 27.13 ms`, `51` FULL syncs (`3` leader + `48` follower), `110` total SQLite txs.
+
+### 2. Increment 2a Prototype -- Native `propose_batch` Only (`603ba030d`, Alternative A, Unforked `raft 0.7.0`)
+
+Mechanism: thin WASM export `propose_batch(handle, entries)` in `vendor/raft-rs-wasm/src/lib.rs` validates non-empty `Uint8Array[]`, enforces `n.rn.raft.state == StateRole::Leader` locally (preventing follower `MsgPropose` forwarding), and calls `n.rn.step(Message { msg_type: MsgPropose, entries })` so `raft 0.7.0`'s existing `Raft::step_leader` appends all `k` entries atomically and invokes `bcast_append()` ONCE (bounded by `max_size_per_msg = 1 MiB` and consuming 1 `max_inflight_msgs` slot instead of `k`). Single proposals remain on `propose`.
+
+| `PartitionService` 3-node (24 writes, RF3) | Final `6ddb30b93` | **Inc 2a (`603ba030d`)** | Delta |
+| --- | ---: | ---: | ---: |
+| `w=1` throughput / p50 / FULL syncs / SQLite txs | `199.9/s` / `4.74ms` / `72` / `144` | **`208.1/s` / `4.45ms` / `72` / `144`** | `+4.1%` / `-6.0%` / `0%` (zero `w=1` regression) |
+| `w=2` throughput / p50 / FULL syncs / entries/sync | `264.9/s` / `7.03ms` / `60` / `1.20` | **`460.3/s` / `4.16ms` / `36` / `2.00`** | **`+73.8%` (`1.74x`) / `-40.9%` p50 / `-40.0%` syncs** |
+| `w=4` throughput / p50 / FULL syncs / entries/sync | `259.4/s` / `12.84ms` / `54` / `1.33` | **`802.6/s` / `4.50ms` / `18` / `4.00`** | **`+209.4%` (`3.09x`) / `-65.0%` p50 / `-66.7%` syncs** |
+| `w=8` throughput / p50 / FULL syncs / entries/sync | `359.5/s` / `21.46ms` / `51` / `1.41` | **`1,385.3/s` / `5.44ms` / `9` / `8.00`** | **`+285.3%` (`3.85x`) / `-74.7%` p50 / `-82.4%` syncs** |
+| `w=8` follower FULL syncs / total SQLite txs | `48` / `110` (`4.58`/write) | **`6` / `18` (`0.75`/write)** | **`-87.5%` follower syncs / `-83.6%` SQLite txs** |
+
+Edge cases verified (`test/raft/raft-rs-propose-batch.test.js`, independently approved by `subagent:a3aa22a9`): `> 1 MiB` batch (3 x 512 KiB) bounded framing + `send_append_aggressively` catch-up, empty/non-`Uint8Array`/Follower/Candidate refusal without WASM trap or forwarding, mixed `submittedTerm` partition, leadership transfer -> `TRANSFER_IN_PROGRESS`, and `k = 16 > max_inflight_msgs (8)` committing in one round.
+
+### 3. Increment 2b Prototype -- Fused Per-Group Ready `F2` Only (`e0a3a1950`, Isolated from 2a & `tick_batch`)
+
+Mechanism: thin per-group WASM exports `poll_ready(handle)` and `tick_and_poll_ready(handle)` fast-advance ONLY when `snapshot == 0 && entries.is_empty() && hs.is_none() && committed_entries.is_empty() && read_states.is_empty() && removed_leader_messages.is_empty() && !must_sync`, returning `null` (zero serde) when `!has_ready()` and returning `{fastAdvanced: true, hasMoreReady, softState, messages, persistedMessages}` otherwise (preserving every semantically significant effect, census counter, `softState` announcement, and `persistenceAdmitted` pre-check).
+
+| Workload (matched vs `6ddb30b93`) | Final `6ddb30b93` | **Inc 2b `F2` (`e0a3a1950`)** | Delta |
+| --- | ---: | ---: | ---: |
+| Quiet 64g (192r) crossings (2s / per-g/s) | `127,104` (`993`) | **`57,984` (`453`)** | **`-54.4%` (`-69,120` crossings)** |
+| Quiet 64g Observer-OFF wall / CPU | `222.1ms` / `233.0ms` | **`198.3ms` / `217.4ms`** | **`-10.7%` wall / `-6.7%` CPU** |
+| Quiet 64g Observer-ON CPU | `274.2ms` | **`228.5ms`** | **`-16.7%` CPU** |
+| Mixed `1 active + 31 quiet` (`w=1` / `w=4`) CPU | `31.8ms` / `23.8ms` | **`29.0ms` / `20.8ms`** | **`-8.8%` / `-12.6%` CPU** |
+| `PartitionService` `w=1` / `w=4` / `w=8` CPU | `71.6ms` / `73.8ms` / `49.1ms` | `73.7ms` / **`56.5ms` / `44.2ms`** | `+2.9%` / **`-23.4%` / `-10.0%` CPU** |
+
+### Discriminating Conclusion (Increment 2a vs 2b vs Multi-Group `tick_batch`)
+
+- **Bare JS/WASM crossing cost measured**: Eliminating `69,120` bare crossings (`-54.4%`) saved `15.6 ms` Observer-OFF CPU across 192 replicas over 2 simulated seconds (~`0.22 us` per eliminated crossing). The remaining `~217 ms` of quiet 64-group CPU is dominated by heartbeat message serde/dispatch (`10,240` `step()` calls + `7,680` serialized heartbeat batches) and total control-plane group count, NOT bare JS/WASM function call overhead.
+- **Priority order confirmed**:
+  1. **Increment 2a (`propose_batch`)** delivers the largest concrete win (`3.85x` `w=8` throughput, `-82.4%` FULL syncs, `-83.6%` SQLite txs, zero `w=1` regression) with minimal surface area and zero `raft-rs` fork.
+  2. **Increment 2b (`F2` Fused Per-Group Ready)** delivers a clean secondary win (`-54.4%` crossings, `-6.7%` to `-12.6%` quiet/mixed CPU, `-12` lines in `raft-rs-runtime-owner.js`, `2` complexity ratchets tightened).
+  3. **Multi-group `tick_batch`** has low remaining bare-crossing leverage relative to its fairness/ordering complexity and remains deferred unless live physical-cluster CPU profiles show per-tick JS loop dispatch dominating after control-plane group consolidation.
