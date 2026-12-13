@@ -1,0 +1,532 @@
+/**
+ * Live CLI and HTTP adapters for release publishability checks, pre-tag
+ * candidate bundle reuse, and post-tag channel reconciliation (npm, Docker
+ * Hub, GitHub Releases, and publication receipt custody).
+ */
+
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {execGit} from '../checks/git-invocation.js';
+import {
+  BUNDLE_ERROR,
+  CandidateBundleError,
+  verifyAndLoadCandidateBundle,
+} from './candidate-bundle.js';
+import {
+  RECONCILE_OUTCOME,
+  RECONCILE_STATE,
+  ReconcileError,
+  observeNpmState,
+} from './channel-reconciler.js';
+
+const CFG = Object.freeze({
+  ENCODING: 'utf8', INDENT: 2, NL: '\n', EMPTY: '', DOT: '.', SPACE: ' ', TRUE_STR: 'true',
+  WIN32: 'win32', NPM_WIN: 'npm.cmd', NPM_POSIX: 'npm', DOCKER_BIN: 'docker', GH_BIN: 'gh',
+  NPM_REG: 'https://registry.npmjs.org/', NPM_REG_FLAG: '--registry',
+  DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
+  DOCKER_HOST: 'docker.io', DOCKER_AUTH: 'https://auth.docker.io/token',
+  DOCKER_REG: 'https://registry-1.docker.io/v2', DOCKERHUB_API: 'https://hub.docker.com/v2',
+  OIDC_AUDIENCE: 'npm:registry.npmjs.org', WORKFLOW_MARKER: '/.github/workflows/release.yml@',
+  GITHUB_HOSTED: 'github-hosted', MAX_BUF: 16 * 1024 * 1024, HTTP_404: 404,
+  RELEASES_DIR: 'data/releases', RECEIPT_ASSET: 'release-receipt.json',
+  SHA256: 'sha256', HEX: 'hex', BASE64: 'base64', BASE64URL: 'base64url',
+  SHA256_PREFIX: 'sha256:', LATEST: 'latest', PRE_MARK: '-',
+  HDR_AUTH: 'authorization', HDR_ACCEPT: 'accept', HDR_CACHE: 'cache-control',
+  HDR_CTYPE: 'content-type', HDR_DIGEST: 'docker-content-digest',
+  MIME_JSON: 'application/json', MIME_OCTET: 'application/octet-stream',
+  NO_STORE: 'no-store', NO_CACHE: 'no-cache',
+  MANIFEST_ACCEPT: 'application/vnd.oci.image.manifest.v1+json, ' +
+    'application/vnd.docker.distribution.manifest.v2+json',
+  POST: 'POST', PATCH: 'PATCH', SCOPE_PULL: 'pull', SCOPE_PULL_PUSH: 'pull,push',
+  ACCESS_REPO: 'repository', ACT_PULL: 'pull', ACT_PUSH: 'push',
+  CHECK_NPM: 'live_npm_registry', CHECK_OIDC: 'live_npm_oidc',
+  CHECK_DOCKER: 'live_docker_scope',
+  ERR_MALFORMED_JWT: 'malformed JWT token',
+  ERR_OIDC_UNAVAILABLE: 'GitHub OIDC token endpoint unavailable',
+  ERR_OIDC_MISMATCH: 'OIDC claims mismatch',
+  ERR_DOCKER_CREDS: 'Docker Hub credentials missing',
+  ERR_DOCKER_SCOPE: 'Docker scope lacks pull+push',
+  ERR_LOCAL_REMOTE_DISAGREE: 'local and remote release receipts disagree',
+  ERR_REMOTE_RECEIPT_MALFORMED: 'remote release-receipt.json is malformed JSON',
+  ERR_REMOTE_RECEIPT_CONFLICT: 'remote release-receipt.json disagrees with candidate receipt',
+  TMP_ASSET_PREFIX: 'lagrange-gh-asset-',
+  NPM_POLL_ATTEMPTS: 40,
+  NPM_POLL_DELAY_MS: 15000,
+});
+
+const CLI = Object.freeze({
+  PUBLISH: 'publish', ACCESS: '--access', PUBLIC: 'public', PROVENANCE: '--provenance',
+  TAG_OPT: '--tag', LOGIN: 'login', USERNAME: '--username', PASS_STDIN: '--password-stdin',
+  PUSH: 'push', TAG: 'tag', RELEASE: 'release', VIEW: 'view', CREATE: 'create',
+  UPLOAD: 'upload', EDIT: 'edit', API: 'api', DOWNLOAD: 'download', RUN: 'run',
+  JSON_OPT: '--json', DRAFT: '--draft', DRAFT_FALSE: '--draft=false', VERIFY_TAG: '--verify-tag',
+  TITLE: '--title', NOTES_FILE: '--notes-file', PRERELEASE: '--prerelease',
+  LATEST_OPT: '--latest', LATEST_FALSE: '--latest=false', JQ: '--jq', JQ_TAG: '.tag_name',
+  PATTERN_OPT: '--pattern', OUTPUT_OPT: '--output', NAME_OPT: '-n', DIR_OPT: '-D',
+  GH_FIELDS: 'isDraft,isPrerelease,url,assets,targetCommitish',
+  GIT_C: '-c', GIT_VERSORT: 'versionsort.suffix=-', GIT_LIST: '--list',
+  GIT_TAG_GLOB: 'v[0-9]*', GIT_SORT: '--sort=-version:refname',
+});
+
+const PATTERNS = Object.freeze({
+  FULL_SHA: /^[0-9a-f]{40}$/u,
+  GH_NOT_FOUND: /release not found|404|Not Found/iu,
+});
+
+const NPM_BIN = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function runToolChecked(bin, args, {cwd, env, input} = {}) {
+  const res = spawnSync(bin, args, {
+    cwd, env: env || process.env, input, encoding: CFG.ENCODING, maxBuffer: CFG.MAX_BUF,
+  });
+  if (res.status !== 0) {
+    const err = new Error(
+      `${bin} ${args.join(CFG.SPACE)} exited ${res.status}: ${res.stderr || res.stdout}`,
+    );
+    err.stdout = res.stdout || CFG.EMPTY;
+    err.stderr = res.stderr || CFG.EMPTY;
+    err.status = res.status;
+    throw err;
+  }
+  return res.stdout || CFG.EMPTY;
+}
+
+async function fetchDockerBearerToken(dockerRepo, scope, auth, fetchImpl = fetch) {
+  const url = `${CFG.DOCKER_AUTH}?service=registry.docker.io&scope=repository:${dockerRepo}:${scope}`;
+  const headers = {};
+  if (auth.username && auth.token) {
+    const encoded = Buffer.from(`${auth.username}:${auth.token}`, CFG.ENCODING)
+      .toString(CFG.BASE64);
+    headers[CFG.HDR_AUTH] = `Basic ${encoded}`;
+  }
+  const res = await fetchImpl(url, {headers, cache: CFG.NO_STORE});
+  if (!res.ok) throw new Error(`Docker auth HTTP ${res.status}`);
+  return (await res.json()).token;
+}
+
+function decodeJwtPayload(token) {
+  const parts = String(token || CFG.EMPTY).split(CFG.DOT);
+  if (parts.length < 2) throw new Error(CFG.ERR_MALFORMED_JWT);
+  return JSON.parse(Buffer.from(parts[1], CFG.BASE64URL).toString(CFG.ENCODING));
+}
+
+async function checkLiveNpm({packageName, version, allowExisting, fetchImpl}) {
+  const res = await fetchImpl(new URL(encodeURIComponent(packageName), CFG.NPM_REG), {
+    cache: CFG.NO_STORE, headers: {[CFG.HDR_ACCEPT]: CFG.MIME_JSON},
+  });
+  if (!res.ok) return {id: CFG.CHECK_NPM, ok: false, detail: `npm HTTP ${res.status}`};
+  const meta = await res.json();
+  const exists = Boolean(meta.versions && meta.versions[version]);
+  const ok = meta.name === packageName && (allowExisting || !exists);
+  return {
+    id: CFG.CHECK_NPM, ok,
+    detail: ok ? `${packageName}@${version} publishable (existing=${exists})` :
+      `${packageName}@${version} rejected (name=${meta.name}, existing=${exists})`,
+  };
+}
+
+async function checkLiveOidc({env, fetchImpl}) {
+  const reqUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const reqToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!reqUrl || !reqToken) {
+    return {id: CFG.CHECK_OIDC, ok: false, detail: CFG.ERR_OIDC_UNAVAILABLE};
+  }
+  const res = await fetchImpl(`${reqUrl}&audience=${CFG.OIDC_AUDIENCE}`, {
+    headers: {[CFG.HDR_AUTH]: `bearer ${reqToken}`}, cache: CFG.NO_STORE,
+  });
+  if (!res.ok) return {id: CFG.CHECK_OIDC, ok: false, detail: `OIDC HTTP ${res.status}`};
+  const payload = decodeJwtPayload((await res.json()).value);
+  const valid = payload.repository === env.GITHUB_REPOSITORY &&
+    String(payload.workflow_ref || CFG.EMPTY).includes(CFG.WORKFLOW_MARKER) &&
+    (!payload.runner_environment || payload.runner_environment === CFG.GITHUB_HOSTED);
+  return {
+    id: CFG.CHECK_OIDC, ok: valid,
+    detail: valid ? `OIDC verified for ${payload.repository}` : CFG.ERR_OIDC_MISMATCH,
+  };
+}
+
+async function checkLiveDocker({dockerRepo, env, fetchImpl}) {
+  const username = env.DOCKERHUB_USERNAME;
+  const token = env.DOCKERHUB_TOKEN;
+  if (!username || !token) {
+    return {id: CFG.CHECK_DOCKER, ok: false, detail: CFG.ERR_DOCKER_CREDS};
+  }
+  try {
+    const bearer = await fetchDockerBearerToken(
+      dockerRepo, CFG.SCOPE_PULL_PUSH, {username, token}, fetchImpl,
+    );
+    const payload = decodeJwtPayload(bearer);
+    const entry = (payload.access || []).find(
+      (a) => a.type === CFG.ACCESS_REPO && a.name === dockerRepo,
+    );
+    const actions = new Set(entry?.actions || []);
+    const ok = actions.has(CFG.ACT_PULL) && actions.has(CFG.ACT_PUSH);
+    return {
+      id: CFG.CHECK_DOCKER, ok,
+      detail: ok ? `Docker Hub pull+push verified on ${dockerRepo}` : CFG.ERR_DOCKER_SCOPE,
+    };
+  } catch (error) {
+    return {id: CFG.CHECK_DOCKER, ok: false, detail: error.message};
+  }
+}
+
+async function runLivePublishabilityChecks({
+  packageName = CFG.DEFAULT_PKG, version, dockerRepo = CFG.DEFAULT_REPO,
+  allowExisting = false, env = process.env, fetchImpl = fetch,
+} = {}) {
+  const checks = [await checkLiveNpm({packageName, version, allowExisting, fetchImpl})];
+  if (env.GITHUB_ACTIONS === CFG.TRUE_STR) checks.push(await checkLiveOidc({env, fetchImpl}));
+  checks.push(await checkLiveDocker({dockerRepo, env, fetchImpl}));
+  return {ok: checks.every((c) => c.ok), checks};
+}
+
+function pollNpmAttempt({readMetadata, candidate, remaining, delayMs, sleep}) {
+  return readMetadata(candidate.packageName).then((meta) => {
+    const state = observeNpmState(candidate, meta);
+    if (state.state === RECONCILE_STATE.MATCHES_CANDIDATE ||
+        state.state === RECONCILE_STATE.CONFLICT) {
+      return meta;
+    }
+    if (remaining <= 1) return meta;
+    return sleep(delayMs).then(() => pollNpmAttempt({
+      readMetadata, candidate, remaining: remaining - 1, delayMs, sleep,
+    }));
+  }, (error) => {
+    if (remaining <= 1) {
+      throw new ReconcileError(
+        RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, `npm propagation poll failed: ${error.message}`,
+      );
+    }
+    return sleep(delayMs).then(() => pollNpmAttempt({
+      readMetadata, candidate, remaining: remaining - 1, delayMs, sleep,
+    }));
+  });
+}
+
+function createLiveNpmAdapter({
+  registryUrl = CFG.NPM_REG,
+  fetchImpl = fetch,
+  runTool = runToolChecked,
+  pollAttempts = CFG.NPM_POLL_ATTEMPTS,
+  pollDelayMs = CFG.NPM_POLL_DELAY_MS,
+  sleep = defaultSleep,
+} = {}) {
+  const readMetadata = async (packageName) => {
+    const res = await fetchImpl(new URL(encodeURIComponent(packageName), registryUrl), {
+      cache: CFG.NO_STORE,
+      headers: {[CFG.HDR_ACCEPT]: CFG.MIME_JSON, [CFG.HDR_CACHE]: CFG.NO_CACHE},
+    });
+    if (res.status === CFG.HTTP_404) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
+  return {
+    readMetadata,
+    async publish({tarballPath, distTag}) {
+      runTool(NPM_BIN, [
+        CLI.PUBLISH, tarballPath, CLI.ACCESS, CLI.PUBLIC, CLI.PROVENANCE,
+        CFG.NPM_REG_FLAG, registryUrl, CLI.TAG_OPT, distTag,
+      ]);
+    },
+    observePublishedCandidate(candidate) {
+      return pollNpmAttempt({
+        readMetadata, candidate, remaining: Math.max(1, pollAttempts),
+        delayMs: pollDelayMs, sleep,
+      });
+    },
+  };
+}
+
+function parseDockerRemoteConfig(manifestDigest, configDigest, config) {
+  const rootFsDiffIds = Array.isArray(config?.rootfs?.diff_ids) ? config.rootfs.diff_ids : [];
+  const labels = (config?.config && config.config.Labels) ? config.config.Labels : {};
+  return {manifestDigest, configDigest, rootFsDiffIds, labels};
+}
+
+async function inspectDockerRemoteTag(dockerRepo, tag, auth, fetchImpl = fetch) {
+  const bearer = await fetchDockerBearerToken(dockerRepo, CFG.SCOPE_PULL, auth, fetchImpl);
+  const mRes = await fetchImpl(`${CFG.DOCKER_REG}/${dockerRepo}/manifests/${tag}`, {
+    headers: {[CFG.HDR_AUTH]: `Bearer ${bearer}`, [CFG.HDR_ACCEPT]: CFG.MANIFEST_ACCEPT},
+    cache: CFG.NO_STORE,
+  });
+  if (mRes.status === CFG.HTTP_404) return null;
+  if (!mRes.ok) throw new Error(`manifest HTTP ${mRes.status}`);
+  const manifestDigest = mRes.headers.get(CFG.HDR_DIGEST) || CFG.EMPTY;
+  const manifest = await mRes.json();
+  const configDigest = (manifest.config && manifest.config.digest) || CFG.EMPTY;
+  const cRes = await fetchImpl(`${CFG.DOCKER_REG}/${dockerRepo}/blobs/${configDigest}`, {
+    headers: {[CFG.HDR_AUTH]: `Bearer ${bearer}`}, cache: CFG.NO_STORE,
+  });
+  if (!cRes.ok) throw new Error(`config blob HTTP ${cRes.status}`);
+  return parseDockerRemoteConfig(manifestDigest, configDigest, await cRes.json());
+}
+
+function createLiveDockerAdapter({
+  root = process.cwd(), username = CFG.EMPTY, token = CFG.EMPTY,
+  fetchImpl = fetch, runTool = runToolChecked,
+} = {}) {
+  let loggedIn = false;
+  const ensureLogin = () => {
+    if (loggedIn || !username || !token) return;
+    runTool(CFG.DOCKER_BIN, [CLI.LOGIN, CLI.USERNAME, username, CLI.PASS_STDIN], {input: token});
+    loggedIn = true;
+  };
+  return {
+    inspectRemoteTag: (dockerRepo, tag) =>
+      inspectDockerRemoteTag(dockerRepo, tag, {username, token}, fetchImpl),
+    async pushTag(dockerRepo, tag) {
+      ensureLogin();
+      runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${CFG.DOCKER_HOST}/${dockerRepo}:${tag}`]);
+    },
+    async pushLatest(dockerRepo, version) {
+      ensureLogin();
+      const full = `${CFG.DOCKER_HOST}/${dockerRepo}`;
+      runTool(CFG.DOCKER_BIN, [CLI.TAG, `${full}:${version}`, `${full}:${CFG.LATEST}`]);
+      runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${full}:${CFG.LATEST}`]);
+    },
+    async assertLatestMonotonic(tag) {
+      const raw = execGit([
+        CLI.GIT_C, CLI.GIT_VERSORT, CLI.TAG, CLI.GIT_LIST, CLI.GIT_TAG_GLOB, CLI.GIT_SORT,
+      ], {cwd: root}).toString(CFG.ENCODING);
+      const tags = raw.split(CFG.NL).map((l) => l.trim()).filter(Boolean);
+      const latestTag = tags.find((entry) => !entry.includes(CFG.PRE_MARK));
+      if (latestTag && latestTag !== tag) {
+        throw new ReconcileError(
+          RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
+          `Refusing to move latest backward from ${latestTag} to ${tag}`,
+        );
+      }
+    },
+    async updateDescription({dockerRepo, overviewPath}) {
+      if (!username || !token) return;
+      const loginRes = await fetchImpl(`${CFG.DOCKERHUB_API}/users/login`, {
+        method: CFG.POST, headers: {[CFG.HDR_CTYPE]: CFG.MIME_JSON},
+        body: JSON.stringify({username, password: token}),
+      });
+      if (!loginRes.ok) throw new Error(`Docker Hub login HTTP ${loginRes.status}`);
+      const jwt = (await loginRes.json()).token;
+      const patchRes = await fetchImpl(`${CFG.DOCKERHUB_API}/repositories/${dockerRepo}/`, {
+        method: CFG.PATCH,
+        headers: {[CFG.HDR_CTYPE]: CFG.MIME_JSON, [CFG.HDR_AUTH]: `JWT ${jwt}`},
+        body: JSON.stringify({full_description: fs.readFileSync(overviewPath, CFG.ENCODING)}),
+      });
+      if (!patchRes.ok) throw new Error(`Docker Hub overview PATCH HTTP ${patchRes.status}`);
+    },
+  };
+}
+
+function downloadAssetViaCli(tag, assetName, runTool) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_ASSET_PREFIX));
+  const outPath = path.join(tmpDir, assetName);
+  try {
+    runTool(CFG.GH_BIN, [
+      CLI.RELEASE, CLI.DOWNLOAD, tag, CLI.PATTERN_OPT, assetName, CLI.OUTPUT_OPT, outPath,
+    ]);
+    return fs.readFileSync(outPath);
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+}
+
+function createLiveGitHubAdapter({
+  repository = CFG.DEFAULT_REPO, fetchImpl = fetch, runTool = runToolChecked, env = process.env,
+} = {}) {
+  const downloadAssetBuffer = async (release, asset) => {
+    if (asset.apiUrl) {
+      const headers = {[CFG.HDR_ACCEPT]: CFG.MIME_OCTET};
+      if (env.GH_TOKEN) headers[CFG.HDR_AUTH] = `Bearer ${env.GH_TOKEN}`;
+      const res = await fetchImpl(asset.apiUrl, {headers, cache: CFG.NO_STORE});
+      if (!res.ok) throw new Error(`download asset ${asset.name} HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    }
+    return downloadAssetViaCli(release.tag, asset.name, runTool);
+  };
+  return {
+    downloadAssetBuffer,
+    async getRelease(tag) {
+      try {
+        const parsed = JSON.parse(runTool(CFG.GH_BIN, [
+          CLI.RELEASE, CLI.VIEW, tag, CLI.JSON_OPT, CLI.GH_FIELDS,
+        ]));
+        const sha = PATTERNS.FULL_SHA.test(parsed.targetCommitish || CFG.EMPTY) ?
+          parsed.targetCommitish : null;
+        return {
+          tag, isDraft: Boolean(parsed.isDraft), isPrerelease: Boolean(parsed.isPrerelease),
+          url: parsed.url || null, commitSha: sha,
+          assets: (parsed.assets || []).map((a) => ({
+            name: a.name, url: a.url || null, apiUrl: a.apiUrl || null,
+            sha256: typeof a.digest === 'string' && a.digest.startsWith(CFG.SHA256_PREFIX) ?
+              a.digest : null,
+          })),
+        };
+      } catch (error) {
+        if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
+        throw error;
+      }
+    },
+    async getAssetSha256(release, asset) {
+      const buf = await downloadAssetBuffer(release, asset);
+      const hex = createHash(CFG.SHA256).update(buf).digest(CFG.HEX);
+      return `${CFG.SHA256_PREFIX}${hex}`;
+    },
+    async createDraftRelease({tag, title, notesPath, prerelease}) {
+      const args = [
+        CLI.RELEASE, CLI.CREATE, tag, CLI.DRAFT, CLI.VERIFY_TAG,
+        CLI.TITLE, title, CLI.NOTES_FILE, notesPath,
+      ];
+      if (prerelease) args.push(CLI.PRERELEASE);
+      runTool(CFG.GH_BIN, args);
+    },
+    async uploadAsset({tag, filePath}) {
+      runTool(CFG.GH_BIN, [CLI.RELEASE, CLI.UPLOAD, tag, filePath]);
+    },
+    async finalizeRelease({tag, title, notesPath, prerelease}) {
+      const flags = prerelease ? [CLI.PRERELEASE, CLI.LATEST_FALSE] : [CLI.LATEST_OPT];
+      runTool(CFG.GH_BIN, [
+        CLI.RELEASE, CLI.EDIT, tag, CLI.DRAFT_FALSE,
+        CLI.TITLE, title, CLI.NOTES_FILE, notesPath, ...flags,
+      ]);
+    },
+    async getLatestTag() {
+      try {
+        return runTool(CFG.GH_BIN, [
+          CLI.API, `repos/${repository}/releases/latest`, CLI.JQ, CLI.JQ_TAG,
+        ]).trim();
+      } catch (error) {
+        if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
+        throw error;
+      }
+    },
+  };
+}
+
+const RECEIPT_IDENTITY_FIELDS = Object.freeze(['sha', 'version', 'tag']);
+const CANDIDATE_DIGEST_FIELDS = Object.freeze([
+  'npmTarballSha512', 'dockerImageId', 'dockerRootFsDigest', 'sha256sumsDigest',
+]);
+
+function receiptsEqualIdentity(left, right) {
+  if (!left || !right) return false;
+  const topMatch = RECEIPT_IDENTITY_FIELDS.every((key) => left[key] === right[key]);
+  const lvc = left.verifiedCandidate || {};
+  const rvc = right.verifiedCandidate || {};
+  return topMatch && CANDIDATE_DIGEST_FIELDS.every((key) => lvc[key] === rvc[key]);
+}
+
+async function readRemoteReleaseReceipt(tag, github) {
+  const release = await github.getRelease(tag);
+  if (!release) return null;
+  const asset = (release.assets || []).find((entry) => entry.name === CFG.RECEIPT_ASSET);
+  if (!asset) return null;
+  const raw = (await github.downloadAssetBuffer(release, asset)).toString(CFG.ENCODING);
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw new ReconcileError(
+      RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+      `${CFG.ERR_REMOTE_RECEIPT_MALFORMED}: ${error.message}`,
+    );
+  }
+}
+
+function createLiveReceiptStore({root = process.cwd(), github, runTool = runToolChecked} = {}) {
+  const materializeLocal = async (tag, receipt) => {
+    const dir = path.join(root, CFG.RELEASES_DIR);
+    fs.mkdirSync(dir, {recursive: true});
+    const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
+    fs.writeFileSync(path.join(dir, `${tag}.json`), body, CFG.ENCODING);
+  };
+  return {
+    materializeLocal,
+    async readExisting(tag) {
+      const localPath = path.join(root, CFG.RELEASES_DIR, `${tag}.json`);
+      const local = fs.existsSync(localPath) ?
+        JSON.parse(fs.readFileSync(localPath, CFG.ENCODING)) : null;
+      const remote = github ? await readRemoteReleaseReceipt(tag, github) : null;
+      if (local && remote && !receiptsEqualIdentity(local, remote)) {
+        throw new ReconcileError(RECONCILE_OUTCOME.RECEIPT_CONFLICT, CFG.ERR_LOCAL_REMOTE_DISAGREE);
+      }
+      return local || remote;
+    },
+    async writeReceipt(tag, receipt) {
+      await materializeLocal(tag, receipt);
+      const remote = github ? await readRemoteReleaseReceipt(tag, github) : null;
+      if (remote) {
+        if (!receiptsEqualIdentity(remote, receipt)) {
+          throw new ReconcileError(
+            RECONCILE_OUTCOME.RECEIPT_CONFLICT, CFG.ERR_REMOTE_RECEIPT_CONFLICT,
+          );
+        }
+        return;
+      }
+      const uploadPath = path.join(root, CFG.RECEIPT_ASSET);
+      const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
+      fs.writeFileSync(uploadPath, body, CFG.ENCODING);
+      try {
+        runTool(CFG.GH_BIN, [CLI.RELEASE, CLI.UPLOAD, tag, uploadPath]);
+      } finally {
+        fs.rmSync(uploadPath, {force: true});
+      }
+    },
+  };
+}
+
+function createLiveArtifactStore({runTool = runToolChecked} = {}) {
+  return {
+    download({runId, artifactName, destDir}) {
+      fs.mkdirSync(destDir, {recursive: true});
+      try {
+        runTool(CFG.GH_BIN, [
+          CLI.RUN, CLI.DOWNLOAD, String(runId), CLI.NAME_OPT, String(artifactName),
+          CLI.DIR_OPT, destDir,
+        ]);
+      } catch (error) {
+        throw new CandidateBundleError(
+          BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,
+          `could not download candidate artifact ${artifactName} from run ${runId}: ${error.message}`,
+        );
+      }
+      return {bundleDir: destDir};
+    },
+    loadAndVerify: verifyAndLoadCandidateBundle,
+  };
+}
+
+function createLivePublishAdapters({
+  root = process.cwd(), repository = CFG.DEFAULT_REPO, npmOptions = {},
+  fetchImpl = fetch, runTool = runToolChecked, env = process.env,
+} = {}) {
+  const github = createLiveGitHubAdapter({repository, fetchImpl, runTool, env});
+  return {
+    npm: createLiveNpmAdapter({fetchImpl, runTool, ...npmOptions}),
+    docker: createLiveDockerAdapter({
+      root,
+      username: env.DOCKERHUB_USERNAME || CFG.EMPTY,
+      token: env.DOCKERHUB_TOKEN || CFG.EMPTY,
+      fetchImpl,
+      runTool,
+    }),
+    github,
+    receiptStore: createLiveReceiptStore({root, github, runTool}),
+    artifactStore: createLiveArtifactStore({runTool}),
+  };
+}
+
+export {
+  createLiveArtifactStore,
+  createLiveDockerAdapter,
+  createLiveGitHubAdapter,
+  createLiveNpmAdapter,
+  createLivePublishAdapters,
+  createLiveReceiptStore,
+  runLivePublishabilityChecks,
+  runToolChecked,
+};

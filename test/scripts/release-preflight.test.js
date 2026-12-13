@@ -36,6 +36,16 @@ function provenProof() {
   };
 }
 
+function provenArtifactProof() {
+  return {
+    outcome: PROOF_OUTCOME.PROVEN,
+    proofId: PROOF.RELEASE_ARTIFACT,
+    subjectSha: HEAD,
+    objectSha: RECEIPT_OBJECT,
+    receipt: {proofId: PROOF.RELEASE_ARTIFACT, subjectSha: HEAD, outcome: 'passed'},
+  };
+}
+
 function availableNpm(overrides = {}) {
   return {
     outcome: NPM_AVAILABILITY.AVAILABLE,
@@ -58,6 +68,7 @@ function facts(overrides = {}) {
     headMergeBaseWithRemoteMain: HEAD,
     statusLines: [],
     releaseProof: provenProof(),
+    artifactProof: provenArtifactProof(),
     versionSources: {
       packageJson: VERSION, packageLock: VERSION, packageLockRoot: VERSION,
       cli: VERSION, entrypoint: VERSION, chart: VERSION, chartApp: VERSION,
@@ -165,6 +176,14 @@ test('each fact blocks on its own', (t) => {
     npmAvailability: undefined,
   }))), [CHECK.NPM_VERSION_AVAILABLE],
   'absent npm availability fails closed');
+  t.same(failing(evaluateReleasePreflight(facts({
+    artifactProof: {outcome: PROOF_OUTCOME.UNPROVEN},
+  }))), [CHECK.ARTIFACT_PROOF],
+  'missing durable artifact proof blocks tagging');
+  t.same(failing(evaluateReleasePreflight(facts({
+    artifactProof: {outcome: PROOF_OUTCOME.UNAVAILABLE, because: 'remote down'},
+  }))), [CHECK.ARTIFACT_PROOF],
+  'unavailable durable artifact proof fails closed');
   const blocked = renderPreflight(evaluateReleasePreflight(facts({
     localTags: ['v0.2.0'],
   })));
@@ -210,7 +229,9 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
   const proofCalls = [];
   const proofResolver = (request) => {
     proofCalls.push(request);
-    return provenProof();
+    return request.proofId === PROOF.RELEASE_ARTIFACT ?
+      provenArtifactProof() :
+      provenProof();
   };
   const npmCalls = [];
   const npmVersionChecker = (request) => {
@@ -241,12 +262,20 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     'tag --list v0.2.0',
     'ls-remote --tags origin refs/tags/v0.2.0',
   ], 'reads only; no tag, no push');
-  t.same(proofCalls, [{
-    proofId: PROOF.RELEASE_FULL,
-    sha: HEAD,
-    remote: 'origin',
-    root,
-  }]);
+  t.same(proofCalls, [
+    {
+      proofId: PROOF.RELEASE_FULL,
+      sha: HEAD,
+      remote: 'origin',
+      root,
+    },
+    {
+      proofId: PROOF.RELEASE_ARTIFACT,
+      sha: HEAD,
+      remote: 'origin',
+      root,
+    },
+  ]);
   t.same(npmCalls, [{
     packageName: 'lagrange-server',
     version: VERSION,

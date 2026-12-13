@@ -9,47 +9,50 @@ import {test} from '../../src/test-helpers/tap.js';
 const RELEASE_WORKFLOW = '.github/workflows/release.yml';
 const FULL_GATE_WORKFLOW = '.github/workflows/full-gate.yml';
 const RELEASE_PROOF = 'scripts/run-release-proof.js';
+const CANDIDATE_BUNDLE = 'scripts/release/candidate-bundle.js';
+const CHANNEL_RECONCILER = 'scripts/release/channel-reconciler.js';
 const TAIL_MANIFEST = 'test/manifests/project-hardening-proof-release-tail-manifest.json';
 
-function read(path) {
-  return fs.readFileSync(path, 'utf8');
+function read(filePath) {
+  return fs.readFileSync(filePath, 'utf8');
 }
 
-test('tag publication consumes durable exact-head proof instead of rerunning it', (t) => {
+test('tag publication consumes durable exact-head source and artifact proofs instead of rebuilding', (t) => {
   const release = read(RELEASE_WORKFLOW);
+  const bundle = read(CANDIDATE_BUNDLE);
+  const reconciler = read(CHANNEL_RECONCILER);
   t.match(release, /runs-on: ubuntu-24\.04/u,
     'publication is GitHub-hosted for npm OIDC');
   t.match(release, /proof-authority\.js check release-full-v1/u,
-    'tag publication asks the durable proof authority');
+    'tag publication asks the durable source proof authority');
+  t.match(release, /proof-authority\.js check release-artifact-v1/u,
+    'tag publication asks the durable artifact proof authority');
+  t.match(release, /proof-authority\.js record release-artifact-v1/u,
+    'pre-tag prepare records the durable artifact proof after bundle upload');
   t.notMatch(release, /npm run check:release/u,
     'tag publication never repeats the whole-system proof');
   t.notMatch(release, /self-hosted, gcp/u,
     'artifact publication does not run on the GCP proof runner');
-  const idxNpmVerify = release.indexOf('name: Build and verify npm package');
-  const idxReleaseArtifacts = release.indexOf('name: Build release artifacts');
-  const idxDockerBuild = release.indexOf('name: Build candidate Docker image');
-  const idxDockerQualify = release.indexOf('name: Qualify candidate Docker image');
-  const idxNpmPublish = release.indexOf('name: Publish npm package');
-  const idxDockerPush = release.indexOf('name: Push Docker images');
-  const idxGhRelease = release.indexOf('name: Publish GitHub Release');
-  t.ok(idxNpmVerify > 0 && idxNpmVerify < idxReleaseArtifacts,
-    'npm package is built and verified before SEA/Helm artifact packaging');
-  t.ok(idxReleaseArtifacts < idxDockerBuild && idxDockerBuild < idxDockerQualify,
-    'SEA/Helm artifacts and candidate Docker image are built and qualified in sequence');
-  t.ok(idxDockerQualify < idxNpmPublish,
-    'every candidate artifact (npm, SEA, Helm, Docker) is qualified before first registry mutation');
-  t.ok(idxNpmPublish < idxDockerPush && idxDockerPush < idxGhRelease,
+  const idxPrepare = release.indexOf('name: Check live publishability and prepare candidate bundle');
+  const idxUpload = release.indexOf('name: Upload candidate bundle');
+  const idxRecord = release.indexOf('name: Record durable artifact proof');
+  const idxPublish = release.indexOf('name: Verify proofs and publish reconciled release');
+  t.ok(idxPrepare > 0 && idxPrepare < idxUpload && idxUpload < idxRecord,
+    'prepare qualifies bundle, uploads immutable artifact, then records release-artifact-v1');
+  t.ok(idxRecord < idxPublish,
+    'post-tag publish runs after pre-tag prepare definition');
+  t.match(release, /release-preflight\.js prepare/u,
+    'prepare delegates single-pass artifact qualification to release-preflight.js');
+  t.match(release, /release-preflight\.js publish/u,
+    'tag publish delegates verified byte reconciliation to release-preflight.js');
+  t.match(bundle, /scripts\/release-docker-smoke\.js/u,
+    'candidate bundle qualifies the Docker image with the canonical non-root harness');
+  t.match(bundle, /sha512IntegrityFile/u,
+    'candidate bundle binds exact verified npm tarball SHA-512 integrity');
+  t.match(bundle, /DOCKER_IDENTITY_MISMATCH/u,
+    'candidate bundle verifies loaded OCI image ID and RootFS without rebuild');
+  t.match(reconciler, /reconcileNpmChannel[\s\S]*reconcileDockerChannel[\s\S]*reconcileGitHubChannel/u,
     'npm remains the first irreversible registry mutation followed by Docker and GitHub Release');
-  t.match(release, /node scripts\/release-docker-smoke\.js/u,
-    'release workflow qualifies the candidate Docker image with the canonical non-root harness');
-  t.match(release, /--expected-integrity "\$\{\{ steps\.npm_candidate\.outputs\.tarball_sha512 \}\}"/u,
-    'npm publish binds exact verified tarball SHA-512 integrity');
-  t.match(release, /ACTUAL_IMAGE_ID.*EXPECTED_IMAGE_ID/u,
-    'Docker push binds exact verified OCI image ID without rebuild');
-  t.match(release, /ACTUAL_SHA256SUMS_DIGEST.*EXPECTED_SHA256SUMS_DIGEST/u,
-    'GitHub Release re-verifies SHA256SUMS digest against built candidate output');
-  t.match(release, /sha256sum --check SHA256SUMS/u,
-    'release assets are checksum-verified before upload');
   t.match(release, /release-publishability\/\*\*/u,
     'pre-tag publication checks have their own exact-SHA ref');
   t.end();
@@ -129,6 +132,14 @@ test('release.yml installs dependencies before proof resolution and bare CI proo
     );
     t.match(proofCheck, /^refs\/lagrange-proofs\/release-full-v1\/0{40}/u,
       'proof-authority.js runs without node_modules');
+
+    const artifactRefCheck = execFileSync(
+      process.execPath,
+      [path.join(bare, 'scripts/proof-authority.js'), 'ref', 'release-artifact-v1', '0'.repeat(40)],
+      {cwd: bare, encoding: 'utf8'},
+    );
+    t.match(artifactRefCheck, /^refs\/lagrange-proofs\/release-artifact-v1\/0{40}/u,
+      'proof-authority.js release-artifact-v1 runs without node_modules');
 
     const canaryCheck = execFileSync(
       process.execPath,

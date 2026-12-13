@@ -127,8 +127,9 @@ invalid evidence before integration.
 **Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators (merged via PR #261 at `b15710d98`). It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize roadmap reallocation without owner approval.
 
 **Last reconciled:** 13 December 2026, against published baseline
-`ab57d5f3c953b44f654308d1687495c4be282b42` (`v0.4.4` `dee0bcb70` plus PR #261
-`b15710d98` and PR #262 `ab57d5f3c`), under rule-set revision 6.
+`4c4cf65d496fe4288af7569dc218645610b61394` (`v0.4.4` `dee0bcb70` plus PR #261
+`b15710d98`, PR #262 `ab57d5f3c`, and Release Apparatus v0.4.5 `4c4cf65d4`),
+under rule-set revision 6.
 This section indexes current observations and next actions. Linked contracts,
 Quest records and original evidence retain their authority.
 
@@ -164,28 +165,59 @@ Quest records and original evidence retain their authority.
   and continuation `#6020`) and the preserved 6-machine empirical report are
   recorded in
   [`shared-lab-ownership-reconciliation.md`](../quests/fleet-paced-execution-and-retention-045/evidence/shared-lab-ownership-reconciliation.md).
+- **Release apparatus v0.4.5 (`4c4cf65d4`):** Implemented non-mutating pre-tag
+  `prepare` (build-once verified candidate bundle + `release-artifact-v1`
+  exact-SHA proof), zero-rebuild resumable registry reconciliation across npm
+  (bounded propagation polling), Docker Hub, GitHub Releases (draft API asset
+  reads, zero `--clobber`), and immutable receipt custody, plus slimmed
+  `.github/workflows/release.yml` (12/12 named steps).
 
 **Active December integration stack & parallel tracks:**
 
 1. **Core v0.4.5 composed stack (this branch):** Reconciles and integrates
    `raft-quiet-validation-distinct-identities-045` (`27ead8536`),
    `lab-packed-host-topology-045` (`d461266e0`), transitional
-   `worker-thermal-supervision-045` (`2d6623878`), and Lagrange-owned
-   multi-round partial retention (`scripts/test-execution-retention.js`) +
-   duplicate-conflict rejection
-   (`scripts/lab/placement-execution-report-relay.js`) without introducing a
-   competing physical scheduler (`fleet-scheduler.js` / `fleet-host-policy.js`
-   remain excluded). Next live verification: 7-logical-node formation on 3
-   physical hosts with truthful topology, small-data Scenario A/B oracle
-   qualification, and controlled recovery under stable allocation.
-2. **Release apparatus v0.4.5 (parallel independent track):** Bounded
-   pre-tag `prepare`, build-once verified byte retention, `release-artifact-v1`
-   proof binding, and resumable registry reconciliation from
-   `work/release-apparatus-proposal-045` (`fd93812cb`).
-3. **Substrate performance investigations (next product track):** Inexpensive
-   discriminating experiments for Multi-Raft quiet CPU and active persistence,
-   followed by metadata consensus and remaining substrate priorities.
-4. **Preserved dirty workspace:** Original `/home/peter/projects/lagrange`
+   `worker-thermal-supervision-045` (`2d6623878`), Lagrange-owned multi-round
+   partial retention (`scripts/test-execution-retention.js`) + duplicate-conflict
+   rejection (`scripts/lab/placement-execution-report-relay.js`), and the
+   distributed runner `run(cluster)` null-options fix (`1d795af79`), without
+   introducing a competing physical scheduler (`fleet-scheduler.js` /
+   `fleet-host-policy.js` remain excluded).
+   - **Live 7-logical-node / 3-physical-host witness on `1d795af79`**
+     (`tv-dator`, `adams-gamla`, `lenovo-laptop`, 3+2+2, `cpus: 1.0`,
+     `memory: 2g`, preserving 3 physical failure domains vs 7 logical nodes):
+     - `admin-query-smoke`: PASS (`28.4s`, 7/7 nodes, truthful topology).
+     - `seven-node-table-partition-distribution`: 7 nodes formed, 184 replicas
+       created, 46/46 system partitions at 3 voters, Publication Epoch 5
+       `PUBLISHED`, 3 stability gates + post-rebalance closure `closed`; reached
+       the 180s quiet-window timeout boundary (~1s after final op at 1 CPU/node).
+     - `rolling-restart`: 7 nodes formed, 211 replicas created, 126 load events,
+       Epoch 8→14 `PUBLISHED`, `failover`/`convergence` closed; exposed an open
+       durable-rejoin blocker on restarted node `1b61e298` (`adams-gamla`),
+       blocked >60s on 4 `replace-replica-*` entries stuck in `removing`
+       (`latency_groups-p1`, `service_install_failures-p1`,
+       `service_installations-p1`, `service_instances-p1`). Recorded as a
+       separate product blocker; do not enlarge `lab-packed-host-topology-045`.
+   - **Live 3-physical-host Scenario A & B qualification on `1d795af79`**
+     (`adams-gamla`, `lenovo-laptop`, `tv-dator` wired LAN; load generator
+     `adam-laptop`; single OCI image `contentIdentity: sha256:6abfb6b6...`):
+     - Scenario A smoke (`bench-20261213T110947Z-81de5c-r001`): completed,
+       7/7 applicable semantic-gate cases PASS (`visibility`, `payment`,
+       `order-status`, `delivery`, `stock-level`, `failure-atomicity`,
+       `retryable-conflict`; `durability` inapplicable without persistent
+       storage), exact final-state reconciliation (`orders +49`, `history +35`,
+       `new_order +41`, `order_line +520`, `0` unresolved).
+     - Small-data Scenario B v3 oracle (`bench-20261213T111516Z-40b890-r001`,
+       `b0-lab-partitioned-v3`, `w2@2x10`): `exitCode: 0`, `10/10` decisions,
+       `seedVerified: true`, `finalStateStatus: "reconciled"`,
+       `closureStatus: "complete"`. Its Raft durability census observed
+       `4,374/4,556` (96.0%) empty Readies (`inboundEnvelopesStepped: 5,312`,
+       vs `91` synced Readies) across 66 active groups on node 2 in 5s.
+2. **Substrate performance investigations (next product track):** Inexpensive
+   discriminating experiments for Multi-Raft quiet CPU and active persistence
+   (directly motivated by the 96% empty-Ready ratio observed above), followed
+   by metadata consensus and remaining substrate priorities.
+3. **Preserved dirty workspace:** Original `/home/peter/projects/lagrange`
    (`candidate/reconciliation-20261119` @ `edbf84c2d`) remains untouched and
    durably preserved at
    `origin/wip/preserve-20261213/candidate-reconciliation-20261119`

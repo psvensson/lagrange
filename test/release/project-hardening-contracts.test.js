@@ -600,20 +600,28 @@ describe('project hardening contracts', () => {
     }
 
     // The release pipeline never reruns the proof corpus: it consumes the
-    // durable exact-SHA receipt. Reuse semantics are owned by
-    // release-pipeline-proof-reuse.test.js.
+    // durable exact-SHA source and artifact receipts. Reuse semantics are
+    // owned by release-pipeline-proof-reuse.test.js.
     assert.doesNotMatch(releaseText, /npm run (check:release|test:ci)/u);
     assert.match(releaseText, /git cat-file -t/u);
     assert.match(releaseText, /git merge-base --is-ancestor/u);
     assert.match(releaseText, /refs\/remotes\/origin\/main/u);
-    assert.equal(
-      (releaseText.match(/\bnpm run build:bundle\b/gu) || []).length,
-      1,
-      'release.yml invokes npm run build:bundle once',
-    );
-    assert.match(releaseText, /\bnpm run build:sea\b/u);
-    assert.doesNotMatch(releaseText, /\bnpm run build:all\b/u);
-    const buildExecutablesText = await readFile('scripts/build-executables.sh', UTF8);
+    assert.match(releaseText, /release-preflight\.js prepare/u);
+    assert.match(releaseText, /release-preflight\.js publish/u);
+    assert.match(releaseText, /proof-authority\.js record release-artifact-v1/u);
+    assert.match(releaseText, /proof-authority\.js check release-artifact-v1/u);
+    assert.match(releaseText, /docker\/setup-buildx-action@[a-f0-9]{40}/u);
+    assert.match(releaseText, /vars\.DOCKERHUB_USERNAME/u);
+    assert.match(releaseText, /secrets\.DOCKERHUB_TOKEN/u);
+    const [bundleText, reconcilerText, adaptersText, buildExecutablesText] = await Promise.all([
+      readFile('scripts/release/candidate-bundle.js', UTF8),
+      readFile('scripts/release/channel-reconciler.js', UTF8),
+      readFile('scripts/release/live-adapters.js', UTF8),
+      readFile('scripts/build-executables.sh', UTF8),
+    ]);
+    assert.match(bundleText, /build:bundle/u);
+    assert.match(bundleText, /build:sea/u);
+    assert.doesNotMatch(bundleText, /\bbuild:all\b/u);
     assert.doesNotMatch(
       buildExecutablesText,
       /build-sea\.js/u,
@@ -622,27 +630,12 @@ describe('project hardening contracts', () => {
     assert.match(buildExecutablesText, /index\.bundle\.cjs/u);
     assert.match(buildExecutablesText, /admin-cli\.bundle\.cjs/u);
     assert.match(buildExecutablesText, /runtime-content-manifest\.json/u);
-    assert.match(releaseText, /helm package charts\/lagrange-node/u);
-    assert.match(releaseText, /SHA256SUMS/u);
-    assert.match(
-      releaseText,
-      /ASSETS=\(lagrange lagrange-cli "lagrange-node-\$\{VERSION\}\.tgz" "npm\/lagrange-server-\$\{VERSION\}\.tgz"\)/u,
-    );
-    assert.match(releaseText, /dist\/lagrange-node-\$\{VERSION\}\.tgz/u);
-    assert.match(releaseText, /docker\/build-push-action@[a-f0-9]{40}/u);
-    assert.match(releaseText, /Build candidate Docker image/u);
-    assert.match(releaseText, /Qualify candidate Docker image/u);
-    assert.match(releaseText, /scripts\/release-docker-smoke\.js/u);
-    assert.match(releaseText, /--mode local/u);
-    assert.match(releaseText, /docker push "\$DOCKERHUB_IMAGE:\$VERSION"/u);
-    assert.match(releaseText, /docker push "\$DOCKERHUB_IMAGE:latest"/u);
-    assert.match(releaseText, /matching-refs\/tags\/v/u);
-    assert.match(releaseText, /vars\.DOCKERHUB_USERNAME/u);
-    assert.match(releaseText, /secrets\.DOCKERHUB_TOKEN/u);
-    assert.match(releaseText, /gh release create/u);
-    assert.match(releaseText, /gh release upload/u);
-    assert.match(releaseText, /--verify-tag/u);
-    assert.match(releaseText, /--draft=false/u);
+    assert.match(bundleText, /charts\/lagrange-node/u);
+    assert.match(bundleText, /SHA256SUMS/u);
+    assert.match(bundleText, /scripts\/release-docker-smoke\.js/u);
+    assert.match(adaptersText, /--draft=false/u);
+    assert.match(adaptersText, /--verify-tag/u);
+    assert.match(reconcilerText, /reconcileDockerLatestTag/u);
 
     for (const retiredPath of RETIRED_RELEASE_PATHS) {
       await assert.rejects(access(retiredPath), {code: 'ENOENT'});
@@ -688,103 +681,53 @@ describe('project hardening contracts', () => {
 // that cannot tell a prerelease from a release has no throwaway run.
 describe('prerelease publication contract', () => {
   const load = async () => {
-    const releaseText = await readFile('.github/workflows/release.yml', UTF8);
-    return {releaseText, release: parse(releaseText)};
+    const [releaseText, bundleText, reconcilerText, adaptersText] = await Promise.all([
+      readFile('.github/workflows/release.yml', UTF8),
+      readFile('scripts/release/candidate-bundle.js', UTF8),
+      readFile('scripts/release/channel-reconciler.js', UTF8),
+      readFile('scripts/release/live-adapters.js', UTF8),
+    ]);
+    return {
+      releaseText, bundleText, reconcilerText, adaptersText, release: parse(releaseText),
+    };
   };
-  const step = (release, name) =>
-    release.jobs.release.steps.find((candidate) => candidate.name === name);
 
   it('decides the channel once, from the version, through the npm owner', async () => {
-    const {release} = await load();
-    const identity = step(release, 'Resolve release identity and consume durable exact-SHA proof');
-    assert.ok(identity, 'the identity step is where the channel is decided');
-    assert.match(identity.run, /release-npm-package\.js channel/u,
-      'the channel is asked of the owner that publishes, not re-derived in YAML');
-    assert.match(identity.run, /prerelease=/u, 'the decision is a named output');
-    assert.match(identity.run, /dist_tag=/u);
+    const {bundleText} = await load();
+    assert.match(bundleText, /releaseChannel/u,
+      'the channel is asked of the npm owner, not re-derived in YAML');
   });
 
   it('ranks a release candidate below its release when guarding latest', async () => {
-    const {release} = await load();
-    const identity = step(release, 'Resolve release identity and consume durable exact-SHA proof');
-    // git's default version sort ranks v0.2.4-rc.2 above v0.2.4, so the
-    // backward-latest guard refused the first release after a candidate
-    // (v0.2.4, never published). The suffix rule restores semver order.
-    assert.match(identity.run,
-      /git -c versionsort\.suffix=- tag --list 'v\[0-9\]\*' --sort=-version:refname/u,
+    const {adaptersText} = await load();
+    assert.match(adaptersText, /versionsort\.suffix=-/u,
       'the latest tag is derived with prereleases ranked below releases');
-    assert.match(identity.run, /Refusing to move latest backward/u,
+    assert.match(adaptersText, /Refusing to move latest backward/u,
       'the guard itself stays');
   });
 
   it('publishes a prerelease under next and never moves latest', async () => {
-    const {release, releaseText} = await load();
-    const build = step(release, 'Build candidate Docker image');
-    assert.ok(build, 'the candidate Docker image build step exists');
-    assert.doesNotMatch(build.with.tags, /:latest/u,
-      'the image is built under the version tag only; latest is a push-time decision');
-    const qualify = step(release, 'Qualify candidate Docker image');
-    assert.ok(qualify, 'the candidate Docker image is qualified before registry publication');
-    assert.match(qualify.run, /scripts\/release-docker-smoke\.js/u);
-    const push = step(release, 'Push Docker images');
-    assert.match(push.run, /prerelease/u,
-      'latest moves only for a release, and the step says so');
-    assert.match(push.run, /docker push "\$DOCKERHUB_IMAGE:\$VERSION"/u);
-    const gh = step(release, 'Publish GitHub Release');
-    assert.match(gh.run, /--prerelease/u,
+    const {reconcilerText, adaptersText} = await load();
+    assert.match(reconcilerText, /if \(candidate\.prerelease\) return \{mutated: false, latestDigest: null\}/u,
+      'latest moves only for a release, never a prerelease');
+    assert.match(adaptersText, /--prerelease/u,
       'a prerelease is marked as one on GitHub');
-    assert.match(gh.run, /prerelease/u);
-    assert.match(releaseText, /dist-tag|dist_tag/u,
-      'npm receives the channel as a dist-tag, never the latest default');
+    assert.match(adaptersText, /--latest=false/u,
+      'a prerelease does not claim GitHub latest');
   });
 
   it('writes a publication receipt from what the registries report', async () => {
-    const {release} = await load();
-    const steps = release.jobs.release.steps.map((candidate) => candidate.name);
-    const receipt = step(release, 'Write publication receipt from what the registries report');
-    assert.ok(receipt, 'the workflow records what it published, per tag');
-    assert.ok(steps.indexOf(receipt.name) > steps.indexOf('Publish GitHub Release'),
-      'the receipt is written after the last publication, so it can observe all of them');
-    // Observed, never intended: every published fact is re-read from the
-    // registry that holds it, the same rule as re-hashing evidence.
-    assert.match(receipt.run, /npm view lagrange-server dist-tags/u);
-    assert.match(receipt.run, /docker manifest inspect/u);
-    assert.match(receipt.run, /gh release view .*isPrerelease/u);
-    assert.match(receipt.run, /data\/releases\/\$\{?GITHUB_REF_NAME\}?\.json/u);
+    const {releaseText, reconcilerText} = await load();
+    assert.match(releaseText, /release-publication-receipt\.js --dockerhub-overview-file/u);
+    assert.match(reconcilerText, /buildObservedReceipt/u,
+      'receipts are built from live registry re-observation');
     for (const artifact of ['npm', 'docker', 'helm', 'github']) {
-      assert.match(receipt.run, new RegExp(`"${artifact}"`, 'u'),
+      assert.match(reconcilerText, new RegExp(`\\b${artifact}\\b`, 'u'),
         `the receipt names ${artifact}`);
     }
-    assert.match(receipt.run, /gh release upload .*release-receipt\.json/u,
-      'the receipt travels with the release so the quest can commit it verbatim');
-    // The receipt is written by a child node process (rc.2, 2026-09-12): a
-    // value the shell observed but did not export never reaches env.NAME
-    // there, and the step fails one command after every publication has
-    // already happened. Every name the heredoc reads must be provided by the
-    // runner, the job/step env: block, an export, or an inline assignment.
-    const readNames = new Set([...receipt.run.matchAll(/\benv\.([A-Z][A-Z0-9_]*)/gu)]
-      .map(([, name]) => name));
-    const exported = new Set([...receipt.run.matchAll(/^\s*export\s+([^\n]+)$/gmu)]
-      .flatMap(([, names]) => names.trim().split(/\s+/u)));
-    const provided = new Set([
-      ...Object.keys(receipt.env || {}),
-      ...Object.keys(release.env || {}),
-      ...Object.keys(release.jobs.release.env || {}),
-      ...exported,
-    ]);
-    for (const name of readNames) {
-      const inline = new RegExp(`^\\s*${name}="[^\n]*"\\s+\\S*node\\b`, 'mu');
-      assert.ok(provided.has(name) || name.startsWith('GITHUB_') || inline.test(receipt.run),
-        `the receipt's node process reads env.${name}, which nothing provides`);
-    }
-    // The receipt is committed evidence, so its path must be the one thing
-    // under the ignored data/ tree that git will take.
     const ignore = await readFile('.gitignore', UTF8);
     assert.match(ignore, /^!\/data\/releases\/\*\.json$/mu,
       'data/releases/*.json must be un-ignored, or the receipt can never land');
-    // The nightly trend lives on the branch data/formation-health, never in
-    // the main tree: nothing un-ignores it here, and the bare data/ rule below
-    // keeps a local scratch copy out of every commit.
     assert.doesNotMatch(ignore, /formation-health/u,
       'the formation-health trend is not committed evidence on main');
     assert.match(ignore, /^data$/mu,
