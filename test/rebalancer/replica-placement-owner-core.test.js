@@ -48,6 +48,9 @@ import {
   assignReplicaHandlerMembershipMethods,
 } from '../../src/node/replica-handler-membership-methods.js';
 import {
+  createCommittedMembershipWorkflowOwnerFixture,
+} from './committed-membership-fixture.js';
+import {
   PLACEMENT_CLASS, PLACEMENT_COPY_CAPACITY, PLACEMENT_DEFICIT_KIND, PLACEMENT_FORMATION_STATE,
   PLACEMENT_MOVE_TYPE, PLACEMENT_TRIGGER, PLACEMENT_WAITING_REASON,
 } from '../../src/rebalancer/replica-placement-owner-constants.js';
@@ -1265,6 +1268,7 @@ test('WP-F1 & WP-F2 end-to-end: ReplicaPlacementOwner drives 1-voter founding ->
         nodeId: 'n1',
         ledgerPartitionService: ledger.service,
         nodeAuthority,
+        workflowOwner: createCommittedMembershipWorkflowOwnerFixture(cache, 'n1'),
         systemTableCache: cache,
         now: () => NOW_MS,
         logger: ledger.service.logger,

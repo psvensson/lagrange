@@ -74,6 +74,21 @@ function getReplaceSourceReplicaId(operation) {
   );
 }
 
+function attachGrowthPromoteMetadata(operation, row, stepsHistory) {
+  const cohort = readGrowthPromotionCohortFromRow(row, stepsHistory);
+  if (cohort === null) {
+    throw invalidOperationPersistenceOutcome(GROWTH_PROMOTION_COHORT_UNRESOLVED);
+  }
+  operation[ReplicaOperationField.PROMOTE_REPLICA_IDS] = cohort;
+  const expectedBaseConfig = getOperationMetadataString(
+    stepsHistory,
+    ReplicaOperationField.EXPECTED_BASE_CONFIG,
+  );
+  if (expectedBaseConfig) {
+    operation[ReplicaOperationField.EXPECTED_BASE_CONFIG] = expectedBaseConfig;
+  }
+}
+
 function attachFailedCreateTargetCleanupPrecondition(
   operation,
   stepsHistory,
@@ -199,11 +214,7 @@ function decodeReplicaOperationRow(row, onHistoryError) {
     operation.status,
   );
   if (operation.type === OperationType.GROWTH_PROMOTE) {
-    const cohort = readGrowthPromotionCohortFromRow(row, stepsHistory);
-    if (cohort === null) {
-      throw invalidOperationPersistenceOutcome(GROWTH_PROMOTION_COHORT_UNRESOLVED);
-    }
-    operation[ReplicaOperationField.PROMOTE_REPLICA_IDS] = cohort;
+    attachGrowthPromoteMetadata(operation, row, stepsHistory);
   } else if (operation.type === OperationType.REPLACE) {
     operation.sourceReplicaId = getReplaceSourceReplicaId(operation);
   }

@@ -30,7 +30,12 @@ import {ReplicaOperationField} from './replica-operation-constants.js';
 import {OperationType, isTerminalReplicaOperationRecord} from './replica-operation-progress.js';
 import {decodeReplicaOperationRow} from './replica-operation-repository-row-methods.js';
 import {COPY_MOVE_TYPES} from './replica-placement-owner-capacity.js';
-import {PLACEMENT_DEFICIT_KIND as KIND} from './replica-placement-owner-constants.js';
+import {
+  PLACEMENT_DEFICIT_KIND as KIND,
+  PLACEMENT_MOVE_TYPE,
+} from './replica-placement-owner-constants.js';
+import {resolveGrowthPromoteCandidateUnderPass} from
+  './replica-placement-owner-growth-promote.js';
 import {PLACEMENT_PASS_CHECKPOINT as CHECKPOINT} from
   './replica-placement-owner-pass-observation.js';
 
@@ -185,11 +190,16 @@ async function resolveAdmissibleCandidateUnderPass(owner, candidate, context, di
     }
     return null;
   }
-  const resolved = candidate.deficitKind === KIND.FAILED_CREATE_CLEANUP ?
-    await resolveFailedCreateCleanupCandidateUnderPass(
+  let resolved = candidate;
+  if (candidate.deficitKind === KIND.FAILED_CREATE_CLEANUP) {
+    resolved = await resolveFailedCreateCleanupCandidateUnderPass(
       owner, candidate, pass, inputsByPartition, nodeInput,
-    ) :
-    candidate;
+    );
+  } else if (candidate.move.type === PLACEMENT_MOVE_TYPE.GROWTH_PROMOTE) {
+    resolved = await resolveGrowthPromoteCandidateUnderPass(
+      owner, candidate, pass, inputsByPartition, nodeInput,
+    );
+  }
   if (resolved === null) {
     pass.decisionDiagnostics?.disposition(
       candidate.partitionId,

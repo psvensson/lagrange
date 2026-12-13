@@ -40,6 +40,9 @@ import {createReplicaPlacementOwner} from '../../src/rebalancer/replica-placemen
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 import {PRESSURE_STATE} from '../../src/rebalancer/storage-capacity-constants.js';
 import {
+  createCommittedMembershipWorkflowOwnerFixture,
+} from './committed-membership-fixture.js';
+import {
   createPlacementOwnerSqlLedgerHarness,
   createPlacementOwnerSystemCache,
 } from './helpers/placement-owner-ledger-test-harness.js';
@@ -204,6 +207,7 @@ async function runSevenNodeFormationSimulation({
     nodeId: SEED_NODE_ID,
     ledgerPartitionService: ledger.service,
     nodeAuthority,
+    workflowOwner: createCommittedMembershipWorkflowOwnerFixture(cache, SEED_NODE_ID),
     systemTableCache: cache,
     now: () => NOW_MS,
     logger: ledger.service.logger,

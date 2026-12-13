@@ -64,6 +64,11 @@ const LEARNER_RETIREMENT_VERSION_COLUMNS = Object.freeze(new Set([
 const REMOVE_PRECONDITION = ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION;
 const REMOVE_PRECONDITION_MOVE_FIELDS = Object.freeze([...MOVE_FIELDS, REMOVE_PRECONDITION]);
 const REMOVE_PRECONDITION_FIELDS = Object.freeze(['service_id', 'status']);
+const EXPECTED_BASE_CONFIG = ReplicaOperationField.EXPECTED_BASE_CONFIG;
+const GROWTH_PROMOTE_BASE_CONFIG_MOVE_FIELDS = Object.freeze([
+  ...MOVE_FIELDS,
+  EXPECTED_BASE_CONFIG,
+]);
 const KINDS = Object.freeze(new Set(Object.values(KIND)));
 const MOVE_TYPES = Object.freeze(new Set([
   ...Object.values(OperationType),
@@ -218,18 +223,15 @@ function canonicalMoveRecord(kind, value, partitionId) {
     ordered({...move, [REMOVE_PRECONDITION]: precondition}, REMOVE_PRECONDITION_MOVE_FIELDS);
 }
 
-function canonicalMove(kind, value) {
-  const move = copyStrictOwnDataRecord(value);
-  if (move === null || !MOVE_TYPES.has(move.type) || !isMoveShapeValid(kind, move)) return null;
-  if (Object.hasOwn(move, VOTER_RETIREMENT)) {
-    const scope = canonicalVoterRetirement(move[VOTER_RETIREMENT]);
-    return kind === KIND.PLACEMENT && move.type === OperationType.REMOVE &&
-      hasExactFields(move, VOTER_RETIREMENT_MOVE_FIELDS) && scope !== null ?
-      ordered({...move, [VOTER_RETIREMENT]: scope}, VOTER_RETIREMENT_MOVE_FIELDS) : null;
-  }
-  if (!Object.hasOwn(move, LEARNER_RETIREMENT)) {
-    return hasExactFields(move, MOVE_FIELDS) ? ordered(move, MOVE_FIELDS) : null;
-  }
+function canonicalGrowthPromoteMove(kind, move) {
+  return kind === KIND.PLACEMENT &&
+    move.type === PLACEMENT_MOVE_TYPE.GROWTH_PROMOTE &&
+    hasExactFields(move, GROWTH_PROMOTE_BASE_CONFIG_MOVE_FIELDS) &&
+    isText(move[EXPECTED_BASE_CONFIG]) ?
+    ordered(move, GROWTH_PROMOTE_BASE_CONFIG_MOVE_FIELDS) : null;
+}
+
+function canonicalLearnerRetirementMove(kind, move) {
   const retirement = copyStrictOwnDataRecord(move.learnerRetirement);
   if (!hasExactFields(move, LEARNER_RETIREMENT_MOVE_FIELDS) || kind !== KIND.PLACEMENT ||
       move.type !== OperationType.REMOVE ||
@@ -240,6 +242,24 @@ function canonicalMove(kind, value) {
       !LEARNER_RETIREMENT_VERSION_COLUMNS.has(retirement.lifecycleVersionColumn)) return null;
   return ordered({...move, learnerRetirement: ordered(retirement, LEARNER_RETIREMENT_FIELDS)},
     LEARNER_RETIREMENT_MOVE_FIELDS);
+}
+
+function canonicalMove(kind, value) {
+  const move = copyStrictOwnDataRecord(value);
+  if (move === null || !MOVE_TYPES.has(move.type) || !isMoveShapeValid(kind, move)) return null;
+  if (Object.hasOwn(move, EXPECTED_BASE_CONFIG)) {
+    return canonicalGrowthPromoteMove(kind, move);
+  }
+  if (Object.hasOwn(move, VOTER_RETIREMENT)) {
+    const scope = canonicalVoterRetirement(move[VOTER_RETIREMENT]);
+    return kind === KIND.PLACEMENT && move.type === OperationType.REMOVE &&
+      hasExactFields(move, VOTER_RETIREMENT_MOVE_FIELDS) && scope !== null ?
+      ordered({...move, [VOTER_RETIREMENT]: scope}, VOTER_RETIREMENT_MOVE_FIELDS) : null;
+  }
+  if (!Object.hasOwn(move, LEARNER_RETIREMENT)) {
+    return hasExactFields(move, MOVE_FIELDS) ? ordered(move, MOVE_FIELDS) : null;
+  }
+  return canonicalLearnerRetirementMove(kind, move);
 }
 
 // FOUND admits the whole founding set: one ADD per founder, on distinct
@@ -347,6 +367,7 @@ const MOVE_ALLOWED_KEYS = Object.freeze(new Set([
   ...LEARNER_RETIREMENT_MOVE_FIELDS,
   VOTER_RETIREMENT,
   REMOVE_PRECONDITION,
+  EXPECTED_BASE_CONFIG,
   'promoteReplicaIds',
 ]));
 const CANDIDATE_REQUIRED_FIELDS = Object.freeze([
@@ -394,6 +415,18 @@ function requireStatement(raw) {
   return canonical.statement;
 }
 
+function optionalMoveExtensionFields(move) {
+  return {
+    ...(Object.hasOwn(move, VOTER_RETIREMENT) ?
+      {[VOTER_RETIREMENT]: move[VOTER_RETIREMENT]} : {}),
+    ...removePreconditionMoveField(move),
+    ...(Object.hasOwn(move, EXPECTED_BASE_CONFIG) ?
+      {[EXPECTED_BASE_CONFIG]: move[EXPECTED_BASE_CONFIG]} : {}),
+    ...(Object.hasOwn(move, LEARNER_RETIREMENT) ?
+      {learnerRetirement: move.learnerRetirement} : {}),
+  };
+}
+
 function moveOf(value) {
   const move = copyStrictOwnDataRecord(value);
   if (move === null ||
@@ -412,11 +445,7 @@ function moveOf(value) {
     copySourceNodeId: move.copySourceNodeId ?? null,
     targetNodeBootIncarnation: move.targetNodeBootIncarnation ?? null,
     targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null,
-    ...(Object.hasOwn(move, VOTER_RETIREMENT) ?
-      {[VOTER_RETIREMENT]: move[VOTER_RETIREMENT]} : {}),
-    ...removePreconditionMoveField(move),
-    ...(Object.hasOwn(move, LEARNER_RETIREMENT) ?
-      {learnerRetirement: move.learnerRetirement} : {})};
+    ...optionalMoveExtensionFields(move)};
 }
 
 /**

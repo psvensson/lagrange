@@ -24,6 +24,10 @@ import {getPartitionDbPath} from '../../storage/data-directory-manager.js';
 import {durableRecordBootstrap} from
   '../../raft/raft-committed-membership-stamp.js';
 import {
+  isCatchupLearnerRaftRole,
+  isVoterRaftRole,
+} from '../../raft/replica-voter-readiness.js';
+import {
   REPLICATION_TARGET_SOURCE,
   resolveDesiredReplicationFactor,
 } from '../replication-target-authority.js';
@@ -131,11 +135,43 @@ function hasActiveReplicaOperationOwner(systemTableCache, partitionId) {
     });
 }
 
+function isDurableRejoinLearnerRow(serviceRow) {
+  return isCatchupLearnerRaftRole(serviceRow?.raft_role);
+}
+
+function resolvePartitionRowForRestore(systemTableCache, partitionRowById, partitionId, replicaId) {
+  if (partitionRowById.has(partitionId)) {
+    return partitionRowById.get(partitionId);
+  }
+  const partitionRow = getJoinCacheRow(
+    systemTableCache,
+    TABLES.PARTITIONS,
+    partitionId,
+    (row) => normalizeJoinMetadataString(row?.partition_id) === partitionId,
+  );
+  assertCritical(
+    partitionRow,
+    `Missing partition metadata for durable rejoin replica ${replicaId}`,
+  );
+  partitionRowById.set(partitionId, partitionRow);
+  return partitionRow;
+}
+
+function isOverTargetRowAuthoritativeForRestore(partitionRow, serviceRow, nodeId) {
+  if (normalizeJoinMetadataString(partitionRow?.leader_node_id) === nodeId) {
+    return true;
+  }
+  const status = normalizeJoinMetadataString(serviceRow?.status).toLowerCase();
+  return status === SERVICE_STATUS.ACTIVE && isVoterRaftRole(serviceRow?.raft_role);
+}
+
 function shouldRestoreDurableRejoinPartition({
   systemTableCache,
   partitionId,
   partitionRow,
   partitionServiceRows,
+  nodeId,
+  serviceRow,
 }) {
   // Row decode is owned by the single policy authority; an undeclared policy
   // keeps this planner's explicit conservative branch (restore).
@@ -144,6 +180,9 @@ function shouldRestoreDurableRejoinPartition({
     return true;
   }
   if (partitionServiceRows.length <= desiredTarget.replicationFactor) {
+    return true;
+  }
+  if (isOverTargetRowAuthoritativeForRestore(partitionRow, serviceRow, nodeId)) {
     return true;
   }
   return hasActiveReplicaOperationOwner(systemTableCache, partitionId);
@@ -266,7 +305,7 @@ function buildDurableRejoinPartitionRestoreOptions({
       replicaId,
     ),
     leaderAddress,
-    isJoiningExistingGroup: false,
+    isJoiningExistingGroup: isDurableRejoinLearnerRow(serviceRow),
     deferElection: true,
     suppressLifecycleLogs: true,
     restoringExistingReplica: true,
@@ -297,7 +336,8 @@ function buildDurableRejoinPartitionRestorePlans(options = {}) {
   );
   const restorePlans = [];
   const seenReplicaIds = new Set();
-  const restoreEligibilityByPartitionId = new Map();
+  const partitionRowById = new Map();
+  const failedPartitionIds = new Set();
 
   for (const serviceRow of serviceRows) {
     const serviceType = normalizeJoinMetadataString(
@@ -321,38 +361,30 @@ function buildDurableRejoinPartitionRestorePlans(options = {}) {
         replicaId.length === 0 ||
         partitionId.length === 0 ||
         !RESTORABLE_DURABLE_REJOIN_PARTITION_STATUSES.has(status) ||
-        seenReplicaIds.has(replicaId)) {
+        seenReplicaIds.has(replicaId) ||
+        failedPartitionIds.has(partitionId)) {
       continue;
     }
 
     try {
-      if (!restoreEligibilityByPartitionId.has(partitionId)) {
-        const partitionRow = getJoinCacheRow(
-          systemTableCache,
-          TABLES.PARTITIONS,
+      const partitionRow = resolvePartitionRowForRestore(
+        systemTableCache,
+        partitionRowById,
+        partitionId,
+        replicaId,
+      );
+      const eligible = shouldRestoreDurableRejoinPartition({
+        systemTableCache,
+        partitionId,
+        partitionRow,
+        partitionServiceRows: filterRestorablePartitionServiceRows(
+          serviceRows,
           partitionId,
-          (row) => normalizeJoinMetadataString(
-            row?.partition_id,
-          ) === partitionId,
-        );
-        assertCritical(
-          partitionRow,
-          `Missing partition metadata for durable rejoin replica ${replicaId}`,
-        );
-        restoreEligibilityByPartitionId.set(
-          partitionId,
-          shouldRestoreDurableRejoinPartition({
-            systemTableCache,
-            partitionId,
-            partitionRow,
-            partitionServiceRows: filterRestorablePartitionServiceRows(
-              serviceRows,
-              partitionId,
-            ),
-          }),
-        );
-      }
-      if (restoreEligibilityByPartitionId.get(partitionId) !== true) {
+        ),
+        nodeId,
+        serviceRow,
+      });
+      if (eligible !== true) {
         continue;
       }
 
@@ -374,7 +406,7 @@ function buildDurableRejoinPartitionRestorePlans(options = {}) {
       // restore time) must fail closed for THAT partition only — its restore
       // is skipped and the replica is re-established by post-join repair.
       // Aborting the whole rejoin here exits the node process.
-      restoreEligibilityByPartitionId.set(partitionId, false);
+      failedPartitionIds.add(partitionId);
       logger?.warn?.(DURABLE_REJOIN_RESTORE_SKIPPED_MSG, {
         nodeId,
         partitionId,

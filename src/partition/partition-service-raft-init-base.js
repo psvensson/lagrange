@@ -12,6 +12,8 @@ import {
 // block (round-10 bootstrap-batch stall attribution).
 const PARTITION_REPLICA_INIT_SYNC_SECTION_SITE = 'partition_replica_init';
 import {isCatchupLearnerRaftRole} from '../raft/replica-voter-readiness.js';
+import {COMMITTED_REPLICA_ROLE} from
+  '../raft/raft-rs-committed-membership-read.js';
 import {
   redriveAdmissionsOnMembershipChange,
 } from './partition-service-raft-peer-cache-reconciliation.js';
@@ -123,6 +125,40 @@ function queueInitialPartitionRoleUpdate(service) {
       service.queueRoleUpdate(service.role);
     }
   }, () => undefined);
+}
+
+function reconcileOpenedLearnerRole(service) {
+  const openedStatus = service.raft.readStatus();
+  const openedAsLearner =
+    openedStatus?.memberRole === COMMITTED_REPLICA_ROLE.LEARNER;
+  if (openedAsLearner) {
+    service.isJoiningExistingGroup = true;
+    service.role = RaftRole.LEARNER;
+  }
+  return openedAsLearner;
+}
+
+function applyOpenedConsensusScheduling(
+  service,
+  locallyExcludedFenced,
+  shouldDeferScheduling,
+  openedAsLearner,
+) {
+  if (!service.raft) return;
+  const shouldStop =
+    locallyExcludedFenced || (shouldDeferScheduling && !openedAsLearner);
+  if (shouldStop) {
+    service.raft.stopScheduling();
+    service.logger.debug(
+      PARTITION_SERVICE_LOG_MSG.STOPPED_SCHEDULING_FOR_DEFERRED_ELECTION, {
+        replicaId: service.replicaId,
+        partitionId: service.partitionId,
+      });
+    return;
+  }
+  if (openedAsLearner && !locallyExcludedFenced && shouldDeferScheduling) {
+    service.raft.startScheduling?.();
+  }
 }
 
 function registerTransportHandlerIfPermitted(service, locallyExcludedFenced) {
@@ -442,6 +478,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         this.onSnapshotCatchupNeeded?.(decision) ?? null,
     });
     await this.refuseConsensusHeldAtOpen();
+    const openedAsLearner = reconcileOpenedLearnerRole(this);
     // Committed-prefix divergence witness (quest raft-committed-prefix-
     // conflict-livelock): the follower's consensus core surfaces a poisoned
     // committed prefix exactly once per conflict identity instead of
@@ -463,14 +500,12 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         );
       },
     );
-    if (shouldDeferScheduling && this.raft) {
-      this.raft.stopScheduling();
-      this.logger.debug(
-        PARTITION_SERVICE_LOG_MSG.STOPPED_SCHEDULING_FOR_DEFERRED_ELECTION, {
-          replicaId: this.replicaId,
-          partitionId: this.partitionId,
-        });
-    }
+    applyOpenedConsensusScheduling(
+      this,
+      locallyExcludedFenced,
+      shouldDeferScheduling,
+      openedAsLearner,
+    );
     // A demotion the port announces is the core's: a lone leader whose group
     // becomes unusable is announced without a role and must stop leading
     // (its writes are refused, not proposed into a broken group). Only a

@@ -390,3 +390,155 @@ test('buildDurableRejoinPartitionRestorePlans keeps over-target local restore ' 
       'owned by replica_operations',
   );
 });
+
+test('Bug 3: buildDurableRejoinPartitionRestorePlans restores over-target ' +
+  'published leader and active committed voter rows without an active op', async (t) => {
+  const schemaDefinition = {
+    tableName: 'tbl_589d2688',
+    columns: [{name: 'id', type: 'TEXT', primaryKey: true}],
+  };
+  const makeRows = (localRaftRole, leaderNodeId) => new Map([
+    [TABLES.TABLES, [{
+      table_id: 'tbl-589d2688',
+      table_name: 'tbl_589d2688',
+      schema_definition: JSON.stringify(schemaDefinition),
+    }]],
+    [TABLES.PARTITIONS, [{
+      partition_id: 'tbl-589d2688-p1',
+      table_id: 'tbl-589d2688',
+      table_name: 'tbl_589d2688',
+      partition_key_start: null,
+      partition_key_end: null,
+      leader_node_id: leaderNodeId,
+      replica_count: 3,
+    }]],
+    [TABLES.SERVICES, [{
+      service_id: 'tbl-589d2688-p1-r1',
+      replica_id: 'tbl-589d2688-p1-r1',
+      service_type: SERVICE_TYPE.PARTITION,
+      node_id: 'node-1',
+      partition_id: 'tbl-589d2688-p1',
+      status: 'active',
+      raft_role: 'follower',
+      address: 'node-1/partition/tbl-589d2688-p1-r1',
+    }, {
+      service_id: 'tbl-589d2688-p1-r2',
+      replica_id: 'tbl-589d2688-p1-r2',
+      service_type: SERVICE_TYPE.PARTITION,
+      node_id: 'node-2',
+      partition_id: 'tbl-589d2688-p1',
+      status: 'active',
+      raft_role: 'follower',
+      address: 'node-2/partition/tbl-589d2688-p1-r2',
+    }, {
+      service_id: 'tbl-589d2688-p1-r3',
+      replica_id: 'tbl-589d2688-p1-r3',
+      service_type: SERVICE_TYPE.PARTITION,
+      node_id: 'node-3',
+      partition_id: 'tbl-589d2688-p1',
+      status: 'active',
+      raft_role: 'learner',
+      address: 'node-3/partition/tbl-589d2688-p1-r3',
+    }, {
+      service_id: 'tbl-589d2688-p1-r4',
+      replica_id: 'tbl-589d2688-p1-r4',
+      service_type: SERVICE_TYPE.PARTITION,
+      node_id: 'durable-node',
+      partition_id: 'tbl-589d2688-p1',
+      status: 'active',
+      raft_role: localRaftRole,
+      address: 'durable-node/partition/tbl-589d2688-p1-r4',
+    }]],
+    [TABLES.REPLICA_OPERATIONS, []],
+  ]);
+
+  const leaderPlans = buildDurableRejoinPartitionRestorePlans({
+    systemTableCache: createCache(makeRows('leader', 'durable-node')),
+    nodeId: 'durable-node',
+    dataDir: '/tmp/durable-rejoin-data',
+  });
+  t.equal(
+    leaderPlans.length,
+    1,
+    'over-target durable rejoin must restore the published partition leader',
+  );
+  t.equal(leaderPlans[0]?.isJoiningExistingGroup, false);
+
+  const voterPlans = buildDurableRejoinPartitionRestorePlans({
+    systemTableCache: createCache(makeRows('follower', 'node-1')),
+    nodeId: 'durable-node',
+    dataDir: '/tmp/durable-rejoin-data',
+  });
+  t.equal(
+    voterPlans.length,
+    1,
+    'over-target durable rejoin must restore an active committed voter row',
+  );
+
+  const learnerPlans = buildDurableRejoinPartitionRestorePlans({
+    systemTableCache: createCache(makeRows('learner', 'node-1')),
+    nodeId: 'durable-node',
+    dataDir: '/tmp/durable-rejoin-data',
+  });
+  t.same(
+    learnerPlans,
+    [],
+    'over-target durable rejoin still skips non-voter non-leader rows without an active op',
+  );
+});
+
+test('Bug 1: buildDurableRejoinPartitionRestorePlans sets isJoiningExistingGroup=true ' +
+  'for durable learner restore', async (t) => {
+  const schemaDefinition = {
+    tableName: 'debug_sessions',
+    columns: [{name: 'session_id', type: 'TEXT', primaryKey: true}],
+  };
+  const rowsByTable = new Map([
+    [TABLES.TABLES, [{
+      table_id: 'debug_sessions',
+      table_name: 'debug_sessions',
+      schema_definition: JSON.stringify(schemaDefinition),
+    }]],
+    [TABLES.PARTITIONS, [{
+      partition_id: 'debug_sessions-p1',
+      table_id: 'debug_sessions',
+      table_name: 'debug_sessions',
+      partition_key_start: null,
+      partition_key_end: null,
+      leader_node_id: 'node-1',
+      replica_count: 3,
+    }]],
+    [TABLES.SERVICES, [{
+      service_id: 'debug_sessions-p1-r1',
+      replica_id: 'debug_sessions-p1-r1',
+      service_type: SERVICE_TYPE.PARTITION,
+      node_id: 'node-1',
+      partition_id: 'debug_sessions-p1',
+      status: 'active',
+      raft_role: 'leader',
+      address: 'node-1/partition/debug_sessions-p1-r1',
+    }, {
+      service_id: 'debug_sessions-p1-r2',
+      replica_id: 'debug_sessions-p1-r2',
+      service_type: SERVICE_TYPE.PARTITION,
+      node_id: 'durable-node',
+      partition_id: 'debug_sessions-p1',
+      status: 'active',
+      raft_role: 'learner',
+      address: 'durable-node/partition/debug_sessions-p1-r2',
+    }]],
+    [TABLES.REPLICA_OPERATIONS, []],
+  ]);
+
+  const plans = buildDurableRejoinPartitionRestorePlans({
+    systemTableCache: createCache(rowsByTable),
+    nodeId: 'durable-node',
+    dataDir: '/tmp/durable-rejoin-data',
+  });
+  t.equal(plans.length, 1);
+  t.equal(
+    plans[0]?.isJoiningExistingGroup,
+    true,
+    'durable learner restore preserves joining/learner mode before consensus open',
+  );
+});

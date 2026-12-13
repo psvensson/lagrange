@@ -33,6 +33,8 @@ import {
 } from '../raft/replica-voter-readiness.js';
 import {STATE_ABSENT, readLowerStateField} from '../utils/state-field-read.js';
 import {isFailedCreateCleanupToken} from './failed-create-cleanup-token.js';
+import {matchesOrphanedPreActiveFailedCreateRow} from
+  './replica-placement-owner-orphaned-create.js';
 import {OperationType} from './replica-operation-progress.js';
 import {ReplicaStatus} from './replica-status.js';
 import {
@@ -298,10 +300,15 @@ function classifyPartitionReplicaRow(
   isBusy,
   promotedVoterReplicaIds,
   allowFailedVoterCreateCleanup,
+  orphanedFailedCreateAttempts = null,
 ) {
   if (shouldSkipServiceRow(row, isBusy)) return null;
   if (isFailedNonVoterCreateRow(row)) {
     return isBusy === true ? null : classifyFailedCreateServiceRow(row);
+  }
+  if (isBusy !== true &&
+      matchesOrphanedPreActiveFailedCreateRow(row, orphanedFailedCreateAttempts)) {
+    return classifyFailedCreateServiceRow(row);
   }
   if (allowFailedVoterCreateCleanup && isNeverActiveFailedVoterCreateRow(row)) {
     return classifyFailedCreateServiceRow(row, true);
@@ -314,13 +321,18 @@ function buildPartitionReplicaRows(
   leaderNodeId,
   isBusy,
   promotedVoterReplicaIds = null,
+  orphanedFailedCreateAttempts = null,
 ) {
   const allowFailedVoterCreateCleanup = isBusy !== true &&
     areAllPresentRowsNeverActiveFailedCreates(serviceRows);
   const filtered = [];
   for (const row of serviceRows) {
     const classified = classifyPartitionReplicaRow(
-      row, isBusy, promotedVoterReplicaIds, allowFailedVoterCreateCleanup,
+      row,
+      isBusy,
+      promotedVoterReplicaIds,
+      allowFailedVoterCreateCleanup,
+      orphanedFailedCreateAttempts,
     );
     if (classified !== null) filtered.push(classified);
   }
@@ -351,11 +363,13 @@ function hostCountsOf(replicas, eligibility) {
   return counts;
 }
 
-function isLiveServiceRowForHostedCount(row, lostNodeIds) {
+function isLiveServiceRowForHostedCount(row, lostNodeIds, failedCreateReplicaIds = null) {
   if (!row || isPartitionCleanupServiceRow(row)) return false;
   const nodeId = row[COLUMN.NODE_ID];
   if (typeof nodeId !== 'string' || nodeId.length === 0) return false;
   if (lostNodeIds?.has(nodeId)) return false;
+  const replicaId = row[COLUMN.REPLICA_ID];
+  if (typeof replicaId === 'string' && failedCreateReplicaIds?.has(replicaId)) return false;
   const status = readLowerStateField(row[COLUMN.STATUS]);
   if (NON_LIVE_SERVICE_STATUSES.has(status)) return false;
   return !isFailedNonVoterCreateRow(row);
@@ -383,8 +397,13 @@ function countHostedReplicasByNode(inputsByPartition, eligibility, occupancyCopi
   const countedPartitionNodes = new Set();
   const lostNodeIds = eligibility?.lostNodeIds;
   for (const [partitionId, input] of inputsByPartition) {
+    const failedCreateReplicaIds = new Set(
+      (input.replicaRows || [])
+        .filter((row) => row.failedCreate === true)
+        .map((row) => row.replicaId),
+    );
     for (const row of input.serviceRows || []) {
-      if (!isLiveServiceRowForHostedCount(row, lostNodeIds)) continue;
+      if (!isLiveServiceRowForHostedCount(row, lostNodeIds, failedCreateReplicaIds)) continue;
       addCountedNodeReplica(counts, countedPartitionNodes, partitionId, row[COLUMN.NODE_ID]);
     }
   }
@@ -689,6 +708,7 @@ function resolvePassPartitionInput({
   serviceRows,
   isBusy,
   promotedVoterReplicaIds,
+  orphanedFailedCreateAttempts = null,
 }) {
   const exclusion = resolvePartitionRowExclusion(partitionRow, tableRow, isRetiring);
   if (exclusion.excluded) {
@@ -699,6 +719,7 @@ function resolvePassPartitionInput({
         partitionRow[COLUMN.LEADER_NODE_ID],
         isBusy,
         promotedVoterReplicaIds,
+        orphanedFailedCreateAttempts,
       );
       if (candidateRows.length > 0 && candidateRows.every((r) => r.failedCreate === true)) {
         return {excluded: false, replicaRows: candidateRows, cleanupOnly: true};
@@ -711,6 +732,7 @@ function resolvePassPartitionInput({
     partitionRow[COLUMN.LEADER_NODE_ID],
     isBusy,
     promotedVoterReplicaIds,
+    orphanedFailedCreateAttempts,
   );
   return {excluded: false, replicaRows, cleanupOnly: false};
 }

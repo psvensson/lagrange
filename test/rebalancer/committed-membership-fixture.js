@@ -23,19 +23,23 @@ import {
   ReplicaOperationResponseStatus,
 } from '../../src/rebalancer/replica-operation-constants.js';
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
+import {isCatchupLearnerRaftRole} from '../../src/raft/replica-voter-readiness.js';
 
 const FIXTURE_COMMITTED_INDEX = 1;
 const FIXTURE_TERM = 1;
 const FIXTURE_UNNAMED_VOTER_PREFIX = 'fixture-committed-voter-';
 
 function committedRows(cache, partitionId) {
-  if (typeof cache?.filter !== 'function') {
-    return [];
-  }
-  return (cache.filter(SYSTEM_TABLE_NAME.SERVICES, (row) =>
+  const isCommittedRow = (row) =>
     row?.partition_id === partitionId &&
-    String(row?.status || '').toLowerCase() !== ReplicaStatus.REMOVED) ||
-    []);
+    String(row?.status || '').toLowerCase() !== ReplicaStatus.REMOVED;
+  if (typeof cache?.filter === 'function') {
+    return cache.filter(SYSTEM_TABLE_NAME.SERVICES, isCommittedRow) || [];
+  }
+  if (typeof cache?.getAll === 'function') {
+    return (cache.getAll(SYSTEM_TABLE_NAME.SERVICES) || []).filter(isCommittedRow);
+  }
+  return [];
 }
 
 /**
@@ -47,24 +51,33 @@ function committedRows(cache, partitionId) {
 function fixtureCommittedMembershipAnswer(cache, partitionId) {
   const identities = {};
   const nodeIds = {};
+  const voters = [];
+  const learners = [];
   for (const row of committedRows(cache, partitionId)) {
     const replicaId = row.replica_id || row.service_id;
     if (typeof replicaId === 'string' && replicaId.length > 0) {
-      identities[deriveRaftRsPeerId(replicaId)] = replicaId;
-      nodeIds[deriveRaftRsPeerId(replicaId)] =
+      const peerId = String(deriveRaftRsPeerId(replicaId));
+      identities[peerId] = replicaId;
+      nodeIds[peerId] =
         typeof row.node_id === 'string' && row.node_id.length > 0 ?
           row.node_id : null;
+      if (isCatchupLearnerRaftRole(row.raft_role)) {
+        learners.push(peerId);
+      } else {
+        voters.push(peerId);
+      }
     }
   }
   if (Object.keys(identities).length === 0) {
     // A fixture that holds no rows for the partition still stands for a live
     // group: one committed voter the fixture never names.
     const unnamed = `${FIXTURE_UNNAMED_VOTER_PREFIX}${partitionId}`;
-    identities[deriveRaftRsPeerId(unnamed)] = unnamed;
-    nodeIds[deriveRaftRsPeerId(unnamed)] = null;
+    const peerId = String(deriveRaftRsPeerId(unnamed));
+    identities[peerId] = unnamed;
+    nodeIds[peerId] = null;
+    voters.push(peerId);
   }
-  const voters = Object.keys(identities);
-  const confState = {voters, votersOutgoing: [], learners: [],
+  const confState = {voters, votersOutgoing: [], learners,
     learnersNext: []};
   return {
     kind: COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED,
@@ -74,10 +87,29 @@ function fixtureCommittedMembershipAnswer(cache, partitionId) {
     membershipGenerationIndex: FIXTURE_COMMITTED_INDEX,
     commitIndex: FIXTURE_COMMITTED_INDEX,
     term: FIXTURE_TERM,
-    leaderId: Object.values(identities)[0],
+    leaderId: identities[voters[0]] ?? Object.values(identities)[0],
     gateOpen: true,
     identities,
     nodeIds,
+  };
+}
+
+function createCommittedMembershipWorkflowOwnerFixture(cache, nodeId = 'n1') {
+  return {
+    nodeId,
+    systemTableCache: cache,
+    messageRouter: {
+      deliver: async (_target, payload) => answerFixtureCommittedMembership(cache, payload),
+    },
+    getCriticalReplicaRowsForSafety: async () => [],
+    isVoterReadyFloorCountableReplica: () => true,
+    isOperationReplicaRow: () => false,
+    getCriticalMinReplicaCount: () => 2,
+    decideFailedCreateTargetCleanup: async () => ({cleanupEligible: false}),
+    repository: {
+      observeRetainedLedgerLeadershipStart: () => {},
+      retireEndedRetainedTenures: () => {},
+    },
   };
 }
 
@@ -165,6 +197,7 @@ function fixtureCommittedReadCoordinator(RebalanceCoordinator) {
 
 export {
   answerFixtureCommittedMembership,
+  createCommittedMembershipWorkflowOwnerFixture,
   fixtureCommittedReadCoordinator,
   withFixtureCommittedMembership,
 };

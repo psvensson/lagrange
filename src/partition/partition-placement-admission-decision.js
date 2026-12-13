@@ -416,6 +416,11 @@ function operationOf(command, statement, move, identity) {
   if (promoteIds !== null) {
     operation.sourceReplicaId = move.sourceReplicaId;
     first.promoteReplicaIds = promoteIds;
+    const expectedBaseConfig = move[ReplicaOperationField.EXPECTED_BASE_CONFIG];
+    if (typeof expectedBaseConfig === 'string' && expectedBaseConfig.length > 0) {
+      operation[ReplicaOperationField.EXPECTED_BASE_CONFIG] = expectedBaseConfig;
+      first[ReplicaOperationField.EXPECTED_BASE_CONFIG] = expectedBaseConfig;
+    }
   }
   return operation;
 }

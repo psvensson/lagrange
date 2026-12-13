@@ -1,5 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
 import {promotedVoterReplicaIdsByPartition} from './replica-placement-owner-retained-repair-statement.js';
+import {readOrphanedFailedCreateAttemptsByPartition as readOrphanedFailedCreates} from './replica-placement-owner-orphaned-create.js';
 // Public entry: createReplicaPlacementOwner, attachReplicaPlacementOwner, REPLICA_PLACEMENT_OWNER_COLLABORATOR_INVALID.
 // Required collaborators: nodeId, ledgerPartitionService (replica_operations-p1, its leadershipTenure and consensus port), nodeAuthority, systemTableCache, now, logger; optional workflowOwner, storageAccountingService, timer functions.
 // Durable authority / commit point: committed replica_operations rows via requestPlacementAdmission and requestPlacementHoldRelease on ledgerPartitionService, proposed only under the ledger's live leadership tenure.
@@ -32,11 +33,9 @@ import {createBlockedPlacementAttempts, deleteUnresolvedPlacementAttempt,
 import {COLLABORATOR, REPLICA_PLACEMENT_OWNER_COLLABORATOR_INVALID, invalidCollaborator, isFunction,
   validateReplicaPlacementOwnerOptions} from './replica-placement-owner-collaborators.js';
 import {PLACEMENT_ADMISSION_STOP_REASON as ADMISSION_STOP, PLACEMENT_CLASS, PLACEMENT_CLEARING_TRIGGER, PLACEMENT_COPY_CAPACITY,
-  PLACEMENT_DEFICIT_KIND, PLACEMENT_DISPATCH_HOLD, PLACEMENT_OUTCOME, PLACEMENT_TRIGGER} from
-  './replica-placement-owner-constants.js';
-import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, countHostedReplicasByNode,
-  evaluateDeficitContext, readPartitionPlacementRowsFromCache, readPlacementNodeInputs,
-  resolvePassPartitionInput} from './replica-placement-owner-deficits.js';
+  PLACEMENT_DEFICIT_KIND, PLACEMENT_DISPATCH_HOLD, PLACEMENT_OUTCOME, PLACEMENT_TRIGGER} from './replica-placement-owner-constants.js';
+import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, countHostedReplicasByNode, evaluateDeficitContext,
+  readPartitionPlacementRowsFromCache, readPlacementNodeInputs, resolvePassPartitionInput} from './replica-placement-owner-deficits.js';
 import {canAdmitRemoveUnderPass, resolveAdmissibleCandidateUnderPass} from './replica-placement-owner-remove.js';
 import {PLACEMENT_PASS_CHECKPOINT as CHECKPOINT, beginPlacementPass, completePass,
   createPlacementObservation, directSubmissionRecord, markPassStale, markPassWaiting,
@@ -514,6 +513,7 @@ class ReplicaPlacementOwner {
   }
   readPassPartitionInputs(busyPartitions, promotedByPartition, diagnostics) {
     const {partitionRows, servicesByPartition, tablesById} = this.readPartitionPlacementRows();
+    const orphanedByPartition = readOrphanedFailedCreates(this.ledgerPartitionService?.db);
     const inputsByPartition = new Map();
     for (const partitionRow of partitionRows) {
       const partitionId = partitionRow[COLUMN.PARTITION_ID];
@@ -522,9 +522,9 @@ class ReplicaPlacementOwner {
       const isBusy = busyPartitions.has(partitionId);
       const serviceRows = servicesByPartition.get(partitionId) || [];
       const resolved = resolvePassPartitionInput({partitionRow, tableRow, isBusy,
-        isRetiring: isRetiringPartition(tableRow, partitionId),
-        serviceRows,
-        promotedVoterReplicaIds: promotedByPartition.get(partitionId)});
+        isRetiring: isRetiringPartition(tableRow, partitionId), serviceRows,
+        promotedVoterReplicaIds: promotedByPartition.get(partitionId),
+        orphanedFailedCreateAttempts: isBusy ? null : orphanedByPartition.get(partitionId)});
       if (resolved.excluded) {
         diagnostics?.observePartition(partitionId, DISPOSITION.EXCLUDED_STATUS, null);
         diagnostics?.disposition(partitionId, DISPOSITION.EXCLUDED_STATUS, resolved.reason);

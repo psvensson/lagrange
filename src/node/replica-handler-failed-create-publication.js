@@ -11,6 +11,7 @@ import {
 import {OperationType, ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   buildFailedCreateCleanupToken,
+  isOrphanedPreActiveCreateStatus,
   isTerminalFailedCreateOperationState,
   isUnclaimedPreRuntimeFailedCreateRow,
   matchesTerminalFailedCreateAttemptToken,
@@ -184,7 +185,9 @@ function hasValidUnclaimedFailedCreatePrecondition(
   )) {
     return false;
   }
-  return precondition.status === ReplicaStatus.FAILED &&
+  const validStatus = precondition.status === ReplicaStatus.FAILED ||
+    isOrphanedPreActiveCreateStatus(precondition.status);
+  return validStatus &&
     precondition.cleanup_token === null &&
     isNonEmptyString(precondition.create_attempt_token) &&
     Number.isFinite(precondition.created_at) &&
@@ -216,6 +219,13 @@ function matchesTerminalFailedCreateOperation(
         attemptToken: operation.create_admission_attempt_token,
         previousAttemptToken: operation.create_admission_previous_attempt_token,
       }, precondition.create_attempt_token)) {
+    return false;
+  }
+  const requiresExactCreatedAt = isOrphanedPreActiveCreateStatus(
+    precondition.status,
+  );
+  if (requiresExactCreatedAt &&
+      !Number.isSafeInteger(operation.create_admission_replica_created_at)) {
     return false;
   }
   return !Number.isSafeInteger(operation.create_admission_replica_created_at) ||

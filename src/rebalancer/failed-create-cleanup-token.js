@@ -13,6 +13,15 @@ const NEVER_OPENED_FAILED_CREATE_SOURCES = Object.freeze(new Set([
   ReplicaStatus.PENDING,
   ReplicaStatus.CREATING,
 ]));
+const ORPHANED_PRE_ACTIVE_CREATE_STATUSES = Object.freeze(new Set([
+  ReplicaStatus.PENDING,
+  ReplicaStatus.CREATING,
+  ReplicaStatus.SYNCING,
+]));
+
+function isOrphanedPreActiveCreateStatus(status) {
+  return ORPHANED_PRE_ACTIVE_CREATE_STATUSES.has(readLowerStateField(status));
+}
 // Admission states that can legitimately carry a non-null previous attempt
 // token after an attempt rotation was interrupted by terminal operation
 // failure: ROTATING (pre-settlement), FAILED (after markProgress(ROTATING ->
@@ -184,12 +193,14 @@ function matchesTerminalFailedCreateAttemptToken({
 export {
   CREATE_TARGET_CLEANUP_DECISION,
   CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS,
+  ORPHANED_PRE_ACTIVE_CREATE_STATUSES,
   buildFailedCreateCleanupToken,
   buildFailedCreateRemoveToken,
   holdsReplicaRemovePrecondition,
   isAbandonedRotationTerminalFailedAttempt,
   isFailedCreateCleanupToken,
   isFailedCreateRemoveToken,
+  isOrphanedPreActiveCreateStatus,
   isTerminalFailedCreateOperationState,
   isUnclaimedPreRuntimeFailedCreateRow,
   matchesTerminalFailedCreateAttemptToken,

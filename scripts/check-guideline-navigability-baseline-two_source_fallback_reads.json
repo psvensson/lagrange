@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-13T13:24:56.070Z",
-  "rawViolationCount": 1571,
+  "generatedAt": "2026-12-13T20:18:28.351Z",
+  "rawViolationCount": 1569,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -5018,7 +5018,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-replay-health-readiness.js",
-      "line": 544,
+      "line": 552,
       "column": 6,
       "functionName": "reconcileLocalReadyNodeMembershipPublicationAdvance",
       "kind": "two_source_fallback_reads",
@@ -5027,7 +5027,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-replay-readiness.js",
-      "line": 622,
+      "line": 628,
       "column": 8,
       "functionName": "isReplicaOperationLocallyOwned",
       "kind": "two_source_fallback_reads",
@@ -6755,7 +6755,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 226,
+      "line": 236,
       "column": 51,
       "functionName": "requestParticipantRelease",
       "kind": "two_source_fallback_reads",
@@ -6827,7 +6827,7 @@
     },
     {
       "filePath": "src/node/replica-handler-failed-create-publication.js",
-      "line": 80,
+      "line": 81,
       "column": 13,
       "functionName": "rowConflictsWithTrackedCreateIncarnation",
       "kind": "two_source_fallback_reads",
@@ -6845,7 +6845,7 @@
     },
     {
       "filePath": "src/node/replica-handler-release-recovery.js",
-      "line": 118,
+      "line": 117,
       "column": 20,
       "functionName": "statusReportOf",
       "kind": "two_source_fallback_reads",
@@ -6854,7 +6854,7 @@
     },
     {
       "filePath": "src/node/replica-handler-release-recovery.js",
-      "line": 119,
+      "line": 118,
       "column": 22,
       "functionName": "statusReportOf",
       "kind": "two_source_fallback_reads",
@@ -6863,8 +6863,8 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 541,
-      "column": 16,
+      "line": 585,
+      "column": 8,
       "functionName": "deferReplicaRemovalWithoutDurableRow",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
@@ -7871,7 +7871,7 @@
     },
     {
       "filePath": "src/partition/partition-service-metadata-delivery-methods.js",
-      "line": 574,
+      "line": 582,
       "column": 10,
       "functionName": "deliverWithAck",
       "kind": "two_source_fallback_reads",
@@ -8573,7 +8573,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 172,
+      "line": 171,
       "column": 38,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8582,7 +8582,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 603,
+      "line": 602,
       "column": 16,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8591,7 +8591,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 624,
+      "line": 622,
       "column": 33,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8645,7 +8645,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 236,
+      "line": 227,
       "column": 8,
       "functionName": "collectDeprioritizedLeaderRecoveryNodeIds",
       "kind": "two_source_fallback_reads",
@@ -8654,7 +8654,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 313,
+      "line": 304,
       "column": 6,
       "functionName": "maybeAwaitRuntimeRoutingRepair",
       "kind": "two_source_fallback_reads",
@@ -8663,7 +8663,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 338,
+      "line": 329,
       "column": 18,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -8672,7 +8672,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 365,
+      "line": 356,
       "column": 12,
       "functionName": "maybeAwaitRuntimeRoutingRepair",
       "kind": "two_source_fallback_reads",
@@ -8681,7 +8681,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 427,
+      "line": 418,
       "column": 6,
       "functionName": "refreshRoutingMetadataOverlay",
       "kind": "two_source_fallback_reads",
@@ -9383,7 +9383,7 @@
     },
     {
       "filePath": "src/raft/raft-operation-port.js",
-      "line": 102,
+      "line": 103,
       "column": 17,
       "functionName": "consensusInitRefusedMessage",
       "kind": "two_source_fallback_reads",
@@ -9410,7 +9410,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-operation-port.js",
-      "line": 726,
+      "line": 724,
       "column": 17,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -9438,7 +9438,7 @@
     {
       "filePath": "src/raft/raft-rs-replica-lifecycle-owner.js",
       "line": 249,
-      "column": 8,
+      "column": 6,
       "functionName": "admission",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
@@ -9446,7 +9446,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 269,
+      "line": 273,
       "column": 23,
       "functionName": "coreCallFailure",
       "kind": "two_source_fallback_reads",
@@ -9455,7 +9455,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 516,
+      "line": 520,
       "column": 12,
       "functionName": "runtimeRecoveryOutcome",
       "kind": "two_source_fallback_reads",
@@ -9464,7 +9464,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 762,
+      "line": 766,
       "column": 29,
       "functionName": "triggerAnswerAfterReplacement",
       "kind": "two_source_fallback_reads",
@@ -9473,7 +9473,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 830,
+      "line": 834,
       "column": 27,
       "functionName": "settleReconstruction",
       "kind": "two_source_fallback_reads",
@@ -9491,7 +9491,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-status-observation.js",
-      "line": 326,
+      "line": 333,
       "column": 10,
       "functionName": "shapeGroupObservation",
       "kind": "two_source_fallback_reads",
@@ -9548,24 +9548,6 @@
       "line": 328,
       "column": 25,
       "functionName": "proposeEpochWithRetry",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/committed-membership-bootstrap-read.js",
-      "line": 138,
-      "column": 23,
-      "functionName": "readCommittedMembershipStamp",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/committed-membership-bootstrap-read.js",
-      "line": 157,
-      "column": 8,
-      "functionName": "readCommittedMembershipStamp",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -13145,7 +13127,7 @@
     },
     {
       "filePath": "src/transport/message-router-delivery-source-admission.js",
-      "line": 305,
+      "line": 323,
       "column": 4,
       "functionName": "resolvePendingSourceLimit",
       "kind": "two_source_fallback_reads",
@@ -13253,7 +13235,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 261,
+      "line": 267,
       "column": 5,
       "functionName": "recordQueueWaitDuration",
       "kind": "two_source_fallback_reads",
@@ -13262,7 +13244,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 263,
+      "line": 269,
       "column": 5,
       "functionName": "recordQueueWaitDuration",
       "kind": "two_source_fallback_reads",
@@ -13271,7 +13253,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 265,
+      "line": 271,
       "column": 4,
       "functionName": "recordQueueWaitDuration",
       "kind": "two_source_fallback_reads",
@@ -13280,7 +13262,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 273,
+      "line": 279,
       "column": 5,
       "functionName": "recordQueueWaitDuration",
       "kind": "two_source_fallback_reads",
@@ -13289,7 +13271,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 278,
+      "line": 284,
       "column": 22,
       "functionName": "buildQueueWaitSummary",
       "kind": "two_source_fallback_reads",
@@ -13298,7 +13280,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 279,
+      "line": 285,
       "column": 18,
       "functionName": "buildQueueWaitSummary",
       "kind": "two_source_fallback_reads",
@@ -13307,7 +13289,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 286,
+      "line": 292,
       "column": 11,
       "functionName": "buildQueueWaitSummary",
       "kind": "two_source_fallback_reads",
@@ -13316,7 +13298,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 295,
+      "line": 301,
       "column": 4,
       "functionName": "resolveRequestIdFromMessage",
       "kind": "two_source_fallback_reads",
@@ -13325,7 +13307,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 304,
+      "line": 310,
       "column": 4,
       "functionName": "resolveOperationIdFromMessage",
       "kind": "two_source_fallback_reads",
@@ -13334,7 +13316,7 @@
     },
     {
       "filePath": "src/transport/message-router-shared-vocabulary.js",
-      "line": 399,
+      "line": 405,
       "column": 4,
       "functionName": "resolveNodeStateUpdateReplacementNodeId",
       "kind": "two_source_fallback_reads",

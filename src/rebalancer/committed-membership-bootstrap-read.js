@@ -138,38 +138,87 @@ async function askNode(owner, nodeId, partitionId, options) {
  * @return {Promise<Object>} The frozen COMMITTED stamp.
  * @throws {Error} Typed refusal (code = a COMMITTED_MEMBERSHIP_REFUSAL).
  */
-async function readCommittedMembershipStamp(owner, partitionId, options) {
-  // Without a hint the coordinator's own node is asked first: a hint only
-  // routes the question, and the answering port's leader role is the check.
-  const hintedNodeId = options?.firstNodeId ??
-    leaderNodeHintOf(owner, partitionId) ?? owner.nodeId;
-  if (typeof hintedNodeId !== 'string' || hintedNodeId.length === 0) {
-    throw committedMembershipReadRefused(partitionId,
-      COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE);
+const COMMITTED_MEMBERSHIP_READ_STATE = Object.freeze({
+  READY: 'READY',
+  UNAVAILABLE: 'UNAVAILABLE',
+});
+
+function unavailableCommittedMembershipAnswer(reason, answer) {
+  return Object.freeze({
+    state: COMMITTED_MEMBERSHIP_READ_STATE.UNAVAILABLE,
+    reason,
+    ...(answer === undefined ? {} : {answer}),
+  });
+}
+
+async function askHintedOrRedirectedLeader(owner, hintedNodeId, partitionId, options) {
+  const answer = await askNode(owner, hintedNodeId, partitionId, options);
+  if (answer.reason !== COMMITTED_MEMBERSHIP_REFUSAL.NOT_LEADER) {
+    return answer;
   }
-  let answer = await askNode(owner, hintedNodeId, partitionId, options);
-  if (answer.reason === COMMITTED_MEMBERSHIP_REFUSAL.NOT_LEADER) {
-    const redirectNodeId = typeof answer.leaderAddress === 'string' ?
-      nodeIdOfLeaderAddress(answer.leaderAddress) : null;
-    answer = redirectNodeId === null || redirectNodeId === hintedNodeId ?
-      {reason: COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE} :
-      await askNode(owner, redirectNodeId, partitionId, options);
+  const redirectNodeId = typeof answer.leaderAddress === 'string' ?
+    nodeIdOfLeaderAddress(answer.leaderAddress) : null;
+  if (redirectNodeId === null || redirectNodeId === hintedNodeId) {
+    return {reason: COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE};
   }
+  return askNode(owner, redirectNodeId, partitionId, options);
+}
+
+function resolveInitialLeaderProbeNodeId(owner, partitionId, options) {
+  if (typeof options?.firstNodeId === 'string' && options.firstNodeId.length > 0) {
+    return options.firstNodeId;
+  }
+  const cachedHint = leaderNodeHintOf(owner, partitionId);
+  if (cachedHint !== null) {
+    return cachedHint;
+  }
+  return typeof owner?.nodeId === 'string' && owner.nodeId.length > 0 ?
+    owner.nodeId : null;
+}
+
+function resolveValidatedStampAnswer(answer) {
   const stamp = committedStampOfAnswer(answer);
   if (stamp === null) {
-    throw committedMembershipReadRefused(partitionId,
-      answer.reason === COMMITTED_MEMBERSHIP_REFUSAL.NOT_LEADER ?
-        COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE :
-        answer.reason ?? COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE,
-      answer);
+    const answerReason = answer.reason;
+    const reason = !answerReason ||
+        answerReason === COMMITTED_MEMBERSHIP_REFUSAL.NOT_LEADER ?
+      COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE :
+      answerReason;
+    return unavailableCommittedMembershipAnswer(reason, answer);
   }
   // Nothing the target would refuse is persisted: a leader that has not
   // applied its first entry answers no committed index yet.
   const validation = validateBootstrapMembershipStamp(stamp);
   if (!validation.valid) {
-    throw committedMembershipReadRefused(partitionId, validation.reason);
+    return unavailableCommittedMembershipAnswer(validation.reason);
   }
-  return validation.stamp;
+  return Object.freeze({
+    state: COMMITTED_MEMBERSHIP_READ_STATE.READY,
+    stamp: validation.stamp,
+  });
+}
+
+async function readCommittedMembershipStampAnswer(owner, partitionId, options) {
+  // Without a hint the coordinator's own node is asked first: a hint only
+  // routes the question, and the answering port's leader role is the check.
+  const hintedNodeId = resolveInitialLeaderProbeNodeId(owner, partitionId, options);
+  if (hintedNodeId === null) {
+    return unavailableCommittedMembershipAnswer(
+      COMMITTED_MEMBERSHIP_REFUSAL.MEMBERSHIP_UNREADABLE,
+    );
+  }
+  const answer = await askHintedOrRedirectedLeader(
+    owner, hintedNodeId, partitionId, options,
+  );
+  return resolveValidatedStampAnswer(answer);
+}
+
+async function readCommittedMembershipStamp(owner, partitionId, options) {
+  const result = await readCommittedMembershipStampAnswer(owner, partitionId, options);
+  if (result.state !== COMMITTED_MEMBERSHIP_READ_STATE.READY) {
+    throw committedMembershipReadRefused(partitionId, result.reason, result.answer);
+  }
+  return result.stamp;
 }
 
 /**
@@ -221,4 +270,9 @@ async function buildCommittedBootstrapTopology({targetNodeId, targetReplicaId,
   };
 }
 
-export {buildCommittedBootstrapTopology, readCommittedMembershipStamp};
+export {
+  COMMITTED_MEMBERSHIP_READ_STATE,
+  buildCommittedBootstrapTopology,
+  readCommittedMembershipStamp,
+  readCommittedMembershipStampAnswer,
+};

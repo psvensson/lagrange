@@ -239,13 +239,6 @@ function isJointConfStateObservation(observation) {
   return Array.isArray(outgoing) && outgoing.length > 0;
 }
 
-function isGrowthPromoteOwnedService(service) {
-  return (
-    service?.learnerFirstAdmission === true ||
-    service?.rebalanceCoordinator?.placementAdmissionEnabled === true
-  );
-}
-
 function voterSetContainsServiceReplica(voterSet, service) {
   const replicaId = String(service?.replicaId || '');
   if (
@@ -260,7 +253,6 @@ function voterSetContainsServiceReplica(voterSet, service) {
 
 function isPromotedLearnerVoterObservation(service, observation) {
   if (
-    !isGrowthPromoteOwnedService(service) ||
     !isCatchupLearnerRaftRole(service?.role) ||
     isJointConfStateObservation(observation)
   ) {

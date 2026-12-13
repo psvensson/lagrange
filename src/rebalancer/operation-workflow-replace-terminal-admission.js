@@ -42,8 +42,10 @@ import {
   CREATE_TARGET_CLEANUP_DECISION,
   CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS,
   buildFailedCreateCleanupToken,
+  isOrphanedPreActiveCreateStatus,
   matchesTerminalFailedCreateAttemptToken,
 } from './failed-create-cleanup-token.js';
+import {isVoterRaftRole} from '../raft/replica-voter-readiness.js';
 import {assertCanonicalRebalancerEntityIdentity} from
   './rebalancer-entity-identity.js';
 
@@ -346,12 +348,18 @@ async function captureFailedCreateTargetCleanupClaim(owner, operation) {
   return eligible ? observation.lifecyclePrecondition : null;
 }
 
+function isClaimableUnclaimedStatus(observation) {
+  if (observation.lifecycleStatus === ReplicaStatus.FAILED) return true;
+  return isOrphanedPreActiveCreateStatus(observation.lifecycleStatus) &&
+    !isVoterRaftRole(observation.raftRole);
+}
+
 function isObservedUnclaimedFailedTarget(observation) {
   return observation?.state === OPERATION_WORKFLOW_OWNER_LITERAL.OBSERVED &&
-    observation.lifecycleStatus === ReplicaStatus.FAILED &&
+    isClaimableUnclaimedStatus(observation) &&
     observation.previousState !== ReplicaStatus.ACTIVE &&
     hasCompleteLifecyclePrecondition(observation) &&
-    observation.lifecyclePrecondition.status === ReplicaStatus.FAILED &&
+    observation.lifecyclePrecondition.status === observation.lifecycleStatus &&
     observation.lifecyclePrecondition.cleanup_token === null;
 }
 
@@ -361,6 +369,12 @@ function isUnclaimedFailedCreateObservationForAttempt(observation, operation) {
         operation,
         observation.lifecyclePrecondition.create_attempt_token,
       )) {
+    return false;
+  }
+  const requiresExactCreatedAt = isOrphanedPreActiveCreateStatus(
+    observation.lifecycleStatus,
+  );
+  if (requiresExactCreatedAt && !Number.isSafeInteger(operation?.createAdmissionReplicaCreatedAt)) {
     return false;
   }
   return !Number.isSafeInteger(operation?.createAdmissionReplicaCreatedAt) ||

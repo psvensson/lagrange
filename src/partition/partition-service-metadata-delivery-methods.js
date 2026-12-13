@@ -1,5 +1,8 @@
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
+import {RAFT_ROLE} from '../raft/constants.js';
 import {isVoterRaftRole} from '../raft/replica-voter-readiness.js';
+import {COMMITTED_REPLICA_ROLE} from
+  '../raft/raft-rs-committed-membership-read.js';
 import {deliveryTransportOf, deliveryAnswerOf, isDeliveredTransportDeliveryOutcome} from
   '../transport/transport-semantic-outcome.js';
 
@@ -417,6 +420,11 @@ class PartitionServiceMetadataDeliveryMethods {
    * @return {boolean} Whether a re-assert was queued.
    */
   reassertDurableRaftRole() {
+    if (this.raft?.readStatus?.()?.memberRole === COMMITTED_REPLICA_ROLE.LEARNER) {
+      this.role = RAFT_ROLE.LEARNER;
+      this.queueRoleUpdate(RAFT_ROLE.LEARNER);
+      return true;
+    }
     if (!isVoterRaftRole(this.role)) {
       return false;
     }

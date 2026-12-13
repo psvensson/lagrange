@@ -32,7 +32,6 @@ const {
 const GROWTH_PROMOTE_RETRYABLE_REASONS = Object.freeze(new Set([
   'promotion_progress_behind', 'conf_change_pending', 'leader_term_unapplied',
   'not_leader', 'membership-change-not-leader', 'authority_unavailable',
-  'base_configuration_changed',
 ]));
 const NOT_LEADER_REASONS = Object.freeze(
   new Set(['not_leader', 'membership-change-not-leader']),

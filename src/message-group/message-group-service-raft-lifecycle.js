@@ -25,6 +25,8 @@ import {
   MESSAGE_GROUP_SERVICE_LOG_MSG,
   RAFT_ROLE as RaftRole,
 } from './constants.js';
+import {COMMITTED_REPLICA_ROLE} from
+  '../raft/raft-rs-committed-membership-read.js';
 import {
   closeMessageGroupConsensus,
   compactMessageGroupRaftLogOnce,
@@ -450,6 +452,12 @@ function assignRaftLifecycle(serviceClass) {
       }
       this.deferElection = false;
       if (wasJoiningExistingGroup) {
+        if (this.raft?.readStatus?.()?.memberRole === COMMITTED_REPLICA_ROLE.LEARNER) {
+          this.role = RaftRole.LEARNER;
+          this.isLeader = false;
+          this.queueRoleUpdate(RaftRole.LEARNER);
+          return;
+        }
         this.isJoiningExistingGroup = false;
         if (this.role !== RaftRole.LEADER) {
           this.role = RaftRole.FOLLOWER;

@@ -358,6 +358,46 @@ separate and gated on remaining product blockers and explicit authorization.
      Proved RED -> GREEN (7/7 pass, including 4-node-only transient `SERVICES`
      delete retry convergence) in
      `test/node/participant-release-fenced-voter-recovery-progress.test.js`.
+     Live 7-on-3 physical-host `rolling-restart` on `53a21fce6` passed all 6/6
+     sequential node restarts (`restart_recovery: closed`, 12 restart
+     boundaries, Publication Epoch 23 `PUBLISHED`, `sql_transactions-p1` at
+     3/3 voters, zero `release_generation_changed`, zero fenced-voter hangs),
+     then exposed three pre-existing post-restart convergence defects during
+     the 300s convergence drain (`6780e619`), repaired on top of `53a21fce6`:
+     (1) `src/partition/partition-service-raft-init-base.js`,
+     `src/partition/partition-service-raft-lifecycle-wiring.js`,
+     `src/partition/partition-service-metadata-delivery-methods.js`,
+     `src/message-group/message-group-service-raft-lifecycle.js`, and
+     `src/bootstrap/shared/durable-rejoin-partition-restore-planner.js`
+     preserve `RAFT_ROLE.LEARNER` from committed `raft.readStatus().memberRole`
+     on durable learner rejoin and `reassertDurableRaftRole`, while
+     `src/rebalancer/replica-placement-owner-growth-promote.js`,
+     `src/rebalancer/replica-placement-owner-remove.js`,
+     `src/rebalancer/replica-placement-owner-admission-statement.js`,
+     `src/partition/partition-placement-admission-decision.js`,
+     `src/rebalancer/replica-operation-repository-row-methods.js`, and
+     `src/rebalancer/operation-workflow-growth-promote.js` resolve
+     `GROWTH_PROMOTE` cohorts from committed Raft membership, bind
+     `expectedBaseConfig` (failing `BASE_CONFIGURATION_CHANGED` for clean
+     replanning), preserve `PROMOTION_WOULD_BE_EVEN` parity safety, and gate
+     unchanged non-retryable refusals;
+     (2) `src/rebalancer/replica-placement-owner-orphaned-create.js`,
+     `src/rebalancer/replica-placement-owner-deficits.js`,
+     `src/rebalancer/operation-workflow-replace-terminal-admission.js`,
+     `src/node/replica-handler-failed-create-publication.js`, and
+     `src/node/replica-state-machine-failed-create-claim.js` safely reclaim
+     orphaned pre-active (`pending`/`creating`/`syncing`) non-voter create rows
+     via exact `(operationId, partitionId, replicaId, nodeId,
+     create_attempt_token, created_at)` CAS only when zero non-terminal ops
+     exist and a durably terminal `FAILED` `ADD`/`REPLACE` op matches;
+     (3) `src/bootstrap/shared/durable-rejoin-partition-restore-planner.js`
+     (`shouldRestoreDurableRejoinPartition`) never skips restoring an
+     over-target local row that is the published `leader_node_id` or an
+     `active` committed voter, while continuing to skip ambiguous non-voter
+     non-leader over-target rows without an active operation owner.
+     Proved RED -> GREEN in
+     `test/rebalancer/post-restart-convergence-progress.test.js` and
+     `test/bootstrap/durable-rejoin-partition-restore-planner.test.js`.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

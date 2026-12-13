@@ -23,6 +23,9 @@ import {
   WORKFLOW_STEP,
 } from '../../src/constants/index.js';
 import {
+  assignReplicaHandlerCommittedMembershipMethods,
+} from '../../src/node/replica-handler-committed-membership-methods.js';
+import {
   assignReplicaHandlerMembershipMethods,
 } from '../../src/node/replica-handler-membership-methods.js';
 import {
@@ -44,6 +47,7 @@ import {
   RAFT_OPERATION_OUTCOME,
 } from '../../src/raft/raft-operation-port-constants.js';
 import {deriveRaftRsPeerId} from '../../src/raft/raft-rs-peer-identity.js';
+import {raftRsConfStateKey} from '../../src/raft/raft-rs-conf-state-key.js';
 import {
   RebalanceCoordinator,
 } from '../../src/rebalancer/rebalance-coordinator.js';
@@ -260,11 +264,19 @@ export async function runGrowthPromoteProductionWitness({
       }
     }
     assignReplicaHandlerMembershipMethods(GrowthPromoteHandler);
+    assignReplicaHandlerCommittedMembershipMethods(GrowthPromoteHandler);
     assignReplicaHandlerVoterReadinessMethods(GrowthPromoteHandler);
     const replicaHandler = new GrowthPromoteHandler();
 
     const messageRouter = {
       deliver: async (_target, payload) => {
+        if (
+          payload?.[ReplicaOperationField.TYPE] ===
+          ReplicaOperationMessageType.READ_COMMITTED_MEMBERSHIP
+        ) {
+          const resp = await replicaHandler.handleReadCommittedMembership(payload);
+          return buildDeliveryEnvelope({acknowledged: true}, resp);
+        }
         if (
           payload?.[ReplicaOperationField.TYPE] ===
           ReplicaOperationMessageType.PROPOSE_GROWTH_PROMOTE
@@ -393,7 +405,7 @@ export async function runGrowthPromoteProductionWitness({
     const committedBeforeL1 = await readCommittedConfChangeState(leaderService);
     assert.equal(committedBeforeL1.voterCount, 1);
     assert.equal(shouldAdmitAsLearner(leaderService, ops[0], committedBeforeL1), true);
-    const admitL1 = leaderService.admitRaftLearner({
+    const admitL1 = await leaderService.admitRaftLearner({
       replicaIdentity: firstLearnerId,
       nodeId: ops[0].target_node_id,
     });
@@ -422,11 +434,43 @@ export async function runGrowthPromoteProductionWitness({
     const committedBeforeL2 = await readCommittedConfChangeState(leaderService);
     assert.equal(committedBeforeL2.voterCount, 1);
     assert.equal(shouldAdmitAsLearner(leaderService, ops[1], committedBeforeL2), true);
-    const admitL2 = leaderService.admitRaftLearner({
+    const admitL2 = await leaderService.admitRaftLearner({
       replicaIdentity: secondLearnerId,
       nodeId: ops[1].target_node_id,
     });
     assert.ok(admitL2.outcome);
+    const prePromoteVoters = [String(deriveRaftRsPeerId(leaderService.replicaId))];
+    const prePromoteLearners = [
+      String(deriveRaftRsPeerId(firstLearnerId)),
+      String(deriveRaftRsPeerId(secondLearnerId)),
+    ];
+    const prePromoteConfState = {
+      voters: prePromoteVoters,
+      votersOutgoing: [],
+      learners: prePromoteLearners,
+      learnersNext: [],
+    };
+    leaderService.controllablePort.committedMembershipHandler = () => ({
+      kind: 'committed',
+      ...prePromoteConfState,
+      appliedIndex: 2,
+      commitIndex: 2,
+      configurationKey: raftRsConfStateKey(prePromoteConfState),
+      membershipGenerationIndex: 2,
+      term: 1,
+      leaderId: leaderService.replicaId,
+      gateOpen: true,
+      identities: {
+        [prePromoteVoters[0]]: leaderService.replicaId,
+        [prePromoteLearners[0]]: firstLearnerId,
+        [prePromoteLearners[1]]: secondLearnerId,
+      },
+      nodeIds: {
+        [prePromoteVoters[0]]: 'n1',
+        [prePromoteLearners[0]]: ops[0].target_node_id,
+        [prePromoteLearners[1]]: ops[1].target_node_id,
+      },
+    });
 
     leaderService.db.prepare(
       'UPDATE replica_operations SET workflow_step = ?, status = ?, completed_at = ? WHERE operation_id = ?',

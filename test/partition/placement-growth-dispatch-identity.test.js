@@ -6,6 +6,9 @@ import {ControlPlaneField} from '../../src/control-plane/control-plane-constants
 import {MembershipPublicationCoordinatorReads} from
   '../../src/control-plane/membership-publication-coordinator-reads.js';
 import {readPlacementCensus} from '../../src/partition/partition-placement-admission-decision.js';
+import {
+  createCommittedMembershipWorkflowOwnerFixture,
+} from '../rebalancer/committed-membership-fixture.js';
 import {createReplicaPlacementOwner} from '../../src/rebalancer/replica-placement-owner.js';
 import {ControlPlaneSystemTableGateway} from
   '../../src/control-plane/control-plane-system-table-gateway.js';
@@ -298,6 +301,7 @@ test('native census credits healthy completed growth and preserves another real 
     const staged = [];
     const owner = createReplicaPlacementOwner({
       nodeId: NODE.A, ledgerPartitionService: leader, systemTableCache: cache,
+      workflowOwner: createCommittedMembershipWorkflowOwnerFixture(cache, NODE.A),
       now: () => 1_000, logger: leader.logger,
       nodeAuthority: {
         subscribe: () => () => {}, scheduleRefresh() {},

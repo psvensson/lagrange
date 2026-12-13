@@ -525,6 +525,7 @@ function assignReplicaOperationRepositoryObservationMethods(
         source: AUTHORITATIVE_REPLICA_OBSERVATION_SOURCE,
         lifecycleStatus,
         previousState: decoded.previousState,
+        raftRole: decoded.raftRole,
         observedTargetIdentity: this.buildObservedReplicaTargetIdentity(row),
         lifecyclePrecondition: buildObservedReplicaLifecyclePrecondition(row),
       });
