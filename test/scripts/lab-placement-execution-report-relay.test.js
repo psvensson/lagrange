@@ -479,4 +479,19 @@ test('relay deduplicates only canonically identical replay and rejects conflicti
       new RegExp(EXECUTION_REPORT_CONFLICT_ERROR, 'u'),
       'conflicting duplicate END payload must be rejected',
     );
+    const sameOkDiffAssertions = {
+      kind: SECTION_KIND.FILE,
+      runId,
+      result: {file: 'test/a.test.js', ok: true, assertions: 99,
+        attempts: [{attempt: 1, ok: true, assertions: 99, reasons: []}]},
+    };
+    const batchFile = openExecutionSections(path.join(scratch, 'batch-sections.ndjson'));
+    assert.throws(
+      () => relayExecutionReportLines([
+        `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(passA)}`,
+        `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(sameOkDiffAssertions)}`,
+      ], batchFile),
+      new RegExp(EXECUTION_REPORT_CONFLICT_ERROR, 'u'),
+      'relayExecutionReportLines rejects same-ok conflicting assertion count',
+    );
   });

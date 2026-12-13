@@ -343,7 +343,7 @@ test('C: a unit cut short resumes only the files still outstanding, not the sett
   assert.deepEqual(report.runs.map((run) => run.runId), ['cut-short', 'cont-1']);
 });
 
-test('C: repeated interruptions fold partial settled files atomically across rounds without ' +
+test('C: repeated hard interruptions fold partial settled files atomically across rounds without ' +
   'repeating prior passes', (t) => {
   const fixture = repositoryFixture(t);
   const start0 = {
@@ -355,9 +355,21 @@ test('C: repeated interruptions fold partial settled files atomically across rou
     {kind: 'file', runId: 'cut-round-0', result: passingResult(REPORT_FILE_A)}]});
 
   const round1Calls = [];
-  const round1Status = runDecision(conePlan(), FULL_CORPUS_DECISION, runners(fixture, {
+  const HARD_KILL = new Error('simulated hard kill before settleRetention');
+  assert.throws(() => runDecision(conePlan(), FULL_CORPUS_DECISION, runners(fixture, {
     runCone: (files, {env}) => {
       round1Calls.push([...files]);
+      const directory = fixture.directory();
+      const reportPath = path.join(directory, 'execution-report.json');
+      assert.equal(fs.existsSync(reportPath), true,
+        'cut-round-0 partial must already be folded into execution-report.json before round 1 runs');
+      const foldedRaw = fs.readFileSync(reportPath, UTF8);
+      const foldedReport = JSON.parse(foldedRaw);
+      assert.deepEqual(foldedReport.runs.map((run) => run.runId), ['cut-round-0']);
+      const state = readJson(path.join(directory, 'state.json'));
+      assert.equal(state.reportDigest, createHash('sha256').update(foldedRaw).digest('hex'),
+        'state.json.reportDigest matches the atomically folded execution-report.json');
+
       const sectionsFile = env[EXECUTION_SECTIONS_ENV];
       const start1 = {
         kind: 'start', runId: 'cut-round-1', planned: files, argv: files,
@@ -368,11 +380,10 @@ test('C: repeated interruptions fold partial settled files atomically across rou
       fs.appendFileSync(sectionsFile, `${JSON.stringify({
         kind: 'file', runId: 'cut-round-1', result: passingResult(REPORT_FILE_B),
       })}\n`, UTF8);
-      return 1;
+      throw HARD_KILL;
     },
     log: () => {},
-  }));
-  assert.equal(round1Status, 1, 'second interruption leaves C still outstanding');
+  })), /simulated hard kill/u);
   assert.deepEqual(round1Calls, [[REPORT_FILE_B, REPORT_FILE_C]],
     'round 1 runs only B and C, never repeating A');
 
@@ -381,7 +392,7 @@ test('C: repeated interruptions fold partial settled files atomically across rou
     runCone: sectionsRunner(fixture, round2Calls),
     log: () => {},
   }));
-  assert.equal(round2Status, 0, 'round 2 completes remaining C and admits composed proof');
+  assert.equal(round2Status, 0, 'round 2 recovers cut-round-0 + cut-round-1 and passes C');
   assert.deepEqual(round2Calls, [[REPORT_FILE_C]],
     'round 2 runs only C, never repeating A or B');
   const report = composedReport(fixture);
