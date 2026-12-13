@@ -59,6 +59,7 @@ function controlReleaseEntryHasValidControlState(release, facts) {
       TRANSACTION_SCHEMA_ENFORCEMENT_STATE.ENFORCED &&
     facts.membership?.configurationKey === release.configurationKey &&
     facts.membership?.membershipGenerationIndex === release.membershipGenerationIndex &&
+    Number.isSafeInteger(facts.membership?.term) && facts.membership.term > 0 &&
     facts.confChangePending === false &&
     releaseMemberIds(facts.membership, null) !== null;
 }
@@ -82,7 +83,6 @@ function controlReleaseAnswerValid(answer, targetBuildDigest) {
     return false;
   }
   const first = census[0];
-  if (!Number.isSafeInteger(first.membership.term) || first.membership.term <= 0) return false;
   const voters = releaseMemberIds(first.membership, null);
   const votersKey = JSON.stringify(voters);
   const voterSet = new Set(voters);
