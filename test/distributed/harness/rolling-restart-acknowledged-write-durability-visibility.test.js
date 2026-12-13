@@ -64,6 +64,7 @@ const RUN13_ELECTION_WINDOW_MS = 100000;
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayMap = Function.call.bind(Array.prototype.map);
+const stringIncludes = Function.call.bind(String.prototype.includes);
 
 function createEndToEndPartition() {
   return new PartitionService(withFoundingStamp({
@@ -903,4 +904,190 @@ describe('rolling-restart acknowledged-write durability and visibility', () => {
       assert.equal(observation.attempts.at(-1).state, 'unreadable');
       assert.equal(error.acknowledgedWriteVisibility.oracleBlind, true);
     });
+
+  it('accepts full contiguous split-child read-authority witnesses when a write-time ' +
+    'parent partition has retired, and fails closed on every incomplete/unsplit/gapped ' +
+    'negative control with an accurate diagnostic message', async () => {
+    const tableName = 'tbl_split_verify';
+    const parentId = 'tbl-split-p1';
+    const leftId = 'tbl-split-p1_left';
+    const rightId = 'tbl-split-p1_right';
+    const ackIds = ['ack-pre-split-1', 'ack-post-split-2'];
+    const makeReceipt = (id, partitionId, index) => ({
+      id,
+      operationId: `op-${id}`,
+      idempotencyKey: `idem-${id}`,
+      commitWitnessComplete: true,
+      successfulParticipantCount: 1,
+      witnessedParticipantCount: 1,
+      missingCommitWitnessPartitions: [],
+      durableCommitWitnesses: [{
+        partitionId,
+        leaderNodeId: ACCEPTING_NODE_ID,
+        leaderReplicaId: `${partitionId}-r1`,
+        term: 5,
+        logIndex: 10 + index,
+        entryId: `entry-${id}`,
+        operationId: `op-${id}`,
+        idempotencyKey: `idem-${id}`,
+      }],
+      participantReceipts: [{
+        partitionId,
+        acceptingNodeId: ACCEPTING_NODE_ID,
+        acknowledgedAtMs: Date.now(),
+        complete: true,
+        durableCommitWitness: {
+          partitionId,
+          leaderNodeId: ACCEPTING_NODE_ID,
+          leaderReplicaId: `${partitionId}-r1`,
+          term: 5,
+          logIndex: 10 + index,
+          entryId: `entry-${id}`,
+          operationId: `op-${id}`,
+          idempotencyKey: `idem-${id}`,
+        },
+      }],
+    });
+    const acknowledgedWrites = {
+      tableName,
+      idColumn: 'id',
+      ids: ackIds,
+      receipts: [
+        makeReceipt(ackIds[0], parentId, 0),
+        makeReceipt(ackIds[1], rightId, 1),
+      ],
+    };
+    const witnessFor = (nodeId, partitionId) => ({
+      state: 'observed',
+      partitionId,
+      servingNodeId: nodeId,
+      servingReplicaId: `${partitionId}-${nodeId}`,
+      term: 8,
+      role: 'leader',
+      currentTermApplied: true,
+      observedAtMs: Date.now(),
+    });
+    const makeSplitNode = (nodeId, {witnessPartitions, partitionRows, topologyThrows = false}) => ({
+      id: nodeId,
+      isReachable: async () => true,
+      query: async (sql) => {
+        if (stringIncludes(sql, 'FROM partitions')) {
+          if (topologyThrows) throw new Error('partitions table unavailable');
+          return {rows: partitionRows};
+        }
+        if (stringIncludes(sql, 'FROM tables')) {
+          return {rows: [{table_id: 'tbl-split', table_name: tableName}]};
+        }
+        return {
+          rows: arrayMap(ackIds, (id) => ({ack_id: id})),
+          readAuthorityWitnesses: arrayMap(witnessPartitions, (pId) => witnessFor(nodeId, pId)),
+        };
+      },
+    });
+    const contiguousChildren = [
+      {
+        partition_id: leftId,
+        table_id: 'tbl-split',
+        table_name: tableName,
+        partition_key_start: null,
+        partition_key_end: '-390',
+        state: 'NORMAL',
+      },
+      {
+        partition_id: rightId,
+        table_id: 'tbl-split',
+        table_name: tableName,
+        partition_key_start: '-390',
+        partition_key_end: null,
+        state: 'NORMAL',
+      },
+    ];
+
+    // Positive control: retired parent replaced by contiguous _left + _right, both witnessed
+    const positiveNodes = [
+      makeSplitNode('node-a', {
+        witnessPartitions: [leftId, rightId],
+        partitionRows: contiguousChildren,
+      }),
+      makeSplitNode('node-b', {
+        witnessPartitions: [leftId, rightId],
+        partitionRows: contiguousChildren,
+      }),
+    ];
+    const verified = await assertAcknowledgedWritesVisibleOnReachableNodes(
+      acknowledgedWrites,
+      positiveNodes,
+      FAST,
+    );
+    assert.equal(verified.verified, true);
+    assert.equal(verified.classification, 'visible_everywhere');
+    assert.deepEqual(
+      new Set(verified.requiredReadAuthorityPartitionIds),
+      new Set([leftId, rightId]),
+    );
+
+    // Negative control 1: split complete, but node only witnesses _left (missing _right)
+    const missingChildErr = await captureVisibilityFailure(acknowledgedWrites, [
+      makeSplitNode('node-a', {
+        witnessPartitions: [leftId],
+        partitionRows: contiguousChildren,
+      }),
+    ]);
+    assert.equal(
+      missingChildErr.acknowledgedWriteVisibility.classification,
+      'read_authority_witness_missing',
+    );
+    assert.match(missingChildErr.message, /read-authority witness/i);
+    assert.doesNotMatch(missingChildErr.message, /missing durable commit witness/i);
+
+    // Negative control 2: parent is STILL active (NORMAL), missing from witnesses -> fail closed
+    const stillActiveParentErr = await captureVisibilityFailure(acknowledgedWrites, [
+      makeSplitNode('node-a', {
+        witnessPartitions: [leftId, rightId],
+        partitionRows: [
+          {
+            partition_id: parentId,
+            table_id: 'tbl-split',
+            table_name: tableName,
+            partition_key_start: null,
+            partition_key_end: null,
+            state: 'NORMAL',
+          },
+          ...contiguousChildren,
+        ],
+      }),
+    ]);
+    assert.equal(
+      stillActiveParentErr.acknowledgedWriteVisibility.classification,
+      'read_authority_witness_missing',
+    );
+
+    // Negative control 3: active split ranges have a gap ([null, -390) and [-200, null))
+    const gappedRangeErr = await captureVisibilityFailure(acknowledgedWrites, [
+      makeSplitNode('node-a', {
+        witnessPartitions: [leftId, rightId],
+        partitionRows: [
+          contiguousChildren[0],
+          {...contiguousChildren[1], partition_key_start: '-200'},
+        ],
+      }),
+    ]);
+    assert.equal(
+      gappedRangeErr.acknowledgedWriteVisibility.classification,
+      'read_authority_witness_missing',
+    );
+
+    // Negative control 4: topology query throws / empty -> fail closed
+    const unreadableTopoErr = await captureVisibilityFailure(acknowledgedWrites, [
+      makeSplitNode('node-a', {
+        witnessPartitions: [leftId, rightId],
+        partitionRows: [],
+        topologyThrows: true,
+      }),
+    ]);
+    assert.equal(
+      unreadableTopoErr.acknowledgedWriteVisibility.classification,
+      'read_authority_witness_missing',
+    );
+  });
 });

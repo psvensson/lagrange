@@ -11,7 +11,11 @@ const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
 const stringReplace = Function.call.bind(String.prototype.replace);
+const stringToUpperCase = Function.call.bind(String.prototype.toUpperCase);
 const stringTrim = Function.call.bind(String.prototype.trim);
+const objectHasOwn = Object.hasOwn;
+const ACTIVE_PARTITION_STATE = 'NORMAL';
+const MIN_SPLIT_ACTIVE_PARTITIONS = 2;
 
 function sleep(delayMs) {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -421,20 +425,156 @@ function buildPerKeyVisibility(ids, nodeObservations) {
   }));
 }
 
+function normalizePartitionBoundary(value) {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function isValidPartitionTopologyRow(row) {
+  return Boolean(row && typeof row === 'object') &&
+    isNonBlankString(row.partition_id) &&
+    isNonBlankString(row.state) &&
+    objectHasOwn(row, 'partition_key_start') &&
+    objectHasOwn(row, 'partition_key_end');
+}
+
+function isActivePartitionTopologyRow(row) {
+  return stringToUpperCase(stringTrim(row.state)) === ACTIVE_PARTITION_STATE;
+}
+
+function doesActivePartitionSetContiguouslyCoverFullRange(activePartitions) {
+  if (activePartitions.length < MIN_SPLIT_ACTIVE_PARTITIONS) return false;
+  const intervals = arrayMap(activePartitions, (row) => ({
+    partitionId: stringTrim(row.partition_id),
+    start: normalizePartitionBoundary(row.partition_key_start),
+    end: normalizePartitionBoundary(row.partition_key_end),
+  }));
+  const starters = arrayFilter(intervals, (item) => item.start === null);
+  if (starters.length !== 1) return false;
+  const visited = new Set([starters[ZERO].partitionId]);
+  let current = starters[ZERO];
+  while (visited.size < intervals.length) {
+    if (current.end === null) return false;
+    const nextMatches = arrayFilter(
+      intervals,
+      (item) => !visited.has(item.partitionId) && item.start === current.end,
+    );
+    if (nextMatches.length !== 1) return false;
+    current = nextMatches[ZERO];
+    visited.add(current.partitionId);
+  }
+  return current.end === null;
+}
+
+function buildTablePartitionsByNameQuery(tableName) {
+  return 'SELECT partition_id, table_id, table_name, partition_key_start, ' +
+    'partition_key_end, state FROM partitions WHERE table_name = \'' +
+    escapeSql(tableName) + '\'';
+}
+
+function buildTableIdLookupQuery(tableName) {
+  return 'SELECT table_id FROM tables WHERE table_name = \'' +
+    escapeSql(tableName) + '\'';
+}
+
+function buildTablePartitionsByIdQuery(tableId) {
+  return 'SELECT partition_id, table_id, table_name, partition_key_start, ' +
+    'partition_key_end, state FROM partitions WHERE table_id = \'' +
+    escapeSql(tableId) + '\'';
+}
+
+async function queryValidPartitionRowsFromNode(node, tableName) {
+  if (typeof node?.query !== 'function') return null;
+  const byNameRows = arrayFilter(
+    rowsFromResult(await node.query(buildTablePartitionsByNameQuery(tableName))),
+    isValidPartitionTopologyRow,
+  );
+  if (byNameRows.length > ZERO) return byNameRows;
+  const tableRows = rowsFromResult(
+    await node.query(buildTableIdLookupQuery(tableName)),
+  );
+  const tableId = isNonBlankString(tableRows[ZERO]?.table_id) ?
+    stringTrim(tableRows[ZERO].table_id) : '';
+  if (tableId.length === ZERO) return null;
+  const byIdRows = arrayFilter(
+    rowsFromResult(await node.query(buildTablePartitionsByIdQuery(tableId))),
+    isValidPartitionTopologyRow,
+  );
+  return byIdRows.length > ZERO ? byIdRows : null;
+}
+
+async function readAuthoritativeTablePartitionTopology(reachableNodes, tableName) {
+  if (!isNonBlankString(tableName)) return null;
+  for (const node of reachableNodes) {
+    let rows = null;
+    try {
+      rows = await queryValidPartitionRowsFromNode(node, tableName);
+    } catch {
+      rows = null;
+    }
+    if (!rows) continue;
+    const activePartitions = arrayFilter(rows, isActivePartitionTopologyRow);
+    return {
+      activePartitionIds: arrayMap(activePartitions, (row) => stringTrim(row.partition_id)),
+      contiguouslyCoversFullRange:
+        doesActivePartitionSetContiguouslyCoverFullRange(activePartitions),
+    };
+  }
+  return null;
+}
+
+function resolveSplitAwareReadAuthorityPartitionIds(committedPartitionIds, topology) {
+  if (!topology) return committedPartitionIds;
+  const activePartitionIdSet = new Set(topology.activePartitionIds);
+  const required = new Set();
+  for (const partitionId of committedPartitionIds) {
+    if (activePartitionIdSet.has(partitionId)) {
+      required.add(partitionId);
+      continue;
+    }
+    if (topology.contiguouslyCoversFullRange !== true) {
+      required.add(partitionId);
+      continue;
+    }
+    for (const activeId of topology.activePartitionIds) {
+      required.add(activeId);
+    }
+  }
+  return [...required];
+}
+
+async function resolveRequiredReadAuthorityPartitionIds(
+  acknowledgedWrites,
+  ids,
+  reachableNodes,
+  nodeObservations,
+  queryContext,
+) {
+  const committedPartitionIds = resolveCommittedPartitionIds(acknowledgedWrites, ids);
+  if (committedPartitionIds.length === ZERO ||
+      !hasAuthorityBlindObservation(nodeObservations, committedPartitionIds)) {
+    return committedPartitionIds;
+  }
+  const topology = await readAuthoritativeTablePartitionTopology(
+    reachableNodes,
+    queryContext.tableName,
+  );
+  return resolveSplitAwareReadAuthorityPartitionIds(committedPartitionIds, topology);
+}
+
 function buildVisibilityResult(
   acknowledgedWrites,
   ids,
   reachableNodes,
   nodeObservations,
+  requiredReadAuthorityPartitionIds = null,
 ) {
   const receipts = Array.isArray(acknowledgedWrites?.receipts) ?
     acknowledgedWrites.receipts : [];
   const receiptEvidenceRequired = ids.length > ZERO;
   const unwitnessedIds = resolveUnwitnessedIds(acknowledgedWrites, ids);
-  const committedPartitionIds = resolveCommittedPartitionIds(
-    acknowledgedWrites,
-    ids,
-  );
+  const committedPartitionIds = Array.isArray(requiredReadAuthorityPartitionIds) ?
+    requiredReadAuthorityPartitionIds :
+    resolveCommittedPartitionIds(acknowledgedWrites, ids);
   const oracleBlind = arraySome(nodeObservations,
     (observation) => observation.state === 'unreadable' ||
       !hasReadAuthorityWitness(observation, committedPartitionIds),
@@ -506,6 +646,16 @@ function buildVisibilityFailure(result, timing) {
     message = 'Acknowledged writes missing after rolling restart on node ' +
       missing.nodeId + ': ' +
       JSON.stringify(missing.missingIds.slice(ZERO, 10));
+  } else if (result.classification === 'read_authority_witness_missing') {
+    const blind = arrayFind(result.nodeObservations,
+      (observation) => observation.state !== 'unreadable' &&
+        !hasReadAuthorityWitness(observation, result.requiredReadAuthorityPartitionIds));
+    const observed = blind ?
+      [...new Set(arrayMap(blind.readAuthorityWitnesses, (witness) => witness.partitionId))] : [];
+    message = 'Acknowledged-write visibility query missing read-authority witness on node ' +
+      (blind?.nodeId || 'unknown') + ': required=' +
+      JSON.stringify(result.requiredReadAuthorityPartitionIds) +
+      ' observed=' + JSON.stringify(observed);
   }
   const error = new Error(message);
   error.acknowledgedWriteVisibility = result;
@@ -554,11 +704,20 @@ async function assertAcknowledgedWritesVisibleOnReachableNodes(
     arrayMap(reachableNodes, (node) =>
       inspectNodeVisibility(node, queryContext, timing)),
   );
+  const requiredReadAuthorityPartitionIds =
+    await resolveRequiredReadAuthorityPartitionIds(
+      acknowledgedWrites,
+      ids,
+      reachableNodes,
+      nodeObservations,
+      queryContext,
+    );
   const result = buildVisibilityResult(
     acknowledgedWrites,
     ids,
     reachableNodes,
     nodeObservations,
+    requiredReadAuthorityPartitionIds,
   );
   if (ids.length > ZERO && reachableNodes.length === ZERO) {
     result.oracleBlind = true;
