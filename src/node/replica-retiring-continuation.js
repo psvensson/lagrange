@@ -8,8 +8,6 @@
  */
 
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
-import {raftRsLifecycleAdministration} from
-  '../raft/raft-rs-lifecycle-administration.js';
 import {
   REPLICA_HANDLER_LOG_MSG,
   REPLICA_HANDLER_TYPEOF,
@@ -31,6 +29,7 @@ import {
 } from './replica-removal-authority-effects.js';
 import {
   hasActiveReplicaRemoval,
+  retireReplicaRuntimeGeneration,
   runExclusiveReplicaRemoval,
 } from './replica-handler-remove-execution-methods.js';
 
@@ -143,13 +142,14 @@ async function executeRetiringRemovalAction(
   if (!await guard.requireRemoving() || !guard.isCurrent()) {
     throw removalRowDeleteDeferred(replicaId);
   }
-  const evidence = entry.groupRetirement?.retire === true ?
-    entry.groupRetirementEvidence : null;
-  await raftRsLifecycleAdministration.retireReplica(
+  await retireReplicaRuntimeGeneration({
     replicaId,
+    partitionId,
+    service,
     reason,
-    {groupId: partitionId, runtime: service?.raft ?? null, evidence},
-  );
+    groupRetirement: entry.groupRetirement,
+    groupRetirementEvidence: entry.groupRetirementEvidence,
+  });
   const cleanupAuthority = await takeoverRemovingRowForCleanupOrThrow(
     handler,
     replicaId,

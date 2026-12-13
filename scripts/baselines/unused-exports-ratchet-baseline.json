@@ -175,7 +175,6 @@
   "src/control-plane/membership-publication-priority-partition-canonical-data.js::normalizeExclusionReasonCount",
   "src/control-plane/membership-publication-row-contract.js::MEMBERSHIP_PUBLICATION_ACK_REFRESH_REASON",
   "src/control-plane/membership-publication-row-contract.js::MEMBERSHIP_PUBLICATION_PLANNING_EVIDENCE_FIELD",
-  "src/control-plane/membership-publication-row-helpers.js::buildDispatchRetryReadyNodeEvidence",
   "src/control-plane/membership-publication-row-helpers.js::collectMembershipPublicationEvidenceNodeIds",
   "src/control-plane/membership-publication-row-helpers.js::isDispatchRetryCreateTargetRearmOperation",
   "src/control-plane/membership-publication-row-helpers.js::isTerminalMembershipPublicationStatus",

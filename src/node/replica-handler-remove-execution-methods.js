@@ -123,6 +123,25 @@ function logReplicaRemovalConsensusExit(handler, exit, context) {
   });
 }
 
+function retireReplicaRuntimeGeneration({
+  replicaId,
+  partitionId,
+  service,
+  reason,
+  groupRetirement = null,
+  groupRetirementEvidence = null,
+}) {
+  return raftRsLifecycleAdministration.retireReplica(
+    replicaId,
+    reason || REPLICA_REMOVE_EXECUTION_REASON.DURABLE_REMOVE_CLEANUP_COMPLETE,
+    {
+      groupId: partitionId,
+      runtime: service?.raft ?? null,
+      evidence: groupRetirement?.retire === true ? groupRetirementEvidence : null,
+    },
+  );
+}
+
 function resolveRemovalTriggerReason(request) {
   if (request.groupRetirement?.retire === true) return GROUP_RETIREMENT_REASON;
   return request.learnerRetirement === undefined ?
@@ -241,13 +260,14 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
       // Retire exactly the runtime this removal owns (the captured service's
       // port), never whatever runtime now serves the reused logical name;
       // a group retirement records its verified evidence with the row.
-      await raftRsLifecycleAdministration.retireReplica(
+      await retireReplicaRuntimeGeneration({
         replicaId,
-        reason || REPLICA_REMOVE_EXECUTION_REASON.DURABLE_REMOVE_CLEANUP_COMPLETE,
-        {groupId: partitionId, runtime: service?.raft ?? null,
-          evidence: request.groupRetirement?.retire === true ?
-            request.groupRetirementEvidence : null},
-      );
+        partitionId,
+        service,
+        reason,
+        groupRetirement: request.groupRetirement,
+        groupRetirementEvidence: request.groupRetirementEvidence,
+      });
       const cleanupAuthority = await takeoverRemovingRowForCleanupOrThrow(
         handler,
         replicaId,
@@ -746,5 +766,6 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
 export {
   assignReplicaHandlerRemoveExecutionMethods,
   hasActiveReplicaRemoval,
+  retireReplicaRuntimeGeneration,
   runExclusiveReplicaRemoval,
 };
