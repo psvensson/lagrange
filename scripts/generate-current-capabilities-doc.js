@@ -53,6 +53,8 @@ const DISPLAY_LABEL = Object.freeze({
   five_node_certification_window: 'Five-node certification window',
   not_available: 'Not available',
   unsupported: 'Unsupported',
+  peer_gated_log_compaction_unqualified:
+    'Peer-progress-gated log compaction implemented; no snapshot-install catch-up and release qualification open',
   partition_local_btree_supported:
     'Partition-local SQLite B-tree indexes supported; no cross-partition routing narrowing',
   partition_row_reservation_fail_fast:
@@ -249,11 +251,13 @@ which the node's registration is refused.
 | Raft votes, appended entries and snapshots | ${displayCapability(capabilities.replication.raftPersistDurability)} |
 
 Component presence, automatic execution, and published recovery SLAs are distinct
-claims. File-backed SQLite user partitions run automatic raft-rs checkpoint
-cadence, proof-gated log compaction, and lagging-follower snapshot catch-up;
-control-plane partitions and message groups remain excluded from compaction, and
-snapshot recovery is internal replica repair rather than a user backup or PITR
-product.
+claims. File-backed SQLite user partitions and four allowlisted high-churn
+control-plane partitions (\`TABLES\`, \`LOGS\`, \`REPLICA_OPERATIONS\`, \`SERVICES\`)
+run automatic raft-rs checkpoint cadence, proof-gated log compaction, and
+lagging-follower snapshot catch-up; \`nodes-p1\` and \`partitions-p1\` remain
+excluded, message groups implement peer-progress-gated log compaction without
+snapshot-install catch-up or full release qualification, and snapshot recovery
+is internal replica repair rather than a user backup or PITR product.
 
 ## PostgreSQL wire
 

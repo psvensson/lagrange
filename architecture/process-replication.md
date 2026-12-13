@@ -105,11 +105,12 @@ use fresh-replica-identity `ADD`/`REPLACE`/`REMOVE` (`FreshMG`).
 
 ### Partition checkpoint and recovery status at the raft-rs boundary
 
-**Automatic rs-raft partition checkpoint cadence and proof-gated log compaction are active** for file-backed SQLite user partitions (`SN1`). In
+**Automatic rs-raft partition checkpoint cadence and proof-gated log compaction are active** for file-backed SQLite user partitions and four allowlisted high-churn control-plane partitions (`SN1`). In
 [`partition-snapshot-cadence.js`](../src/partition/partition-snapshot-cadence.js),
-a live file-backed user-partition leader evaluates its durable `RaftRsDurableStore`
-state (`_raft_rs_log` and `_raft_rs_snapshot`) against the entry threshold
-(`10,000` entries) and pending-log byte threshold (`256 MiB`). When triggered
+live file-backed leaders and followers (`COMPACTION_ELIGIBLE_ROLES`) evaluate
+their durable `RaftRsDurableStore` state (`_raft_rs_log` and
+`_raft_rs_snapshot`) against the entry threshold (`2,500` entries) and
+pending-log byte threshold (`16 MiB`). When triggered
 (or when retrying an uncompacted checkpoint after a leadership change), it seals
 a `raft_rs_replica_image` SQLite checkpoint via
 [`snapshot-checkpoint-store.js`](../src/raft/snapshot-checkpoint-store.js) and
@@ -125,10 +126,19 @@ behind the compacted boundary catch up through
 
 Operational boundaries:
 
-- Control-plane system partitions (`CONTROL_PLANE_PARTITION_IDS`) and in-memory
-  test partitions are intentionally excluded from automatic snapshot cadence.
-- SQLite-backed message-group logs still grow without bound and rely on full
-  replay; message-group log compaction is not yet implemented.
+- The source cadence admits selected high-churn control-plane partitions
+  (`TABLES`, `LOGS`, `REPLICA_OPERATIONS`, `SERVICES`) through its explicit
+  allowlist. Other control-plane partitions, including `nodes` and `partitions`,
+  retain their exclusions; in-memory test partitions remain outside file-backed
+  cadence.
+- The [message-group consensus port](../src/message-group/message-group-consensus-port.js)
+  implements threshold-triggered log compaction, gated by membership and peer
+  progress, with a leader-certified compact floor for follower reclamation.
+  This is implemented source behavior, not universal snapshot-install,
+  long-running storage-bound or release qualification. The
+  [current capability declaration](../docs/current-capabilities-and-limitations.md)
+  records this conservative unqualified boundary until snapshot-install and
+  release qualification evidence exist.
 - Partition snapshots are internal replica repair, not a customer backup/restore
   or point-in-time recovery product, and carry no published RPO/RTO SLA.
 

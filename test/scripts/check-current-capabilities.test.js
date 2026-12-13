@@ -79,14 +79,28 @@ test('a top-level helper cannot stand in for the scoped Fetch client', () => {
   }
 });
 
-test('current capabilities detect drift in both raft-rs source owners', () => {
+test('current capabilities detect drift in partition routing and raft-rs source owners', () => {
   const driftCases = [
     ['src/partition/partition-service-core-base.js',
-      'createRaftRsOperationPort(request)'],
+      'createRaftRsOperationPort(request)',
+      /replication capability fields contradict the active snapshot path/u],
     ['src/partition/partition-snapshot-cadence.js',
-      'compactRaftRsCommittedEntries('],
+      'compactRaftRsCommittedEntries(',
+      /replication capability fields contradict the active snapshot path/u],
+    ['src/partition/partition-snapshot-cadence.js',
+      'const COMPACTABLE_CONTROL_PLANE_PARTITION_IDS = Object.freeze(',
+      /replication capability fields contradict the active snapshot path/u],
+    ['src/partition/partition-snapshot-cadence.js',
+      'BYTE_THRESHOLD_BYTES: 16 * CADENCE_MIB',
+      /raft-rs recovery cadence declaration contradicts source thresholds/u],
+    ['src/message-group/message-group-consensus-port.js',
+      'const MESSAGE_GROUP_COMPACTION_DEFAULT = Object.freeze(',
+      /replication capability fields contradict the active snapshot path/u],
+    ['src/partition/partition-boundary-representation.js',
+      'export function resolveDeclaredPrimaryKeyColumns(',
+      /partition-routing limitations lost their current architecture evidence/u],
   ];
-  for (const [relativePath, marker] of driftCases) {
+  for (const [relativePath, marker, expectedError] of driftCases) {
     const fixtureRoot = createFixture();
     try {
       const sourcePath = path.join(fixtureRoot, relativePath);
@@ -97,8 +111,7 @@ test('current capabilities detect drift in both raft-rs source owners', () => {
       );
       const result = checkCurrentCapabilities(fixtureRoot);
       assert.equal(result.valid, false, relativePath);
-      assert.match(result.problems.join('\n'),
-        /replication capability fields contradict the active snapshot path/u);
+      assert.match(result.problems.join('\n'), expectedError);
     } finally {
       fs.rmSync(fixtureRoot, {recursive: true, force: true});
     }

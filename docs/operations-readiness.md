@@ -56,9 +56,11 @@ while `/livez`, `/startupz`, and `/readyz` remain probe-accessible without crede
 
 ## Replica recovery
 
-File-backed SQLite user partitions run an integrated `raft-rs` checkpoint
-cadence (`10,000` entries or `256 MiB` pending log bytes), retention sweep,
-proof-gated `_raft_rs_log` compaction (`compactRaftRsCommittedEntries`), and
+File-backed SQLite user partitions and four allowlisted high-churn
+control-plane partitions (`TABLES`, `LOGS`, `REPLICA_OPERATIONS`, `SERVICES`)
+run an integrated `raft-rs` checkpoint cadence (`2,500` entries or `16 MiB`
+pending log bytes) on leaders and followers, retention sweep, proof-gated
+`_raft_rs_log` compaction (`compactRaftRsCommittedEntries`), and
 lagging-follower snapshot catch-up (`SN1`) through
 [`partition-snapshot-cadence.js`](../src/partition/partition-snapshot-cadence.js),
 [`snapshot-checkpoint-store.js`](../src/raft/snapshot-checkpoint-store.js),
@@ -72,9 +74,11 @@ proof (`src/raft/learner-promotion-progress.js`).
 
 Operators must still plan around the remaining boundaries:
 
-- Control-plane system partitions and SQLite-backed message-group logs are not
-  compacted by the partition snapshot cadence; message-group logs grow without a
-  snapshot compaction bound and recover by full replay.
+- Control-plane partitions `nodes-p1` and `partitions-p1` remain excluded from
+  partition snapshot cadence, and SQLite-backed message-group replicas implement
+  peer-progress-gated threshold log compaction (`COMPACT_FLOOR`) without
+  snapshot-install catch-up for lagging replicas or full long-running
+  storage-bound and release qualification.
 - Partition snapshots are internal replica repair, not a user backup/restore or
   point-in-time recovery product, and no published RPO or RTO SLA is claimed.
 - A pilot should still wipe and rebuild one non-leader replica under foreground
@@ -110,7 +114,7 @@ against an obsolete partition layout.
 
 Current routing limitations make key choice operationally important:
 
-- partition narrowing effectively expects a key column named `id`;
+- partition narrowing resolves the table's declared primary/partition-key columns (never falling back to a default column named `id`), while missing key metadata or non-leading composite predicates scatter conservatively;
 - split boundaries and query routing use unified UTF-8 byte-order (`BINARY`) key comparison, while mixed-type key comparisons fail closed;
 - non-usable predicates scatter to all partitions; and
 - partition-local secondary indexes do not narrow cross-partition routing.
