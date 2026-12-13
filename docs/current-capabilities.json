@@ -52,7 +52,7 @@
     "snapshotCheckpointCreation": "active_sqlite_partition_path",
     "snapshotTransferInstall": "active_sqlite_partition_path",
     "physicalLogCompaction": "active_sqlite_partition_path",
-    "messageGroupLogCompaction": "unsupported",
+    "messageGroupLogCompaction": "peer_gated_log_compaction_unqualified",
     "learnerPromotion": "progress_proof_after_scheduling_delay",
     "automaticSnapshotCadence": "active_sqlite_partition_path",
     "integratedReplicaRecovery": "active_sqlite_partition_path",
@@ -146,7 +146,7 @@
     {
       "id": "partition-key-resolution",
       "area": "Query routing",
-      "summary": "Production partition narrowing effectively requires a key column named id; other predicates may scatter to every partition."
+      "summary": "Partition narrowing resolves the table's declared primary/partition-key columns (never falling back to a default column named id); predicates without declared partition-key authority, unsupported expressions, or non-leading composite predicates still scatter conservatively, and broader public SQL ingress and composite lifecycle qualification remain bounded."
     },
     {
       "id": "partition-key-comparison",
@@ -156,7 +156,7 @@
     {
       "id": "secondary-indexes",
       "area": "Indexes",
-      "summary": "Partition-local B-tree secondary indexes (CREATE INDEX / DROP INDEX) are created and maintained per partition SQLite database via IndexService to accelerate local partition scans, while global secondary indexes across partitions are unsupported and secondary indexes do not narrow cross-partition routing (queries without id still scatter)."
+      "summary": "Partition-local B-tree secondary indexes (CREATE INDEX / DROP INDEX) are created and maintained per partition SQLite database via IndexService to accelerate local partition scans, while global secondary indexes across partitions are unsupported and secondary indexes do not narrow cross-partition routing (queries filtering only on non-key indexed columns still scatter)."
     },
     {
       "id": "sql-write-outcome-unknown",
@@ -166,7 +166,7 @@
     {
       "id": "message-group-log-lifecycle",
       "area": "Replication",
-      "summary": "SQLite-backed message-group raft-rs logs still grow without bounded compaction and recover by full replay; they do not yet use the partition snapshot compaction lifecycle."
+      "summary": "SQLite-backed message-group raft-rs replicas implement peer-progress-gated threshold log compaction (leader-certified compact floor), but do not yet support snapshot-install catch-up for lagging replicas; long-running storage-bound and release qualification remain open."
     },
     {
       "id": "learner-promotion",

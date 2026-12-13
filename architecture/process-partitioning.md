@@ -102,27 +102,32 @@ fans out.** `AND` recurses and accumulates conditions; a single `OR` anywhere
 scatters. The resolver records what it decided (predicate-shape diagnostics) so
 EXPLAIN and query telemetry can show whether a statement narrowed or scattered.
 
-Three limitations to know before you rely on narrowing:
+The source resolver uses the declared primary/partition-key columns, not a
+default column named `id`. Its
+[metadata owner](../src/partition/partition-boundary-representation.js) consumes
+explicit key columns, the catalog key declaration or declared schema; missing
+key metadata cannot justify pruning. The
+[resolver](../src/query/partition-resolver.js) selects the scalar or composite
+path. Full bound composite equality and supported leading-key predicates can
+narrow; unsupported or unproved predicates retain a conservative candidate set.
+This is source behavior, not a claim that every public SQL ingress or composite
+lifecycle shape has been qualified.
 
-- **Resolution keys on a column named `id` in practice.** The resolver looks for
-  key columns on the table record, but the `tables` system table stores only
-  `partition_key` — there is no primary-key column and no production caller
-  supplies key columns — so it falls back to the default `id`. A table whose
-  primary key is named anything else scatter-gathers on every statement. The
-  composite-key resolution path exists in the code but is unreachable for the
-  same reason.
-- **Range comparison is string-based.** Keys are compared with
-  `String#localeCompare`, so numeric keys stored as strings order
-  lexicographically (`"10" < "9"`).
-- **Conflicting `AND` conditions are last-writer-wins** on condition type, so
-  `pk > 10 AND pk = 5` can resolve differently from its reverse.
+Range boundaries carry declared types (INTEGER, REAL, TEXT, BLOB or COMPOSITE).
+Integer boundaries preserve 64-bit precision, and text uses the canonical byte
+ordering rather than locale-dependent sorting. Missing or incompatible boundary
+authority cannot justify narrowing. Supported scalar equality and range `AND`
+conditions intersect and detect contradictions through
+[key-condition extraction](../src/query/partition-resolver-key-conditions.js).
+Do not infer arbitrary SQLite affinity, collation, predicate or mixed-type
+parity from the existence of these paths.
 
 `CREATE INDEX` and `DROP INDEX` build and drop partition-local SQLite indexes on
 each partition via `IndexService` to accelerate local partition scans, but there
 is no global secondary index support and secondary indexes do not narrow
-partition routing (queries filtering only on non-`id` indexed columns still
-scatter to all partitions). Taken together with the `id` limitation above, this is
-the dominant factor in query cost on a large table.
+partition routing (queries filtering only on non-key indexed columns still
+scatter to all partitions). See the current
+[capability declaration](../docs/current-capabilities-and-limitations.md).
 
 ## Growing: the managed split, stage by stage
 

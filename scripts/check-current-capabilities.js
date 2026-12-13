@@ -39,6 +39,10 @@ const CHART_VALUES_PATH = 'charts/lagrange-node/values.yaml';
 const PARTITIONING_ARCHITECTURE_PATH = 'architecture/process-partitioning.md';
 const REPLICATION_ARCHITECTURE_PATH = 'architecture/process-replication.md';
 const SNAPSHOT_CADENCE_PATH = 'src/partition/partition-snapshot-cadence.js';
+const PARTITION_BOUNDARY_PATH =
+  'src/partition/partition-boundary-representation.js';
+const MESSAGE_GROUP_CONSENSUS_PORT_PATH =
+  'src/message-group/message-group-consensus-port.js';
 const PARTITION_CONSTRUCTOR_PATH = 'src/partition/partition-service-core-base.js';
 const TRANSPORT_SERVER_PATH = 'src/transport/router-server-manager.js';
 const RAFT_STORE_CONSTANTS_PATH = 'src/raft/raft-rs-durable-store-constants.js';
@@ -61,6 +65,8 @@ const CHECKED_FILE_PATHS = Object.freeze([
   PARTITIONING_ARCHITECTURE_PATH,
   REPLICATION_ARCHITECTURE_PATH,
   SNAPSHOT_CADENCE_PATH,
+  PARTITION_BOUNDARY_PATH,
+  MESSAGE_GROUP_CONSENSUS_PORT_PATH,
   PARTITION_CONSTRUCTOR_PATH,
   TRANSPORT_SERVER_PATH,
   RAFT_STORE_CONSTANTS_PATH,
@@ -76,7 +82,7 @@ const EXPECTED_STATUS = Object.freeze({
   PARTITION_BACKEND: 'raft_rs_wasm',
   SNAPSHOT_ACTIVE: 'active_sqlite_partition_path',
   SNAPSHOT_PROOF: 'active_raft_rs_compaction_and_catchup_suites',
-  MESSAGE_GROUP_COMPACTION: 'unsupported',
+  MESSAGE_GROUP_COMPACTION: 'peer_gated_log_compaction_unqualified',
   LEARNER_PROMOTION: 'progress_proof_after_scheduling_delay',
   RAFT_PERSIST_DURABILITY: 'raft_promises_synced_before_send',
   NODE_TRANSPORT: 'plain_websocket_trusted_network_only',
@@ -94,6 +100,9 @@ const EXPECTED_STATUS = Object.freeze({
 });
 
 const AUDIT_MARKER = Object.freeze({
+  DECLARED_PARTITION_KEY_ARCH: 'declared primary/partition-key columns',
+  DECLARED_PARTITION_KEY_SOURCE:
+    'export function resolveDeclaredPrimaryKeyColumns(',
   NO_GLOBAL_SECONDARY_INDEX: 'no global secondary index support',
   SECONDARY_INDEX_ID: 'secondary-indexes',
   SECONDARY_INDEX_CONTRADICTION:
@@ -101,10 +110,15 @@ const AUDIT_MARKER = Object.freeze({
   RAFT_RS_SNAPSHOT_ACTIVE:
     'Automatic rs-raft partition checkpoint cadence and proof-gated log compaction are active',
   CADENCE_COMPACTION: 'compactRaftRsCommittedEntries(',
+  CADENCE_CONTROL_PLANE_ALLOWLIST:
+    'const COMPACTABLE_CONTROL_PLANE_PARTITION_IDS = Object.freeze(',
   PARTITION_RAFT_RS_CONSTRUCTOR: 'createRaftRsOperationPort(request)',
   PARTITION_NO_ALTERNATE_BACKEND:
     'there is no selection and no injected provider',
-  MESSAGE_GROUP_UNBOUNDED: 'message-group logs still grow without bound',
+  MESSAGE_GROUP_COMPACTION_ARCH: 'threshold-triggered log compaction',
+  MESSAGE_GROUP_QUALIFICATION_LIMIT_ARCH: 'not universal snapshot-install',
+  MESSAGE_GROUP_COMPACTION_SOURCE:
+    'const MESSAGE_GROUP_COMPACTION_DEFAULT = Object.freeze(',
   LEARNER_PROGRESS_PROOF: 'current leader\'s progress proof',
   RAFT_SYNCED_BEFORE_SENT: 'synced to disk before they are sent',
   RAFT_SYNC_SOURCE: 'SET_FULL: \'synchronous = FULL\'',
@@ -254,8 +268,10 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
     'Helm probe defaults do not match the canonical capability contract');
 
   const partitioning = readText(PARTITIONING_ARCHITECTURE_PATH, root);
+  const partitionBoundary = readText(PARTITION_BOUNDARY_PATH, root);
   addProblem(problems,
-    partitioning.includes('column named `id`') &&
+    partitioning.includes(AUDIT_MARKER.DECLARED_PARTITION_KEY_ARCH) &&
+      partitionBoundary.includes(AUDIT_MARKER.DECLARED_PARTITION_KEY_SOURCE) &&
       partitioning.includes(AUDIT_MARKER.NO_GLOBAL_SECONDARY_INDEX),
     'partition-routing limitations lost their current architecture evidence');
   addProblem(problems,
@@ -265,9 +281,13 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
     AUDIT_MARKER.SECONDARY_INDEX_CONTRADICTION);
 
   const replication = readText(REPLICATION_ARCHITECTURE_PATH, root);
+  const messageGroupPort = readText(MESSAGE_GROUP_CONSENSUS_PORT_PATH, root);
   addProblem(problems,
     replication.includes(AUDIT_MARKER.RAFT_RS_SNAPSHOT_ACTIVE) &&
-      replication.includes(AUDIT_MARKER.MESSAGE_GROUP_UNBOUNDED) &&
+      replication.includes(AUDIT_MARKER.MESSAGE_GROUP_COMPACTION_ARCH) &&
+      replication.includes(
+        AUDIT_MARKER.MESSAGE_GROUP_QUALIFICATION_LIMIT_ARCH,
+      ) &&
       replication.includes(AUDIT_MARKER.LEARNER_PROGRESS_PROOF),
     'replication limitations lost their current architecture evidence');
   const cadence = readText(SNAPSHOT_CADENCE_PATH, root);
@@ -280,6 +300,8 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
       capabilities.replication.partitionConsensusBackend ===
         EXPECTED_STATUS.PARTITION_BACKEND &&
       cadence.includes(AUDIT_MARKER.CADENCE_COMPACTION) &&
+      cadence.includes(AUDIT_MARKER.CADENCE_CONTROL_PLANE_ALLOWLIST) &&
+      messageGroupPort.includes(AUDIT_MARKER.MESSAGE_GROUP_COMPACTION_SOURCE) &&
       capabilities.replication.snapshotCheckpointCreation ===
         EXPECTED_STATUS.SNAPSHOT_ACTIVE &&
       capabilities.replication.snapshotTransferInstall ===

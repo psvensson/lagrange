@@ -125,10 +125,19 @@ behind the compacted boundary catch up through
 
 Operational boundaries:
 
-- Control-plane system partitions (`CONTROL_PLANE_PARTITION_IDS`) and in-memory
-  test partitions are intentionally excluded from automatic snapshot cadence.
-- SQLite-backed message-group logs still grow without bound and rely on full
-  replay; message-group log compaction is not yet implemented.
+- The source cadence admits selected high-churn control-plane partitions
+  (`TABLES`, `LOGS`, `REPLICA_OPERATIONS`, `SERVICES`) through its explicit
+  allowlist. Other control-plane partitions, including `nodes` and `partitions`,
+  retain their exclusions; in-memory test partitions remain outside file-backed
+  cadence.
+- The [message-group consensus port](../src/message-group/message-group-consensus-port.js)
+  implements threshold-triggered log compaction, gated by membership and peer
+  progress, with a leader-certified compact floor for follower reclamation.
+  This is implemented source behavior, not universal snapshot-install,
+  long-running storage-bound or release qualification. The existing
+  [current capability declaration](../docs/current-capabilities-and-limitations.md)
+  remains the conservative public boundary until its owner reconciles the
+  applicable evidence and generated status.
 - Partition snapshots are internal replica repair, not a customer backup/restore
   or point-in-time recovery product, and carry no published RPO/RTO SLA.
 

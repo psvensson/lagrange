@@ -110,7 +110,7 @@ against an obsolete partition layout.
 
 Current routing limitations make key choice operationally important:
 
-- partition narrowing effectively expects a key column named `id`;
+- partition narrowing resolves the table's declared primary/partition-key columns (never falling back to a default column named `id`), while missing key metadata or non-leading composite predicates scatter conservatively;
 - split boundaries and query routing use unified UTF-8 byte-order (`BINARY`) key comparison, while mixed-type key comparisons fail closed;
 - non-usable predicates scatter to all partitions; and
 - partition-local secondary indexes do not narrow cross-partition routing.

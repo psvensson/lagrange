@@ -53,6 +53,8 @@ const DISPLAY_LABEL = Object.freeze({
   five_node_certification_window: 'Five-node certification window',
   not_available: 'Not available',
   unsupported: 'Unsupported',
+  peer_gated_log_compaction_unqualified:
+    'Peer-progress-gated log compaction implemented; no snapshot-install catch-up and release qualification open',
   partition_local_btree_supported:
     'Partition-local SQLite B-tree indexes supported; no cross-partition routing narrowing',
   partition_row_reservation_fail_fast:
