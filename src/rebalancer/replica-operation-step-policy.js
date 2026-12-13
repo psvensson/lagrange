@@ -125,15 +125,23 @@ const REPLACE_OWNER_PHASE_WORKFLOW_STEPS = Object.freeze(
   ]),
 );
 
-// Dispatch replay/retry readiness coverage for REPLACE source removal: both
-// ACTIVE (waiting to issue source removal) and STOPPING (source removal
-// dispatched, waiting on source/owner convergence) wake on source or owner
-// node readiness.
-function isReplaceSourceRemovalReplayPhase(operationType, workflowStep) {
-  return (
-    operationType === OperationType.REPLACE &&
-    REPLACE_OWNER_PHASE_WORKFLOW_STEPS.has(workflowStep)
-  );
+// Dispatch replay/retry readiness coverage for REPLACE source removal:
+// ACTIVE wakes for every REPLACE, and STOPPING wakes for partition REPLACE
+// (whose owner lane routes STOPPING through reconcileReplaceStoppingOwner
+// rather than re-sending REMOVE_REPLICA unconditionally).
+function isReplaceSourceRemovalReplayPhase(
+  operationType,
+  workflowStep,
+  entityType = null,
+) {
+  if (isActiveReplaceSourceRemovalPhase(operationType, workflowStep)) {
+    return true;
+  }
+  return isPartitionReplaceOwnerPhase({
+    type: operationType,
+    entityType,
+    workflowStep,
+  });
 }
 
 /**

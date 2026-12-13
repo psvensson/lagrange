@@ -170,7 +170,11 @@ function buildDispatchRetryReadyNodeEvidence(operation) {
     });
   }
   if (
-    isReplaceSourceRemovalReplayPhase(operation?.type, operation?.workflowStep)
+    isReplaceSourceRemovalReplayPhase(
+      operation?.type,
+      operation?.workflowStep,
+      operation?.entityType,
+    )
   ) {
     return Object.freeze({
       phase: DISPATCH_RETRY_READY_NODE_PHASE.ACTIVE_REPLACE_SOURCE_REMOVAL,
@@ -261,6 +265,7 @@ function isDispatchRetryOperation(operation) {
   return isReplaceSourceRemovalReplayPhase(
     operation.type,
     operation.workflowStep,
+    operation.entityType,
   );
 }
 

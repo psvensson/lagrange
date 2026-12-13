@@ -329,7 +329,7 @@ function adoptStrandedRemovingReplicaRows(handler, options) {
       partitionId: row.partition_id,
       service: handler.getTrackedService?.(replicaId) ?? null,
       operationId: null,
-      reason: null,
+      reason: row.trigger_reason ?? null,
       expectedCreatedAt: row.created_at ?? null,
     });
   }
@@ -694,6 +694,7 @@ function buildRetiringDebtEntry(debt, existing) {
     operationId: pickDefined(debt.operationId, existing?.operationId),
     reason: pickDefined(debt.reason, existing?.reason),
     expectedCreatedAt: pickDefined(debt.expectedCreatedAt, existing?.expectedCreatedAt),
+    learnerRetirement: pickDefined(debt.learnerRetirement, existing?.learnerRetirement),
     groupRetirement: pickDefined(debt.groupRetirement, existing?.groupRetirement),
     groupRetirementEvidence:
       pickDefined(debt.groupRetirementEvidence, existing?.groupRetirementEvidence),

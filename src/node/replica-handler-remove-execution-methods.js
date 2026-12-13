@@ -134,9 +134,32 @@ function isRowlessGroupRetirementReady(retiringRow, request) {
     request.groupRetirement?.retire === true;
 }
 
-function readAuthoritativeRetiringCreatedAt(handler, replicaId) {
+function readAuthoritativeRetiringCreatedAt(handler, replicaId, lifecycle) {
   const tracked = handler.replicaStateMachine?.getState?.(replicaId);
-  return tracked?.createdAt ?? null;
+  if (Number.isFinite(tracked?.createdAt)) {
+    return tracked.createdAt;
+  }
+  const currentRow =
+    handler.systemTableCache?.get?.(SYSTEM_TABLE_NAME.SERVICES, replicaId);
+  if (Number.isFinite(currentRow?.created_at)) {
+    return currentRow.created_at;
+  }
+  if (Number.isFinite(lifecycle?.cachedServiceRow?.created_at)) {
+    return lifecycle.cachedServiceRow.created_at;
+  }
+  return null;
+}
+
+function resolveRetiringContinuationReason(request) {
+  const triggerReason = resolveRemovalTriggerReason(request);
+  if (triggerReason !== null) return triggerReason;
+  return request.reason ?? null;
+}
+
+function isAlreadyCompletedLocalRemoval(snapshot) {
+  return snapshot.localStatus === ReplicaStatus.REMOVED &&
+    !snapshot.trackedStatus &&
+    !snapshot.cachedStatus;
 }
 
 function enqueueRetiringContinuationIfNeeded(handler, request, service, execution) {
@@ -148,8 +171,9 @@ function enqueueRetiringContinuationIfNeeded(handler, request, service, executio
     partitionId: request.partitionId,
     service,
     operationId: request.operationId,
-    reason: request.reason ?? null,
+    reason: resolveRetiringContinuationReason(request),
     expectedCreatedAt: execution.expectedCreatedAt,
+    learnerRetirement: request.learnerRetirement,
     groupRetirement: request.groupRetirement ?? null,
     groupRetirementEvidence: request.groupRetirementEvidence ?? null,
   });
@@ -196,7 +220,8 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
   }
   execution.retiringRowDurable = true;
   if (execution.expectedCreatedAt === null) {
-    execution.expectedCreatedAt = readAuthoritativeRetiringCreatedAt(handler, replicaId);
+    execution.expectedCreatedAt =
+      readAuthoritativeRetiringCreatedAt(handler, replicaId, lifecycle);
   }
   await leaveConsensus(handler, request, service);
   handler.throwIfShuttingDown();
@@ -535,11 +560,14 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
       if (operationId) {
         this.inProgressOperations.delete(operationId);
       }
+      const deferredStatus = isAlreadyCompletedLocalRemoval(removalLifecycleSnapshot) ?
+        ReplicaStatus.REMOVED :
+        removalLifecycleSnapshot.trackedStatus ||
+          removalLifecycleSnapshot.cachedStatus || ReplicaStatus.ACTIVE;
       this.setLocalReplica(replicaId, {
         replicaId,
         partitionId,
-        status: removalLifecycleSnapshot.trackedStatus ||
-          removalLifecycleSnapshot.cachedStatus || ReplicaStatus.ACTIVE,
+        status: deferredStatus,
         service,
       });
       this.logger.warn(REPLICA_HANDLER_LOG_MSG.REMOVE_DEFERRED_WITHOUT_ROW, {
@@ -665,7 +693,9 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
     async removeReplicaAsync(request) {
       const {operationId, replicaId} = request;
       const active = activeReplicaRemovalsOf(this);
+      let waitedForActiveRemoval = false;
       while (active.has(replicaId)) {
+        waitedForActiveRemoval = true;
         await Promise.allSettled([active.get(replicaId)]);
       }
       return runExclusiveReplicaRemoval(this, replicaId, async () => {
@@ -674,9 +704,15 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
         const service = this.getTrackedService(replicaId);
         const removalLifecycleSnapshot =
           this.buildReplicaRemovalLifecycleSnapshot(replicaId);
+        if (waitedForActiveRemoval &&
+            isAlreadyCompletedLocalRemoval(removalLifecycleSnapshot)) {
+          reportReplicaRemovalSuccess(this, request, null);
+          return;
+        }
         const execution = {
           cleanupError: null,
-          expectedCreatedAt: removalLifecycleSnapshot.trackedState?.createdAt ?? null,
+          expectedCreatedAt: readAuthoritativeRetiringCreatedAt(
+            this, replicaId, removalLifecycleSnapshot),
           retiringRowDurable: removalLifecycleSnapshot.retiringRowDurable === true,
           serviceRowRemoved: false,
         };

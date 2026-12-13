@@ -89,7 +89,11 @@ class ReplicaDispatchReplayHealthReadiness extends ReplicaDispatchOperationExecu
       return false;
     }
 
-    if (isReplaceSourceRemovalReplayPhase(row.type, row.workflow_step)) {
+    if (isReplaceSourceRemovalReplayPhase(
+      row.type,
+      row.workflow_step,
+      row.entity_type,
+    )) {
       this.operationDispatchQueue.enqueue(
         row.operation_id,
         reasons.replaceActiveReason,
@@ -137,7 +141,11 @@ class ReplicaDispatchReplayHealthReadiness extends ReplicaDispatchOperationExecu
     const remoteReplayable =
       DISPATCH_PENDING_WORKFLOW_STEPS.has(workflowStep) ||
       this.isDispatchReplayCreateTargetRearmOperation(row) ||
-      isReplaceSourceRemovalReplayPhase(row.type, workflowStep);
+      isReplaceSourceRemovalReplayPhase(
+        row.type,
+        workflowStep,
+        row.entity_type,
+      );
     if (!remoteReplayable || this.isReplicaOperationLocallyOwned(row)) {
       return false;
     }

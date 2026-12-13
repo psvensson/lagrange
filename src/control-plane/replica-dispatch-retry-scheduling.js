@@ -46,7 +46,7 @@ function extractOperationDispatchPeerNodeIds(row = null) {
   const targetNodeId = normalizeNonEmptyNodeId(row.target_node_id);
   const sourceNodeId = normalizeNonEmptyNodeId(row.source_node_id);
   const workflowStep = readOperationWorkflowStep(row);
-  if (isReplaceSourceRemovalReplayPhase(row.type, workflowStep)) {
+  if (isReplaceSourceRemovalReplayPhase(row.type, workflowStep, row.entity_type)) {
     const peers = [];
     if (sourceNodeId) {
       peers.push(sourceNodeId);

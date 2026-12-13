@@ -21,12 +21,16 @@ import {
   ReplicaDispatchReplayReadiness,
 } from '../../src/control-plane/replica-dispatch-replay-readiness.js';
 import {
+  REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS,
+} from '../../src/control-plane/replica-dispatch-reconcile-callbacks.js';
+import {
   buildDispatchRetryReadyNodeEvidence,
   isDispatchRetryOperation,
 } from '../../src/control-plane/membership-publication-row-helpers.js';
 import {
   isReplaceSourceRemovalReplayPhase,
 } from '../../src/rebalancer/replica-operation-step-policy.js';
+import {UNIFIED_SERVICE_TYPE} from '../../src/constants/index.js';
 import {
   createCanonicalLifecycleServiceRow,
   createLifecycleCdcServiceForCache,
@@ -205,18 +209,29 @@ test('A2: durable rejoin restart and repeated restart adopt stranded REMOVING ' 
   fs.writeFileSync(dbPath, 'stranded-removing-db');
 
   // First restart: control-plane authority temporarily unavailable -> MUST NOT
-  // delete DB files or force-clear row; stays safely deferred.
+  // delete DB files or force-clear row; stays safely deferred even after the
+  // retiring continuation actively attempts authoritative observation.
   const firstHandler = buildHandler(cache, dataDir);
   const firstSmGateway = firstHandler.replicaStateMachine.getControlPlaneSystemTableGateway();
   const readMethod = typeof firstSmGateway.readAuthoritativeRows === 'function' ?
     'readAuthoritativeRows' : 'executeRead';
-  firstSmGateway[readMethod] = async () => ({
-    success: false, error: 'authority_temporarily_unavailable',
-  });
+  let readAttempts = 0;
+  firstSmGateway[readMethod] = async () => {
+    readAttempts += 1;
+    return {
+      success: false, error: 'authority_temporarily_unavailable',
+    };
+  };
 
   try {
     firstHandler.initialize();
     await firstHandler.removedReplicaCleanupDebtSweepTask;
+    await waitForCondition(
+      () => readAttempts >= 1,
+      'retiring continuation actively attempts authoritative read under unavailable authority',
+      1500,
+    );
+    t.ok(readAttempts >= 1, 'continuation attempted authoritative read against unavailable gateway');
     t.equal(fs.existsSync(dbPath), true,
       'unavailable authority never force-deletes on-disk DB files');
     t.equal(cache.get(SYSTEM_TABLE_NAME.SERVICES, REPLICA_ID)?.status,
@@ -268,10 +283,14 @@ test('A3: stale retiring retry refuses to delete an active successor generation 
 
     const cleanupOwner = handler.getReplicaCleanupTombstoneOwner();
     handler.getReplicaCleanupTombstoneOwner = () => cleanupOwner;
+    const baseTakeOver = cleanupOwner.takeoverRemoving.bind(cleanupOwner);
     let failedOnce = false;
-    cleanupOwner.takeoverRemoving = async () => {
-      failedOnce = true;
-      throw new Error('transient_takeover_unavailable');
+    cleanupOwner.takeoverRemoving = async (...args) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        throw new Error('transient_takeover_unavailable');
+      }
+      return baseTakeOver(...args);
     };
 
     const removalFailed = new Promise((resolve) => {
@@ -290,22 +309,17 @@ test('A3: stale retiring retry refuses to delete an active successor generation 
     await removalFailed;
     t.equal(failedOnce, true, 'pre-takeover failed once');
 
-    // Before retry runs, an active successor generation replaces the row and DB!
-    const newerCreatedAt = Date.now();
-    cache.applySystemTableChange(
+    // Before retry runs, an active successor generation replaces the authoritative row and DB!
+    const newerCreatedAt = oldCreatedAt + 15_000;
+    await handler.cdcIntegrationService.updateSystemTableRow(
       SYSTEM_TABLE_NAME.SERVICES,
-      'UPDATE',
-      createCanonicalLifecycleServiceRow({
-        service_id: REPLICA_ID,
-        service_type: 'partition',
-        partition_id: PARTITION_ID,
-        node_id: NODE_ID,
-        raft_role: 'voter',
+      {service_id: REPLICA_ID},
+      {
         status: ReplicaStatus.ACTIVE,
-        address: `${NODE_ID}/partition/${REPLICA_ID}`,
+        raft_role: 'voter',
         created_at: newerCreatedAt,
         updated_at: newerCreatedAt,
-      }),
+      },
     );
     fs.writeFileSync(dbPath, 'active-successor-bytes');
 
@@ -314,6 +328,82 @@ test('A3: stale retiring retry refuses to delete an active successor generation 
       'stale retiring retry never deletes an active successor generation');
     t.equal(cache.get(SYSTEM_TABLE_NAME.SERVICES, REPLICA_ID)?.status,
       ReplicaStatus.ACTIVE, 'active successor services row preserved intact');
+  } finally {
+    await handler.shutdown();
+    fs.rmSync(dataDir, {recursive: true, force: true});
+  }
+});
+
+test('A3b: stale retiring retry refuses to delete a newer REMOVING successor ' +
+  'generation with newer created_at', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'track-a-stale-removing-gen-'));
+  const cache = new SystemTableCache();
+  const oldCreatedAt = Date.now() - 20_000;
+  seedClusterRows(cache, {status: ReplicaStatus.ACTIVE, createdAt: oldCreatedAt});
+  const handler = buildHandler(cache, dataDir);
+  handler.onlineCleanupRetryDelaysMs = [40, 40, 40];
+
+  try {
+    handler.initialize();
+    await handler.removedReplicaCleanupDebtSweepTask;
+
+    const dbPath = handler.getPartitionDbPath(PARTITION_ID, REPLICA_ID);
+    fs.mkdirSync(path.dirname(dbPath), {recursive: true});
+    fs.writeFileSync(dbPath, 'old-gen-bytes');
+    handler.localServices.set(REPLICA_ID, {
+      partitionId: PARTITION_ID, replicaId: REPLICA_ID, async shutdown() {},
+    });
+
+    const cleanupOwner = handler.getReplicaCleanupTombstoneOwner();
+    handler.getReplicaCleanupTombstoneOwner = () => cleanupOwner;
+    const baseTakeOver = cleanupOwner.takeoverRemoving.bind(cleanupOwner);
+    let failedOnce = false;
+    cleanupOwner.takeoverRemoving = async (...args) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        throw new Error('transient_takeover_unavailable');
+      }
+      return baseTakeOver(...args);
+    };
+
+    const removalFailed = new Promise((resolve) => {
+      handler.once(REPLICA_HANDLER_EVENT.REMOVAL_FAILED, resolve);
+    });
+    await handler.handleMessage({
+      correlationId: CORRELATION_ID,
+      payload: {
+        type: ReplicaOperationMessageType.REMOVE_REPLICA,
+        operationType: OperationType.REPLACE,
+        operationId: OPERATION_ID,
+        partitionId: PARTITION_ID,
+        replicaId: REPLICA_ID,
+      },
+    });
+    await removalFailed;
+    t.equal(failedOnce, true, 'pre-takeover failed once for older generation');
+
+    // A newer generation replaces the authoritative row AND is itself REMOVING
+    // with a newer created_at.
+    const newerCreatedAt = oldCreatedAt + 15_000;
+    await handler.cdcIntegrationService.updateSystemTableRow(
+      SYSTEM_TABLE_NAME.SERVICES,
+      {service_id: REPLICA_ID},
+      {
+        status: ReplicaStatus.REMOVING,
+        created_at: newerCreatedAt,
+        updated_at: newerCreatedAt,
+        state_entered_at: newerCreatedAt,
+      },
+    );
+    fs.writeFileSync(dbPath, 'newer-removing-gen-bytes');
+
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    t.equal(fs.readFileSync(dbPath, 'utf8'), 'newer-removing-gen-bytes',
+      'stale retiring retry refuses to delete newer REMOVING generation DB');
+    const observed = await handler.replicaStateMachine
+      .observeAuthoritativeReplicaLifecycle(REPLICA_ID);
+    t.equal(observed.row?.created_at, newerCreatedAt,
+      'newer REMOVING generation authoritative row preserved intact');
   } finally {
     await handler.shutdown();
     fs.rmSync(dataDir, {recursive: true, force: true});
@@ -382,6 +472,75 @@ test('A4: dispatch replay and retry readiness wake STOPPING REPLACE operations o
     true,
     'isDispatchReplayableOperationRow admits STOPPING REPLACE',
   );
+  const replayReceiver = {
+    isBootstrapTopologyDispatchDeferred: () => false,
+    isDispatchReplayCreateTargetRearmOperation: () => false,
+    isRuntimeTargetProgressWakeOperation: () => false,
+  };
+  t.equal(
+    ReplicaDispatchReplayReadiness.prototype.shouldExecuteOperationFromDispatchReplay.call(
+      replayReceiver,
+      operationRow,
+    ),
+    true,
+    'shouldExecuteOperationFromDispatchReplay admits partition STOPPING REPLACE',
+  );
+  t.equal(
+    ReplicaDispatchReplayReadiness.prototype.shouldExecuteOperationFromDispatchReplay.call(
+      replayReceiver,
+      {...operationRow, entity_type: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE},
+    ),
+    false,
+    'shouldExecuteOperationFromDispatchReplay does not re-dispatch runtime_service STOPPING REPLACE',
+  );
+
+  // End-to-end reconcileOperationDispatch -> rebalanceCoordinator.dispatchOperation reachability
+  const dispatchedOperations = [];
+  const reconcileReceiver = {
+    started: true,
+    nodeId: PEER_NODE_ID,
+    systemTableCache: {get: () => operationRow},
+    resolveOperationDispatchReconcileRow: async () => operationRow,
+    isBootstrapTopologyDispatchDeferred: () => false,
+    isDispatchReplayCreateTargetRearmOperation: () => false,
+    isRuntimeTargetProgressWakeOperation: () => false,
+    shouldExecuteOperationFromDispatchReplay(op, ctx) {
+      return ReplicaDispatchReplayReadiness.prototype
+        .shouldExecuteOperationFromDispatchReplay.call(this, op, ctx);
+    },
+    buildOperationFromRow: (row) => ({
+      operationId: row.operation_id,
+      type: row.type,
+      workflowStep: row.workflow_step,
+      partitionId: row.partition_id,
+      sourceNodeId: row.source_node_id,
+      targetNodeId: row.target_node_id,
+    }),
+    isReplicaOperationLocallyOwned: () => true,
+    clearDeferredOperationDispatchRetry: () => {},
+    operationDispatchDeferredRetries: new Map(),
+    resetOperationDispatchDeferralBackoff: () => {},
+    deferOperationDispatchRetry: () => false,
+    dispatchFailureSignaturesByOperationId: new Map(),
+    rebalanceCoordinator: {
+      workflowOwner: null,
+      dispatchOperation: async (operation) => {
+        dispatchedOperations.push(operation);
+        return {success: true};
+      },
+    },
+    logger: {debug() {}, info() {}, warn() {}, error() {}},
+  };
+  await REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS.reconcileOperationDispatch.call(
+    reconcileReceiver,
+    OPERATION_ID,
+    {row: operationRow},
+    ['node_ready_dispatch_retry'],
+  );
+  t.equal(dispatchedOperations.length, 1,
+    'reconcileOperationDispatch reaches rebalanceCoordinator.dispatchOperation for partition STOPPING REPLACE');
+  t.equal(dispatchedOperations[0]?.operationId, OPERATION_ID,
+    'dispatched exact STOPPING REPLACE operation to coordinator');
   t.end();
 });
 
@@ -455,6 +614,73 @@ test('A5: delayed pre-takeover settlement followed by post-takeover cleanup ' +
     t.equal(cleanupFailuresLeft, 0, 'retried past post-takeover cleanup failure');
     t.equal(takeoverCalls, 3, 'takeover succeeded once and was not repeated after handoff');
   } finally {
+    await handler.shutdown();
+    fs.rmSync(dataDir, {recursive: true, force: true});
+  }
+});
+
+test('A6: concurrent REMOVE_REPLICA during active retiring continuation does not ' +
+  'corrupt localReplicas from REMOVED back to ACTIVE', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'track-a-concurrent-remove-'));
+  const cache = new SystemTableCache();
+  const createdAt = Date.now() - 5000;
+  seedClusterRows(cache, {status: ReplicaStatus.REMOVING, createdAt});
+
+  const dbPath = path.join(dataDir, 'partitions', PARTITION_ID, `${REPLICA_ID}.db`);
+  fs.mkdirSync(path.dirname(dbPath), {recursive: true});
+  fs.writeFileSync(dbPath, 'concurrent-removing-bytes');
+
+  const handler = buildHandler(cache, dataDir);
+  const cleanupOwner = handler.getReplicaCleanupTombstoneOwner();
+  handler.getReplicaCleanupTombstoneOwner = () => cleanupOwner;
+  const baseTakeOver = cleanupOwner.takeoverRemoving.bind(cleanupOwner);
+  let takeoverBegan = false;
+  let releaseTakeOver;
+  cleanupOwner.takeoverRemoving = async (...args) => {
+    takeoverBegan = true;
+    await new Promise((r) => {
+      releaseTakeOver = r;
+    });
+    return baseTakeOver(...args);
+  };
+
+  try {
+    handler.initialize();
+    await handler.removedReplicaCleanupDebtSweepTask;
+    await waitForCondition(
+      () => takeoverBegan,
+      'startup retiring continuation enters takeoverRemoving',
+      1500,
+    );
+
+    // Concurrent REMOVE_REPLICA arrives while startup retiring continuation is in flight.
+    const response = await handler.handleMessage({
+      correlationId: CORRELATION_ID,
+      payload: {
+        type: ReplicaOperationMessageType.REMOVE_REPLICA,
+        operationType: OperationType.REPLACE,
+        operationId: OPERATION_ID,
+        partitionId: PARTITION_ID,
+        replicaId: REPLICA_ID,
+      },
+    });
+    t.equal(response.status, 'in_progress',
+      'concurrent REMOVE_REPLICA observes active retiring continuation as in_progress');
+
+    releaseTakeOver();
+    await waitForCondition(
+      () =>
+        !fs.existsSync(dbPath) &&
+        !cache.get(SYSTEM_TABLE_NAME.SERVICES, REPLICA_ID) &&
+        handler.replicaStateMachine.getState(REPLICA_ID) === null,
+      'retiring continuation completes cleanly',
+      1500,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    t.equal(handler.getLocalReplica(REPLICA_ID)?.status, ReplicaStatus.REMOVED,
+      'localReplicas remains REMOVED and is never overwritten back to ACTIVE');
+  } finally {
+    releaseTakeOver?.();
     await handler.shutdown();
     fs.rmSync(dataDir, {recursive: true, force: true});
   }

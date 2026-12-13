@@ -43,10 +43,11 @@ const CONTINUATION_DEFERRED = Object.freeze({done: false});
 const AUTHORITY_NOT_MATCHED = Object.freeze({matched: false});
 
 function expectedGenerationMatches(authority, expectedCreatedAt) {
-  if (expectedCreatedAt === null || expectedCreatedAt === undefined) {
-    return true;
+  const observedCreatedAt = authority?.replicaState?.createdAt;
+  if (!Number.isFinite(expectedCreatedAt) || !Number.isFinite(observedCreatedAt)) {
+    return false;
   }
-  return authority?.replicaState?.createdAt === expectedCreatedAt;
+  return observedCreatedAt === expectedCreatedAt;
 }
 
 function resolveRetiringReason(entry) {
@@ -167,22 +168,36 @@ async function executeRetiringRemovalAction(
   return true;
 }
 
+function buildRetiringLeaveConsensusRequest(entry) {
+  const request = {
+    operationId: entry.operationId,
+    partitionId: entry.partitionId,
+    replicaId: entry.replicaId,
+    reason: entry.reason,
+    groupRetirement: entry.groupRetirement,
+  };
+  if (entry.learnerRetirement !== null &&
+      entry.learnerRetirement !== undefined) {
+    request.learnerRetirement = entry.learnerRetirement;
+  }
+  return request;
+}
+
 async function completeRetiringReplicaContinuation(handler, entry) {
   const {replicaId, partitionId, operationId} = entry;
   const bound = await bindMatchingRemovingAuthority(handler, entry);
   if (!bound.matched) {
     return CONTINUATION_DONE;
   }
+  const pinnedCreatedAt = bound.authority?.replicaState?.createdAt;
+  if (!Number.isFinite(pinnedCreatedAt)) {
+    return CONTINUATION_DONE;
+  }
+  entry.expectedCreatedAt = pinnedCreatedAt;
   const service = entry.service || handler.getTrackedService(replicaId);
   if (service) {
     service.fenceServingAdmissionForRemoval?.();
-    await leaveConsensus(handler, {
-      operationId,
-      partitionId,
-      replicaId,
-      reason: entry.reason,
-      groupRetirement: entry.groupRetirement,
-    }, service);
+    await leaveConsensus(handler, buildRetiringLeaveConsensusRequest(entry), service);
   }
   handler.throwIfShuttingDown();
   const removingAuthority = await settleCanonicalLeaderClearOrThrow(
@@ -190,7 +205,7 @@ async function completeRetiringReplicaContinuation(handler, entry) {
     replicaId,
     partitionId,
   );
-  if (!expectedGenerationMatches(removingAuthority, entry.expectedCreatedAt)) {
+  if (removingAuthority?.replicaState?.createdAt !== pinnedCreatedAt) {
     return CONTINUATION_DONE;
   }
   await runRemovalEffectsOrThrow(
