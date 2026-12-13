@@ -8,6 +8,7 @@ import {
 import {
   cancelOnlineRemovedReplicaCleanupDebtRetry,
   enqueueOnlineRemovedReplicaCleanupDebt,
+  enqueueOnlineRetiringReplicaContinuation,
   sweepRemovedReplicaCleanupDebt,
 } from './replica-handler-removed-cleanup-sweep.js';
 import {removeReplicaStorageArtifacts} from
@@ -127,6 +128,9 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
     }
     enqueueOnlineRemovedReplicaCleanupDebt(debt) {
       return enqueueOnlineRemovedReplicaCleanupDebt(this, options, debt);
+    }
+    enqueueOnlineRetiringReplicaContinuation(debt) {
+      return enqueueOnlineRetiringReplicaContinuation(this, options, debt);
     }
     async captureRemovedReplicaCleanupStartupAuthorities() {
       return this.getReplicaCleanupTombstoneOwner()

@@ -3,7 +3,7 @@ import {ReplicaDispatchServiceLifecycle} from './replica-dispatch-service-lifecy
 import {
   DISPATCH_PENDING_WORKFLOW_STEPS,
   RUNTIME_TARGET_PROGRESS_WAKE_WORKFLOW_STEPS,
-  isActiveReplaceSourceRemovalPhase,
+  isReplaceSourceRemovalReplayPhase,
 } from '../rebalancer/replica-operation-step-policy.js';
 import {
   CONTROL_PLANE_OPERATION_HANDOFF_MODE,
@@ -169,10 +169,11 @@ class ReplicaDispatchReplayReadiness extends ReplicaDispatchServiceLifecycle {
         targetNodeIds: Object.freeze([targetNodeId]),
       });
     }
-    if (
-      operation.type === OperationType.REPLACE &&
-      workflowStep === WORKFLOW_STEP.ACTIVE
-    ) {
+    if (isReplaceSourceRemovalReplayPhase(
+      operation.type,
+      workflowStep,
+      operation.entity_type,
+    )) {
       return Object.freeze({
         phase: DISPATCH_REPLAY_READY_NODE_PHASE.ACTIVE_REPLACE_SOURCE_REMOVAL,
         sourceNodeIds: Object.freeze([operation.source_node_id || null]),
@@ -278,9 +279,10 @@ class ReplicaDispatchReplayReadiness extends ReplicaDispatchServiceLifecycle {
     return (
       this.isDispatchReplayCreateTargetRearmOperation(operation) ||
       this.isRuntimeTargetProgressWakeOperation(operation, context) ||
-      (
-        operation.type === OperationType.REPLACE &&
-        operation.workflow_step === WORKFLOW_STEP.ACTIVE
+      isReplaceSourceRemovalReplayPhase(
+        operation.type,
+        operation.workflow_step,
+        operation.entity_type,
       )
     );
   }
@@ -318,9 +320,10 @@ class ReplicaDispatchReplayReadiness extends ReplicaDispatchServiceLifecycle {
     if (this.isDispatchReplayCreateTargetRearmOperation(operation)) {
       return true;
     }
-    return isActiveReplaceSourceRemovalPhase(
+    return isReplaceSourceRemovalReplayPhase(
       operation.type,
       operation.workflow_step,
+      operation.entity_type,
     );
   }
 

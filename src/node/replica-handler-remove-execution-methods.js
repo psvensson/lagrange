@@ -6,8 +6,6 @@ import {
 } from '../control-plane/control-plane-error-classification.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {EXECUTOR_OUTCOME_TYPE} from '../rebalancer/executor-outcome-constants.js';
-import {isFailedCreateRemoveToken} from
-  '../rebalancer/failed-create-cleanup-token.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {LEARNER_MEMBERSHIP_CLEARED_REASON} from '../rebalancer/replica-operation-constants.js';
 import {raftRsLifecycleAdministration} from
@@ -23,12 +21,18 @@ import {
   awaitReplicaConsensusExit, leaveConsensus,
 } from './replica-removal-consensus-exit.js';
 import {
-  REPLICA_LEADER_CLEAR_DEFERRED,
   REPLICA_REMOVAL_COMPLETION_DEFERRED,
   buildFailedRemovalOutcome,
   removalRowDeleteDeferred,
   retryableRemovalDebtError,
 } from './replica-removal-debt-errors.js';
+import {
+  REPLICA_REMOVE_EXECUTION_REASON,
+  completeCleanupTombstoneOrThrow,
+  runRemovalEffectsOrThrow,
+  settleCanonicalLeaderClearOrThrow,
+  takeoverRemovingRowForCleanupOrThrow,
+} from './replica-removal-authority-effects.js';
 import {
   closeRetiringGenerationCreateAdmission,
   performRowlessGroupRetirement,
@@ -40,9 +44,6 @@ import {GROUP_RETIREMENT_REASON} from
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const ACTIVE_REPLICA_REMOVALS = Symbol('activeReplicaRemovals');
-const REPLICA_REMOVE_EXECUTION_REASON = Object.freeze({
-  DURABLE_REMOVE_CLEANUP_COMPLETE: 'durable_remove_cleanup_complete',
-});
 
 function describeRemovalError(error) {
   return {
@@ -122,115 +123,23 @@ function logReplicaRemovalConsensusExit(handler, exit, context) {
   });
 }
 
-async function bindAuthoritativeRemovingGenerationOrThrow(
-  handler, replicaId, partitionId,
-) {
-  const stateMachine = handler.replicaStateMachine;
-  if (typeof stateMachine?.bindAuthoritativeRemovalAuthority !==
-      REPLICA_HANDLER_TYPEOF.FUNCTION) {
-    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica REMOVING authority unavailable for ${replicaId}`);
-  }
-  const authority = await stateMachine.bindAuthoritativeRemovalAuthority(
-    replicaId, {partitionId, nodeId: handler.nodeId});
-  if (authority?.kind !== ReplicaStatus.REMOVING) {
-    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica REMOVING generation unavailable for ${replicaId}`);
-  }
-  return authority;
-}
-
-async function settleCanonicalLeaderClearOrThrow(handler, replicaId, partitionId) {
-  if (typeof handler.replicaStateMachine?.settleCanonicalLeaderClearDebt !==
-      REPLICA_HANDLER_TYPEOF.FUNCTION) {
-    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica leader-clear owner unavailable for ${replicaId}`);
-  }
-  await bindAuthoritativeRemovingGenerationOrThrow(handler, replicaId, partitionId);
-  const settled = await handler.replicaStateMachine
-    .settleCanonicalLeaderClearDebt(replicaId);
-  if (settled === false) {
-    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica canonical leader clear deferred for ${replicaId}`);
-  }
-  return bindAuthoritativeRemovingGenerationOrThrow(handler, replicaId, partitionId);
-}
-
-async function takeoverRemovingRowForCleanupOrThrow(
-  handler,
-  replicaId,
-  authority,
-  guard,
-  reason,
-) {
-  // CREATE admission closed before the REMOVING intent: no census here.
-  if (!await guard.requireRemoving() || !guard.isCurrent() ||
-      guard.beginExactDelete() !== true) {
-    throw removalRowDeleteDeferred(replicaId);
-  }
-  const cleanupAuthority = await handler.getReplicaCleanupTombstoneOwner()
-    .takeoverRemoving(authority, reason);
-  if (!cleanupAuthority || !guard.isCurrent()) {
-    throw removalRowDeleteDeferred(replicaId);
-  }
-  return cleanupAuthority;
-}
-
-async function completeCleanupTombstoneOrThrow(
-  handler,
+function retireReplicaRuntimeGeneration({
   replicaId,
   partitionId,
   service,
-  cleanupAuthority,
-  guard,
-) {
-  const owner = handler.getReplicaCleanupTombstoneOwner();
-  if (!await owner.requireCurrent(cleanupAuthority) || !guard.isCurrent()) {
-    throw removalRowDeleteDeferred(replicaId);
-  }
-  await handler.cleanupRemovedReplicaLocalRuntime(
+  reason,
+  groupRetirement = null,
+  groupRetirementEvidence = null,
+}) {
+  return raftRsLifecycleAdministration.retireReplica(
     replicaId,
-    partitionId,
-    service,
-    cleanupAuthority,
+    reason || REPLICA_REMOVE_EXECUTION_REASON.DURABLE_REMOVE_CLEANUP_COMPLETE,
+    {
+      groupId: partitionId,
+      runtime: service?.raft ?? null,
+      evidence: groupRetirement?.retire === true ? groupRetirementEvidence : null,
+    },
   );
-  if (isFailedCreateRemoveToken(cleanupAuthority.ownerToken)) {
-    const completionReceipt = await owner.markComplete(
-      cleanupAuthority,
-      {artifactsAbsent: true},
-    );
-    if (!completionReceipt ||
-        !await guard.confirmCleanupComplete(completionReceipt)) {
-      throw removalRowDeleteDeferred(replicaId);
-    }
-    return true;
-  }
-  if (!await owner.requireCurrent(cleanupAuthority) ||
-      !await owner.release(cleanupAuthority, {artifactsAbsent: true}) ||
-      !await guard.confirmDeleted()) {
-    throw removalRowDeleteDeferred(replicaId);
-  }
-  return true;
-}
-
-async function runRemovalEffectsOrThrow(
-  handler,
-  replicaId,
-  authority,
-  action,
-  onComplete,
-  context,
-) {
-  const applied = await handler.replicaStateMachine
-    .completeDurableRemovalWithAuthority(
-      replicaId,
-      authority,
-      action,
-      onComplete,
-      context,
-    );
-  if (applied !== true) throw removalRowDeleteDeferred(replicaId);
-  return true;
 }
 
 function resolveRemovalTriggerReason(request) {
@@ -242,6 +151,51 @@ function resolveRemovalTriggerReason(request) {
 function isRowlessGroupRetirementReady(retiringRow, request) {
   return retiringRow.rowlessGroupRetirement === true &&
     request.groupRetirement?.retire === true;
+}
+
+function readAuthoritativeRetiringCreatedAt(handler, replicaId, lifecycle) {
+  const tracked = handler.replicaStateMachine?.getState?.(replicaId);
+  if (Number.isFinite(tracked?.createdAt)) {
+    return tracked.createdAt;
+  }
+  const currentRow =
+    handler.systemTableCache?.get?.(SYSTEM_TABLE_NAME.SERVICES, replicaId);
+  if (Number.isFinite(currentRow?.created_at)) {
+    return currentRow.created_at;
+  }
+  if (Number.isFinite(lifecycle?.cachedServiceRow?.created_at)) {
+    return lifecycle.cachedServiceRow.created_at;
+  }
+  return null;
+}
+
+function resolveRetiringContinuationReason(request) {
+  const triggerReason = resolveRemovalTriggerReason(request);
+  if (triggerReason !== null) return triggerReason;
+  return request.reason ?? null;
+}
+
+function isAlreadyCompletedLocalRemoval(snapshot) {
+  return snapshot.localStatus === ReplicaStatus.REMOVED &&
+    !snapshot.trackedStatus &&
+    !snapshot.cachedStatus;
+}
+
+function enqueueRetiringContinuationIfNeeded(handler, request, service, execution) {
+  if (!execution.retiringRowDurable) return;
+  if (execution.cleanupError) return;
+  if (handler.shuttingDown) return;
+  handler.enqueueOnlineRetiringReplicaContinuation?.({
+    replicaId: request.replicaId,
+    partitionId: request.partitionId,
+    service,
+    operationId: request.operationId,
+    reason: resolveRetiringContinuationReason(request),
+    expectedCreatedAt: execution.expectedCreatedAt,
+    learnerRetirement: request.learnerRetirement,
+    groupRetirement: request.groupRetirement ?? null,
+    groupRetirementEvidence: request.groupRetirementEvidence ?? null,
+  });
 }
 
 async function performReplicaRemoval(handler, request, service, lifecycle,
@@ -284,6 +238,10 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
     );
   }
   execution.retiringRowDurable = true;
+  if (execution.expectedCreatedAt === null) {
+    execution.expectedCreatedAt =
+      readAuthoritativeRetiringCreatedAt(handler, replicaId, lifecycle);
+  }
   await leaveConsensus(handler, request, service);
   handler.throwIfShuttingDown();
   const authority = await settleCanonicalLeaderClearOrThrow(
@@ -302,13 +260,14 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
       // Retire exactly the runtime this removal owns (the captured service's
       // port), never whatever runtime now serves the reused logical name;
       // a group retirement records its verified evidence with the row.
-      await raftRsLifecycleAdministration.retireReplica(
+      await retireReplicaRuntimeGeneration({
         replicaId,
-        reason || REPLICA_REMOVE_EXECUTION_REASON.DURABLE_REMOVE_CLEANUP_COMPLETE,
-        {groupId: partitionId, runtime: service?.raft ?? null,
-          evidence: request.groupRetirement?.retire === true ?
-            request.groupRetirementEvidence : null},
-      );
+        partitionId,
+        service,
+        reason,
+        groupRetirement: request.groupRetirement,
+        groupRetirementEvidence: request.groupRetirementEvidence,
+      });
       const cleanupAuthority = await takeoverRemovingRowForCleanupOrThrow(
         handler,
         replicaId,
@@ -426,12 +385,11 @@ async function handleReplicaRemovalFailure(handler, request, service,
       }
     }
     handler.setLocalReplica(replicaId, {
-      replicaId,
-      partitionId,
+      replicaId, partitionId, service,
       status: execution.retiringRowDurable ?
         ReplicaStatus.REMOVING : ReplicaStatus.FAILED,
-      service,
     });
+    enqueueRetiringContinuationIfNeeded(handler, request, service, execution);
   }
   if (operationId) handler.inProgressOperations.delete(operationId);
   handler.emit(REPLICA_HANDLER_EVENT.REMOVAL_FAILED, {
@@ -622,11 +580,14 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
       if (operationId) {
         this.inProgressOperations.delete(operationId);
       }
+      const deferredStatus = isAlreadyCompletedLocalRemoval(removalLifecycleSnapshot) ?
+        ReplicaStatus.REMOVED :
+        removalLifecycleSnapshot.trackedStatus ||
+          removalLifecycleSnapshot.cachedStatus || ReplicaStatus.ACTIVE;
       this.setLocalReplica(replicaId, {
         replicaId,
         partitionId,
-        status: removalLifecycleSnapshot.trackedStatus ||
-          removalLifecycleSnapshot.cachedStatus || ReplicaStatus.ACTIVE,
+        status: deferredStatus,
         service,
       });
       this.logger.warn(REPLICA_HANDLER_LOG_MSG.REMOVE_DEFERRED_WITHOUT_ROW, {
@@ -752,7 +713,9 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
     async removeReplicaAsync(request) {
       const {operationId, replicaId} = request;
       const active = activeReplicaRemovalsOf(this);
+      let waitedForActiveRemoval = false;
       while (active.has(replicaId)) {
+        waitedForActiveRemoval = true;
         await Promise.allSettled([active.get(replicaId)]);
       }
       return runExclusiveReplicaRemoval(this, replicaId, async () => {
@@ -761,8 +724,15 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
         const service = this.getTrackedService(replicaId);
         const removalLifecycleSnapshot =
           this.buildReplicaRemovalLifecycleSnapshot(replicaId);
+        if (waitedForActiveRemoval &&
+            isAlreadyCompletedLocalRemoval(removalLifecycleSnapshot)) {
+          reportReplicaRemovalSuccess(this, request, null);
+          return;
+        }
         const execution = {
           cleanupError: null,
+          expectedCreatedAt: readAuthoritativeRetiringCreatedAt(
+            this, replicaId, removalLifecycleSnapshot),
           retiringRowDurable: removalLifecycleSnapshot.retiringRowDurable === true,
           serviceRowRemoved: false,
         };
@@ -793,4 +763,9 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
   }
 }
 
-export {assignReplicaHandlerRemoveExecutionMethods};
+export {
+  assignReplicaHandlerRemoveExecutionMethods,
+  hasActiveReplicaRemoval,
+  retireReplicaRuntimeGeneration,
+  runExclusiveReplicaRemoval,
+};

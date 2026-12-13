@@ -1,7 +1,7 @@
 import {readUpperStateField} from '../utils/state-field-read.js';
 import {
   DISPATCH_PENDING_WORKFLOW_STEPS,
-  isActiveReplaceSourceRemovalPhase,
+  isReplaceSourceRemovalReplayPhase,
 } from '../rebalancer/replica-operation-step-policy.js';
 import {
   COLUMN,
@@ -170,7 +170,11 @@ function buildDispatchRetryReadyNodeEvidence(operation) {
     });
   }
   if (
-    isActiveReplaceSourceRemovalPhase(operation?.type, operation?.workflowStep)
+    isReplaceSourceRemovalReplayPhase(
+      operation?.type,
+      operation?.workflowStep,
+      operation?.entityType,
+    )
   ) {
     return Object.freeze({
       phase: DISPATCH_RETRY_READY_NODE_PHASE.ACTIVE_REPLACE_SOURCE_REMOVAL,
@@ -258,9 +262,10 @@ function isDispatchRetryOperation(operation) {
   if (isDispatchRetryCreateTargetRearmOperation(operation)) {
     return true;
   }
-  return isActiveReplaceSourceRemovalPhase(
+  return isReplaceSourceRemovalReplayPhase(
     operation.type,
     operation.workflowStep,
+    operation.entityType,
   );
 }
 

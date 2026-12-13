@@ -125,6 +125,25 @@ const REPLACE_OWNER_PHASE_WORKFLOW_STEPS = Object.freeze(
   ]),
 );
 
+// Dispatch replay/retry readiness coverage for REPLACE source removal:
+// ACTIVE wakes for every REPLACE, and STOPPING wakes for partition REPLACE
+// (whose owner lane routes STOPPING through reconcileReplaceStoppingOwner
+// rather than re-sending REMOVE_REPLICA unconditionally).
+function isReplaceSourceRemovalReplayPhase(
+  operationType,
+  workflowStep,
+  entityType = null,
+) {
+  if (isActiveReplaceSourceRemovalPhase(operationType, workflowStep)) {
+    return true;
+  }
+  return isPartitionReplaceOwnerPhase({
+    type: operationType,
+    entityType,
+    workflowStep,
+  });
+}
+
 /**
  * Whether an operation is a partition REPLACE in its owner phases. An
  * operation with no entity type is a partition's (the row predates the
@@ -672,6 +691,7 @@ export {
   TARGET_CREATING_CREATE_ADMISSION_WORKFLOW_STEPS,
   isActiveReplaceSourceRemovalPhase,
   isPartitionReplaceOwnerPhase,
+  isReplaceSourceRemovalReplayPhase,
   INCOMPLETE_OPERATION_CANDIDATE_WORKFLOW_STEPS,
   isIncompleteOperationRowStep,
   isPriorityOutcomeDeferredLocalProgressCovered,

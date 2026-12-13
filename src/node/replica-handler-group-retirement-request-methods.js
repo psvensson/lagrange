@@ -20,6 +20,8 @@ import {
   REPLICA_HANDLER_LOG_MSG,
   REPLICA_HANDLER_TYPEOF,
 } from './replica-handler-constants.js';
+import {hasActiveReplicaRemoval} from
+  './replica-handler-remove-execution-methods.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const UNAVAILABLE_CLEANUP_CUSTODY = Object.freeze({
@@ -340,7 +342,7 @@ function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
       if (durableAnswer) {
         return durableAnswer;
       }
-      if (!this.hasInProgressReplicaRemoval(replicaId)) {
+      if (!hasActiveReplicaRemoval(this, replicaId)) {
         const evidence = request?.[ReplicaOperationField.GROUP_RETIREMENT];
         let resolvedGroupRetirement = groupRetirement;
         if (evidence && resolvedGroupRetirement === null) {
@@ -351,7 +353,7 @@ function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
               request, resolvedGroupRetirement);
           }
         }
-        if (!this.hasInProgressReplicaRemoval(replicaId)) {
+        if (!hasActiveReplicaRemoval(this, replicaId)) {
           this.trackReplicaRemovalOperation(operationId, partitionId, replicaId);
           this.startRemoveReplicaAsync(request, resolvedGroupRetirement);
         }
