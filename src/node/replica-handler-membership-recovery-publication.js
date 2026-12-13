@@ -513,6 +513,20 @@ async function reconcileCompletedRecoveryRecord(
   return pending;
 }
 
+function collectCompletedRecoveriesForPublication(leaderService, allRecoveries, voterPeerIds) {
+  const latestBySource = buildLatestRecoveryBySource(allRecoveries);
+  const completed = allRecoveries.filter((record) =>
+    !voterPeerIds.has(String(record.sourcePeerId)) &&
+    !isSupersededRecoveryRecord(latestBySource, allRecoveries, record));
+  const last = leaderService.lastCompletedMembershipRecovery;
+  if (last?.directSourceRetirement === true &&
+      !voterPeerIds.has(String(last.sourcePeerId)) &&
+      !allRecoveries.some((record) => record.decisionId === last.decisionId)) {
+    completed.push(last);
+  }
+  return completed;
+}
+
 async function reconcileCompletedMembershipRecoveryPublications(handler, leaderService) {
   if (!leaderService || leaderService.isShutdown) {
     return Object.freeze({pendingPublication: false});
@@ -527,10 +541,8 @@ async function reconcileCompletedMembershipRecoveryPublications(handler, leaderS
   }
   const voterPeerIds = committedVoterPeerIds(resolvedMembership);
   const allRecoveries = readCommittedMembershipRecoveriesIn(leaderService);
-  const latestBySource = buildLatestRecoveryBySource(allRecoveries);
-  const completedRecoveries = allRecoveries.filter((record) =>
-    !voterPeerIds.has(String(record.sourcePeerId)) &&
-    !isSupersededRecoveryRecord(latestBySource, allRecoveries, record));
+  const completedRecoveries = collectCompletedRecoveriesForPublication(
+    leaderService, allRecoveries, voterPeerIds);
   if (completedRecoveries.length === 0) return Object.freeze({pendingPublication: false});
   if (recoveryPublicationInFlightOf(handler).has(leaderService.partitionId)) {
     return Object.freeze({pendingPublication: true});
@@ -545,6 +557,16 @@ async function reconcileCompletedMembershipRecoveryPublications(handler, leaderS
   return Object.freeze({pendingPublication});
 }
 
+function hasPendingDirectSourceRetirementPublication(handler, leaderService, records) {
+  const last = leaderService.lastCompletedMembershipRecovery;
+  if (last?.directSourceRetirement !== true ||
+      records.some((record) => record.decisionId === last.decisionId)) {
+    return false;
+  }
+  return needsCompletedRecoveryPublication(handler, leaderService, last, records) ||
+    needsExcludedFenceNoticeRedrive(handler, leaderService, last);
+}
+
 function hasUnpublishedCompletedMembershipRecovery(handler, leaderService) {
   if (!leaderService || leaderService.isShutdown || !leaderService.db) return false;
   if (leaderService.lastCompletedMembershipRecovery &&
@@ -552,6 +574,9 @@ function hasUnpublishedCompletedMembershipRecovery(handler, leaderService) {
     return true;
   }
   const records = readCommittedMembershipRecoveriesIn(leaderService);
+  if (hasPendingDirectSourceRetirementPublication(handler, leaderService, records)) {
+    return true;
+  }
   if (records.length === 0) return false;
   if (collectUnsettledSupersededRecoveries(leaderService, records).length > 0) return true;
   const latestBySource = buildLatestRecoveryBySource(records);

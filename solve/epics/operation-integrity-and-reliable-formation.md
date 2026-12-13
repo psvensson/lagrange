@@ -355,7 +355,8 @@ separate and gated on remaining product blockers and explicit authorization.
      `afterCommit` teardown + fail-closed `HOSTED_REPLICA`/`NOT_APPLICABLE`
      guards (repaired, D); (5) client/control-plane write & read retries against
      fenced address -> temporary-unroutable quarantine (repaired, E).
-     Proved RED (6/6 fail) -> GREEN (6/6 pass) in
+     Proved RED -> GREEN (7/7 pass, including 4-node-only transient `SERVICES`
+     delete retry convergence) in
      `test/node/participant-release-fenced-voter-recovery-progress.test.js`.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by

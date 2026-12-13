@@ -387,6 +387,100 @@ async (t) => {
     'deleted dead source SERVICES row');
 });
 
+test('Defect A (1b-retry): 4-node-only directSourceRetirement retries transient SERVICES ' +
+  'delete failure on follow-up recovery wake and settles without infinite retry loop',
+async (t) => {
+  const ctx = await setupFourVoterControlGroup(t, 'defect-a2r');
+  const {leader, source, peer3, peer4, leaderHandler, connectedNodes} = ctx;
+
+  // Open control partition so leader is unpaused and reconciles publications on recovery wakes.
+  const build = await runtimeBuildProvenance();
+  assert.equal(build.state, 'measured');
+  const lane = createParticipantReleaseRecovery(leaderHandler);
+  t.after(() => lane.shutdown());
+  const opened = await lane.releaseOperator({
+    partitionId: CONTROL_PARTITION,
+    targetBuildDigest: build.digest,
+    deadlineAtMs: leaderHandler.timeSource.now() + BUDGET_MS,
+  });
+  assert.equal(opened.outcome, OUTCOME.CUT_OVER);
+  await lane.shutdown();
+
+  // Inject a single transient failure on the first SERVICES delete for the dead source.
+  const baseGateway = leaderHandler.controlPlaneSystemTableGateway;
+  let sourceDeleteAttempts = 0;
+  leaderHandler.controlPlaneSystemTableGateway = {
+    ...baseGateway,
+    async deleteSystemTableRow(tableName, key) {
+      if (tableName === TABLES.SERVICES && key?.service_id === source.replicaId) {
+        sourceDeleteAttempts += 1;
+        if (sourceDeleteAttempts === 1) {
+          return {success: false, error: 'transient_gateway_unavailable'};
+        }
+      }
+      return baseGateway.deleteSystemTableRow(tableName, key);
+    },
+  };
+
+  // Mark 4th voter node permanently failed; NO 5th node exists.
+  connectedNodes.delete(source.nodeId);
+  leader.systemTableCache.applySystemTableChange(TABLES.NODES, CDCOperation.UPDATE, {
+    [COLUMN.NODE_ID]: source.nodeId,
+    [COLUMN.STATUS]: NODE_STATE.FAILED,
+    [COLUMN.CONNECTION_STATE]: STATE.DISCONNECTED,
+    [COLUMN.BOOT_INCARNATION]: 1,
+    [COLUMN.READY_LEASE_EXPIRES_AT]: null,
+  });
+
+  const first = await leaderHandler.tryAutonomousPermanentMemberLossRecovery(leader);
+  assert.equal(first?.success, true, 'direct 4 -> 3 Raft retirement succeeds');
+  assert.deepEqual(
+    [...first.voterReplicaIds].sort(),
+    [leader.replicaId, peer3.replicaId, peer4.replicaId].sort(),
+  );
+  await leaderHandler.recoveryPublicationChains?.get(CONTROL_PARTITION);
+  assert.equal(sourceDeleteAttempts, 1, 'initial publication attempted delete once');
+  assert.equal(leader.lastCompletedMembershipRecoveryPersisted, false,
+    'transient delete failure leaves directSourceRetirement unpersisted');
+  assert.equal(hasUnpublishedCompletedMembershipRecovery(leaderHandler, leader), true,
+    'unpersisted directSourceRetirement remains pending publication');
+  assert.ok(leader.systemTableCache.get(TABLES.SERVICES, source.replicaId) !== undefined,
+    'dead source SERVICES row is still present after transient failure');
+
+  // Wait for surviving followers to apply the 4 -> 3 conf change and unpause leader
+  // (ConfChange::RemoveNode raises a fresh cutover pause on the new 3-voter epoch).
+  assert.equal(await waitForCondition(async () => {
+    const [m3, m4] = await Promise.all([
+      readPartitionCommittedMembership(peer3),
+      readPartitionCommittedMembership(peer4),
+    ]);
+    return m3?.voters?.length === 3 && m4?.voters?.length === 3;
+  }, BUDGET_MS), true, 'surviving voters apply 3-voter configuration');
+  const lane2 = createParticipantReleaseRecovery(leaderHandler);
+  t.after(() => lane2.shutdown());
+  const reopened = await lane2.releaseOperator({
+    partitionId: CONTROL_PARTITION,
+    targetBuildDigest: build.digest,
+    deadlineAtMs: leaderHandler.timeSource.now() + BUDGET_MS,
+  });
+  assert.equal(reopened.outcome, OUTCOME.CUT_OVER, 'leader cuts over at 3-voter epoch');
+  await lane2.shutdown();
+  assert.equal(participantCutoverPauseOf(leader), null, 'leader is unpaused');
+
+  // Follow-up autonomous recovery wake must retry publication, delete the dead source row,
+  // mark lastCompletedMembershipRecoveryPersisted === true, clear pending status, and return null.
+  const followup = await leaderHandler.tryAutonomousPermanentMemberLossRecovery(leader);
+  assert.equal(followup, null,
+    `follow-up recovery must settle cleanly and return null (got ${JSON.stringify(followup)})`);
+  assert.equal(sourceDeleteAttempts, 2, 'follow-up retried deleteSystemTableRow');
+  assert.equal(leader.systemTableCache.get(TABLES.SERVICES, source.replicaId), undefined,
+    'dead source SERVICES row deleted on retry');
+  assert.equal(leader.lastCompletedMembershipRecoveryPersisted, true,
+    'lastCompletedMembershipRecoveryPersisted marked true after retry succeeds');
+  assert.equal(hasUnpublishedCompletedMembershipRecovery(leaderHandler, leader), false,
+    'hasUnpublishedCompletedMembershipRecovery settles to false (zero infinite retry loop)');
+});
+
 test('Defect B: committed excluded source voter is pinned and replanned after target ' +
   'supersession even when the excluded source node restarted with live transport',
 async (t) => {
