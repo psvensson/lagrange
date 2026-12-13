@@ -144,8 +144,33 @@ function settleBatchTurn(batch, firstDeferred, turn) {
   return settledTurn(resolveAll(turn.result));
 }
 
+class LazyTurnTail {
+  constructor() {
+    this.deferred = null;
+    this.done = false;
+  }
+
+  then(onFulfilled, onRejected) {
+    if (this.done) {
+      return reflectApply(promiseResolve, PromiseConstructor, []).then(onFulfilled, onRejected);
+    }
+    if (this.deferred === null) this.deferred = PromiseConstructor.withResolvers();
+    return this.deferred.promise.then(onFulfilled, onRejected);
+  }
+
+  finish() {
+    this.done = true;
+    if (this.deferred !== null) this.deferred.resolve();
+  }
+}
+
+function createLazyTurnTail() {
+  return new LazyTurnTail();
+}
+
 export {
   continueTurn,
+  createLazyTurnTail,
   pendingTurn,
   readHostAdmission,
   settleBatchTurn,

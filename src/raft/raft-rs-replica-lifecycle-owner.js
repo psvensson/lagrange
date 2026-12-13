@@ -55,6 +55,7 @@ function retiredRefusalReason(reason) {
 function frozenResult(outcome, reason, detail = null) {
   return Object.freeze({outcome, reason, detail});
 }
+const ACTIVE_ADMISSION = frozenResult(RAFT_OPERATION_OUTCOME.CORE_OK, LIFECYCLE_REASON.ACTIVE);
 
 // An older table gains the columns added since it was created.
 function addMissingLifecycleColumns(db) {
@@ -243,10 +244,9 @@ class RaftRsReplicaLifecycleOwner {
   }
 
   admission() {
-    return this.active ?
-      frozenResult(RAFT_OPERATION_OUTCOME.CORE_OK, LIFECYCLE_REASON.ACTIVE) :
-      frozenResult(RAFT_OPERATION_OUTCOME.CORE_REFUSED,
-        this.#refusalReason || LIFECYCLE_REASON.RETIRED);
+    if (this.active) return ACTIVE_ADMISSION;
+    return frozenResult(RAFT_OPERATION_OUTCOME.CORE_REFUSED,
+      this.#refusalReason || LIFECYCLE_REASON.RETIRED);
   }
 
   /**

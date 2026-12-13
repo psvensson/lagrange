@@ -245,39 +245,46 @@ function currentTermApplied(status, appliedTerm) {
     BigInt(appliedTerm) === BigInt(status.term);
 }
 
-// A leader can also be a voter and progress can name those same peers.
-// Validate the first occurrence immediately so a lookup failure still
-// precedes any later peer. Nothing survives this synchronous observation.
-function validateIdentityOnce(group, checked, id) {
-  if (checked.has(id)) return;
-  group.resolvePeerIdentity(id);
-  checked.add(id);
-}
-
-function validateProgressIdentities(group, checked, progress) {
-  if (!Array.isArray(progress)) return;
-  for (const item of progress) {
-    if (String(item?.id) !== String(group.peerId)) validateIdentityOnce(group, checked, item?.id);
+function collectDistinctObservationPeers(group, status, confState) {
+  const seen = new Set();
+  const peers = [];
+  const selfId = String(group.peerId);
+  const add = (peerId) => {
+    if (peerId === undefined || peerId === null) return;
+    const key = String(peerId);
+    if (key === selfId || seen.has(key)) return;
+    seen.add(key);
+    peers.push(peerId);
+  };
+  if (status.lead !== NO_LEADER && status.lead !== undefined) {
+    const leadKey = String(status.lead);
+    if (!seen.has(leadKey)) {
+      seen.add(leadKey);
+      peers.push(status.lead);
+    }
   }
-}
-
-function validatePeerListIdentities(group, checked, ids) {
-  for (const id of ids) {
-    if (id !== group.peerId) validateIdentityOnce(group, checked, id);
+  for (const id of confState.voters) add(id);
+  for (const id of confState.learners) add(id);
+  if (Array.isArray(status?.progress)) {
+    for (const item of status.progress) add(item?.id);
   }
+  return Object.freeze(peers);
 }
 
-function validateObservationIdentities(group, status, confState, onError) {
+function validateDistinctPeers(group, peers, onError) {
   try {
-    const checked = new Set();
-    if (status.lead !== NO_LEADER) validateIdentityOnce(group, checked, status.lead);
-    validatePeerListIdentities(group, checked, confState.voters);
-    validatePeerListIdentities(group, checked, confState.learners);
-    validateProgressIdentities(group, checked, status?.progress);
+    for (let index = 0; index < peers.length; index += 1) {
+      group.resolvePeerIdentity(peers[index]);
+    }
     return null;
   } catch (error) {
     return onError(error);
   }
+}
+
+function validateObservationIdentities(group, status, confState, onError) {
+  return validateDistinctPeers(
+    group, collectDistinctObservationPeers(group, status, confState), onError);
 }
 
 /**
@@ -381,6 +388,7 @@ function reseedHoldStatus(group, runtimeHealth, runtimeGeneration) {
 export {
   UNSHAPED_STATUS,
   cachedShapedGroupStatus,
+  collectDistinctObservationPeers,
   currentTermApplied,
   isStorageBearingReady,
   lightReadyChangesStatus,
@@ -392,5 +400,6 @@ export {
   setNativeStatusObserver,
   shapeGroupObservation,
   shouldAnnounceOnDrain,
+  validateDistinctPeers,
   validateObservationIdentities,
 };

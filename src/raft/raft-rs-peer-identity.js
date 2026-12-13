@@ -59,6 +59,10 @@ const ABSENT_ORIGIN_EVIDENCE = Object.freeze({
   coverage: RAFT_RS_LEARNER_ORIGIN_COVERAGE.ABSENT, encoded: null});
 const UNVOUCHED_ORIGIN_EVIDENCE = Object.freeze({
   coverage: RAFT_RS_LEARNER_ORIGIN_COVERAGE.UNVOUCHED, encoded: null});
+const UNRESERVED_RESOLUTION = Object.freeze({
+  status: RAFT_RS_PEER_IDENTITY_RESOLUTION.UNRESERVED,
+  replicaIdentity: null,
+});
 // The committed fact the runtime's per-message and per-status observations
 // read (peer id -> replica, replica -> committed node): the reservation rows
 // of one connection, held by its cache and forgotten by every registry write
@@ -128,13 +132,18 @@ function readRaftRsPeerIdentityReservations(db) {
 function derivePeerIdentityView(db) {
   const byReplicaIdentity = new Map();
   const byPeerId = new Map();
+  const resolutionByPeerId = new Map();
   for (const row of sqliteConnectionState(db)
     .statement(RAFT_RS_PEER_IDENTITY_SQL.SELECT_ALL).all()) {
     const reservation = Object.freeze(row);
     byReplicaIdentity.set(reservation.replica_identity, reservation);
     byPeerId.set(reservation.raft_peer_id, reservation);
+    resolutionByPeerId.set(reservation.raft_peer_id, Object.freeze({
+      status: RAFT_RS_PEER_IDENTITY_RESOLUTION.RESERVED,
+      replicaIdentity: reservation.replica_identity,
+    }));
   }
-  return Object.freeze({byReplicaIdentity, byPeerId});
+  return Object.freeze({byReplicaIdentity, byPeerId, resolutionByPeerId});
 }
 
 /**
@@ -392,14 +401,7 @@ class RaftRsPeerIdentityRegistry {
    *   replica, or UNRESERVED with replicaIdentity null.
    */
   resolveReplicaIdentity(raftPeerId) {
-    const reservation = this.view().byPeerId.get(raftPeerId);
-    return Object.freeze(reservation === undefined ? {
-      status: RAFT_RS_PEER_IDENTITY_RESOLUTION.UNRESERVED,
-      replicaIdentity: null,
-    } : {
-      status: RAFT_RS_PEER_IDENTITY_RESOLUTION.RESERVED,
-      replicaIdentity: reservation.replica_identity,
-    });
+    return this.view().resolutionByPeerId.get(raftPeerId) ?? UNRESERVED_RESOLUTION;
   }
 }
 

@@ -31,10 +31,10 @@ import {
 } from './raft-rs-runtime-owner-constants.js';
 import {groupCoreTiming, recoveryRetryWindowMsOf, tuningOf} from './raft-rs-runtime-tuning.js';
 import {
-  UNSHAPED_STATUS, cachedShapedGroupStatus, isStorageBearingReady,
-  lightReadyChangesStatus, messageMayChangeLeaderProgress,
+  UNSHAPED_STATUS, cachedShapedGroupStatus, collectDistinctObservationPeers,
+  isStorageBearingReady, lightReadyChangesStatus, messageMayChangeLeaderProgress,
   noteLeaderTickSinceStatus, readyChangesStatus, readyOutboundMessages,
-  reseedHoldStatus, shouldAnnounceOnDrain, validateObservationIdentities,
+  reseedHoldStatus, shouldAnnounceOnDrain, validateDistinctPeers,
 } from './raft-rs-status-observation.js';
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
 import {PROPOSE_COMMAND, proposeUnderSubmittedTerm, withSubmittedTerm} from './raft-rs-proposal-term.js';
@@ -51,7 +51,7 @@ import {
 } from './raft-rs-application-transaction-owner.js';
 import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistence-admission.js';
 import {deepFreeze} from './raft-operation-port.js';
-import {continueTurn, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
+import {continueTurn, createLazyTurnTail, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
 import {proposeMembershipTransition} from './raft-rs-membership-transition-runtime.js';
 
@@ -96,6 +96,10 @@ function removeRegisteredGroup(group) {
 function outcome(outcomeName, fields = {}) {
   return deepFreeze({outcome: outcomeName, ...fields});
 }
+const EXECUTION_USABLE_TURN = settledTurn(
+  outcome(CORE_OK, {reason: RUNTIME_REASON.EXECUTION_USABLE}));
+const INBOUND_ENQUEUED_OUTCOME = outcome(CORE_OK, {reason: RUNTIME_REASON.INBOUND_ENQUEUED});
+const TICK_PRIMITIVE = Object.freeze(['tick', Object.freeze([])]);
 
 // The group has no role and no leader while it is unusable: announced once,
 // through the role and leader events every announcement uses, so a partition's
@@ -978,20 +982,14 @@ function ensureExecution(group) {
   forgetExpiredRecovery(group);
   const synced = syncCompactedStorage(group);
   if (synced !== null) return settledTurn(synced);
-  return settledTurn(outcome(CORE_OK, {reason: RUNTIME_REASON.EXECUTION_USABLE}));
+  return EXECUTION_USABLE_TURN;
 }
 
 function releaseTurn(group, turn) {
   if (group.tail === turn) group.tail = null;
 }
 
-// One turn at a time. A turn owns the group's queue from its first instant,
-// including while it runs synchronously, so work asked for during it - a
-// role listener inside its announcement reading status, or asking for a
-// command - queues behind it and runs on the state the turn leaves; it never
-// nests inside it. Only work asked for while no turn runs starts at once.
-// `work` answers a turn; so does enqueue: settled when the turn ran and
-// completed at once, pending when it was queued or waits on I/O.
+// One turn at a time (lazy Promise allocation on synchronous uncontended turns).
 function enqueue(group, work) {
   const run = () => turnChainValue(work());
   if (group.tail !== null) {
@@ -1000,12 +998,12 @@ function enqueue(group, work) {
     group.tail = token;
     return pendingTurn(token);
   }
-  const {promise: turn, resolve: endTurn} = Promise.withResolvers();
+  const syncTurn = createLazyTurnTail();
   const finishTurn = () => {
-    endTurn();
-    releaseTurn(group, turn);
+    syncTurn.finish();
+    releaseTurn(group, syncTurn);
   };
-  group.tail = turn;
+  group.tail = syncTurn;
   let answered;
   try {
     answered = work();
@@ -1013,9 +1011,7 @@ function enqueue(group, work) {
     finishTurn();
     throw error;
   }
-  if (!answered.settled) {
-    return pendingTurn(answered.pending.finally(finishTurn));
-  }
+  if (!answered.settled) return pendingTurn(answered.pending.finally(finishTurn));
   finishTurn();
   return answered;
 }
@@ -1295,9 +1291,8 @@ function finishAnnounceOnDrain(group, expectedGeneration, state) {
     return announced.ok ? null : announced.result;
   }
   const observation = group.statusObservation;
-  return validateObservationIdentities(group, observation.status,
-    observation.confState, (error) =>
-      groupHostFailure(group, RUNTIME_PHASE.ADDRESS_RESOLUTION, error));
+  return validateDistinctPeers(group, observation.distinctPeers,
+    (error) => groupHostFailure(group, RUNTIME_PHASE.ADDRESS_RESOLUTION, error));
 }
 
 function drainReady(group, expectedGeneration, startCycles = 0,
@@ -1431,13 +1426,14 @@ function readGroupObservation(group, expectedGeneration, rawStatus = null) {
   const conf = invokeCoreAt(
     group, expectedGeneration, CORE_OPERATION.CONF_STATE);
   if (!conf.ok) return conf;
-  const failed = validateObservationIdentities(group, status.value, conf.value,
+  const distinctPeers = collectDistinctObservationPeers(group, status.value, conf.value);
+  const failed = validateDistinctPeers(group, distinctPeers,
     (error) => groupHostFailure(group, RUNTIME_PHASE.ADDRESS_RESOLUTION, error));
   if (failed !== null) return {ok: false, result: failed};
   // The applied index is the runtime's own, read in the same turn as the
   // configuration: the index whose apply left the core holding it (commit
   // may run ahead of it), never the core's status.applied.
-  return {ok: true, value: {status: status.value, confState: conf.value,
+  return {ok: true, value: {status: status.value, confState: conf.value, distinctPeers,
     ...observedParticipation(group),
     // The persisted last index of this same observation (the last entry or
     // snapshot the store wrote), so a reader can tell an applied log from
@@ -1738,6 +1734,11 @@ function invokePrimitive(group, expectedGeneration, command, [operation, args]) 
   return proposeUnderSubmittedTerm(core, command);
 }
 
+function resolvePrimitiveCommand(command) {
+  if (command.type === 'tick') return TICK_PRIMITIVE;
+  if (command.type === 'propose') return ['propose', [command.bytes]];
+  return command.type === PROPOSE_CONF_CHANGE ? ['propose_conf_change_v2', [command.change]] : null;
+}
 function performCommand(group, command, expectedGeneration) {
   if (!group.identityRecorded &&
       !COMMANDS_BEFORE_IDENTITY_RECORD.has(command.type)) {
@@ -1746,11 +1747,7 @@ function performCommand(group, command, expectedGeneration) {
   if (Object.hasOwn(COMMAND_OPERATION, command.type)) {
     return COMMAND_OPERATION[command.type](group, command, expectedGeneration);
   }
-  const primitive = {
-    'tick': ['tick', []],
-    'propose': ['propose', [command.bytes]],
-    [PROPOSE_CONF_CHANGE]: ['propose_conf_change_v2', [command.change]],
-  }[command.type];
+  const primitive = resolvePrimitiveCommand(command);
   if (primitive && !group.gateOpen) {
     const refused = gatedCommandRefusal(group, command, expectedGeneration);
     if (refused !== null) return settledTurn(refused);
@@ -1911,17 +1908,19 @@ function perform(group, command) {
   return continueTurn(ensureExecution(group), (ready) => {
     if (ready.outcome !== CORE_OK) return settledTurn(ready);
     const expectedGeneration = runtimeGeneration;
-    // Capture only after reconstruction admits execution; inbound drains cap each turn.
     const initialQueueLength = inboundQueueLength(group);
-    if (initialQueueLength > 0) recordRaftInboundDrainTurn(initialQueueLength);
-    const budget = createGroupInboundDrainBudget({
+    if (initialQueueLength === 0) {
+      const refused = refusedExecution(group, expectedGeneration);
+      return refused !== null ? settledTurn(refused) :
+        performCommand(group, command, expectedGeneration);
+    }
+    recordRaftInboundDrainTurn(initialQueueLength);
+    return drainInbound(group, expectedGeneration, createGroupInboundDrainBudget({
       clockSource: group.timers, queueLength: initialQueueLength,
       isScheduledDrain: command.type === RUNTIME_COMMAND.DRAIN_INBOUND,
       maxBatchSteps: MAX_SCHEDULED_INBOUND_DRAIN_BATCH, passBudget: command.passBudget ?? null,
       hasQueuedInbound: () => inboundQueueLength(group) > 0,
-    });
-    return drainInbound(group, expectedGeneration, budget,
-      () => performCommand(group, command, expectedGeneration));
+    }), () => performCommand(group, command, expectedGeneration));
   });
 }
 
@@ -2231,7 +2230,7 @@ function createRuntimeDispatcher(request) {
       }
       reportNativeInboundStage(group, NATIVE_INBOUND_STAGE.ACCEPTED);
       scheduleInboundDrain(group);
-      return outcome(CORE_OK, {reason: RUNTIME_REASON.INBOUND_ENQUEUED});
+      return INBOUND_ENQUEUED_OUTCOME;
     }),
     stop: Object.freeze(() => {
       group.closed = true;
