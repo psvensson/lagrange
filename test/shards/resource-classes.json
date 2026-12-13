@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3080,
+    "ordinary": 3081,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3107,
-  "digest": "fnv1a32-b4b18200",
+  "censusSize": 3108,
+  "digest": "fnv1a32-36dc77c1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -616,6 +616,7 @@
     "test/control-plane/heartbeat-terminal-node-row-endpoint.test.js": "ordinary",
     "test/control-plane/heartbeat-wait-bound-spent.test.js": "ordinary",
     "test/control-plane/incarnation-reuse-cross-owner-anchor.test.js": "ordinary",
+    "test/control-plane/incarnation-write-authority-unavailable-unpoisoned.test.js": "ordinary",
     "test/control-plane/invariant-engine.test.js": "ordinary",
     "test/control-plane/join-ready-promotion-and-stranded-reap-grace.test.js": "ordinary",
     "test/control-plane/leader-required-no-follower-fallback.test.js": "ordinary",

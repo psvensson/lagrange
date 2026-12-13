@@ -1,4 +1,10 @@
 import os from 'os';
+import {
+  CONTROL_PLANE_SYSTEM_TABLE_GATEWAY_ERROR,
+} from '../../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  ENDPOINT_INCARNATION_OUTCOME,
+} from '../../control-plane/owners/endpoint-incarnation-authority.js';
 import {EMPTY_BOOT_RESOURCE_SAMPLE} from
   '../../control-plane/owners/node-registration-incarnation-write.js';
 import {normalizeKnownNodeBootIncarnation} from '../../control-plane/control-plane-error-classification.js';
@@ -21,6 +27,7 @@ import {
   DURABLE_REJOIN_REQUIRED_SERVICE_IDS,
   JOIN_ADMISSION_RESOLUTION_SOURCE,
   REUSABLE_JOIN_ADMISSION_CONNECTION_STATES,
+  copyStructuredRegistrationFailureFields,
   normalizeString,
 } from './node-registration-owner-constants.js';
 
@@ -312,7 +319,55 @@ function stampReusedEndpointMembershipIncarnations(
   }));
 }
 
+function attachEndpointFailureMetadata(normalized, endpointOutcome) {
+  if (normalized.success) {
+    return normalized;
+  }
+  const failureResult = endpointOutcome.result;
+  if (!failureResult || typeof failureResult !== 'object') {
+    return normalized;
+  }
+  copyStructuredRegistrationFailureFields(normalized, failureResult);
+  if (typeof failureResult.error === 'string' && failureResult.error.length > 0) {
+    normalized.error = failureResult.error;
+  }
+  normalized.outcome = endpointOutcome.outcome;
+  normalized.cause = failureResult;
+  return normalized;
+}
+
+function buildUnavailableEndpointResult() {
+  return {
+    success: false,
+    outcome: ENDPOINT_INCARNATION_OUTCOME.AUTHORITY_UNAVAILABLE,
+    deferRetry: true,
+    retryable: true,
+    retryAfterMs: AUTHORITATIVE_ROW_UNAVAILABLE_RETRY_AFTER_MS,
+    errorCode: CONTROL_PLANE_SYSTEM_TABLE_GATEWAY_ERROR.AUTHORITATIVE_READ_OWNER_UNAVAILABLE,
+    error: AUTHORITATIVE_ROW_SOURCE_UNAVAILABLE_MESSAGE,
+  };
+}
+
+function resolveAuthoritativeEndpointOutcomeShortcut(endpointOutcome) {
+  if (endpointOutcome.outcome === ENDPOINT_INCARNATION_OUTCOME.AUTHORITY_UNAVAILABLE) {
+    return {handled: true, result: buildUnavailableEndpointResult()};
+  }
+  if (endpointOutcome.outcome === ENDPOINT_INCARNATION_OUTCOME.REFUSED_STALE_INCARNATION) {
+    return {
+      handled: true,
+      result: {
+        success: false,
+        outcome: endpointOutcome.outcome,
+        originHlc: null,
+        error: endpointOutcome.outcome,
+      },
+    };
+  }
+  return {handled: false};
+}
+
 export {
+  attachEndpointFailureMetadata,
   buildAuthoritativeRowSourceUnavailableError,
   buildDurableRejoinMembershipResolution,
   buildExistingJoinAdmissionProgressResolution,
@@ -325,6 +380,7 @@ export {
   filterAuthoritativeMetaEndpointRows,
   filterAuthoritativeNodeEndpointRow,
   readObservedBootIncarnation,
+  resolveAuthoritativeEndpointOutcomeShortcut,
   stampReusedEndpointMembershipIncarnations,
   withOriginHlcStamp,
 };

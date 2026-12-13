@@ -284,7 +284,9 @@ class HeartbeatServicePublicationMethods {
     }
     if (outcome.error &&
         outcome.outcome !== ENDPOINT_INCARNATION_OUTCOME
-          .REFUSED_STALE_INCARNATION) {
+          .REFUSED_STALE_INCARNATION &&
+        outcome.outcome !== ENDPOINT_INCARNATION_OUTCOME
+          .AUTHORITY_UNAVAILABLE) {
       throw outcome.error;
     }
     this.logger.debug(HEARTBEAT_LOG_MSG.ENDPOINT_WRITE_NOT_CURRENT, {

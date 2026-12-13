@@ -174,11 +174,19 @@ function freezeOutcome(outcome, attempt = {}) {
   });
 }
 
+function freezeClassifiedReadbackOutcome(outcome, attempt) {
+  if (outcome === ENDPOINT_INCARNATION_OUTCOME.AUTHORITY_UNAVAILABLE ||
+      outcome === ENDPOINT_INCARNATION_OUTCOME.REFUSED_STALE_INCARNATION) {
+    return freezeOutcome(outcome);
+  }
+  return freezeOutcome(outcome, attempt);
+}
+
 async function resolveAttempt(attempt, readback) {
   if (attemptApplied(attempt)) {
     return freezeOutcome(ENDPOINT_INCARNATION_OUTCOME.APPLIED, attempt);
   }
-  return freezeOutcome(await readback(), attempt);
+  return freezeClassifiedReadbackOutcome(await readback(), attempt);
 }
 
 /**
@@ -253,7 +261,7 @@ function resolveEndpointWriteReadback(attempt, read, bootIncarnation) {
   if (outcome === ENDPOINT_INCARNATION_OUTCOME.RESOLVED_BY_READBACK) {
     attempt.confirmReadback(read.row);
   }
-  return freezeOutcome(outcome, attempt);
+  return freezeClassifiedReadbackOutcome(outcome, attempt);
 }
 
 function casFromObserved(options, row, observedRow) {

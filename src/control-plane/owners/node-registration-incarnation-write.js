@@ -3,6 +3,7 @@ import {encodeResourceSample} from '../../diagnostics/placement-resource-sample.
 import {COLUMN, TABLES} from '../../constants/index.js';
 import {
   buildStaleNodeIncarnationError,
+  isTerminalTypedDistributedFailure,
   normalizeKnownNodeBootIncarnation,
 } from '../control-plane-error-classification.js';
 import {classifyControlPlaneMutationResult} from
@@ -607,11 +608,46 @@ async function writeNodeRegistrationAtIncarnation(options) {
   recordUnappliedAttemptIssueState(
     options, row, bootIncarnation, firstAttempt, authoritative);
   return settleRegistration(row, await resolveUnappliedRegistration(
-    options, row, bootIncarnation, firstAttempt));
+    options, row, bootIncarnation, firstAttempt, !authoritative));
+}
+
+const BLIND_BIRTH_CONFLICT_CODES = new Set([
+  'SQLITE_CONSTRAINT_PRIMARYKEY',
+  'SQLITE_CONSTRAINT_UNIQUE',
+]);
+
+function hasBlindBirthConflictCode(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  return BLIND_BIRTH_CONFLICT_CODES.has(entry.code) ||
+    BLIND_BIRTH_CONFLICT_CODES.has(entry.errorCode) ||
+    BLIND_BIRTH_CONFLICT_CODES.has(entry.failureCode);
+}
+
+function isSpeculativeBlindBirthConflict(attemptOutcome) {
+  return isTerminalTypedDistributedFailure(attemptOutcome?.error) ||
+    isTerminalTypedDistributedFailure(attemptOutcome?.result) ||
+    hasBlindBirthConflictCode(attemptOutcome?.error) ||
+    hasBlindBirthConflictCode(attemptOutcome?.result);
+}
+
+function freezeReadbackRegistrationOutcome(read, bootIncarnation, issueRecord,
+  attemptOutcome, speculativeBlindBirth = false) {
+  const outcome = classifyObservation(read, bootIncarnation, true, issueRecord);
+  const suppressAttemptFailure =
+    outcome === NODE_REGISTRATION_OUTCOME.REFUSED_STALE ||
+    (read.available !== true &&
+      speculativeBlindBirth &&
+      isSpeculativeBlindBirthConflict(attemptOutcome));
+  return freezeOutcome(
+    outcome,
+    read.row || null,
+    suppressAttemptFailure ? null : attemptOutcome.error,
+    suppressAttemptFailure ? null : attemptOutcome.result,
+  );
 }
 
 async function resolveUnappliedRegistration(options, row, bootIncarnation,
-  firstAttempt) {
+  firstAttempt, speculativeBlindBirth = false) {
   const reread = await options.observe();
   const rereadSettled = await settleObservedReadback(
     options, row, bootIncarnation, reread, firstAttempt);
@@ -620,12 +656,9 @@ async function resolveUnappliedRegistration(options, row, bootIncarnation,
   const retry = reread.available === true && reread.row ?
     planRegistration(options, row, reread.row, bootIncarnation) : null;
   if (retry === null) {
-    return freezeOutcome(
-      classifyObservation(reread, bootIncarnation, true, options.issueRecord),
-      reread.row || null,
-      firstAttempt.error,
-      firstAttempt.result,
-    );
+    return freezeReadbackRegistrationOutcome(
+      reread, bootIncarnation, options.issueRecord, firstAttempt,
+      speculativeBlindBirth);
   }
   const retryAttempt = await attempt(retry);
   if (retryAttempt.applied) {
@@ -640,12 +673,8 @@ async function resolveUnappliedRegistration(options, row, bootIncarnation,
   const afterRetry = await settleObservedReadback(
     options, row, bootIncarnation, settled, retryAttempt);
   if (afterRetry !== null) return afterRetry;
-  return freezeOutcome(
-    classifyObservation(settled, bootIncarnation, true, options.issueRecord),
-    settled.row || null,
-    retryAttempt.error,
-    retryAttempt.result,
-  );
+  return freezeReadbackRegistrationOutcome(
+    settled, bootIncarnation, options.issueRecord, retryAttempt);
 }
 
 function isLiveTwinRow(observedRow, declaredHostId, nowMs) {

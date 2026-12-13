@@ -31,9 +31,11 @@ import {
   stampEndpointIncarnation,
 } from '../../control-plane/owners/endpoint-incarnation-authority.js';
 import {
+  attachEndpointFailureMetadata,
   buildNodeEndpointRegistrationData,
   buildRefusedJoinAdmissionWithdrawal,
   buildRejectedJoinAdmissionMutationAcceptance,
+  resolveAuthoritativeEndpointOutcomeShortcut,
   withOriginHlcStamp,
 } from './node-registration-owner-row-builder.js';
 import {
@@ -66,7 +68,6 @@ import {
   LOG_META_ENDPOINT_REGISTER_FAILED,
   NODE_REGISTRATION_ERROR,
   buildRegistrationFailureError,
-  copyStructuredRegistrationFailureFields,
   hasFunction,
   normalizeString,
 } from './node-registration-owner-constants.js';
@@ -124,24 +125,17 @@ function normalizeOwnRetryAfterMs(primary, pressure) {
   return NULL_VALUE;
 }
 
-function attachEndpointFailureMetadata(normalized, endpointOutcome) {
-  if (normalized.success) {
-    return normalized;
-  }
-  const failureResult = endpointOutcome.result;
-  if (!failureResult || typeof failureResult !== 'object') {
-    return normalized;
-  }
-  copyStructuredRegistrationFailureFields(normalized, failureResult);
-  if (typeof failureResult.error === 'string' && failureResult.error.length > 0) {
-    normalized.error = failureResult.error;
-  }
-  normalized.outcome = endpointOutcome.outcome;
-  normalized.cause = failureResult;
-  return normalized;
+function normalizeNonEmptyOriginHlc(originHlc) {
+  return typeof originHlc === 'string' && originHlc.length > 0 ?
+    originHlc :
+    null;
 }
 
 function normalizeEndpointOutcomeResult(endpointOutcome) {
+  const shortcut = resolveAuthoritativeEndpointOutcomeShortcut(endpointOutcome);
+  if (shortcut.handled) {
+    return shortcut.result;
+  }
   const completed =
     isEndpointIncarnationOutcomeCompleted(endpointOutcome.outcome) &&
     endpointOutcome.outcome !== ENDPOINT_INCARNATION_OUTCOME.ALREADY_ABSENT;
@@ -151,9 +145,7 @@ function normalizeEndpointOutcomeResult(endpointOutcome) {
   return attachEndpointFailureMetadata({
     success: completed,
     outcome: endpointOutcome.outcome,
-    originHlc: typeof originHlc === 'string' && originHlc.length > 0 ?
-      originHlc :
-      null,
+    originHlc: normalizeNonEmptyOriginHlc(originHlc),
     error: completed ? null : endpointOutcome.outcome,
   }, endpointOutcome);
 }
