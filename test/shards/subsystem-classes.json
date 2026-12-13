@@ -19,16 +19,16 @@
     "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 304,
-    "storage-raft": 183,
+    "storage-raft": 185,
     "test-infrastructure": 197,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3098,
-  "digest": "fnv1a32-0eb31138",
+  "censusSize": 3100,
+  "digest": "fnv1a32-7770c36f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0097d1e4",
+  "observationDigest": "fnv1a32-4054b46c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2131,6 +2131,7 @@
     "test/raft/raft-rs-current-authority-observation.test.js": "storage-raft",
     "test/raft/raft-rs-current-term-applied.test.js": "storage-raft",
     "test/raft/raft-rs-empty-ready-persistence.test.js": "storage-raft",
+    "test/raft/raft-rs-fused-ready.test.js": "storage-raft",
     "test/raft/raft-rs-inbound-heartbeat-coalescing.test.js": "storage-raft",
     "test/raft/raft-rs-inbound-queue-overflow.test.js": "storage-raft",
     "test/raft/raft-rs-leadership-transfer-decisions.test.js": "storage-raft",
@@ -2145,6 +2146,7 @@
     "test/raft/raft-rs-original-opening-effect-cut.test.js": "storage-raft",
     "test/raft/raft-rs-original-opening.test.js": "storage-raft",
     "test/raft/raft-rs-peer-delivery-transport-outcome.test.js": "storage-raft",
+    "test/raft/raft-rs-propose-batch-fused-ready-composition.test.js": "storage-raft",
     "test/raft/raft-rs-propose-batch.test.js": "storage-raft",
     "test/raft/raft-rs-quiet-ready-cost.test.js": "storage-raft",
     "test/raft/raft-rs-retirement-delivery-cancel.test.js": "storage-raft",
@@ -26284,6 +26286,16 @@
         "test/raft/raft-rs-backend/partition-node-cluster.js"
       ]
     },
+    "test/raft/raft-rs-fused-ready.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
     "test/raft/raft-rs-inbound-heartbeat-coalescing.test.js": {
       "files": [
         "src/raft/raft-committed-membership-stamp.js",
@@ -26414,6 +26426,16 @@
         "src/raft/raft-rs-original-allocation-constants.js",
         "src/raft/raft-rs-original-allocation-preparation.js",
         "src/storage/data-directory-process-owner.js"
+      ]
+    },
+    "test/raft/raft-rs-propose-batch-fused-ready-composition.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/raft/raft-rs-propose-batch.test.js": {

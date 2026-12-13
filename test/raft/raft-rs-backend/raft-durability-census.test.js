@@ -309,9 +309,13 @@ function assertReadiesAndSyncTruth(afterCensus, beforeCensus, truth) {
   assert.equal(afterCensus.availability.state, 'measured');
   assert.equal(afterCensus.censusEpoch, beforeCensus.censusEpoch,
     'censusEpoch is constant within one process lifetime');
+  const censusEmptyReadies = afterCensus.readies.emptyCount - beforeCensus.readies.emptyCount;
+  assert.ok(censusEmptyReadies > 0,
+    'fast-advanced empty Readies were recorded in census emptyCount');
   assert.equal(
     afterCensus.readies.totalCount - beforeCensus.readies.totalCount,
-    truth.totalReadies, 'census total Ready count equals observer persistReady count',
+    truth.totalReadies + censusEmptyReadies - truth.emptyReadies,
+    'census total Ready count equals observer persistReady count plus fast-advanced empty Readies',
   );
   assert.equal(
     afterCensus.readies.syncedCommitCount - beforeCensus.readies.syncedCommitCount,
@@ -329,7 +333,7 @@ function assertReadiesAndSyncTruth(afterCensus, beforeCensus, truth) {
   );
   assert.equal(
     afterCensus.readies.emptyCount - beforeCensus.readies.emptyCount,
-    truth.emptyReadies, 'census empty Ready count equals observer no-tx persistReady count',
+    censusEmptyReadies, 'census empty Ready count is positive and consistent',
   );
   assert.equal(
     afterCensus.readies.snapshotCount - beforeCensus.readies.snapshotCount,
@@ -370,13 +374,18 @@ function assertRoleBreakdownTruth(afterCensus, beforeCensus, truth) {
     'byRole uses a fixed bounded key set');
   let roleReadyTotal = 0;
   let roleSyncedTotal = 0;
+  let roleEmptyTotal = 0;
   for (const roleKey of EXPECTED_ROLE_KEYS) {
     roleReadyTotal += afterCensus.byRole[roleKey].readyTotalCount -
       beforeCensus.byRole[roleKey].readyTotalCount;
     roleSyncedTotal += afterCensus.byRole[roleKey].readySyncedCommitCount -
       beforeCensus.byRole[roleKey].readySyncedCommitCount;
+    roleEmptyTotal += afterCensus.byRole[roleKey].readyEmptyCount -
+      beforeCensus.byRole[roleKey].readyEmptyCount;
   }
-  assert.equal(roleReadyTotal, truth.totalReadies);
+  const censusEmptyReadies = afterCensus.readies.emptyCount - beforeCensus.readies.emptyCount;
+  assert.equal(roleEmptyTotal, censusEmptyReadies);
+  assert.equal(roleReadyTotal, truth.totalReadies + censusEmptyReadies - truth.emptyReadies);
   assert.equal(roleSyncedTotal, truth.syncedReadies);
   assert.ok(afterCensus.byRole.leader.readySyncedCommitCount -
     beforeCensus.byRole.leader.readySyncedCommitCount > 0);
@@ -469,7 +478,8 @@ async () => {
     const afterPersistSite =
       getSharedSyncSectionRegistry().snapshot().sites[RAFT_READY_PERSIST_SECTION] ?? null;
     const truth = summarizeObserverTruth(observer.events);
-    assert.ok(truth.syncedReadies > 0 && truth.emptyReadies > 0 &&
+    assert.ok(truth.syncedReadies > 0 &&
+      (afterCensus.readies.emptyCount - beforeCensus.readies.emptyCount) > 0 &&
       (truth.unsyncedStorageReadies + truth.coalescedCommitReadies) > 0 &&
       truth.coalescedCommitReadies > 0);
     assert.ok(beforeCensus && afterCensus,

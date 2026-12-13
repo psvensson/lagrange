@@ -213,6 +213,26 @@ struct JsReadyOut {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct JsPollReadyFastOut {
+    fast_advanced: bool,
+    has_more_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soft_state: Option<JsSoftStateOut>,
+    #[serde(default)]
+    messages: Vec<JsMessageOut>,
+    #[serde(default)]
+    persisted_messages: Vec<JsMessageOut>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsPollReadySlowOut {
+    fast_advanced: bool,
+    ready: JsReadyOut,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct JsHardStateOut {
     term: String,
     vote: String,
@@ -683,6 +703,80 @@ pub fn take_ready(handle: u32) -> Result<JsValue, JsValue> {
         let json = ready_to_json(&rd)?;
         n.pending_ready = Some(rd);
         swb::to_value(&json).map_err(|e| jserr(&format!("serde: {e}")))
+    })
+}
+
+fn poll_ready_inner(n: &mut NodeCtx) -> Result<JsValue, JsValue> {
+    if n.pending_ready.is_some() {
+        return Err(jserr("poll_ready: pending ready already held"));
+    }
+    if !n.rn.has_ready() {
+        return Ok(JsValue::NULL);
+    }
+    let mut rd = n.rn.ready();
+    let can_fast_advance = rd.snapshot().get_metadata().get_index() == 0
+        && rd.entries().is_empty()
+        && rd.hs().is_none()
+        && rd.committed_entries().is_empty()
+        && rd.read_states().is_empty()
+        && n.removed_leader_messages.is_empty()
+        && !rd.must_sync();
+    if can_fast_advance {
+        let soft_state = rd.ss().map(|ss| JsSoftStateOut {
+            lead: ss.leader_id.to_string(),
+            raft_state: ss.raft_state as u32,
+        });
+        let mut raw_messages = rd.take_messages();
+        let raw_persisted = rd.take_persisted_messages();
+        let mut light = n.rn.advance_append(rd);
+        if light.commit_index().is_some() || !light.committed_entries().is_empty() {
+            panic!(
+                "poll_ready fast-advance invariant violated: non-empty light ready (commit_index={:?}, committed_entries={})",
+                light.commit_index(),
+                light.committed_entries().len()
+            );
+        }
+        raw_messages.extend(light.take_messages());
+        n.rn.advance_apply();
+        let messages = raw_messages
+            .iter()
+            .map(message_to_json)
+            .collect::<Result<Vec<JsMessageOut>, JsValue>>()?;
+        let persisted_messages = raw_persisted
+            .iter()
+            .map(message_to_json)
+            .collect::<Result<Vec<JsMessageOut>, JsValue>>()?;
+        let out = JsPollReadyFastOut {
+            fast_advanced: true,
+            has_more_ready: n.rn.has_ready(),
+            soft_state,
+            messages,
+            persisted_messages,
+        };
+        return swb::to_value(&out).map_err(|e| jserr(&format!("serde: {e}")));
+    }
+    let ready = ready_to_json(&rd)?;
+    n.pending_ready = Some(rd);
+    let out = JsPollReadySlowOut {
+        fast_advanced: false,
+        ready,
+    };
+    swb::to_value(&out).map_err(|e| jserr(&format!("serde: {e}")))
+}
+
+#[wasm_bindgen]
+pub fn poll_ready(handle: u32) -> Result<JsValue, JsValue> {
+    with_node(handle, poll_ready_inner)
+}
+
+#[wasm_bindgen]
+pub fn tick_and_poll_ready(handle: u32) -> Result<JsValue, JsValue> {
+    with_node(handle, |n| {
+        if n.pending_ready.is_some() {
+            return Err(jserr("tick_and_poll_ready: pending ready already held"));
+        }
+        n.rn.tick();
+        poll_ready_inner(n)
     })
 }
 

@@ -1,8 +1,8 @@
 {
   "note": "The artifact the raft-rs-wasm backend loads, how it was built, and the raft-rs 0.7 sources the host contract is cited against. Integrity is required; reproducibility is measured and reported as found.",
-  "wasmSha256": "1e0acc1f1c9ed3823319263bfb7801211e595bdef8f58f8b74fec4e897c0213d",
-  "glueSha256": "c3e9815ac44bf9c56858dc732acd27051416107c428431f112e13e96a563f8ac",
-  "wasmBytes": 687211,
+  "wasmSha256": "5354110335572205c82f2abb1d75158a5b2b5955e042f61ee33e88adc9f0dfb6",
+  "glueSha256": "78f3ec7c75bd7a6b7b2f07e552d64fb7f0c3940cadb11806348f3331c2a0ea6f",
+  "wasmBytes": 690596,
   "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
   "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
   "wasmPack": "wasm-pack 0.13.1",
@@ -17,8 +17,8 @@
   "forkedFrom": "raft-logic 0.3.14 native/raft-wasm (repository head 918d481)",
   "upstreamed": false,
   "reproducibility": {
-    "attempts": 9,
-    "method": "the recorded build command run twice on one machine with `cargo clean` between them (attempts 1 and 2, one source); attempt 3 is the intermediate artifact after the first three fork fixes; attempt 4 is the artifact after the fourth fork fix (tagged recoverable binding refusals); attempts 5 and 6 are the recorded build command run twice from this directory with `cargo clean` between them on the source after the fifth fork fix (a leader that applies its own removal steps down); attempt 7 is the artifact after the sixth fork fix (in-place MemStorage log compaction via `compact_log`); attempt 8 is the artifact after the seventh and eighth fork fixes (default `max_inflight_msgs = 8` with optional positive override, and `persist_ready` clamping MemStorage hard_state.commit to the compacted snapshot boundary before `advance_append`); attempt 9 is the checked-in production artifact after the ninth fork fix (`propose_batch` single-MsgPropose multi-entry proposal primitive)",
+    "attempts": 10,
+    "method": "the recorded build command run twice on one machine with `cargo clean` between them (attempts 1 and 2, one source); attempt 3 is the intermediate artifact after the first three fork fixes; attempt 4 is the artifact after the fourth fork fix (tagged recoverable binding refusals); attempts 5 and 6 are the recorded build command run twice from this directory with `cargo clean` between them on the source after the fifth fork fix (a leader that applies its own removal steps down); attempt 7 is the artifact after the sixth fork fix (in-place MemStorage log compaction via `compact_log`); attempt 8 is the artifact after the seventh and eighth fork fixes (default `max_inflight_msgs = 8` with optional positive override, and `persist_ready` clamping MemStorage hard_state.commit to the compacted snapshot boundary before `advance_append`); attempt 9 is the artifact after the ninth fork fix (`propose_batch` single-MsgPropose multi-entry proposal primitive); attempt 10 is the checked-in production artifact after the tenth fork fix (composing `propose_batch` with fused per-group Ready primitives `poll_ready` and `tick_and_poll_ready` fast-advancing storage-empty, apply-empty, read-state-empty Readies inside WASM)",
     "builds": [
       {
         "attempt": 1,
@@ -70,18 +70,24 @@
         "attempt": 9,
         "wasmSha256": "1e0acc1f1c9ed3823319263bfb7801211e595bdef8f58f8b74fec4e897c0213d",
         "glueSha256": "c3e9815ac44bf9c56858dc732acd27051416107c428431f112e13e96a563f8ac",
-        "note": "checked-in production artifact after the ninth fork fix (`propose_batch(handle, entries)` single-MsgPropose multi-entry proposal primitive with empty/type/leader guards)"
+        "note": "artifact after the ninth fork fix (`propose_batch(handle, entries)` single-MsgPropose multi-entry proposal primitive with empty/type/leader guards); superseded by attempt 10"
+      },
+      {
+        "attempt": 10,
+        "wasmSha256": "5354110335572205c82f2abb1d75158a5b2b5955e042f61ee33e88adc9f0dfb6",
+        "glueSha256": "78f3ec7c75bd7a6b7b2f07e552d64fb7f0c3940cadb11806348f3331c2a0ea6f",
+        "note": "checked-in production artifact after the tenth fork fix (composed `propose_batch` + fused per-group Ready primitives `poll_ready` and `tick_and_poll_ready` returning null on quiet polls, fast-advancing storage-empty/apply-empty/read-state-empty Readies in one WASM crossing, and returning `{fastAdvanced: false, ready}` for storage/apply/read-state-bearing Readies)"
       }
     ],
-    "checkedInArtifactIsAttempt": 9,
+    "checkedInArtifactIsAttempt": 10,
     "glueIdentical": true,
     "wasmIdentical": false,
     "result": "differs",
-    "observation": "the generated JavaScript glue is byte-identical across builds of identical exports (attempt 7 adds the `compact_log` export; attempt 8 keeps identical exports and byte-identical glue; attempt 9 adds the `propose_batch` export); the .wasm is not. Two causes were read for attempts 5 and 6: wasm-bindgen 0.2.104 emits its cast imports in a different order per run, and the .wasm embeds the cargo target directory's absolute path (raft-proto's generated eraftpb.rs), so a build in another checkout differs in that string too. Reported as measured; byte-for-byte reproducibility is not assumed.",
-    "note": "attempts 1 and 2 measured reproducibility of the original source; attempt 3 recorded the three-fix intermediate build; attempt 4 recorded the four-fix build; attempts 5 and 6 measured reproducibility of the five-fix source; attempt 7 recorded the six-fix build; attempt 8 recorded the eight-fix build; attempt 9 is the current checked-in artifact after all nine fork fixes."
+    "observation": "the generated JavaScript glue is byte-identical across builds of identical exports (attempt 7 adds `compact_log`; attempt 8 keeps identical exports and byte-identical glue; attempt 9 adds `propose_batch`; attempt 10 adds `poll_ready` and `tick_and_poll_ready` alongside `propose_batch`); the .wasm is not. Two causes were read for attempts 5 and 6: wasm-bindgen 0.2.104 emits its cast imports in a different order per run, and the .wasm embeds the cargo target directory's absolute path (raft-proto's generated eraftpb.rs), so a build in another checkout differs in that string too. Reported as measured; byte-for-byte reproducibility is not assumed.",
+    "note": "attempts 1 and 2 measured reproducibility of the original source; attempt 3 recorded the three-fix intermediate build; attempt 4 recorded the four-fix build; attempts 5 and 6 measured reproducibility of the five-fix source; attempt 7 recorded the six-fix build; attempt 8 recorded the eight-fix build; attempt 9 recorded the nine-fix build (`propose_batch`); attempt 10 is the current checked-in artifact after all ten fork fixes."
   },
   "sourceInputs": {
-    "src/lib.rs": "4125cede93323f268d61773aa0332e215aece77a7b334cb1ce5129b66e181cc4",
+    "src/lib.rs": "b68bc00403479134cc74bc6f2d6133cd684de62715daa8e3d307a8d58cefa961",
     "Cargo.toml": "bac23df9887bc8e3c93f1bcfc20bdcc3acc80afdbd47ef0eef4199e3b97644af",
     "Cargo.lock": "6d16d0cff5143d0b30f51fc1d06110cf22b41c89e3311d756c88ae8d4974761f",
     "rust-toolchain.toml": "d9d51bbd4f251213d5420895ae01cc6d574275c64e2d8e2ef613b50bbfbe9c32"
@@ -122,6 +128,10 @@
     {
       "fix": "propose_batch(handle, entries) submits a non-empty batch of EntryNormal payloads through a single MsgPropose with empty-batch, Uint8Array, and StateRole::Leader guards",
       "why": "calling propose() k times in a host batch invoked raft-rs step_leader k times and emitted k separate 1-entry MsgAppend messages per follower, forcing followers into k separate FULL syncs instead of 1. Submitting one MsgPropose with k entries lets raft-rs append all k entries and call bcast_append() once (bounded by max_size_per_msg = 1 MiB) while refusing empty batches before raft-rs fatal!, rejecting non-Uint8Array items, and refusing non-leaders locally so followers never forward MsgPropose."
+    },
+    {
+      "fix": "poll_ready(handle) and tick_and_poll_ready(handle) fuse per-group Ready polling and storage-empty Ready fast-advance inside WASM",
+      "why": "Quiet ticks previously crossed JS/WASM twice (tick + has_ready) and storage-empty heartbeat Readies crossed up to 6 times (tick + has_ready + take_ready + advance_append + advance_apply + has_ready). poll_ready and tick_and_poll_ready return null with zero serde allocation when no Ready exists, fast-advance inside WASM when snapshot/entries/hardState/committedEntries/readStates/removedLeaderMessages/mustSync are all empty (verifying LightReady carries no commit_index or committed_entries before advance_apply), and hand storage/apply/read-state-bearing Readies back whole as {fastAdvanced: false, ready} for the existing host persistence/apply loop."
     }
   ],
   "vendoredAt": "vendor/raft-rs-wasm — generated and vendored infrastructure for the production raft-rs-wasm consensus backend loaded by src/raft/raft-rs-binding-owner.js. It lives outside src/ because wasm-pack output is nobody's handwritten JavaScript source: keeping it out of the source tree lets every repository checker stay on its own default walk with no exclusion for it, while package.json files ships it.",

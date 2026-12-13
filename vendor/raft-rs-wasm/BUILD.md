@@ -18,9 +18,12 @@ the fifth (a leader that applies its own removal steps down), the sixth
 `max_inflight_msgs = 8` matching the 8 MiB per-peer consensus buffer, with
 optional positive `maxInflightMsgs` override), the eighth (`persist_ready`
 clamping `MemStorage` `hard_state.commit` to `compacted_snapshot_index` before
-`advance_append`), and the ninth (`propose_batch(handle, entries)` single-`MsgPropose`
-multi-entry proposal primitive).
-`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in ninth
+`advance_append`), the ninth (`propose_batch(handle, entries)` single-`MsgPropose`
+multi-entry proposal primitive), and the tenth (fused per-group Ready primitives
+`poll_ready` and `tick_and_poll_ready` returning `null` on quiet polls and
+fast-advancing storage-empty, apply-empty, read-state-empty Readies in a single
+WASM crossing).
+`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in tenth
 build attempt recorded in `artifact-digest.json`, and a test re-computes their
 digests and verifies agreement with `reproducibility.checkedInArtifactIsAttempt`.
 
@@ -126,7 +129,8 @@ Added over upstream, all raw raft-rs operations:
 - `propose_conf_change_v2`, `apply_conf_change`, `decode_conf_change_entry`,
   `conf_state`, `set_conf_state`
 - `persist_commit_index` (the LightReady commit index upstream could return
-  but not store), `compact_log`, `export_persisted_state`
+  but not store), `compact_log`, `export_persisted_state`, `poll_ready`,
+  `tick_and_poll_ready`
 - `status` extended from `{lead, raftState}` to the full raft-rs `Status`
   including `term`, `vote`, `commit`, `applied`, `pendingConfIndex`,
   `promotable` and per-peer `progress`
@@ -215,3 +219,14 @@ Each was found by driving the binding and is measured before and after:
    a follower never forwards `MsgPropose`), and lets `raft-rs` append all `k`
    entries and invoke `bcast_append()` once (respecting `max_size_per_msg =
    1 MiB`).
+10. **`poll_ready(handle)` and `tick_and_poll_ready(handle)` fuse per-group
+   Ready polling and storage-empty Ready fast-advance inside WASM.** Quiet polls
+   return `null` with zero serde allocation; Readies with no snapshot, no
+   entries, no `HardState`, no committed entries, no `ReadState`, no
+   `removed_leader_messages`, and `must_sync == false` extract `softState` and
+   outbound messages, call `advance_append` (asserting `LightReady` has no
+   `commit_index` and no `committed_entries`, and preserving any `light.messages`),
+   call `advance_apply`, and return `{fastAdvanced: true, hasMoreReady, softState,
+   messages, persistedMessages}` in one crossing; all other Readies are retained
+   in `pending_ready` and returned as `{fastAdvanced: false, ready}` for the
+   host's full durable persistence and apply loop.

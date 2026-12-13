@@ -229,7 +229,8 @@ test('the Ready drain at its cycle cap still answers ' +
     partitionId: 'spent-ready-drain',
     replicaIds: ['alpha']});
   let binding = null;
-  let realHasReady = null;
+  let realPollReady = null;
+  let realTickAndPollReady = null;
   try {
     cluster.node('alpha').campaign();
     assert.equal(cluster.settle(() => cluster.leaderReplicaId() === 'alpha'),
@@ -245,18 +246,24 @@ test('the Ready drain at its cycle cap still answers ' +
     assert.equal(proposed.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
     assert.ok(proposedBytes, 'precondition: the proposal bytes were seen');
     binding = loadedCoreBinding();
-    realHasReady = binding.has_ready;
+    realPollReady = binding.poll_ready;
+    realTickAndPollReady = binding.tick_and_poll_ready;
     const realPropose = binding.propose;
     let answered = null;
     const lines = await capturingErrors(async () => {
-      binding.has_ready = (handle, ...rest) => {
+      binding.tick_and_poll_ready = (handle, ...rest) => {
         realPropose(handle, proposedBytes);
-        return realHasReady(handle, ...rest);
+        return realTickAndPollReady(handle, ...rest);
+      };
+      binding.poll_ready = (handle, ...rest) => {
+        realPropose(handle, proposedBytes);
+        return realPollReady(handle, ...rest);
       };
       try {
         answered = await turnChainValue(cluster.node('alpha').tick());
       } finally {
-        binding.has_ready = realHasReady;
+        binding.poll_ready = realPollReady;
+        binding.tick_and_poll_ready = realTickAndPollReady;
       }
     });
     assert.equal(answered?.reason, RUNTIME_REASON.READY_DRAIN_BOUND_EXCEEDED,
@@ -269,8 +276,11 @@ test('the Ready drain at its cycle cap still answers ' +
     assert.equal(spent[0].context.scope.groupId, cluster.partitionId);
   } finally {
     setCoreFaultInjector(null);
-    if (binding && realHasReady) {
-      binding.has_ready = realHasReady;
+    if (binding && realPollReady) {
+      binding.poll_ready = realPollReady;
+    }
+    if (binding && realTickAndPollReady) {
+      binding.tick_and_poll_ready = realTickAndPollReady;
     }
     cluster.dispose();
   }

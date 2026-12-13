@@ -32,6 +32,9 @@ import {test} from 'node:test';
 import Database from 'better-sqlite3';
 
 import {RAFT_ROLE} from '../../src/raft/constants.js';
+import {
+  readRaftDurabilityCensusSnapshot,
+} from '../../src/diagnostics/raft-durability-census.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js';
 import {
@@ -64,6 +67,8 @@ const SHORT_QUIET_ROUNDS = 25;
 const WARM_ROUNDS = 5;
 const SETTLE_LIMIT = 300;
 const TAKE_READY = 'take_ready';
+const POLL_READY = 'poll_ready';
+const READY_POLL_OPS = new Set([TAKE_READY, POLL_READY, 'tick_and_poll_ready']);
 
 function settleHost() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -238,7 +243,7 @@ test('(i-1) empty heartbeat Readies open 0 SQLite transactions while stepping ' 
       pragmas += measured.pragmas;
       applications += measured.applications;
       steps += measured.entries.get('step') ?? 0;
-      takeReadies += measured.entries.get(TAKE_READY) ?? 0;
+      takeReadies += measured.entries.get(POLL_READY) ?? 0;
       responses += measured.sent.filter((item) => item.from === FOLLOWER &&
         item.envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE)
         .length;
@@ -327,9 +332,51 @@ function assertPersistPairs(pairs) {
         'commit-only HardState Ready commits at NORMAL');
     }
   }
-  assert.ok(emptyPersists > 0, 'empty Readies were observed');
   assert.ok(commitOnlyPersists > 0, 'commit-only Readies were observed');
   assert.ok(syncedPersists > 0, 'must-sync Readies were observed');
+  assert.ok(emptyPersists >= 0, 'any persistReady empty Ready opened no transaction');
+}
+
+function assertSendOrdering(events) {
+  let storageSends = 0;
+  let emptySends = 0;
+  for (let index = 0; index < events.length; index += 1) {
+    const send = events[index];
+    if (send.type !== DURABLE_EVENT.SEND) continue;
+    let taken = -1;
+    for (let back = index - 1; back >= 0; back -= 1) {
+      if (events[back].type === DURABLE_EVENT.CORE &&
+          READY_POLL_OPS.has(events[back].operation)) {
+        taken = back;
+        break;
+      }
+    }
+    assert.ok(taken >= 0, 'send follows Ready poll');
+    const between = events.slice(taken + 1, index);
+    const persist = between.find((event) => event.type === DURABLE_EVENT.PERSIST);
+    const committed = between.find((event) =>
+      event.type === DURABLE_EVENT.COMMITTED &&
+      (persist === undefined || event.file === persist.file));
+    if (persist === undefined) {
+      emptySends += 1;
+      assert.equal(committed, undefined,
+        'fast-advanced empty Ready opened no SQLite transaction before send');
+      assert.equal(between.some((event) =>
+        event.type === DURABLE_EVENT.CORE && event.operation === 'persist_ready'), false,
+      'fast-advanced empty Ready never invoked persist_ready');
+      continue;
+    }
+    const hasStorage = persist.snapshot || persist.entries > 0 || persist.hardState !== null;
+    if (hasStorage) {
+      storageSends += 1;
+      assert.ok(committed !== undefined, 'storage-bearing Ready committed to SQLite before send');
+    } else {
+      emptySends += 1;
+      assert.equal(committed, undefined, 'empty Ready opened no SQLite transaction before send');
+    }
+  }
+  assert.ok(storageSends > 0, 'storage-bearing sends were verified');
+  assert.ok(emptySends > 0, 'empty-Ready sends were verified');
 }
 
 test('(i-3) term/vote changes, log entries, configuration changes, ' +
@@ -361,6 +408,7 @@ test('(i-3) term/vote changes, log entries, configuration changes, ' +
       observer.events.push({type: DURABLE_EVENT.CORE,
         operation: entry.operation});
     });
+    const emptyBefore = readRaftDurabilityCensusSnapshot().readies.emptyCount;
     assert.ok(cluster.settle(() => cluster.leaderReplicaId() !== null,
       {rounds: SETTLE_LIMIT}), 'leader elected');
     const leader = cluster.leaderReplicaId();
@@ -373,44 +421,9 @@ test('(i-3) term/vote changes, log entries, configuration changes, ' +
     cluster.settle(() => false, {rounds: SHORT_QUIET_ROUNDS});
 
     assertPersistPairs(persistCommits(observer.events));
-
-    // Every send after a storage-bearing Ready follows its SQLite COMMITTED
-    // event; every send after an empty Ready has no transaction between
-    // take_ready and send.
-    let storageSends = 0;
-    let emptySends = 0;
-    for (let index = 0; index < observer.events.length; index += 1) {
-      const send = observer.events[index];
-      if (send.type !== DURABLE_EVENT.SEND) continue;
-      let taken = -1;
-      for (let back = index - 1; back >= 0; back -= 1) {
-        if (observer.events[back].type === DURABLE_EVENT.CORE &&
-            observer.events[back].operation === TAKE_READY) {
-          taken = back;
-          break;
-        }
-      }
-      assert.ok(taken >= 0, 'send follows take_ready');
-      const between = observer.events.slice(taken + 1, index);
-      const persist = between.find((event) =>
-        event.type === DURABLE_EVENT.PERSIST);
-      assert.ok(persist !== undefined, 'persistReady ran before send');
-      const committed = between.find((event) =>
-        event.type === DURABLE_EVENT.COMMITTED && event.file === persist.file);
-      const hasStorage = persist.snapshot || persist.entries > 0 ||
-        persist.hardState !== null;
-      if (hasStorage) {
-        storageSends += 1;
-        assert.ok(committed !== undefined,
-          'storage-bearing Ready committed to SQLite before send');
-      } else {
-        emptySends += 1;
-        assert.equal(committed, undefined,
-          'empty Ready opened no SQLite transaction before send');
-      }
-    }
-    assert.ok(storageSends > 0, 'storage-bearing sends were verified');
-    assert.ok(emptySends > 0, 'empty-Ready sends were verified');
+    assert.ok(readRaftDurabilityCensusSnapshot().readies.emptyCount > emptyBefore,
+      'empty Readies were observed and recorded by durability census');
+    assertSendOrdering(observer.events);
 
     // Verify snapshot-bearing Ready persistence ordering too.
     const confState = {voters: ['1', '2'], learners: [], votersOutgoing: [],

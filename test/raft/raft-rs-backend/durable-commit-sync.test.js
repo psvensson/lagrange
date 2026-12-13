@@ -74,6 +74,7 @@ const COMMANDS = 5;
 const ADD_LEARNER_CHANGE_TYPE = 2;
 const AUTO_TRANSITION = 0;
 const TAKE_READY = 'take_ready';
+const READY_POLL_OPS = new Set([TAKE_READY, 'poll_ready', 'tick_and_poll_ready']);
 const READY_SHAPE = Object.freeze({
   TERM_OR_VOTE: 'term-or-vote-change',
   ENTRIES: 'entries-appended',
@@ -152,6 +153,7 @@ function assertPersistDurability(events, label) {
 // take_ready before a send is that send's Ready.
 function assertSendsFollowDurableCommit(events, fileOf) {
   let checked = 0;
+  let emptySends = 0;
   for (let index = 0; index < events.length; index += 1) {
     const send = events[index];
     if (send.type !== DURABLE_EVENT.SEND) {
@@ -160,17 +162,26 @@ function assertSendsFollowDurableCommit(events, fileOf) {
     let taken = -1;
     for (let back = index - 1; back >= 0; back -= 1) {
       if (events[back].type === DURABLE_EVENT.CORE &&
-        events[back].operation === TAKE_READY) {
+        READY_POLL_OPS.has(events[back].operation)) {
         taken = back;
         break;
       }
     }
-    assert.ok(taken >= 0, 'every send follows a taken Ready');
+    assert.ok(taken >= 0, 'every send follows a polled Ready');
     const between = events.slice(taken + 1, index);
     const persist = between.find((event) =>
       event.type === DURABLE_EVENT.PERSIST);
-    assert.ok(persist !== undefined,
-      `send #${index} from ${send.from}: its Ready was persisted first`);
+    if (persist === undefined) {
+      const committed = between.find((event) => event.type === DURABLE_EVENT.COMMITTED);
+      assert.equal(committed, undefined,
+        `send #${index} from ${send.from}: fast-advanced empty Ready opens no transaction before send`);
+      assert.equal(between.some((event) =>
+        event.type === DURABLE_EVENT.CORE && event.operation === 'persist_ready'), false,
+      `send #${index} from ${send.from}: fast-advanced empty Ready never ran persist_ready`);
+      emptySends += 1;
+      checked += 1;
+      continue;
+    }
     assert.equal(persist.file, fileOf(send.from),
       `send #${index}: the sender's own record persisted its Ready`);
     const committed = between.find((event) =>
@@ -178,6 +189,7 @@ function assertSendsFollowDurableCommit(events, fileOf) {
     if (readyShape(persist) === READY_SHAPE.NO_STORAGE) {
       assert.equal(committed, undefined,
         `send #${index} from ${send.from}: an empty Ready opens no transaction before send`);
+      emptySends += 1;
     } else {
       assert.ok(committed !== undefined,
         `send #${index} from ${send.from}: the persist COMMITTED before it`);
@@ -189,7 +201,7 @@ function assertSendsFollowDurableCommit(events, fileOf) {
     }
     checked += 1;
   }
-  return checked;
+  return {checked, emptySends};
 }
 
 function observedCluster(observer) {
@@ -257,15 +269,16 @@ async () => {
 
     const shapes = assertPersistDurability(observer.events, 'partition');
     for (const shape of [READY_SHAPE.TERM_OR_VOTE, READY_SHAPE.ENTRIES,
-      READY_SHAPE.CONF_CHANGE, READY_SHAPE.COMMIT_ONLY,
-      READY_SHAPE.NO_STORAGE]) {
+      READY_SHAPE.CONF_CHANGE, READY_SHAPE.COMMIT_ONLY]) {
       assert.ok((shapes.get(shape) ?? 0) > 0,
         `the scenario produced a ${shape} Ready: ${JSON.stringify(
           Object.fromEntries(shapes))}`);
     }
-    const sends = assertSendsFollowDurableCommit(observer.events,
+    const {checked: sends, emptySends} = assertSendsFollowDurableCommit(observer.events,
       (replicaId) => cluster.dbFileOf(replicaId));
     assert.ok(sends > 0, 'messages were sent');
+    assert.ok((shapes.get(READY_SHAPE.NO_STORAGE) ?? 0) + emptySends > 0,
+      'the scenario produced empty Readies that sent messages with 0 transactions');
 
     // Explicit successor of the former bootstrap-at-NORMAL cost clause:
     // the new durable opening fact and bootstrap commit atomically at FULL.

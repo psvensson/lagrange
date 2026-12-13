@@ -70,6 +70,8 @@ const RAFT_RS_CORE_PRIMITIVE = Object.freeze({
   PROPOSE_BATCH: 'propose_batch',
   HAS_READY: 'has_ready',
   TAKE_READY: 'take_ready',
+  POLL_READY: 'poll_ready',
+  TICK_AND_POLL_READY: 'tick_and_poll_ready',
   PERSIST_READY: 'persist_ready',
   ADVANCE_APPEND: 'advance_append',
   ADVANCE_APPLY: 'advance_apply',

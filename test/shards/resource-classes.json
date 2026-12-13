@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3071,
+    "ordinary": 3073,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3098,
-  "digest": "fnv1a32-1fbe1866",
+  "censusSize": 3100,
+  "digest": "fnv1a32-64bb4c49",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2111,6 +2111,7 @@
     "test/raft/raft-rs-current-authority-observation.test.js": "ordinary",
     "test/raft/raft-rs-current-term-applied.test.js": "ordinary",
     "test/raft/raft-rs-empty-ready-persistence.test.js": "ordinary",
+    "test/raft/raft-rs-fused-ready.test.js": "ordinary",
     "test/raft/raft-rs-inbound-heartbeat-coalescing.test.js": "ordinary",
     "test/raft/raft-rs-inbound-queue-overflow.test.js": "ordinary",
     "test/raft/raft-rs-leadership-transfer-decisions.test.js": "ordinary",
@@ -2125,6 +2126,7 @@
     "test/raft/raft-rs-original-opening-effect-cut.test.js": "ordinary",
     "test/raft/raft-rs-original-opening.test.js": "ordinary",
     "test/raft/raft-rs-peer-delivery-transport-outcome.test.js": "ordinary",
+    "test/raft/raft-rs-propose-batch-fused-ready-composition.test.js": "ordinary",
     "test/raft/raft-rs-propose-batch.test.js": "ordinary",
     "test/raft/raft-rs-quiet-ready-cost.test.js": "ordinary",
     "test/raft/raft-rs-retirement-delivery-cancel.test.js": "ordinary",
