@@ -1481,7 +1481,7 @@
   "test/query/write-exactly-once-property.test.js::Async function 'runLogicalWrite'#1": 16,
   "test/query/write-exactly-once-property.test.js::Function 'isTypedNotYetApplied'#1": 13,
   "test/raft/raft-rs-backend/formation-placement-native-retirement.test.js::Async arrow function#1": 20,
-  "test/raft/raft-rs-empty-ready-persistence.test.js::Async arrow function#1": 27,
+  "test/raft/raft-rs-empty-ready-persistence.test.js::Async arrow function#1": 20,
   "test/rebalancer/cl-029-target-completion-evidence-retry-owner.test.js::Async arrow function#1": 14,
   "test/rebalancer/coordinator-created-operation-progress-remote-handoff-priority-recovery-test-cases.js::Async arrow function#1": 13,
   "test/rebalancer/coordinator-created-operation-progress-remote-handoff-priority-recovery-test-cases.js::Async arrow function#2": 19,
