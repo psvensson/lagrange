@@ -33,3 +33,42 @@ Logical consensus remains independent even if a physical sync covers several gro
 Retain and extend the current bounded split benchmarks, repeated ingestion/split/compaction/restart/recovery/retirement cycles and storage accounting. Distinguish allocated reusable WAL from uncheckpointed frames; live log bytes from freelist pages; required/pinned checkpoint generations from abandoned or redundant files; logical from physical and replicated bytes. Observe high-water and steady-state footprint, reclamation and failure recovery; never remove a live or sole recovery image to improve a statistic. The latest [checkpoint publication custody repair](../../quests/raft-checkpoint-publication-custody-044/transition.md) is a binding regression concern for all storage proposals.
 
 Coordinate with [metadata consensus](metadata-consensus.md) so group-count reduction and per-group efficiency are measured independently. No claim that a shared log, quiescence, worker migration or large-group density is already proven. No new GCP spend.
+
+## 2026-12-13 measured baseline at `06fd7ab91` (and live 3-host `1d795af79` census)
+
+Measurement definitions (keep strictly disambiguated across all Increment 1/2 comparisons):
+
+- **Group count vs replica count:** One 3-replica Raft group (`G = 1`) hosts `3G` replicas (`G = 64` = `192` replicas). Always report both.
+- **Quiet fixture vs production workload:** Local 3-node `PartitionNodeCluster` virtual-clock sweeps (`16/32/64` groups, `2000ms` simulated window, JIT-warmed) isolate per-group protocol/host cost and are not production capacity predictions. Live 3-host measurements use wired physical hosts (`adams-gamla`, `lenovo-laptop`, `tv-dator`, load generator `adam-laptop`).
+- **WASM crossings vs CPU cost:** Counted separately via `setActualCoreEntryObserver` (observer-on) vs `process.cpuUsage()` + `PerformanceObserver('gc')` (observer-off). Crossing counts alone do not establish whether JS/WASM boundary overhead, Rust work, or host-side JS/SQLite work dominates CPU.
+- **Storage-empty vs semantically empty Ready:** `readies.emptyCount` in `raft-durability-census.js` means no snapshot, no log entries, and no HardState mutation (0 SQLite transactions). It may still carry outbound messages (e.g., `MsgHeartbeat`/`MsgHeartbeatResp`), so it is storage-empty rather than semantically empty.
+- **Synchronization count vs elapsed I/O:** Distinguish `sync.commitCount` (`PRAGMA synchronous=FULL`), standalone `readies.unsyncedStorageCount` (`commitOnlyNarrow` `NORMAL` txs), and `applySlices.txCount` (`NORMAL` txs) from elapsed `sync.totalMs` and wall-clock time.
+
+### Live 3-host Scenario B v3 census (`1d795af79`, `bench-20261213T111516Z-40b890-r001`)
+
+- Workload: `b0-lab-partitioned-v3`, `w2@2x10`, 5s accounting window (`10/10` decisions, `seedVerified: true`, `finalStateStatus: reconciled`).
+- Node 2 (`66` active Raft groups): `4,556` Readies (`4,374` storage-empty = `96.0%`, `91` synced FULL commits totaling `875.5ms` / `9.62ms` mean, `91` standalone `unsyncedStorage` commits, `91` apply-slice txs totaling `84.6ms`), `5,312` inbound envelopes stepped across `4,914` drain turns, `multiEntryReadyCount: 0`, `batchedProposalTurns: 0`.
+
+### Local fixture baseline (`06fd7ab91`, real file-backed SQLite `PRAGMA synchronous=FULL`)
+
+- **Quiet sweep (`2000ms` simulated window, observer-off CPU/GC vs observer-on crossings):**
+  - `16` groups (`48` replicas): wall `89.7ms`, CPU `232.2ms` (includes initial JIT tail), GC `8` (`3.08ms`), `1,920/1,920` storage-empty Readies, `31,776` WASM crossings (`993/group/sim-s`, `331/replica/sim-s`).
+  - `32` groups (`96` replicas): wall `128.8ms`, CPU `154.7ms` (`2.418ms/group/sim-s`), GC `13` (`3.00ms`), `3,840/3,840` storage-empty Readies, `63,552` crossings (`993/group/sim-s`).
+  - `64` groups (`192` replicas): wall `264.7ms`, CPU `280.5ms` (`2.191ms/group/sim-s`), GC `27` (`9.10ms`), `7,680/7,680` storage-empty Readies, `127,104` crossings (`993/group/sim-s`: `42.3%` `has_ready`, `30.2%` `tick`, `8.0%` `step`, `6.0%` `take_ready`, `6.0%` `advance_append`, `6.0%` `advance_apply`, `1.4%` `status`+`conf_state`).
+- **Active & mixed workloads (`24` writes on 1 group, `16` writes across 16 groups):**
+  - `active-1g-w1`: `125.7 writes/s`, p50 `7.43ms`, p99 `10.55ms`, `72` FULL syncs (`55.66ms`), `70` standalone `unsyncedStorage` NORMAL txs, `70` apply-slice NORMAL txs (`212` SQLite txs = `8.83 txs/write`), `batchedProposalTurns: 0`, `multiEntryReadyCount: 0`.
+  - `active-1g-w4`: `110.2 writes/s`, p50 `38.93ms`, p99 `42.29ms`, `72` FULL syncs (`62.98ms`), `64` unsynced + `64` apply (`200` SQLite txs = `8.33 txs/write`), `batchedProposalTurns: 0`, `multiEntryReadyCount: 0`.
+  - `active-1g-w8`: `144.2 writes/s`, p50 `58.32ms`, p99 `65.63ms`, `72` FULL syncs (`58.11ms`), `42` unsynced + `42` apply (`156` SQLite txs = `6.50 txs/write`), `batchedProposalTurns: 0`, `multiEntryReadyCount: 0`.
+  - `mixed-1active-31quiet-w1`: `111.7 writes/s`, p50 `8.07ms`, p99 `11.95ms`, CPU `59.6ms` (+29% over quiet-less `46.1ms`), `212` SQLite txs.
+  - `mixed-1active-31quiet-w4`: `115.6 writes/s`, p50 `36.25ms`, p99 `40.70ms`, CPU `66.1ms`, `200` SQLite txs, `batchedProposalTurns: 0`.
+  - `spread-16g-1each`: `42.7 writes/s`, p50 `340.65ms`, p99 `369.94ms`, `48` FULL syncs (`200.33ms`), `80` SQLite txs (`5.00 txs/write`).
+- **Isolated `commitOnlyNarrow` timing probe (`24` sequential writes, 3 replicas):** `72` standalone `commitOnlyNarrow` NORMAL txs took `287.81ms` vs `301.05ms` for `72` synced FULL txs, and `100%` of 3-node commit-only narrow Readies (`10/10` leader + `20/20` follower) carried outbound messages (`MsgAppend` / `MsgAppendResp`) plus non-empty `committedEntries`.
+- **Why existing `queuedProposals` batching reported `batchedProposalTurns: 0` even at `w = 8`:** Synchronous `propose()` with `group.tail === null` runs `take_ready -> persistReady(FULL) -> sendMessages -> clear group.tail` synchronously before returning to the caller, so sibling proposals submitted in the same scheduling turn also see `group.tail === null` and never enter `group.queuedProposals`.
+
+### Increment 1a measured delta (host-side JS allocations on storage-empty paths; zero WASM changes)
+
+- Exact changes: pre-frozen `resolveReplicaIdentity` views in `raft-rs-peer-identity.js`, precomputed `distinctPeers` per immutable `statusObservation` in `raft-rs-status-observation.js` (still calling `resolvePeerIdentity` once per distinct peer ID), pre-frozen `ACTIVE_ADMISSION` / `EXECUTION_USABLE_TURN` / `INBOUND_ENQUEUED_OUTCOME` / `TICK_PRIMITIVE`, lazy `LazyTurnTail` in `raft-rs-turn-answer.js`, empty-queue fast path in `perform()`, and flat shallow-freeze in `snapshotEnvelope`.
+- Matched quiet sweep (`2000ms` sim window, identical `127,104` crossings):
+  - `32` groups (`96` replicas): wall `128.8 -> 105.1ms` (`-18.4%`), CPU `154.7 -> 126.6ms` (`-18.2%`), GC `13 -> 9` (`3.00 -> 1.61ms`).
+  - `64` groups (`192` replicas): wall `264.7 -> 216.0ms` (`-18.4%`), CPU `280.5 -> 225.6ms` (`-19.6%`), GC `27 -> 19` (`9.10 -> 4.09ms`, `-55%`).
+- Confirms ~18–20% of quiet-group CPU and ~55% of GC time were pure host-side JS allocation/Promise churn independent of WASM crossings. Increment 2 (WASM fused empty-Ready / `tick_batch`) remains design-only pending completion of Increments 1b–1d.
