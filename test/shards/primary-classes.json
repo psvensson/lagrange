@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2706,
+    "unit": 2707,
     "integration": 143,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3093,
-  "digest": "fnv1a32-e1e9c0d2",
+  "censusSize": 3094,
+  "digest": "fnv1a32-012b23b9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2758,6 +2758,7 @@
     "test/scripts/release-preflight.test.js": "unit",
     "test/scripts/release-proof-identity.test.js": "unit",
     "test/scripts/release-publication-receipt.test.js": "unit",
+    "test/scripts/release-publish-reconcile.test.js": "unit",
     "test/scripts/repository-legacy-fallback-closure.test.js": "unit",
     "test/scripts/rerun-failed-distributed-scenarios.test.js": "unit",
     "test/scripts/rolling-restart-stat-gate-summary.test.js": "unit",

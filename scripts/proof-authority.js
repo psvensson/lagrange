@@ -1,26 +1,10 @@
 #!/usr/bin/env node
 /**
- * Durable proof authority.
+ * Durable proof authority (`refs/lagrange-proofs/<proof-id>/<40-char-sha>`).
  *
- * A content proof is a fact about an immutable Git commit, not about the
- * workflow, host, or moment that happened to establish it.  This owner answers
- * one question for every consumer: has a registered proof contract already
- * been satisfied for this exact commit?
- *
- * Permanent receipts live outside normal source history as one Git ref per
- * (proof contract, subject SHA):
- *
- *   refs/lagrange-proofs/<proof-id>/<40-char-sha>
- *
- * Each ref points to an annotated tag object whose target is the proven commit
- * and whose message is the receipt.  There is no mutable ledger file and no
- * workflow-run-retention dependency.  A normal Git push can create a missing
- * receipt but cannot rewrite an existing non-commit ref without force.
- *
- * Only proofs registered as immutable-SHA proofs may be recorded permanently.
- * Checks whose truth depends on external state (registry credentials,
- * availability, current service policy, etc.) are deliberately not permanent
- * receipts merely because they once passed.
+ * Each ref points to an annotated tag object targeting the proven commit whose
+ * message is the immutable receipt. Only immutable-SHA proofs are recorded;
+ * live external prerequisites (registry auth, availability) are never stored.
  */
 
 import {createHash} from 'node:crypto';
@@ -42,6 +26,9 @@ import {
 import {
   ACTION, authorizeAction, isAuthorized,
 } from './action-authority.js';
+import {
+  artifactReportProblems, readArtifactReport, receiptArtifactStructureProblems,
+} from './release/artifact-proof-validator.js';
 
 const RECEIPT_SCHEMA = 'lagrange-proof-receipt/v1';
 const RECEIPT_REF_ROOT = 'refs/lagrange-proofs';
@@ -130,40 +117,39 @@ const IDENTITY_NEEDS_CHECKOUT =
 const PROOF = Object.freeze({
   RELEASE_FULL: 'release-full-v1',
   CORPUS_FULL: 'corpus-full-v1',
+  RELEASE_ARTIFACT: 'release-artifact-v1',
+});
+
+const EVIDENCE_KIND = Object.freeze({
+  TEST_EXECUTION: 'test-execution',
+  ARTIFACT_MANIFEST: 'artifact-manifest',
 });
 
 const CONTRACTS = Object.freeze({
   [PROOF.RELEASE_FULL]: Object.freeze({
     reuse: REUSE.IMMUTABLE_SHA,
-    // The shipped logic is what a release proves, so a commit that differs
-    // only in the version authorities and the records the identity masks is
-    // proven by its sibling's receipt.
     identityReuse: true,
-    // Owner policy (2026-12-04): bounded standalone retry-pass admitted as passed-qualified.
+    evidenceKind: EVIDENCE_KIND.TEST_EXECUTION,
     retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
-    // Sealed: may cite this commit's exact-SHA corpus-full-v1 receipt, or a
-    // proven ancestor's exact-SHA corpus-full-v1 + affected cone.
     citableProofs: Object.freeze([PROOF.CORPUS_FULL]),
     description: 'complete release proof for one immutable repository commit',
   }),
-  // The whole behavioural corpus, green for one immutable commit. The local
-  // push gate records it when its own full-corpus run passes, so the post-push
-  // canary can tell a corpus already proved for this sha from one never run.
-  //
-  // No identity reuse: the corpus proves more than the shipped logic. Tests
-  // read the bytes the release identity excludes or masks - release-notes
-  // asserts a CHANGELOG section for package.json's version - and neither file
-  // is proof machinery, so a changelog-only or version-bump commit would
-  // otherwise inherit its parent's corpus receipt and skip a corpus that can
-  // be red (verifier round 1).
+  // No identity reuse: corpus tests read unmasked files (CHANGELOG, version).
   [PROOF.CORPUS_FULL]: Object.freeze({
     reuse: REUSE.IMMUTABLE_SHA,
     identityReuse: false,
-    // Owner policy (2026-12-04): bounded standalone retry-pass admitted as passed-qualified.
+    evidenceKind: EVIDENCE_KIND.TEST_EXECUTION,
     retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
-    // Sealed: the whole corpus is run, never cited.
     citableProofs: Object.freeze([]),
     description: 'whole behavioural corpus green for one immutable commit',
+  }),
+  // No identity reuse: artifacts embed literal version, gitHead, OCI labels, and binary digests.
+  [PROOF.RELEASE_ARTIFACT]: Object.freeze({
+    reuse: REUSE.IMMUTABLE_SHA,
+    identityReuse: false,
+    evidenceKind: EVIDENCE_KIND.ARTIFACT_MANIFEST,
+    citableProofs: Object.freeze([]),
+    description: 'qualified release candidate artifact bundle for one immutable commit',
   }),
 });
 
@@ -318,6 +304,11 @@ function receiptCitationProblems({summary, subject, contract, remote, cwd, git})
 }
 
 function receiptExecutionProblems({receipt, contract, subject, remote, cwd, git}) {
+  if (contract?.evidenceKind === EVIDENCE_KIND.ARTIFACT_MANIFEST) {
+    return receiptArtifactStructureProblems({
+      execution: receipt?.execution, outcome: receipt?.outcome, subjectSha: subject,
+    });
+  }
   const structure = receiptExecutionStructureProblems({
     execution: receipt?.execution, outcome: receipt?.outcome, contract,
   });
@@ -421,11 +412,7 @@ function resolveProof({proofId, sha, remote = DEFAULT_REMOTE, cwd = process.cwd(
   return identityCataloguedProof({proofId, sha, remote, cwd, git});
 }
 
-// A commit without its own receipt is still proven when a receipt exists for
-// the same release proof identity: the same shipped logic, proven under
-// another version string. Only a checkout of the subject can say what its
-// identity is; anywhere else the answer stays unproven, never guessed. One
-// decision per step, the same ladder as the exact lookup.
+// Resolve a sibling receipt sharing the same release proof identity when the subject is checked out.
 function identityCataloguedProof({proofId, sha, remote, cwd, git}) {
   const identity = checkedOutIdentity({sha, cwd, git});
   if (!identity) return {outcome: OUTCOME.UNPROVEN, proofId, subjectSha: sha};
@@ -488,21 +475,14 @@ function defaultProducer(producer = {}, env = process.env) {
     const workflow = env?.GITHUB_WORKFLOW || 'workflow';
     const runId = env?.GITHUB_RUN_ID || 'run';
     const attempt = env?.GITHUB_RUN_ATTEMPT || '1';
-    defaults = {
-      kind: PRODUCER_KIND_GITHUB_ACTIONS,
-      id: `${workflow}:${runId}:${attempt}`,
-    };
+    defaults = {kind: PRODUCER_KIND_GITHUB_ACTIONS, id: `${workflow}:${runId}:${attempt}`};
     if (env?.GITHUB_SERVER_URL && env?.GITHUB_REPOSITORY && env?.GITHUB_RUN_ID) {
       defaults.url =
         `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
     }
   } else {
-    defaults = {
-      kind: PRODUCER_KIND_LOCAL_CLI,
-      id: `pid-${process.pid}`,
-    };
+    defaults = {kind: PRODUCER_KIND_LOCAL_CLI, id: `pid-${process.pid}`};
   }
-
   const attributable = {...defaults};
   if (producer && typeof producer === 'object') {
     for (const [key, value] of Object.entries(producer)) {
@@ -642,6 +622,25 @@ function executionCorpusPlan({sha, contract, report, remote, cwd, git}) {
   return {files: corpus.files, corpusProblems, reused: null};
 }
 
+function validatedArtifactExecution({proofId, sha, report, cwd, git}) {
+  const checked = artifactReportProblems(report, {sha, tree: subjectTree({sha, cwd, git})});
+  if (checked.problems.length > 0) throw new ProofRecordRefused(proofId, sha, checked.problems);
+  const execution = {
+    reportDigest: createHash(REPORT_DIGEST.ALGORITHM).update(JSON.stringify(report))
+      .digest(REPORT_DIGEST.ENCODING),
+    producer: {...report.producer},
+    summary: checked.summary,
+  };
+  const structure = receiptArtifactStructureProblems({
+    execution, outcome: RECEIPT_OUTCOME_PASSED, subjectSha: sha,
+  });
+  if (structure.length > 0) {
+    throw new ProofRecordRefused(proofId, sha,
+      structure.map((detail) => ({code: EXECUTION_PROBLEM.REPORT_PARTIAL, detail})));
+  }
+  return execution;
+}
+
 function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
   cwd = process.cwd(), git = runGit}) {
   const contract = contractFor(proofId);
@@ -649,6 +648,9 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
     throw new Error(`proof contract is not permanently recordable: ${proofId}`);
   }
   if (!validSha(sha)) throw new Error(SUBJECT_NOT_FULL_SHA);
+  if (contract.evidenceKind === EVIDENCE_KIND.ARTIFACT_MANIFEST) {
+    return validatedArtifactExecution({proofId, sha, report, cwd, git});
+  }
   const identity = contract.identityReuse === true ? checkedOutIdentity({sha, cwd, git}) : null;
   const unverifiable = contract.identityReuse === true && identity === null ?
     [{code: EXECUTION_PROBLEM.IDENTITY_MISMATCH, detail: IDENTITY_UNVERIFIABLE}] : [];
@@ -705,11 +707,7 @@ function buildTagBody({proofId, sha, receipt, now = Date.now()}) {
   ].join(RECEIPT_MESSAGE_NEWLINE);
 }
 
-/**
- * Persist a successful permanent proof.  Recording is idempotent.  An existing
- * valid receipt wins; an existing malformed receipt fails closed rather than
- * being replaced.
- */
+// Persist a permanent proof idempotently; existing malformed receipts fail closed.
 function recordProof({
   proofId, sha, remote = DEFAULT_REMOTE, cwd = process.cwd(), producer = {},
   completedAt = new Date().toISOString(), now = Date.now(), git = runGit,
@@ -770,13 +768,7 @@ function recordProof({
   return {...recorded, reused: false};
 }
 
-/**
- * Index an existing exact receipt under its release proof identity, for
- * receipts recorded before identities were carried (the subject commit must
- * be checked out at cwd). Idempotent; an existing identity ref is kept.
- */
-// The exact receipt an identity may be published for: proven, and either
-// carrying this identity or none at all.
+// Index an existing exact receipt under its release proof identity (idempotent).
 function indexableReceipt({proofId, sha, remote, cwd, git, identity}) {
   const exact = cataloguedProof({proofId, sha, remote, cwd, git});
   if (exact.outcome !== OUTCOME.PROVEN) {
@@ -858,7 +850,13 @@ function render(result, json) {
 
 // A refused record is a typed answer, not a crash: its problems on stderr.
 function runRecord(options, write) {
-  const report = options.reportFile ? readExecutionReport(options.reportFile) : null;
+  const isArtifact =
+    contractFor(options.proofId)?.evidenceKind === EVIDENCE_KIND.ARTIFACT_MANIFEST;
+  const report = options.reportFile ?
+    (isArtifact ?
+      readArtifactReport(options.reportFile) :
+      readExecutionReport(options.reportFile)) :
+    null;
   try {
     write(render(recordProof({...options, report}), options.json));
     return 0;
@@ -898,10 +896,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   process.exitCode = runCli();
 }
 
-// The canary's question, narrowed to a boolean: does a whole-corpus receipt
-// exist for this exact commit? A lookup, never a recorder. The contract is not
-// identity-reusable, so this resolves through the remote's exact ref alone and
-// no sibling commit's receipt can answer for another.
+// Exact-SHA whole-corpus lookup (never identity-reusable).
 function resolveCorpusProof({sha, remote = DEFAULT_REMOTE, cwd = process.cwd(),
   git = runGit}) {
   return resolveProof({proofId: PROOF.CORPUS_FULL, sha, remote, cwd, git})
@@ -911,7 +906,7 @@ function resolveCorpusProof({sha, remote = DEFAULT_REMOTE, cwd = process.cwd(),
 const CORPUS_FULL_PROOF = PROOF.CORPUS_FULL;
 
 export {
-  CONTRACTS, CORPUS_FULL_PROOF, OUTCOME, PROOF, ProofRecordRefused,
+  CONTRACTS, CORPUS_FULL_PROOF, EVIDENCE_KIND, OUTCOME, PROOF, ProofRecordRefused,
   RECEIPT_REF_ROOT, RECEIPT_SCHEMA, RESOLUTION, REUSE,
   buildReceipt, buildTagBody, defaultProducer, describeCandidate,
   evaluateReceipt, identityRef, indexProof, proofRef, recordProof,

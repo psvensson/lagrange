@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 303,
     "storage-raft": 182,
-    "test-infrastructure": 195,
+    "test-infrastructure": 196,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3093,
-  "digest": "fnv1a32-eecb9d28",
+  "censusSize": 3094,
+  "digest": "fnv1a32-99d06385",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d75543e9",
+  "observationDigest": "fnv1a32-0626e3b2",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2777,6 +2777,7 @@
     "test/scripts/release-preflight.test.js": "test-infrastructure",
     "test/scripts/release-proof-identity.test.js": "test-infrastructure",
     "test/scripts/release-publication-receipt.test.js": "test-infrastructure",
+    "test/scripts/release-publish-reconcile.test.js": "test-infrastructure",
     "test/scripts/repository-legacy-fallback-closure.test.js": "test-infrastructure",
     "test/scripts/rerun-failed-distributed-scenarios.test.js": "test-infrastructure",
     "test/scripts/rolling-restart-stat-gate-summary.test.js": "test-infrastructure",
@@ -31389,6 +31390,9 @@
         "scripts/lab/harness.js",
         "scripts/lab/probe.js",
         "scripts/release-notes.js",
+        "scripts/release-preflight.js",
+        "scripts/release/candidate-bundle.js",
+        "scripts/release/channel-reconciler.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
         "scripts/test-dispatch-gate.js",
@@ -31427,6 +31431,8 @@
         "package.json",
         "scripts/checks/canary-corpus-needed.js",
         "scripts/proof-authority.js",
+        "scripts/release/candidate-bundle.js",
+        "scripts/release/channel-reconciler.js",
         "scripts/run-release-proof.js",
         "src/diagnostics/source-fingerprint.js",
         "test/manifests/project-hardening-proof-release-tail-manifest.json"
@@ -32642,6 +32648,7 @@
         "package-lock.json",
         "package.json",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
@@ -35084,6 +35091,7 @@
         "scripts/generate-test-subsystem-classes.js",
         "scripts/nightly-lab-admission.js",
         "scripts/nightly-lab-observation.js",
+        "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
@@ -35541,9 +35549,16 @@
         "package-lock.json",
         "package.json",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/npm-runtime-process.js",
+        "scripts/npm-runtime-smoke-consumer.js",
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/public-api.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -35551,6 +35566,12 @@
         "data/releases",
         "solve/quests",
         "src/test-helpers"
+      ],
+      "env": [
+        "DOCKERHUB_TOKEN",
+        "DOCKERHUB_USERNAME",
+        "GH_TOKEN",
+        "GITHUB_RUN_ID"
       ]
     },
     "test/scripts/release-proof-identity.test.js": {
@@ -35559,6 +35580,7 @@
         "package-lock.json",
         "package.json",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
@@ -35580,6 +35602,38 @@
       ],
       "directories": [
         "data/releases"
+      ]
+    },
+    "test/scripts/release-publish-reconcile.test.js": {
+      "files": [
+        "CHANGELOG.md",
+        "docs/dockerhub-overview.md",
+        "package-lock.json",
+        "package.json",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/npm-runtime-process.js",
+        "scripts/npm-runtime-smoke-consumer.js",
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/run-classified-test-files.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "src/public-api.js",
+        "test/shards/primary-classes.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
+      ],
+      "env": [
+        "DOCKERHUB_TOKEN",
+        "DOCKERHUB_USERNAME",
+        "GH_TOKEN",
+        "GITHUB_RUN_ID"
       ]
     },
     "test/scripts/repository-legacy-fallback-closure.test.js": {
