@@ -1149,7 +1149,6 @@ function persistMemCommitIndex(group, expectedGeneration, lightValue) {
     ENTRY_APPLY_DURABLE_OK : invokeCoreAt(group, expectedGeneration,
       CORE_OPERATION.PERSIST_COMMIT_INDEX, lightValue.commitIndex);
 }
-
 const LIGHT_READY_PERSISTENCE_PHASE = 'light-ready-persistence';
 function persistLightCommitOrFail(group, pendingCommit, phase = LIGHT_READY_PERSISTENCE_PHASE) {
   try {
@@ -1160,7 +1159,6 @@ function persistLightCommitOrFail(group, pendingCommit, phase = LIGHT_READY_PERS
     return groupHostFailure(group, phase, error);
   }
 }
-
 function applyLightEntries(group, expectedGeneration, entries, pendingCommit, coalesce,
   phase = LIGHT_READY_PERSISTENCE_PHASE) {
   const apply = () => applyEntries(group, expectedGeneration, entries);
@@ -1192,41 +1190,43 @@ function finishLightReady(group, expectedGeneration, lightValue) {
       return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
     }), admissionWaitOutcomes(group)));
 }
-
 function advanceReadyAppend(group, expectedGeneration, drainState) {
   const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
   if (!light.ok) return settledTurn(light.result);
   if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
   return finishLightReady(group, expectedGeneration, light.value);
 }
-
-function continueCoalescedApplied(group, gen, outbound, admit, advance, applied) {
-  if (applied.phase === RUNTIME_PHASE.READY_PERSISTENCE) return settledTurn(applied);
-  const sent = sendMessages(group, outbound);
-  if (!sent.settled && applied.outcome === CORE_OK) settleStatusObservation(group, gen);
-  return continueTurn(sent, () => (applied.outcome !== CORE_OK ?
-    settledTurn(applied) : admit(advance)));
+function canSendCoalescedOutbound(group, gen, commitIndex, applied) {
+  return !group.closed && gen === runtimeGeneration && runtimeHealth === HEALTHY &&
+    (applied.outcome === CORE_OK || applied.phase === RUNTIME_PHASE.APPLICATION) &&
+    group.store.isCommitIndexPersisted(group.groupId, commitIndex);
 }
-
-function finishReady(group, expectedGeneration, ready, drainState, coalesceCommitIndex = null) {
+function continueCoalescedApplied(group, gen, next, applied) {
+  if (!canSendCoalescedOutbound(group, gen, next.commitIndex, applied)) return settledTurn(applied);
+  const sent = sendMessages(group, next.outbound);
+  const obs = !sent.settled && applied.outcome === CORE_OK ?
+    settleStatusObservation(group, gen) : null;
+  return continueTurn(sent, () => (applied.outcome !== CORE_OK ? settledTurn(applied) :
+    (obs !== null && !obs.ok ? settledTurn(obs.result) : next.admit(next.advance))));
+}
+function finishReady(group, gen, ready, drainState, coalesceCommit = null) {
+  const readyPhase = RUNTIME_PHASE.READY_PERSISTENCE;
   if (isStorageBearingReady(ready)) {
-    const persisted = invokeCoreAt(group, expectedGeneration, 'persist_ready');
+    const persisted = invokeCoreAt(group, gen, 'persist_ready');
     if (!persisted.ok) {
-      if (coalesceCommitIndex !== null) {
-        persistLightCommitOrFail(group, coalesceCommitIndex, RUNTIME_PHASE.READY_PERSISTENCE);
-      }
+      if (coalesceCommit !== null) persistLightCommitOrFail(group, coalesceCommit, readyPhase);
       return settledTurn(persisted.result);
     }
   }
   const outbound = readyOutboundMessages(ready);
-  const advance = () => advanceReadyAppend(group, expectedGeneration, drainState);
+  const advance = () => advanceReadyAppend(group, gen, drainState);
   const admit = (work) => whenPersistenceAdmitted(group, work, admissionWaitOutcomes(group));
-  const continuation = coalesceCommitIndex !== null ?
-    continueTurn(applyLightEntries(group, expectedGeneration, ready.committedEntries,
-      coalesceCommitIndex, true, RUNTIME_PHASE.READY_PERSISTENCE), (applied) =>
-      continueCoalescedApplied(group, expectedGeneration, outbound, admit, advance, applied)) :
+  const continuation = coalesceCommit !== null ?
+    continueTurn(applyLightEntries(group, gen, ready.committedEntries,
+      coalesceCommit, true, readyPhase), (applied) => continueCoalescedApplied(
+      group, gen, {outbound, admit, advance, commitIndex: coalesceCommit}, applied)) :
     continueTurn(sendMessages(group, outbound), () => admit(() =>
-      continueTurn(applyEntries(group, expectedGeneration, ready.committedEntries), (applied) =>
+      continueTurn(applyEntries(group, gen, ready.committedEntries), (applied) =>
         (applied.outcome !== CORE_OK ? settledTurn(applied) : advance()))));
   return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
     (error) => groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));

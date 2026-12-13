@@ -70,26 +70,37 @@ function settleHost() {
 }
 
 class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
-  constructor({replicaIds = FOUNDING, onFollowerApply = null} = {}) {
+  constructor({replicaIds = FOUNDING, onFollowerApply = null, onLeaderApply = null,
+    onLeaderSend = null} = {}) {
     super({leaderId: LEADER, settleLimit: SETTLE_LIMIT});
     this.database = {transactions: 0, prepares: 0, pragmas: 0};
     this.applications = 0;
     this.measuring = false;
     this.coreEntries = new Map();
+    this.databases = new Map();
     this.cluster = new PartitionNodeCluster({
       partitionId: PARTITION_ID,
       replicaIds,
       substrateFor: () => ({timeSource: this.clock}),
-      sendFor: (from, address, envelope) => this.enqueue(from, address, envelope),
+      sendFor: (from, address, envelope) => {
+        if (from === LEADER && onLeaderSend) {
+          const override = onLeaderSend(address, envelope);
+          if (override !== undefined) return override;
+        }
+        return this.enqueue(from, address, envelope);
+      },
       applyFor: (replicaId, command, meta) => {
         if (replicaId === FOLLOWER) {
           if (onFollowerApply) onFollowerApply(command, meta);
           this.applications += 1;
+        } else if (replicaId === LEADER && onLeaderApply) {
+          onLeaderApply(command, meta);
         }
       },
       wrapDatabase: (replicaId, db) => {
         db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
         db.pragma(REPLICA_DB_PRAGMA.SYNCHRONOUS);
+        this.databases.set(replicaId, db);
         return replicaId === FOLLOWER ? this.countingDatabase(db) : db;
       },
     });
@@ -710,5 +721,107 @@ test('(i-7) generation change mid-multi-slice coalesced apply preserves ' +
     console.error = originalConsoleError;
     setCoreFaultInjector(null);
     scenario.dispose();
+  }
+});
+
+test('(i-8) coalesced commit-only Ready refuses outbound sends when commit_index ' +
+  'is unpersisted (closed db) and preserves settleStatusObservation trap errors', async () => {
+  const originalConsoleError = console.error;
+  // Case A: closing db inside leader apply skips finally putCommitIndex;
+  // continueCoalescedApplied must not transmit outbound messages unpersisted.
+  {
+    let armClose = false;
+    let sendsAfterClose = 0;
+    let scenario = null;
+    scenario = new EmptyReadyPersistenceScenario({
+      onLeaderSend: () => {
+        if (!armClose) return undefined;
+        sendsAfterClose += 1;
+        return null;
+      },
+      onLeaderApply: () => {
+        if (armClose) {
+          scenario.databases.get(LEADER).close();
+          throw new Error('db-closed-during-coalesced-apply');
+        }
+      },
+    });
+    try {
+      await scenario.elect();
+      scenario.port(LEADER).propose({op: 'closed-db-guard'});
+      scenario.clock.advance(0);
+      const append = scenario.take((item) => item.to === FOLLOWER);
+      assert.ok(append !== null, 'Case A leader produced MsgAppend');
+      scenario.port(FOLLOWER).step(append.envelope);
+      scenario.clock.advance(0);
+      const ack = scenario.take((item) => item.to === LEADER);
+      assert.ok(ack !== null, 'Case A follower produced MsgAppendResponse');
+      armClose = true;
+      scenario.port(LEADER).step(ack.envelope);
+      scenario.clock.advance(0);
+      assert.equal(sendsAfterClose, 0,
+        'no outbound Raft message leaves when db closed and commit_index was not persisted');
+    } finally {
+      scenario.dispose();
+    }
+  }
+
+  // Case B: settleStatusObservation core trap during pending async coalesced send
+  // must surface CORE_TRAPPED instead of masking as GENERATION_CHANGED.
+  {
+    let armAsyncSend = false;
+    let trapNextStatus = false;
+    let releaseSend = null;
+    const scenario = new EmptyReadyPersistenceScenario({
+      onLeaderSend: () => {
+        if (!armAsyncSend) return undefined;
+        armAsyncSend = false;
+        trapNextStatus = true;
+        return new Promise((resolve) => {
+          releaseSend = () => resolve({delivered: true});
+        });
+      },
+    });
+    try {
+      console.error = () => undefined;
+      await scenario.elect();
+      scenario.port(LEADER).propose({op: 'status-trap-guard'});
+      scenario.clock.advance(0);
+      const append = scenario.take((item) => item.to === FOLLOWER);
+      assert.ok(append !== null, 'Case B leader produced MsgAppend');
+      scenario.port(FOLLOWER).step(append.envelope);
+      scenario.clock.advance(0);
+      const ack = scenario.take((item) => item.to === LEADER);
+      assert.ok(ack !== null, 'Case B follower produced MsgAppendResponse');
+      setCoreFaultInjector((groupId, operation) => {
+        if (trapNextStatus && groupId === PARTITION_ID && operation === 'status') {
+          trapNextStatus = false;
+          setCoreFaultInjector(null);
+          throw new globalThis.WebAssembly.RuntimeError('injected-coalesced-status-trap');
+        }
+      });
+      armAsyncSend = true;
+      scenario.port(LEADER).step(ack.envelope);
+      scenario.clock.advance(0);
+      assert.ok(releaseSend !== null, 'leader entered pending async send on coalesced Ready');
+      assert.equal(trapNextStatus, false, 'status trap fired during settleStatusObservation');
+      // Hold persistenceAdmission open across send completion: without preserving
+      // !obs.ok, continueCoalescedApplied would enter admit(advance) and stall
+      // with turnPending === true instead of settling immediately on obs.result.
+      const leaderDb = scenario.databases.get(LEADER);
+      leaderDb.exec('BEGIN');
+      releaseSend();
+      await settleHost();
+      const tickAfter = scenario.port(LEADER).tick();
+      assert.equal(tickAfter.settled, true,
+        'settleStatusObservation trap settles turn immediately without entering admit(advance)');
+      if (leaderDb.inTransaction) leaderDb.exec('ROLLBACK');
+    } finally {
+      const leaderDb = scenario.databases.get(LEADER);
+      if (leaderDb?.open && leaderDb.inTransaction) leaderDb.exec('ROLLBACK');
+      console.error = originalConsoleError;
+      setCoreFaultInjector(null);
+      scenario.dispose();
+    }
   }
 });
