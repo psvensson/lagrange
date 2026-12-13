@@ -97,13 +97,19 @@ async function remoteRunnerInvocations() {
 
 describe('project hardening contracts', () => {
   it('runs heavy lab work only under the machine-wide lock', async () => {
-    assert.deepEqual(await remoteRunnerInvocations(),
-      ['scripts/lab/probe.js: node scripts/run-classified-test-files.js'],
-      'the placement wrapper is the one remote invocation of the runner or the harness');
-    const [probe, harness, homeLab, runbook] = await Promise.all([
-      readFile('scripts/lab/probe.js', UTF8), readFile('scripts/lab/harness.js', UTF8),
-      readFile('docs/development/home-lab.md', UTF8),
+    assert.deepEqual(await remoteRunnerInvocations(), [],
+      'no SSH-speaking file invokes the runner or the harness raw outside the supervised wrapper');
+    const [probe, processHelper, harness, homeLab, runbook] = await Promise.all([
+      readFile('scripts/lab/probe.js', UTF8), readFile('scripts/lab/process.js', UTF8),
+      readFile('scripts/lab/harness.js', UTF8), readFile('docs/development/home-lab.md', UTF8),
       readFile('docs/development/solver-runbook.md', UTF8)]);
+    assert.match(probe,
+      /^import \{[\s\S]*?\bclassifiedWorkerLaunchLines\b[\s\S]*?\} from '\.\/process\.js';$/mu,
+      'the placement wrapper launches the classified runner through the supervised process helper');
+    assert.match(processHelper, /const SUPERVISOR = 'scripts\/lab\/placement-worker\.js';/u,
+      'remote classified workers run under the thermal supervision wrapper');
+    assert.match(processHelper, /const RUNNER = ' scripts\/run-classified-test-files\.js --stdin < "\$list"';/u,
+      'and invoke the classified runner through it');
     assert.ok(/\$\{LAB_LOCK_DIR:-\$HOME\/\.lab\}/u.test(probe),
       'and it takes the convention\'s machine-wide lock');
     assert.ok(!/flock -n 9 \|\|/u.test(probe), 'never a per-checkout lock alone, unwaited');
