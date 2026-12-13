@@ -246,6 +246,23 @@ function runAfterCommitSliceEffects(effects, runAfterCommitEffects) {
   return runEffects(() => runIsolatedEffects(effects.afterCommit));
 }
 
+function createDeferredAfterCommitEffects(runAfterCommitEffects = null) {
+  const queued = [];
+  const runEffects = runAfterCommitEffects === null ?
+    DIRECT_APPLY_SLICE : runAfterCommitEffects;
+  return {
+    collect: (run) => {
+      queued.push(run);
+      return 0;
+    },
+    flush: () => {
+      for (const run of queued.splice(0)) {
+        runEffects(run);
+      }
+    },
+  };
+}
+
 /**
  * Apply a contiguous slice of committed entries and advance the durable
  * applied state in one SQLite transaction. Non-normal/admitting/membership
@@ -621,6 +638,7 @@ export {
   WAL_CHECKPOINT_THRESHOLD_BYTES,
   applyCommittedEntrySliceTransaction,
   applyCommittedEntrySlices,
+  createDeferredAfterCommitEffects,
   createReplicaWalCheckpointController,
   decodeCommittedEntrySlice,
   nextCommittedEntrySlice,

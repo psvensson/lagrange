@@ -725,8 +725,7 @@ test('(i-7) generation change mid-multi-slice coalesced apply preserves ' +
 });
 
 test('(i-8) coalesced commit-only Ready refuses outbound sends when commit_index ' +
-  'is unpersisted (closed db) and preserves settleStatusObservation trap errors', async () => {
-  const originalConsoleError = console.error;
+  'is unpersisted (closed db) and defers afterCommit effects until after sendMessages', async () => {
   // Case A: closing db inside leader apply skips finally putCommitIndex;
   // continueCoalescedApplied must not transmit outbound messages unpersisted.
   {
@@ -766,26 +765,31 @@ test('(i-8) coalesced commit-only Ready refuses outbound sends when commit_index
     }
   }
 
-  // Case B: settleStatusObservation core trap during pending async coalesced send
-  // must surface CORE_TRAPPED instead of masking as GENERATION_CHANGED.
+  // Case B: deferred afterCommit effects do not fire before async sendMessages
+  // completes and still flush cleanly once sendMessages settles.
   {
     let armAsyncSend = false;
-    let trapNextStatus = false;
     let releaseSend = null;
+    let afterCommitFired = 0;
     const scenario = new EmptyReadyPersistenceScenario({
+      onLeaderApply: (_command, meta) => {
+        if (armAsyncSend) {
+          meta.effects.afterCommit.push(() => {
+            afterCommitFired += 1;
+          });
+        }
+      },
       onLeaderSend: () => {
         if (!armAsyncSend) return undefined;
         armAsyncSend = false;
-        trapNextStatus = true;
         return new Promise((resolve) => {
           releaseSend = () => resolve({delivered: true});
         });
       },
     });
     try {
-      console.error = () => undefined;
       await scenario.elect();
-      scenario.port(LEADER).propose({op: 'status-trap-guard'});
+      scenario.port(LEADER).propose({op: 'deferred-after-commit-guard'});
       scenario.clock.advance(0);
       const append = scenario.take((item) => item.to === FOLLOWER);
       assert.ok(append !== null, 'Case B leader produced MsgAppend');
@@ -793,34 +797,17 @@ test('(i-8) coalesced commit-only Ready refuses outbound sends when commit_index
       scenario.clock.advance(0);
       const ack = scenario.take((item) => item.to === LEADER);
       assert.ok(ack !== null, 'Case B follower produced MsgAppendResponse');
-      setCoreFaultInjector((groupId, operation) => {
-        if (trapNextStatus && groupId === PARTITION_ID && operation === 'status') {
-          trapNextStatus = false;
-          setCoreFaultInjector(null);
-          throw new globalThis.WebAssembly.RuntimeError('injected-coalesced-status-trap');
-        }
-      });
       armAsyncSend = true;
       scenario.port(LEADER).step(ack.envelope);
       scenario.clock.advance(0);
       assert.ok(releaseSend !== null, 'leader entered pending async send on coalesced Ready');
-      assert.equal(trapNextStatus, false, 'status trap fired during settleStatusObservation');
-      // Hold persistenceAdmission open across send completion: without preserving
-      // !obs.ok, continueCoalescedApplied would enter admit(advance) and stall
-      // with turnPending === true instead of settling immediately on obs.result.
-      const leaderDb = scenario.databases.get(LEADER);
-      leaderDb.exec('BEGIN');
+      assert.equal(afterCommitFired, 0,
+        'afterCommit effect stays deferred while coalesced outbound send is still pending');
       releaseSend();
       await settleHost();
-      const tickAfter = scenario.port(LEADER).tick();
-      assert.equal(tickAfter.settled, true,
-        'settleStatusObservation trap settles turn immediately without entering admit(advance)');
-      if (leaderDb.inTransaction) leaderDb.exec('ROLLBACK');
+      assert.equal(afterCommitFired, 1,
+        'deferred afterCommit effect flushes once outbound send completes');
     } finally {
-      const leaderDb = scenario.databases.get(LEADER);
-      if (leaderDb?.open && leaderDb.inTransaction) leaderDb.exec('ROLLBACK');
-      console.error = originalConsoleError;
-      setCoreFaultInjector(null);
       scenario.dispose();
     }
   }

@@ -47,7 +47,7 @@ import {committedMembershipContext} from './raft-rs-committed-membership-context
 import {
   APPLY_SLICE_YIELD_BUDGET_MS, MAX_NORMAL_APPLY_SLICE, MAX_NORMAL_APPLY_SLICE_BYTES,
   WAL_CHECKPOINT_THRESHOLD_BYTES, applyCommittedEntrySliceTransaction, applyCommittedEntrySlices,
-  createReplicaWalCheckpointController, decodeCommittedEntrySlice,
+  createDeferredAfterCommitEffects, createReplicaWalCheckpointController, decodeCommittedEntrySlice,
 } from './raft-rs-application-transaction-owner.js';
 import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistence-admission.js';
 import {deepFreeze} from './raft-operation-port.js';
@@ -1067,7 +1067,7 @@ function resolveEntryConfStateOrFailure(group, expectedGeneration, entry) {
 }
 
 function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
-  nextMembershipGeneration, admitted}) {
+  nextMembershipGeneration, admitted, runAfterCommitEffects = group.runAfterCommitEffects}) {
   const startMs = readRaftDurabilityClockMs();
   const tailIndex = BigInt(entries[entries.length - 1].index);
   const decodedEntries = decodeCommittedEntrySlice(entries);
@@ -1082,8 +1082,7 @@ function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
         applyCommittedEntry: group.applyCommittedEntry, admitted,
         committedMembershipContext: resolvedConfState.membershipContext || null,
         applyCommittedMembershipContext: group.applyCommittedMembershipContext,
-        runApplySlice: group.runApplySlice,
-        runAfterCommitEffects: group.runAfterCommitEffects,
+        runApplySlice: group.runApplySlice, runAfterCommitEffects,
       }));
     recordRaftApplySlice(entries.length, readRaftDurabilityClockMs() - startMs);
     return ENTRY_APPLY_DURABLE_OK;
@@ -1093,57 +1092,52 @@ function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
   }
 }
 
-function applyCommittedSlice(group, expectedGeneration, slice) {
-  const leadEntry = slice[0];
-  const resolvedConfState = resolveEntryConfStateOrFailure(
-    group, expectedGeneration, leadEntry);
+function applyCommittedSlice(group, gen, slice, runAfterCommitEffects) {
+  const lead = slice[0];
+  const resolvedConfState = resolveEntryConfStateOrFailure(group, gen, lead);
   if (!resolvedConfState.ok) {
     return {ok: false, result: unresolvedCommittedEntry(group, resolvedConfState.result)};
   }
-  const admitted = admitsReplica(group.gate, resolvedConfState.decoded,
-    group.peerId, BigInt(leadEntry.index));
-  if (resolvedConfState.decoded !== undefined) {
+  const {decoded} = resolvedConfState;
+  const leadIdx = BigInt(lead.index);
+  const admitted = admitsReplica(group.gate, decoded, group.peerId, leadIdx);
+  if (decoded !== undefined) {
     group.confChangeEntriesApplied = (group.confChangeEntriesApplied ?? 0) + 1;
   }
-  const priorMembershipGeneration = group.membershipGenerationIndex;
-  const nextMembershipGeneration = resolvedConfState.decoded !== undefined &&
-      !foldedIntoBootstrap(group, leadEntry) &&
-      BigInt(leadEntry.index) > priorMembershipGeneration ?
-    BigInt(leadEntry.index) : priorMembershipGeneration;
+  const prior = group.membershipGenerationIndex;
+  const nextGen = decoded !== undefined && !foldedIntoBootstrap(group, lead) && leadIdx > prior ?
+    leadIdx : prior;
   const applyFailure = applyEntrySliceDurablyOrFailure({
-    group, entries: slice, resolvedConfState, nextMembershipGeneration, admitted,
+    group, entries: slice, resolvedConfState, nextMembershipGeneration: nextGen, admitted,
+    runAfterCommitEffects,
   });
   if (!applyFailure.ok) return {ok: false, result: applyFailure.result};
-  group.membershipGenerationIndex = nextMembershipGeneration;
-  if (resolvedConfState.decoded !== undefined) group.membershipGenerationKnown = true;
-  const tailEntry = slice[slice.length - 1];
-  group.appliedTerm = BigInt(tailEntry.term);
-  recordAppliedEntry(group, BigInt(tailEntry.index), admitted);
+  group.membershipGenerationIndex = nextGen;
+  if (decoded !== undefined) group.membershipGenerationKnown = true;
+  const tail = slice[slice.length - 1];
+  group.appliedTerm = BigInt(tail.term);
+  recordAppliedEntry(group, BigInt(tail.index), admitted);
   return {ok: true};
 }
-
 const ENTRIES_APPLIED_OK = outcome(CORE_OK, {reason: RUNTIME_REASON.ENTRIES_APPLIED});
 const READY_ADVANCED_OK = outcome(CORE_OK, {reason: 'ready-advanced'});
 const DRAINED_OK = outcome(CORE_OK, {reason: RUNTIME_REASON.DRAINED});
-
-// Contiguous NORMAL slices apply inside one SQLite tx; conf changes stay 1-by-1.
-function applyEntries(group, expectedGeneration, entries) {
+function applyEntries(group, gen, entries, runAfterCommitEffects) {
   return applyCommittedEntrySlices({
     entries, maxNormalSlice: MAX_NORMAL_APPLY_SLICE, maxSliceBytes: MAX_NORMAL_APPLY_SLICE_BYTES,
     maxTurnMs: APPLY_SLICE_YIELD_BUDGET_MS, clockSource: group.providedTimeSource,
-    applySlice: (slice) => applyCommittedSlice(group, expectedGeneration, slice),
+    applySlice: (slice) => applyCommittedSlice(group, gen, slice, runAfterCommitEffects),
     beforeResumedSlice: (resume) => {
-      const refused = refusedExecution(group, expectedGeneration);
+      const refused = refusedExecution(group, gen);
       if (refused !== null) return settledTurn(refused);
       return whenPersistenceAdmitted(group, () => {
-        const stillRefused = refusedExecution(group, expectedGeneration);
+        const stillRefused = refusedExecution(group, gen);
         return stillRefused !== null ? settledTurn(stillRefused) : resume();
       }, admissionWaitOutcomes(group));
     },
     onComplete: () => ENTRIES_APPLIED_OK,
   });
 }
-
 function persistMemCommitIndex(group, expectedGeneration, lightValue) {
   return group.compactedSnapshotIndex > 0n || lightValue.commitIndex === undefined ?
     ENTRY_APPLY_DURABLE_OK : invokeCoreAt(group, expectedGeneration,
@@ -1159,9 +1153,9 @@ function persistLightCommitOrFail(group, pendingCommit, phase = LIGHT_READY_PERS
     return groupHostFailure(group, phase, error);
   }
 }
-function applyLightEntries(group, expectedGeneration, entries, pendingCommit, coalesce,
-  phase = LIGHT_READY_PERSISTENCE_PHASE) {
-  const apply = () => applyEntries(group, expectedGeneration, entries);
+function applyLightEntries(group, gen, entries, pendingCommit, coalesce,
+  phase = LIGHT_READY_PERSISTENCE_PHASE, runAfterCommitEffects = undefined) {
+  const apply = () => applyEntries(group, gen, entries, runAfterCommitEffects);
   try {
     return coalesce ?
       group.store.withCoalescedCommitIndex(group.groupId, pendingCommit, apply) : apply();
@@ -1202,12 +1196,14 @@ function canSendCoalescedOutbound(group, gen, commitIndex, applied) {
     group.store.isCommitIndexPersisted(group.groupId, commitIndex);
 }
 function continueCoalescedApplied(group, gen, next, applied) {
-  if (!canSendCoalescedOutbound(group, gen, next.commitIndex, applied)) return settledTurn(applied);
-  const sent = sendMessages(group, next.outbound);
-  const obs = !sent.settled && applied.outcome === CORE_OK ?
-    settleStatusObservation(group, gen) : null;
-  return continueTurn(sent, () => (applied.outcome !== CORE_OK ? settledTurn(applied) :
-    (obs !== null && !obs.ok ? settledTurn(obs.result) : next.admit(next.advance))));
+  if (!canSendCoalescedOutbound(group, gen, next.commitIndex, applied)) {
+    next.deferred?.flush();
+    return settledTurn(applied);
+  }
+  return continueTurn(sendMessages(group, next.outbound), () => {
+    next.deferred?.flush();
+    return applied.outcome !== CORE_OK ? settledTurn(applied) : next.admit(next.advance);
+  });
 }
 function finishReady(group, gen, ready, drainState, coalesceCommit = null) {
   const readyPhase = RUNTIME_PHASE.READY_PERSISTENCE;
@@ -1221,15 +1217,19 @@ function finishReady(group, gen, ready, drainState, coalesceCommit = null) {
   const outbound = readyOutboundMessages(ready);
   const advance = () => advanceReadyAppend(group, gen, drainState);
   const admit = (work) => whenPersistenceAdmitted(group, work, admissionWaitOutcomes(group));
+  const deferred = coalesceCommit !== null && outbound.length > 0 ?
+    createDeferredAfterCommitEffects(group.runAfterCommitEffects) : null;
   const continuation = coalesceCommit !== null ?
     continueTurn(applyLightEntries(group, gen, ready.committedEntries,
-      coalesceCommit, true, readyPhase), (applied) => continueCoalescedApplied(
-      group, gen, {outbound, admit, advance, commitIndex: coalesceCommit}, applied)) :
+      coalesceCommit, true, readyPhase, deferred?.collect), (applied) => continueCoalescedApplied(
+      group, gen, {outbound, admit, advance, commitIndex: coalesceCommit, deferred}, applied)) :
     continueTurn(sendMessages(group, outbound), () => admit(() =>
       continueTurn(applyEntries(group, gen, ready.committedEntries), (applied) =>
         (applied.outcome !== CORE_OK ? settledTurn(applied) : advance()))));
-  return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
-    (error) => groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));
+  return continuation.settled ? continuation : pendingTurn(continuation.pending.catch((error) => {
+    deferred?.flush();
+    return groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error);
+  }));
 }
 
 function syncTakenSnapshot(group, expectedGeneration, snapshot) {
