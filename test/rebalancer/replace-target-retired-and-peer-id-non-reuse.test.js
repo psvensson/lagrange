@@ -53,6 +53,7 @@ import {
 } from '../../src/rebalancer/operation-workflow-reconcile-outcome.js';
 import {
   REPLACE_POST_INTENT_FAILURE,
+  reconcileAbsentReplaceTargetViaCommittedMembership,
 } from '../../src/rebalancer/operation-workflow-replace-owner.js';
 import {
   ReplicaOperationField,
@@ -391,6 +392,67 @@ test('Test A (Owner 1): ACTIVE REPLACE whose target was retired via ' +
       const outcome = await coordinator.workflowOwner.reconcileOperationLifecycle(op);
       assert.equal(completedCount, 1, 'A3: must complete REPLACE once source is ABSENT');
       assert.equal(outcome, OPERATION_RECONCILE_OUTCOME.COMPLETED);
+    } finally {
+      await coordinator.shutdown();
+    }
+  }
+
+  // A4 (negative control): pre-active (PENDING / SENDING / CREATING / SYNCING) REPLACE
+  // before CREATE_REPLICA has written the target SERVICES row (actualStatus === null,
+  // absent from cache/SERVICES/Raft while source is still a voter) MUST NEVER be failed
+  // by applyReconciledReplicaStatus or reconcileAbsentReplaceTargetViaCommittedMembership.
+  for (const preActiveStep of [
+    WORKFLOW_STEP.PENDING,
+    WORKFLOW_STEP.SENDING,
+    WORKFLOW_STEP.CREATING,
+    WORKFLOW_STEP.SYNCING,
+  ]) {
+    const {coordinator} = makeReplaceHarness({
+      sourceReplicaId,
+      survivorReplicaId,
+      survivor2ReplicaId,
+      targetReplicaId,
+      targetInCache: false,
+      targetInDurableStore: false,
+      committedVoters: [sourceReplicaId, survivorReplicaId, survivor2ReplicaId],
+      sourceMembershipState: PARTITION_REPLICA_MEMBERSHIP_STATE.VOTER,
+    });
+    try {
+      const op = buildActiveReplaceOperation({sourceReplicaId, targetReplicaId});
+      op.workflowStep = preActiveStep;
+      op.status = ReplicaStatus.PENDING;
+      op.stepsHistory = [{
+        step: preActiveStep,
+        timestamp: NOW_MS - 500,
+        sourceReplicaId,
+        ownerNodeId: 'n4',
+      }];
+      let failedCount = 0;
+      coordinator.workflowOwner.failOperation = async (targetOp) => {
+        failedCount += 1;
+        return {
+          persisted: true,
+          disposition: 'updated',
+          operation: targetOp,
+          reconcileOutcome: OPERATION_RECONCILE_OUTCOME.FAILED,
+        };
+      };
+
+      const directProgressed = await reconcileAbsentReplaceTargetViaCommittedMembership(
+        coordinator.workflowOwner,
+        op,
+      );
+      assert.equal(
+        directProgressed,
+        false,
+        `A4 (${preActiveStep}): direct helper must return false for pre-active REPLACE`,
+      );
+      await coordinator.workflowOwner.applyReconciledReplicaStatus(op, null, 'progress');
+      assert.equal(
+        failedCount,
+        0,
+        `A4 (${preActiveStep}): applyReconciledReplicaStatus must never fail pre-active REPLACE when target row is absent`,
+      );
     } finally {
       await coordinator.shutdown();
     }

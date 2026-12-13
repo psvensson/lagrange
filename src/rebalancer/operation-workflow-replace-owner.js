@@ -501,6 +501,10 @@ async function isConfirmedAbsentReplaceTarget(owner, operation, decision) {
 }
 
 async function reconcileAbsentReplaceTargetViaCommittedMembership(owner, operation) {
+  if (operation?.workflowStep !== WORKFLOW_STEP.ACTIVE &&
+      operation?.workflowStep !== WORKFLOW_STEP.STOPPING) {
+    return false;
+  }
   const decision = await decideReplaceCompletion(owner, operation);
   if (decision.verdict === REPLACE_COMPLETION_VERDICT.SOURCE_RETIRED) {
     return isReplaceTerminalPersistSettled(await owner.completeOperation(operation));

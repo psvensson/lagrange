@@ -46,7 +46,10 @@ async function reconcilePartitionReplaceTargetStatus(owner, operation, status) {
     return false;
   }
   if (status === null) {
-    return reconcileAbsentReplaceTargetViaCommittedMembership(owner, operation);
+    return (operation.workflowStep === WORKFLOW_STEP.ACTIVE ||
+      operation.workflowStep === WORKFLOW_STEP.STOPPING) ?
+      reconcileAbsentReplaceTargetViaCommittedMembership(owner, operation) :
+      false;
   }
   const targetGone = status === ReplicaStatus.REMOVED;
   if (!targetGone && status !== ReplicaStatus.FAILED) {
