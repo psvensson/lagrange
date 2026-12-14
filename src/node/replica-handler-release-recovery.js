@@ -268,11 +268,32 @@ function createParticipantReleaseRecovery(handler) {
     return handler.localServices.get(leader.replicaId) === leader;
   }
 
+  function priorityPartitionNeedsCutoverWake(partitionId, hasRecoveryWork) {
+    const services = hosted(partitionId);
+    if (services.length === 0) return false;
+    if (hasRecoveryWork) return true;
+    return services.some((service) =>
+      service?.initialized && !service.isShutdown &&
+      (participantCutoverPauseOf(service) !== null ||
+        hasUnpersistedCompletedRecovery(service)));
+  }
+
   function enqueuePriorityHostedPartitions(delay = 0, excludePartitionId = null) {
     if (stopped || handler.shuttingDown) return;
     for (const partitionId of PRIORITY_RELEASE_PARTITION_ORDER) {
       if (partitionId === excludePartitionId) continue;
       if (hosted(partitionId).length > 0) {
+        enqueue(partitionId, delay);
+      }
+    }
+  }
+
+  function enqueuePendingPriorityHostedPartitions(delay = 0, excludePartitionId = null) {
+    if (stopped || handler.shuttingDown) return;
+    const hasRecoveryWork = hasMembershipRecoveryWork(false);
+    for (const partitionId of PRIORITY_RELEASE_PARTITION_ORDER) {
+      if (partitionId === excludePartitionId) continue;
+      if (priorityPartitionNeedsCutoverWake(partitionId, hasRecoveryWork)) {
         enqueue(partitionId, delay);
       }
     }
@@ -412,7 +433,7 @@ function createParticipantReleaseRecovery(handler) {
   function notifyCutOverLeaderProgress(partitionId, isPriorityPartition, answer) {
     report(partitionId, answer);
     if (isPriorityPartition) {
-      enqueuePriorityHostedPartitions(0, partitionId);
+      enqueuePendingPriorityHostedPartitions(0, partitionId);
     }
     if (partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS]) {
       enqueuePausedHostedPartitions(0, partitionId);
