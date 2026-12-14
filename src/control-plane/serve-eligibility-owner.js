@@ -16,6 +16,7 @@ import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {
   adoptCommittedNodeRows,
   answerCommittedNodesFromOwner,
+  clearCommittedNodesLeaseTimer,
   createCommittedNodesState,
   markCommittedNodesSuperseded,
   noteCommittedNodesSourceChange,
@@ -510,6 +511,7 @@ class ServeEligibilityOwner {
     const nowMs = this.now();
     let earliestMs = null;
     if (this.record) {
+      clearCommittedNodesLeaseTimer(this);
       // The earliest committed lease that currently grants: past it the answer
       // is stale, so a committed refresh is due exactly then.
       for (const nodeRow of this.record.nodeRowsById.values()) {

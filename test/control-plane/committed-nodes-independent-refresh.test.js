@@ -327,4 +327,75 @@ test('Negative controls: nodes-p1 failure, node revocation supersession, publica
       owner.shutdown();
     }
   }
+
+  // (c) When control_plane_publications is unavailable (owner.record === null), advancing
+  //     past ready_lease_expires_at fires the committed-nodes lease timer OR fails closed
+  //     on a failed follow-up readCommittedNodes() as UNAVAILABLE(STALE), and recovers to
+  //     READY once nodes-p1 returns a renewed lease.
+  {
+    const state = {
+      nowMs: NOW_MS,
+      nodesFail: false,
+      nodes: [makeNodeRow('n1', {[COLUMN.READY_LEASE_EXPIRES_AT]: NOW_MS + 1000})],
+      timers: [],
+    };
+    const owner = new ServeEligibilityOwner({
+      readCommittedRows: async (tableName) => {
+        if (tableName === TABLES.NODES) {
+          if (state.nodesFail) {
+            return {success: false, error: 'ROUTER_MESSAGE_TIMEOUT', rows: []};
+          }
+          return {success: true, rows: state.nodes.map((r) => ({...r}))};
+        }
+        return {success: false, error: 'ROUTER_MESSAGE_TIMEOUT', rows: []};
+      },
+      now: () => state.nowMs,
+      readTimeoutMs: 1500,
+      setTimeout: (fn, delayMs) => {
+        const handle = {fn, delayMs, cleared: false};
+        state.timers.push(handle);
+        return handle;
+      },
+      clearTimeout: (handle) => {
+        if (handle) handle.cleared = true;
+      },
+      isNodeLoadReady: () => true,
+    });
+    try {
+      await owner.readCommittedNodes();
+      assert.equal(owner.record, null, 'publications were never read');
+      assert.equal(owner.answerCommittedNodes().state, SERVE_ELIGIBILITY_STATE.READY);
+
+      // 1. Lease timer armed for committedNodes when owner.record === null fires at expiry.
+      const leaseTimers = state.timers.filter((t) => !t.cleared && t.delayMs === 1000);
+      assert.equal(leaseTimers.length, 1, 'committedNodes lease expiry timer must be armed');
+      state.nowMs = NOW_MS + 1000;
+      leaseTimers[0].fn();
+      const staleAfterTimer = owner.answerCommittedNodes();
+      assert.equal(staleAfterTimer.state, SERVE_ELIGIBILITY_STATE.UNAVAILABLE);
+      assert.equal(staleAfterTimer.reason, SERVE_ELIGIBILITY_UNAVAILABLE_REASON.STALE);
+
+      // Renew lease and recover to READY.
+      state.nodes = [makeNodeRow('n1', {[COLUMN.READY_LEASE_EXPIRES_AT]: state.nowMs + 1000})];
+      await owner.readCommittedNodes();
+      assert.equal(owner.answerCommittedNodes().state, SERVE_ELIGIBILITY_STATE.READY);
+
+      // 2. Even without timer firing, advancing past lease expiry + failed follow-up
+      //    readCommittedNodes() MUST mark committedNodes STALE (never stay READY indefinitely).
+      state.nowMs += 2000;
+      state.nodesFail = true;
+      await owner.readCommittedNodes();
+      const staleAfterFailedRead = owner.answerCommittedNodes();
+      assert.equal(staleAfterFailedRead.state, SERVE_ELIGIBILITY_STATE.UNAVAILABLE);
+      assert.equal(staleAfterFailedRead.reason, SERVE_ELIGIBILITY_UNAVAILABLE_REASON.STALE);
+
+      // 3. Once nodes-p1 recovers with a renewed lease, answerCommittedNodes returns READY.
+      state.nodesFail = false;
+      state.nodes = [makeNodeRow('n1', {[COLUMN.READY_LEASE_EXPIRES_AT]: state.nowMs + 5000})];
+      await owner.readCommittedNodes();
+      assert.equal(owner.answerCommittedNodes().state, SERVE_ELIGIBILITY_STATE.READY);
+    } finally {
+      owner.shutdown();
+    }
+  }
 });

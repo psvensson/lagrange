@@ -27,6 +27,7 @@ const COMMITTED_NODES_READY_REASON = Object.freeze({
   AVAILABLE: 'available',
 });
 const IDLE_REFRESH_STATE = Object.freeze({running: false, promise: null});
+const IDLE_LEASE_TIMER = Object.freeze({armed: false, handle: null});
 
 function createCommittedNodesState() {
   return {
@@ -35,9 +36,53 @@ function createCommittedNodesState() {
     superseded: false,
     triggerGeneration: 0,
     refresh: IDLE_REFRESH_STATE,
+    leaseTimer: IDLE_LEASE_TIMER,
     waiters: new Set(),
     refreshRequested: false,
   };
+}
+
+function clearCommittedNodesLeaseTimer(owner) {
+  const state = owner.committedNodes;
+  if (!state.leaseTimer.armed) return;
+  owner.clearTimeoutFn(state.leaseTimer.handle);
+  state.leaseTimer = IDLE_LEASE_TIMER;
+}
+
+function findEarliestCommittedLeaseMs(nodeRowsById, readAtMs, nowMs) {
+  let earliestMs = null;
+  let expired = false;
+  for (const nodeRow of nodeRowsById.values()) {
+    const leaseExpiresAtMs = readLeaseExpiresAtMs(nodeRow);
+    if (leaseExpiresAtMs === null || leaseExpiresAtMs <= readAtMs) continue;
+    if (leaseExpiresAtMs <= nowMs) {
+      expired = true;
+    } else if (earliestMs === null || leaseExpiresAtMs < earliestMs) {
+      earliestMs = leaseExpiresAtMs;
+    }
+  }
+  return {earliestMs, expired};
+}
+
+function armCommittedNodesLeaseTimer(owner) {
+  clearCommittedNodesLeaseTimer(owner);
+  const state = owner.committedNodes;
+  if (owner.stopped || owner.record !== null || !state.record) return;
+  const nowMs = owner.now();
+  const {earliestMs, expired} = findEarliestCommittedLeaseMs(
+    state.record.nodeRowsById, state.record.readAtMs, nowMs,
+  );
+  if (expired) {
+    state.superseded = true;
+    return;
+  }
+  if (earliestMs === null) return;
+  const handle = owner.setTimeoutFn(() => {
+    state.leaseTimer = IDLE_LEASE_TIMER;
+    markCommittedNodesSuperseded(owner);
+  }, Math.max(0, earliestMs - nowMs));
+  handle?.unref?.();
+  state.leaseTimer = Object.freeze({armed: true, handle});
 }
 
 function buildCommittedNodesResult(owner, outcome) {
@@ -77,7 +122,13 @@ function hasLeaseExpiredSinceRead(nodeRowsById, readAtMs, nowMs) {
   return false;
 }
 
-function adoptCommittedNodeRows(owner, nodesResult, readAtMs, startedGeneration) {
+function adoptCommittedNodeRows(
+  owner,
+  nodesResult,
+  readAtMs,
+  startedGeneration,
+  {armLeaseTimer = false} = {},
+) {
   if (owner.stopped) return OUTCOME.SHUTDOWN;
   const state = owner.committedNodes;
   const nodeRowsById = nodesResult?.success === true ?
@@ -85,12 +136,21 @@ function adoptCommittedNodeRows(owner, nodesResult, readAtMs, startedGeneration)
     null;
   if (nodeRowsById === null) {
     state.outcome = OUTCOME.READ_FAILED;
+    if (state.record && hasLeaseExpiredSinceRead(
+      state.record.nodeRowsById, state.record.readAtMs, owner.now(),
+    )) {
+      state.superseded = true;
+      clearCommittedNodesLeaseTimer(owner);
+    }
     return OUTCOME.READ_FAILED;
   }
   state.outcome = OUTCOME.RECORD;
   state.record = Object.freeze({nodeRowsById, readAtMs});
   state.superseded = state.triggerGeneration !== startedGeneration ||
     hasLeaseExpiredSinceRead(nodeRowsById, readAtMs, owner.now());
+  if (armLeaseTimer) {
+    armCommittedNodesLeaseTimer(owner);
+  }
   return OUTCOME.RECORD;
 }
 
@@ -105,7 +165,9 @@ async function performCommittedNodesRefresh(owner) {
   } catch {
     nodesResult = null;
   }
-  return adoptCommittedNodeRows(owner, nodesResult, readAtMs, startedGeneration);
+  return adoptCommittedNodeRows(
+    owner, nodesResult, readAtMs, startedGeneration, {armLeaseTimer: true},
+  );
 }
 
 function ensureCommittedNodesRefresh(owner) {
@@ -282,12 +344,14 @@ function answerCommittedNodesFromOwner(owner) {
 function shutdownCommittedNodes(owner) {
   const state = owner.committedNodes;
   state.refreshRequested = false;
+  clearCommittedNodesLeaseTimer(owner);
   settleCommittedNodesWaiters(state, buildCommittedNodesResult(owner, OUTCOME.SHUTDOWN));
 }
 
 export {
   adoptCommittedNodeRows,
   answerCommittedNodesFromOwner,
+  clearCommittedNodesLeaseTimer,
   createCommittedNodesState,
   markCommittedNodesSuperseded,
   noteCommittedNodesSourceChange,
