@@ -255,12 +255,12 @@ function voterSetContainsServiceReplica(voterSet, service) {
 }
 
 function isGrowthPromoteOwnedService(service) {
-  if (service?.pendingReplicaAdmission?.state === PENDING_ADMISSION_STATE) {
+  if (service?.replicaAdmissionRequest?.state === PENDING_ADMISSION_STATE) {
     return false;
   }
   return (
     service?.learnerFirstAdmission === true ||
-    service?.rejoinedAsCommittedRaftLearner === true ||
+    service?.openedAsCommittedRaftLearner === true ||
     service?.rebalanceCoordinator?.placementAdmissionEnabled === true
   );
 }

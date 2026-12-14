@@ -3,7 +3,6 @@ import {encodeResourceSample} from '../../diagnostics/placement-resource-sample.
 import {COLUMN, TABLES} from '../../constants/index.js';
 import {
   buildStaleNodeIncarnationError,
-  isTerminalTypedDistributedFailure,
   normalizeKnownNodeBootIncarnation,
 } from '../control-plane-error-classification.js';
 import {classifyControlPlaneMutationResult} from
@@ -618,15 +617,23 @@ const BLIND_BIRTH_CONFLICT_CODES = new Set([
 
 function hasBlindBirthConflictCode(entry) {
   if (!entry || typeof entry !== 'object') return false;
-  return BLIND_BIRTH_CONFLICT_CODES.has(entry.code) ||
-    BLIND_BIRTH_CONFLICT_CODES.has(entry.errorCode) ||
-    BLIND_BIRTH_CONFLICT_CODES.has(entry.failureCode);
+  if (BLIND_BIRTH_CONFLICT_CODES.has(entry.code) ||
+      BLIND_BIRTH_CONFLICT_CODES.has(entry.errorCode) ||
+      BLIND_BIRTH_CONFLICT_CODES.has(entry.failureCode)) {
+    return true;
+  }
+  if (Array.isArray(entry.participantFailures) &&
+      entry.participantFailures.length > 0 &&
+      entry.participantFailures.every((item) => hasBlindBirthConflictCode(item))) {
+    return true;
+  }
+  return Boolean(entry.firstFailedParticipant &&
+    hasBlindBirthConflictCode(entry.firstFailedParticipant)) ||
+    Boolean(entry.cause && hasBlindBirthConflictCode(entry.cause));
 }
 
 function isSpeculativeBlindBirthConflict(attemptOutcome) {
-  return isTerminalTypedDistributedFailure(attemptOutcome?.error) ||
-    isTerminalTypedDistributedFailure(attemptOutcome?.result) ||
-    hasBlindBirthConflictCode(attemptOutcome?.error) ||
+  return hasBlindBirthConflictCode(attemptOutcome?.error) ||
     hasBlindBirthConflictCode(attemptOutcome?.result);
 }
 
