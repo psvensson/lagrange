@@ -914,7 +914,7 @@ test('J5 Step 10: Public SQL CREATE GLOBAL INDEX & DROP INDEX end-to-end wiring'
     table_id: 'orders',
     table_name: 'orders',
     partition_key_start: null,
-    partition_key_end: 100,
+    partition_key_end: null,
   });
 
   const mockCdcService = {

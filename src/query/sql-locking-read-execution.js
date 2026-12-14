@@ -17,6 +17,10 @@
 import {resolveDeclaredPrimaryKeyColumns} from
   '../partition/partition-boundary-representation.js';
 import {
+  assertCompleteTablePartitionMap,
+  createRoutingMetadataUnavailableError,
+} from '../partition/partition-routing-completeness.js';
+import {
   checkLocalStagedWriteConflict,
   checkMemoryRowReservationConflict,
   createLockConflictResult,
@@ -101,15 +105,15 @@ function resolveRowPartitionId(engine, tableName, pkValues, candidatePartitions)
   if (Array.isArray(candidatePartitions) && candidatePartitions.length === 1) {
     return partitionIdOfCandidate(candidatePartitions[0]);
   }
-  const tablePartitions = engine.getTablePartitions?.(tableName);
+  const tablePartitions = engine.getTablePartitions?.(tableName) || [];
+  const tableInfo = engine.getTableInfo?.(tableName) ?? null;
+  assertCompleteTablePartitionMap(tableName, tableInfo, tablePartitions);
   const keyValue = pkValues.length === 1 ? pkValues[0] : pkValues;
-  const resolver = engine.partitionResolver;
-  if (Array.isArray(tablePartitions) &&
-      typeof resolver?.resolvePartitionForKey === 'function') {
-    const resolved = resolver.resolvePartitionForKey(tableName, keyValue, tablePartitions);
-    if (resolved) return resolved;
-  }
-  return partitionIdOfCandidate(candidatePartitions?.[0]);
+  const resolved = engine.partitionResolver?.resolvePartitionForKey?.(
+    tableName, keyValue, tablePartitions, {tableInfo});
+  if (resolved) return resolved;
+  throw createRoutingMetadataUnavailableError(
+    `No partition found for locking read key on table ${tableName}`, {tableName});
 }
 
 function extractMergedPkTuple(row, pkColumns, whereEqualities) {

@@ -33,6 +33,7 @@ import {
   selectRequestOptions,
   shouldConfirmEmptySystemTableLookup,
 } from './sql-select-execution-helpers.js';
+import {hasCompleteTablePartitions} from '../partition/partition-routing-completeness.js';
 import {
   METADATA_AUTHORITY_ERROR_CODE,
   METADATA_AUTHORITY_REFRESH_OUTCOME,
@@ -228,22 +229,10 @@ function buildSelectExecutionEnvelope(
 
 class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverlay {
   async refreshTableRoutingMetadataFromAuthority(tableName, queryOptions = {}) {
-    return refreshTableRoutingMetadataFromAuthority(
-      this,
-      tableName,
-      queryOptions,
-    );
+    return refreshTableRoutingMetadataFromAuthority(this, tableName, queryOptions);
   }
-  /**
-   * Create one control-plane timeout budget.
-   * @param {number} configuredBudgetMs
-   * @return {Object}
-   * @private
-   */
   createControlPlaneTimeoutBudget(configuredBudgetMs) {
-    return this.controlPlaneTimeoutPolicy.createTopLevelBudget({
-      configuredBudgetMs,
-    });
+    return this.controlPlaneTimeoutPolicy.createTopLevelBudget({configuredBudgetMs});
   }
 
   /**
@@ -403,32 +392,36 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
     return true;
   }
 
+  buildJoinPlanFailure(joinTableName, joinTableInfo) {
+    if (joinTableInfo) {
+      return {
+        success: false,
+        tableName: joinTableName,
+        outcome: METADATA_AUTHORITY_REFRESH_OUTCOME.UNAVAILABLE,
+        reason: METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED,
+        error: `Authoritative routing metadata unavailable for table: ${joinTableName}`,
+        errorCode: METADATA_AUTHORITY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+        deferRetry: true,
+      };
+    }
+    return {
+      success: false,
+      error: `${QUERY_ERROR_MSG.TABLE_NOT_FOUND_PREFIX}${joinTableName}`,
+      errorCode: QUERY_ERROR_CODE.TABLE_NOT_FOUND,
+    };
+  }
+
   validateSelectJoinPlans(ast, distributedPlan) {
     for (const join of ast.joins || []) {
       const joinTableName = join.table?.name;
       if (!joinTableName) continue;
       const joinAlias = join.table.alias || joinTableName;
-      const joinPlan =
-        distributedPlan.tablePlans.get(joinAlias) ||
-        distributedPlan.tablePlans.get(joinTableName) ||
-        null;
-      if (!isRoutableJoinPlan(joinPlan)) {
-        if (this.getTableInfo?.(joinTableName)) {
-          return {
-            success: false,
-            tableName: joinTableName,
-            outcome: METADATA_AUTHORITY_REFRESH_OUTCOME.UNAVAILABLE,
-            reason: METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED,
-            error: `Authoritative routing metadata unavailable for table: ${joinTableName}`,
-            errorCode:
-              METADATA_AUTHORITY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
-          };
-        }
-        return {
-          success: false,
-          error: `${QUERY_ERROR_MSG.TABLE_NOT_FOUND_PREFIX}${joinTableName}`,
-          errorCode: QUERY_ERROR_CODE.TABLE_NOT_FOUND,
-        };
+      const joinPlan = distributedPlan.tablePlans.get(joinAlias) ||
+        distributedPlan.tablePlans.get(joinTableName) || null;
+      const joinTableInfo = this.getTableInfo?.(joinTableName) || null;
+      if (!isRoutableJoinPlan(joinPlan) ||
+          !hasCompleteTablePartitions(this, joinTableName, joinTableInfo)) {
+        return this.buildJoinPlanFailure(joinTableName, joinTableInfo);
       }
     }
     return null;

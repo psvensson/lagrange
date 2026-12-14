@@ -15,6 +15,8 @@
 
 import Database from 'better-sqlite3';
 
+import {assertCompleteTablePartitionMap} from
+  '../../partition/partition-routing-completeness.js';
 import {lexPartitionStatement} from '../../partition/partition-statement-admission-lexer.js';
 import {namesRefusedFunction, resolveNamePositions} from
   '../../partition/partition-statement-admission-names.js';
@@ -455,9 +457,10 @@ function collectUniqueColumnSets(schema) {
 
 function resolveTablePartitionIds(coordinator, tableName) {
   const partitions = coordinator.getTablePartitions(tableName) || [];
-  return partitions
-    .map((p) => p.partition_id || p.partitionId || p)
-    .filter(Boolean);
+  assertCompleteTablePartitionMap(
+    tableName, coordinator.getTableInfo?.(tableName) ?? null, partitions,
+  );
+  return partitions.map((p) => p.partition_id || p.partitionId || p).filter(Boolean);
 }
 
 function assertCompletePartitionProbeResults(results, partitionIds) {

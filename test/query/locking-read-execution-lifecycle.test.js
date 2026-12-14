@@ -60,7 +60,7 @@ function createTestHarness(options = {}) {
   ];
   const partitions = options.partitions || [
     {table_name: 'accounts', partition_id: 'accounts-p1', partition_key_start: null, partition_key_end: 100, partition_key_type: 'INTEGER'},
-    {table_name: 'accounts', partition_id: 'accounts-p2', partition_key_start: 101, partition_key_end: null, partition_key_type: 'INTEGER'},
+    {table_name: 'accounts', partition_id: 'accounts-p2', partition_key_start: 100, partition_key_end: null, partition_key_type: 'INTEGER'},
     {table_name: 'orders', partition_id: 'orders-p1', partition_key_start: null, partition_key_end: null, partition_key_type: 'INTEGER'},
     {table_name: 'no_pk_table', partition_id: 'no-pk-p1', partition_key_start: null, partition_key_end: null},
   ];

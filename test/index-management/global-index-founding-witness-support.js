@@ -266,7 +266,7 @@ function serializeBoundaryValue(val) {
   return val === null || val === undefined ? null : String(val);
 }
 
-function seedGatewayTableRow(db, t, now) {
+function seedGatewayTableRow(db, t, now, partitionCount = 1) {
   const pkCol = t.partition_key || 'id';
   const schemaDef = t.schema || {columns: [{name: pkCol, type: t.partition_key_type || 'INTEGER'}]};
   executeSystemDbMutation(db, {
@@ -278,7 +278,7 @@ function seedGatewayTableRow(db, t, now) {
       schema_definition: JSON.stringify(schemaDef),
       partition_key: pkCol,
       table_policies: '{}',
-      partition_count: 1,
+      partition_count: t.partition_count ?? partitionCount,
       active_partition_version: t.active_partition_version || 1,
       created_at: now,
       updated_at: now,
@@ -315,7 +315,10 @@ function createSeededSchemaAwareGateway(catalogDbPath, tables, partitions, syste
   const result = createSchemaAwareSystemGateway(catalogDbPath, systemCache);
   const now = Date.now();
   for (const t of tables) {
-    seedGatewayTableRow(result.gateway.db, t, now);
+    const tablePartitions = partitions.filter(
+      (p) => (p.table_name || p.table_id) === (t.table_name || t.table_id),
+    );
+    seedGatewayTableRow(result.gateway.db, t, now, Math.max(1, tablePartitions.length));
   }
   for (const p of partitions) {
     seedGatewayPartitionRow(result.gateway.db, tables, p, now);

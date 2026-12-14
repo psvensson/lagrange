@@ -358,7 +358,7 @@ function satisfiedWriteReadback() {
     publicProbe: {probeId: 'ffr-probe-1', probeValue: 1},
     insert: {rowCount: 1},
     readbacks: [
-      {nodeId: null, rowCount: 1, rows: [{...publicRow, probe_value: '1'}], via: 'public-pg-wire'},
+      {nodeId: null, rowCount: 1, rows: [{...publicRow}], via: 'public-pg-wire'},
       ...arrayMap(NODE_IDS, (nodeId) => ({nodeId, rowCount: 1,
         rows: [{...publicRow}], via: `admin:${nodeId}`})),
     ],
@@ -386,9 +386,12 @@ test('write/readback rejects missing writers and count-only or wrong-row evidenc
   const countOnly = satisfiedWriteReadback();
   countOnly.readbacks[0].rows = [];
   t.equal(evaluateWriteReadback(countOnly).met, false, 'rowCount alone is insufficient');
+  const stringifiedPgValue = satisfiedWriteReadback();
+  stringifiedPgValue.readbacks[0].rows[0].probe_value = '1';
+  t.equal(evaluateWriteReadback(stringifiedPgValue).met, false, 'typed pg INT4 integer is required');
   const malformedPgValue = satisfiedWriteReadback();
   malformedPgValue.readbacks[0].rows[0].probe_value = '01';
-  t.equal(evaluateWriteReadback(malformedPgValue).met, false, 'exact pg text is required');
+  t.equal(evaluateWriteReadback(malformedPgValue).met, false, 'malformed pg text is rejected');
   const wrongPublicRow = satisfiedWriteReadback();
   wrongPublicRow.readbacks[1].rows[0].probe_value = 99;
   t.equal(evaluateWriteReadback(wrongPublicRow).met, false, 'public probe value must match');
@@ -1208,7 +1211,7 @@ async function observeScenarioTiming({snapshotDelay, countDelay, createDelay = 0
           const statement = probeDatabase.prepare(sql);
           if (!statement.reader) return {rowCount: statement.run(...params).changes, rows: []};
           const rows = arrayMap(statement.all(...params), (row) => ({
-            probe_id: row.probe_id, probe_value: String(row.probe_value),
+            probe_id: row.probe_id, probe_value: row.probe_value,
           }));
           return {rowCount: rows.length, rows};
         }}),

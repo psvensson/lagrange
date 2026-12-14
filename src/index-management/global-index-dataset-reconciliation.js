@@ -85,6 +85,7 @@ function buildCanonicalTableRow(
   datasetSchema,
   activeVersion,
   now,
+  partitionCount = 1,
 ) {
   return {
     table_id: datasetName,
@@ -92,7 +93,7 @@ function buildCanonicalTableRow(
     schema_definition: JSON.stringify(datasetSchema),
     partition_key: columnNames[0],
     table_policies: JSON.stringify({}),
-    partition_count: 1,
+    partition_count: partitionCount,
     active_partition_version: activeVersion,
     pending_partition_version: null,
     partition_transition_state: NO_PARTITION_TRANSITION,
@@ -214,6 +215,15 @@ async function awaitGatewayProjection(gateway, positions, statementLabel) {
   );
 }
 
+function resolveExistingDatasetPartitionCount(indexService, datasetName) {
+  const cache = indexService?.systemTableCache;
+  if (!cache?.getAll) return 1;
+  const matching = (cache.getAll(TABLES.PARTITIONS) || []).filter(
+    (row) => row && (row.table_name === datasetName || row.table_id === datasetName),
+  );
+  return matching.length > 0 ? matching.length : 1;
+}
+
 function buildDatasetTableMetadataRow(indexService, norm, record, datasetName) {
   const pks = record.basePrimaryKeyColumns;
   const pkCols = Array.isArray(pks) && pks.length > 0 ? pks : [LOCAL_STR_ID];
@@ -226,12 +236,14 @@ function buildDatasetTableMetadataRow(indexService, norm, record, datasetName) {
     basePrimaryKeyColumns: pkCols,
     columnTypes: resolvedTypes,
   });
+  const partitionCount = resolveExistingDatasetPartitionCount(indexService, datasetName);
   return buildCanonicalTableRow(
     datasetName,
     norm.columnNames,
     datasetSchema,
     resolveIndexActivePartitionVersion(indexService, norm.tableName),
     Date.now(),
+    partitionCount,
   );
 }
 

@@ -309,7 +309,7 @@ async (t) => {
         {
           partition_id: ORDERS_PARTITION_1,
           table_name: ORDERS_TABLE,
-          partition_key_start: 'a',
+          partition_key_start: null,
           partition_key_end: 'm',
           partition_key_type: 'TEXT',
           partition_version: 1,
@@ -320,7 +320,7 @@ async (t) => {
           partition_id: ORDERS_PARTITION_2,
           table_name: ORDERS_TABLE,
           partition_key_start: 'm',
-          partition_key_end: 'z',
+          partition_key_end: null,
           partition_key_type: 'TEXT',
           partition_version: 1,
           state: 'NORMAL',

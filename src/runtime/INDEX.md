@@ -60,7 +60,7 @@ documentClass: generated
 - [pgwire-port-constants.js](pgwire-port-constants.js) - Constants for PG wire port allocation and collision handling. (importers: few)
 - [pgwire-protocol-constants.js](pgwire-protocol-constants.js) - PostgreSQL wire protocol constants. (importers: hub)
 - [pgwire-protocol-handler.js](pgwire-protocol-handler.js) - PgWireProtocolHandler - PostgreSQL wire protocol message handler. (importers: many)
-- [pgwire-result-mapper.js](pgwire-result-mapper.js) - PgWire result-to-wire mapping helpers. (importers: many)
+- [pgwire-result-mapper.js](pgwire-result-mapper.js) - PgWire result-to-wire mapping helpers. (importers: hub)
 - [pgwire-runtime-module.js](pgwire-runtime-module.js) - PostgreSQL wire runtime module - lifecycle-capable native JS module resolved by `runtime_ref = 'postgres-wire-runtime'`. (importers: many)
 - [pgwire-scram-authenticator.js](pgwire-scram-authenticator.js) - PostgreSQL Wire Protocol SCRAM-SHA-256, SCRAM-SHA-256-PLUS (RFC 5802 / RFC 7677 / RFC 5929 `tls-server-end-point`),... (importers: one)
 - [pgwire-session.js](pgwire-session.js) - PgWireSession - per-connection session state for PG wire protocol. (importers: many)

@@ -21,6 +21,7 @@ import {
   INDEX_REJECTION_REASON,
 } from './index-constants.js';
 import {PartitionResolver} from '../query/partition-resolver.js';
+import {assertCompleteTablePartitionMap} from '../partition/partition-routing-completeness.js';
 import {compareRoutingKeys} from '../partition/split-key-comparator.js';
 import {
   extractPredicateConditions,
@@ -285,6 +286,13 @@ function matchPartitionByKey(basePartitions, pkValues) {
  * @param {string} storedPartitionId
  * @return {string}
  */
+function assertRouterPartitionMapComplete(router, tableName, partitions) {
+  if (!Array.isArray(partitions) || partitions.length === 0) return;
+  assertCompleteTablePartitionMap(
+    tableName, router?.getTableInfo?.(tableName) ?? null, partitions,
+  );
+}
+
 function resolveCurrentBasePartitionId(router, tableName, pkValues, storedPartitionId) {
   if (router && typeof router.resolveBasePartitionId === 'function') {
     const resolved = router.resolveBasePartitionId(tableName, pkValues, storedPartitionId);
@@ -297,6 +305,7 @@ function resolveCurrentBasePartitionId(router, tableName, pkValues, storedPartit
     router.getBaseTablePartitions(tableName) :
     [];
   if (Array.isArray(basePartitions) && basePartitions.length > 0) {
+    assertRouterPartitionMapComplete(router, tableName, basePartitions);
     const matched = matchPartitionByKey(basePartitions, pkValues);
     if (matched) {
       return matched;
@@ -375,6 +384,7 @@ export class GlobalIndexReadRouter {
     this.getIndexCatalog = options.getIndexCatalog || (() => []);
     this.getIndexPartitions = options.getIndexPartitions || (() => []);
     this.getBaseTablePartitions = options.getBaseTablePartitions || (() => []);
+    this.getTableInfo = options.getTableInfo || null;
     this.resolveBasePartitionId = options.resolveBasePartitionId || null;
     this.partitionResolver = options.partitionResolver || new PartitionResolver();
     this.executeIndexScan = options.executeIndexScan ||
@@ -408,6 +418,7 @@ export class GlobalIndexReadRouter {
     } = queryContext;
 
     const basePartitions = this.getBaseTablePartitions(tableName) || [];
+    assertRouterPartitionMapComplete(this, tableName, basePartitions);
     const allBasePartitionIds = basePartitions.map((p) => p.partition_id || p.partitionId);
     const conditions = extractPredicateConditions(whereClause, params);
 
@@ -438,6 +449,9 @@ export class GlobalIndexReadRouter {
 
     const indexPartitions = this.getIndexPartitions(selectedCandidate.indexName) || [];
     const datasetName = getGlobalIndexDatasetName(tableName, selectedCandidate.indexName);
+    assertCompleteTablePartitionMap(
+      datasetName, this.getTableInfo?.(datasetName) ?? null, indexPartitions,
+    );
 
     const initialPartitions = this.partitionResolver.resolvePartitions(
       datasetName,

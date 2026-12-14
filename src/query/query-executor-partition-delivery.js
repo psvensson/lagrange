@@ -132,7 +132,11 @@ function canAwaitDeniedRoutingRepair(
 
 function buildPreSubmissionRoutingFailureDetails(
   routingSnapshot, forRead, hasPartitionRecord, isSuperseded, hasRoutableService,
+  priorFailureDetails = null,
 ) {
+  if (QUERY_EXECUTOR_SHARED.isRemovalFencedWriteFailure(priorFailureDetails)) {
+    return priorFailureDetails;
+  }
   const details = buildQueryPartitionRoutingDenialFailureDetails(routingSnapshot);
   if (forRead || !hasPartitionRecord || isSuperseded) return details;
   return {
@@ -344,6 +348,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             this.isPartitionExplicitlySupersededInCache(partitionId);
           lastFailureDetails = buildPreSubmissionRoutingFailureDetails(
             routingSnapshot, forRead, hasPartitionRecord, isSuperseded, hasRoutableService,
+            lastFailureDetails,
           );
           if (!forRead) {
             const canRetryWrite = canRetryEmptyWriteCandidates({

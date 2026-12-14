@@ -28,6 +28,10 @@ import {
   resolveSchemaColumnDefinition,
 } from './distributed-write-constraint-helpers.js';
 import {resolveDeclaredPrimaryKeyColumns} from '../../partition/partition-boundary-representation.js';
+import {
+  assertCompleteTablePartitionMap,
+  createRoutingMetadataUnavailableError,
+} from '../../partition/partition-routing-completeness.js';
 import {sameSqliteIdentifier} from '../sqlite-identifier.js';
 import {
   LOCKING_READ_ERROR_CODE,
@@ -551,6 +555,14 @@ class DistributedWriteCoordinator {
   }
 
   routeRowToSinglePartitionOrThrow(partitions, partitionStatements, ast, row, options = {}) {
+    if (partitions.length === 1 &&
+        Number.isInteger(options.tableInfo?.partition_count) &&
+        options.tableInfo.partition_count > 1) {
+      throw createRoutingMetadataUnavailableError(
+        `Routing partition map incomplete for table ${ast.table}: partition_count_mismatch`,
+        {tableName: ast.table},
+      );
+    }
     if (partitions.length !== 1) {
       const error = new Error(QUERY_ERROR_MSG.PRIMARY_KEY_REQUIRED);
       if (options.staleRoutingKeyCandidate === true) {
@@ -576,7 +588,7 @@ class DistributedWriteCoordinator {
   }
 
   routeCompositeInsertRows(ast, params, partitions, primaryKeyColumns,
-    partitionStatements, schema = null) {
+    partitionStatements, schema = null, tableInfo = null) {
     const keyIndices = primaryKeyColumns.map((col) =>
       this.findPrimaryKeyIndex(ast, col, schema));
     const missingDeclaredKey = keyIndices.includes(-1);
@@ -588,7 +600,7 @@ class DistributedWriteCoordinator {
       if (!keyValues) {
         this.routeRowToSinglePartitionOrThrow(
           partitions, partitionStatements, ast, row,
-          {staleRoutingKeyCandidate: missingDeclaredKey});
+          {staleRoutingKeyCandidate: missingDeclaredKey, tableInfo});
         continue;
       }
       const partitionId = this.partitionResolver.resolvePartitionForKey(
@@ -597,7 +609,10 @@ class DistributedWriteCoordinator {
         partitions,
       );
       if (!partitionId) {
-        throw new Error(ERR_NO_PARTITION_FOR_KEY + JSON.stringify(keyValues));
+        throw createRoutingMetadataUnavailableError(
+          ERR_NO_PARTITION_FOR_KEY + JSON.stringify(keyValues),
+          {tableName: ast.table},
+        );
       }
       this.appendInsertRowToPartition(
         partitionStatements, partitionId, ast, row);
@@ -614,13 +629,14 @@ class DistributedWriteCoordinator {
   createInsertPartitionStatements(ast, params, partitionStatements) {
     const partitions = this.getTablePartitions(ast.table) || [];
     const tableInfo = this.getTableInfo(ast.table);
+    assertCompleteTablePartitionMap(ast.table, tableInfo, partitions);
     const schema = resolveCoordinatorTableSchema(this, ast.table);
     const primaryKeyColumns = this.resolvePrimaryKeyColumns(tableInfo);
 
     if (primaryKeyColumns.length === 0) {
       for (const row of ast.values || []) {
         this.routeRowToSinglePartitionOrThrow(
-          partitions, partitionStatements, ast, row);
+          partitions, partitionStatements, ast, row, {tableInfo});
       }
       return;
     }
@@ -634,7 +650,7 @@ class DistributedWriteCoordinator {
         if (keyIndex < 0 || row[keyIndex] === undefined) {
           this.routeRowToSinglePartitionOrThrow(
             partitions, partitionStatements, ast, row,
-            {staleRoutingKeyCandidate: keyIndex < 0});
+            {staleRoutingKeyCandidate: keyIndex < 0, tableInfo});
           continue;
         }
         const keyValue = this.extractKeyValue(
@@ -648,7 +664,10 @@ class DistributedWriteCoordinator {
           partitions,
         );
         if (!partitionId) {
-          throw new Error(ERR_NO_PARTITION_FOR_KEY + keyValue);
+          throw createRoutingMetadataUnavailableError(
+            ERR_NO_PARTITION_FOR_KEY + keyValue,
+            {tableName: ast.table},
+          );
         }
         this.appendInsertRowToPartition(
           partitionStatements, partitionId, ast, row);
@@ -657,7 +676,7 @@ class DistributedWriteCoordinator {
     }
 
     this.routeCompositeInsertRows(
-      ast, params, partitions, primaryKeyColumns, partitionStatements, schema);
+      ast, params, partitions, primaryKeyColumns, partitionStatements, schema, tableInfo);
   }
 
   /**
