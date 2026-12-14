@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2731,
+    "unit": 2733,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3119,
-  "digest": "fnv1a32-948f1404",
+  "censusSize": 3121,
+  "digest": "fnv1a32-91742211",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1421,6 +1421,7 @@
     "test/node/node-service.test.js": "unit",
     "test/node/node-startup-natural-shutdown.test.js": "unit",
     "test/node/participant-cutover-readonly-control-stability.test.js": "unit",
+    "test/node/participant-release-concurrent-wake-no-zombie-timer.test.js": "unit",
     "test/node/participant-release-control-refusal-observation.test.js": "unit",
     "test/node/participant-release-fenced-voter-recovery-progress.test.js": "unit",
     "test/node/participant-release-fresh-create-completion.test.js": "unit",
@@ -1529,6 +1530,7 @@
     "test/partition/handler-identity-w-hid-1-retiring-partition-refuses-raft.test.js": "unit",
     "test/partition/key-range-manager.test.js": "unit",
     "test/partition/learner-host-committed-admission-production.integration.test.js": "integration",
+    "test/partition/learner-promoted-pending-admission-settlement.test.js": "unit",
     "test/partition/learner-promotion-count-check-budget-walk.test.js": "unit",
     "test/partition/learner-promotion-count-check-inputs.test.js": "unit",
     "test/partition/learner-promotion-proof-committed-admission.test.js": "unit",

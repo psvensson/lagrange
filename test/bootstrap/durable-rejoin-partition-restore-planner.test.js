@@ -226,13 +226,12 @@ test('buildDurableRejoinPartitionRestorePlans skips a schema-less partition ' +
   );
 });
 
-test('buildDurableRejoinPartitionRestorePlans skips over-target local restore ' +
-  'without an active replica-operation owner', async (t) => {
+function createOverTargetPublicationsRows(replicaOperations = []) {
   const schemaDefinition = {
     tableName: 'control_plane_publications',
     columns: [{name: 'publication_id', type: 'TEXT', primaryKey: true}],
   };
-  const rowsByTable = new Map([
+  return new Map([
     [TABLES.TABLES, [{
       table_id: 'control_plane_publications',
       table_name: 'control_plane_publications',
@@ -280,8 +279,13 @@ test('buildDurableRejoinPartitionRestorePlans skips over-target local restore ' 
       status: 'active',
       address: 'durable-node/partition/control_plane_publications-p1-r4',
     }]],
-    [TABLES.REPLICA_OPERATIONS, []],
+    [TABLES.REPLICA_OPERATIONS, replicaOperations],
   ]);
+}
+
+test('buildDurableRejoinPartitionRestorePlans skips over-target local restore ' +
+  'without an active replica-operation owner', async (t) => {
+  const rowsByTable = createOverTargetPublicationsRows();
 
   const restorePlans = buildDurableRejoinPartitionRestorePlans({
     systemTableCache: createCache(rowsByTable),
@@ -299,72 +303,19 @@ test('buildDurableRejoinPartitionRestorePlans skips over-target local restore ' 
 
 test('buildDurableRejoinPartitionRestorePlans keeps over-target local restore ' +
   'when a replica operation still owns the topology', async (t) => {
-  const schemaDefinition = {
-    tableName: 'control_plane_publications',
-    columns: [{name: 'publication_id', type: 'TEXT', primaryKey: true}],
-  };
-  const rowsByTable = new Map([
-    [TABLES.TABLES, [{
-      table_id: 'control_plane_publications',
-      table_name: 'control_plane_publications',
-      schema_definition: JSON.stringify(schemaDefinition),
-    }]],
-    [TABLES.PARTITIONS, [{
-      partition_id: 'control_plane_publications-p1',
-      table_id: 'control_plane_publications',
-      table_name: 'control_plane_publications',
-      partition_key_start: null,
-      partition_key_end: null,
-      leader_node_id: 'seed-node',
-      replica_count: 3,
-    }]],
-    [TABLES.SERVICES, [{
-      service_id: 'control_plane_publications-p1-r1',
-      replica_id: 'control_plane_publications-p1-r1',
-      service_type: SERVICE_TYPE.PARTITION,
-      node_id: 'seed-node',
-      partition_id: 'control_plane_publications-p1',
-      status: 'active',
-      address: 'seed-node/partition/control_plane_publications-p1-r1',
-    }, {
-      service_id: 'control_plane_publications-p1-r2',
-      replica_id: 'control_plane_publications-p1-r2',
-      service_type: SERVICE_TYPE.PARTITION,
-      node_id: 'peer-node-2',
-      partition_id: 'control_plane_publications-p1',
-      status: 'active',
-      address: 'peer-node-2/partition/control_plane_publications-p1-r2',
-    }, {
-      service_id: 'control_plane_publications-p1-r3',
-      replica_id: 'control_plane_publications-p1-r3',
-      service_type: SERVICE_TYPE.PARTITION,
-      node_id: 'peer-node-3',
-      partition_id: 'control_plane_publications-p1',
-      status: 'active',
-      address: 'peer-node-3/partition/control_plane_publications-p1-r3',
-    }, {
-      service_id: 'control_plane_publications-p1-r4',
-      replica_id: 'control_plane_publications-p1-r4',
-      service_type: SERVICE_TYPE.PARTITION,
-      node_id: 'durable-node',
-      partition_id: 'control_plane_publications-p1',
-      status: 'active',
-      address: 'durable-node/partition/control_plane_publications-p1-r4',
-    }]],
-    [TABLES.REPLICA_OPERATIONS, [{
-      operation_id: 'replace-control-plane-publications-r4',
-      partition_id: 'control_plane_publications-p1',
-      entity_type: 'partition',
-      entity_id: 'control_plane_publications-p1',
-      type: 'REPLACE',
-      workflow_step: 'SYNCING',
-      status: 'syncing',
-      target_node_id: 'durable-node',
-      replica_id: 'control_plane_publications-p1-r4',
-      created_at: 1000,
-      updated_at: 2000,
-    }]],
-  ]);
+  const rowsByTable = createOverTargetPublicationsRows([{
+    operation_id: 'replace-control-plane-publications-r4',
+    partition_id: 'control_plane_publications-p1',
+    entity_type: 'partition',
+    entity_id: 'control_plane_publications-p1',
+    type: 'REPLACE',
+    workflow_step: 'SYNCING',
+    status: 'syncing',
+    target_node_id: 'durable-node',
+    replica_id: 'control_plane_publications-p1-r4',
+    created_at: 1000,
+    updated_at: 2000,
+  }]);
 
   const restorePlans = buildDurableRejoinPartitionRestorePlans({
     systemTableCache: createCache(rowsByTable),

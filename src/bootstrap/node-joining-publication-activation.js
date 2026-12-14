@@ -1,8 +1,11 @@
 import {NODE_JOINING_SERVICE_SHARED} from './node-joining-service-shared.js';
 import {preflightPartitionServiceActivationEntries} from
   './shared/partition-service-activation.js';
-import {cleanupFailedPartitionConstruction, exposePartitionConstruction} from
-  './shared/partition-service-construction.js';
+import {
+  cleanupFailedPartitionConstruction,
+  exposePartitionConstruction,
+  resolveOperationalCdcSubscriptionService,
+} from './shared/partition-service-construction.js';
 import {copyCdcEvent} from '../cdc/cdc-event-envelope.js';
 import {replicaConsensusEventsOf} from '../node/replica-handler-membership-relay.js';
 import {NodeJoiningCdcSubscriptionAndBackfill} from './node-joining-cdc-subscription-and-backfill.js';
@@ -320,25 +323,15 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
     const tableName = options.tableName;
     if (tableName && shouldAttachPartitionCdcPropagation(tableName)) {
       const attachCdcPropagation = async () => {
-        const subscriptionSelection =
-          await this.resolveOperationalMessageGroupSelectionAsync({
-            requiredTables: [tableName],
+        const subscriptionMessageGroupService =
+          await resolveOperationalCdcSubscriptionService(this, {
+            tableName,
             preferredService: messageGroupService,
-            reuseCapturedIngress: true,
+            notReadyMessage:
+              NODE_JOINING_SERVICE_LITERAL
+                .OPERATIONAL_MESSAGE_GROUP_CDC_INGRESS_NOT_READY +
+              `for ${tableName} CDC subscription`,
           });
-        const subscriptionMessageGroupService = subscriptionSelection.service;
-        if (!subscriptionMessageGroupService) {
-          throw this.buildMessageGroupOwnerNotReadyError(
-            subscriptionSelection,
-            {
-              message:
-                NODE_JOINING_SERVICE_LITERAL
-                  .OPERATIONAL_MESSAGE_GROUP_CDC_INGRESS_NOT_READY +
-                `for ${tableName} CDC subscription`,
-            },
-          );
-        }
-        await subscriptionMessageGroupService.subscribeToCDC(tableName);
         const subscriberId = [
           'joining',
           this.nodeId,

@@ -1,6 +1,9 @@
 import {attachSnapshotCatchupDispatcher} from './shared/snapshot-catchup-wiring.js';
-import {cleanupFailedPartitionConstruction, exposePartitionConstruction} from
-  './shared/partition-service-construction.js';
+import {
+  cleanupFailedPartitionConstruction,
+  exposePartitionConstruction,
+  resolveOperationalCdcSubscriptionService,
+} from './shared/partition-service-construction.js';
 import {PartitionService} from '../partition/partition-service.js';
 import {isLocalReplicaExcludedFenced} from '../partition/partition-membership-recovery-store.js';
 import {PARTICIPANT_CONCURRENCY_GRANULARITY} from
@@ -221,26 +224,14 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
         if (tableName &&
             shouldAttachPartitionCdcPropagation(tableName)) {
           const attachCdcPropagation = async () => {
-            const subscriptionSelection =
-              await this.resolveOperationalMessageGroupSelectionAsync({
-                requiredTables: [tableName],
-                preferredService: messageGroupService,
-                reuseCapturedIngress: true,
-              });
             const subscriptionMessageGroupService =
-              subscriptionSelection.service;
-            if (!subscriptionMessageGroupService) {
-              throw this.buildMessageGroupOwnerNotReadyError(
-                subscriptionSelection,
-                {
-                  message:
-                    OPERATIONAL_CDC_SUBSCRIPTION_NOT_READY_PREFIX +
-                    `${tableName}${OPERATIONAL_CDC_SUBSCRIPTION_NOT_READY_SUFFIX}`,
-                },
-              );
-            }
-
-            await subscriptionMessageGroupService.subscribeToCDC(tableName);
+              await resolveOperationalCdcSubscriptionService(this, {
+                tableName,
+                preferredService: messageGroupService,
+                notReadyMessage:
+                  OPERATIONAL_CDC_SUBSCRIPTION_NOT_READY_PREFIX +
+                  `${tableName}${OPERATIONAL_CDC_SUBSCRIPTION_NOT_READY_SUFFIX}`,
+              });
 
             const subscriberId = [
               BOOTSTRAP_CDC_SUBSCRIBER_PART_PREFIX,

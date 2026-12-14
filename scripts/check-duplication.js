@@ -110,8 +110,10 @@ const RATCHET_TARGETS = [
     // 37/1187 -> 35/1109 on the checker's hint after the admin control snapshot
     // imported the one latest-membership-publication-row resolver.
     // 2026-11-25: tightened 35/1109 -> 32/1028 on the checker's hint.
-    baselineCloneGroupCount: 32,
-    baselineDuplicatedLineCount: 1025,
+    // 2026-12-14: tightened 32/1025 -> 31/1003 after deduplicating
+    // test-dispatch-gate worker admission loop and bootstrap CDC subscription.
+    baselineCloneGroupCount: 31,
+    baselineDuplicatedLineCount: 1003,
     strictEligible: true,
   },
   {
@@ -324,8 +326,10 @@ const RATCHET_TARGETS = [
     // 574/20412 on the checker hint.
     // 2026-12-12 (organic-partition-adaptation-liveness-and-efficiency):
     // tightened 574/20412 -> 573/20372 on the checker hint.
+    // 2026-12-14: tightened duplicated lines 20372 -> 20341 after repairing
+    // the 7 newly introduced test clones from the post-ee43e575e repair stack.
     baselineCloneGroupCount: 573,
-    baselineDuplicatedLineCount: 20372,
+    baselineDuplicatedLineCount: 20341,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

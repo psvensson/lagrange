@@ -258,6 +258,40 @@ function resolveWorkerAdmissionConfig(env, options) {
   return config;
 }
 
+function workerHoldWaitStep(state, env, write, config, stop, reason) {
+  if (!state.holding) {
+    state.holding = true;
+    state.startedAt = config.now();
+    write(`${WORKER_HOLD_PREFIX}${reason}${WORKER_HOLD_SUFFIX}${NEWLINE}`);
+  }
+  const remaining = config.maxHoldMs - (config.now() - state.startedAt);
+  if (remaining <= 0) {
+    return {
+      done: true,
+      gate: refuseWorkerAdmission(
+        env, write, stop, `${WORKER_MAX_HOLD_PREFIX}${reason}${WORKER_MAX_HOLD_SUFFIX}`,
+      ),
+    };
+  }
+  return {done: false, waitMs: Math.min(config.pollMs, remaining)};
+}
+
+function stepWorkerAdmission(state, env, write, read, config, stop) {
+  if (stop?.signal.aborted) {
+    return {done: true, gate: stop.signal.reason};
+  }
+  const verdict = classifyWorkerReading(read(), config.mode, state.holding);
+  switch (verdict.action) {
+  case WORKER_ACTION.PROCEED:
+    if (state.holding) write(`${WORKER_COOLED_LINE}${NEWLINE}`);
+    return {done: true, gate: PROCEED_GATE};
+  case WORKER_ACTION.REFUSE:
+    return {done: true, gate: refuseWorkerAdmission(env, write, stop, verdict.reason)};
+  default:
+    return workerHoldWaitStep(state, env, write, config, stop, verdict.reason);
+  }
+}
+
 function workerAdmission(env, write, sources, stop, options = {}) {
   if (env[DISPATCH_GATE_THERMAL_ENV] !== DISPATCH_GATE_WORKER) return NO_WORKER_GATE;
   const config = resolveWorkerAdmissionConfig(env, options);
@@ -265,30 +299,11 @@ function workerAdmission(env, write, sources, stop, options = {}) {
   const read = createWorkerThermalReader(sources);
   const sleep = options.sleep || syncSleepMs;
   return () => {
-    let holding = false;
-    let startedAt = 0;
+    const state = {holding: false, startedAt: 0};
     while (true) {
-      if (stop?.signal.aborted) return stop.signal.reason;
-      const verdict = classifyWorkerReading(read(), config.mode, holding);
-      if (verdict.action === WORKER_ACTION.PROCEED) {
-        if (holding) write(`${WORKER_COOLED_LINE}${NEWLINE}`);
-        return PROCEED_GATE;
-      }
-      if (verdict.action === WORKER_ACTION.REFUSE) {
-        return refuseWorkerAdmission(env, write, stop, verdict.reason);
-      }
-      if (!holding) {
-        holding = true;
-        startedAt = config.now();
-        write(`${WORKER_HOLD_PREFIX}${verdict.reason}${WORKER_HOLD_SUFFIX}${NEWLINE}`);
-      }
-      const remaining = config.maxHoldMs - (config.now() - startedAt);
-      if (remaining <= 0) {
-        return refuseWorkerAdmission(
-          env, write, stop, `${WORKER_MAX_HOLD_PREFIX}${verdict.reason}${WORKER_MAX_HOLD_SUFFIX}`,
-        );
-      }
-      sleep(Math.min(config.pollMs, remaining));
+      const step = stepWorkerAdmission(state, env, write, read, config, stop);
+      if (step.done) return step.gate;
+      sleep(step.waitMs);
     }
   };
 }
@@ -300,30 +315,11 @@ function workerAdmissionAsync(env, write, sources, stop, options = {}) {
   const read = createWorkerThermalReader(sources);
   const sleep = options.sleep || asyncSleepMs;
   return async () => {
-    let holding = false;
-    let startedAt = 0;
+    const state = {holding: false, startedAt: 0};
     while (true) {
-      if (stop?.signal.aborted) return stop.signal.reason;
-      const verdict = classifyWorkerReading(read(), config.mode, holding);
-      if (verdict.action === WORKER_ACTION.PROCEED) {
-        if (holding) write(`${WORKER_COOLED_LINE}${NEWLINE}`);
-        return PROCEED_GATE;
-      }
-      if (verdict.action === WORKER_ACTION.REFUSE) {
-        return refuseWorkerAdmission(env, write, stop, verdict.reason);
-      }
-      if (!holding) {
-        holding = true;
-        startedAt = config.now();
-        write(`${WORKER_HOLD_PREFIX}${verdict.reason}${WORKER_HOLD_SUFFIX}${NEWLINE}`);
-      }
-      const remaining = config.maxHoldMs - (config.now() - startedAt);
-      if (remaining <= 0) {
-        return refuseWorkerAdmission(
-          env, write, stop, `${WORKER_MAX_HOLD_PREFIX}${verdict.reason}${WORKER_MAX_HOLD_SUFFIX}`,
-        );
-      }
-      await sleep(Math.min(config.pollMs, remaining));
+      const step = stepWorkerAdmission(state, env, write, read, config, stop);
+      if (step.done) return step.gate;
+      await sleep(step.waitMs);
     }
   };
 }

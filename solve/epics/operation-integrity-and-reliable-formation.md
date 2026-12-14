@@ -126,11 +126,16 @@ invalid evidence before integration.
 
 **Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators (merged via PR #261 at `b15710d98`). It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize roadmap reallocation without owner approval.
 
-**Last reconciled:** 13 December 2026, against published baseline
-`6e7cb4fcf564d0ec04304571ebec20ff20991172` (`v0.4.4` `dee0bcb70` plus PR #261
-`b15710d98`, PR #262 `ab57d5f3c`, Release Apparatus v0.4.5 `4c4cf65d4`, Core
-v0.4.5 composed stack `06fd7ab91`, and Track A durable-rejoin / retiring
-continuation repair `6e7cb4fcf`), under rule-set revision 6.
+**Last reconciled:** 14 December 2026, against published baseline
+`864ece5a620211fa191326d0c7b09c7d4f6e840c` (`origin/main`: `v0.4.4` `dee0bcb70`
+plus PR #261 `b15710d98`, PR #262 `ab57d5f3c`, Release Apparatus v0.4.5
+`4c4cf65d4`, Core v0.4.5 composed stack `06fd7ab91`, Track A durable-rejoin /
+retiring continuation repair `6e7cb4fcf`, Multi-Raft Inc 1a-1d `6ddb30b93`,
+Track 1 participant-release `b8596f623`, Native Raft Inc 2a `e877f2b10` +
+Inc 2b F2 `7f0e68cdf`/`8dd0db9e1`, `TransactionCustodyBarrier` W1-W6 model
+`ee43e575e`, lab pacing `77b9f520f`, Track 2 Restart #6 & post-restart
+convergence stack through `14c006015`, and committed-voter learner-to-follower
+transition `864ece5a6`), under rule-set revision 6.
 This section indexes current observations and next actions. Linked contracts,
 Quest records and original evidence retain their authority. Note: `v0.4.5`
 apparatus and Core changes on `main` are not equivalent to declaring `v0.4.5`
@@ -256,7 +261,7 @@ separate and gated on remaining product blockers and explicit authorization.
    - **Track 1 -- Live 7-on-3 `rolling-restart` participant-release blocker
      repair (`work/track1-participant-release-20261213`, based on `origin/main`
      `6ddb30b93`, independently `APPROVE`d by `subagent:dce4add3` at
-     `33dcb794f`):**
+     `33dcb794f`, landed on `main` through `b8596f623`):**
      Reconciled `participant-release-current-control-replay` (pre-PAUSE and
      pre-RESUME `releaseControlOwnerFirst` gates) and
      `participant-release-caller-lifetimes` (aggregate `ACTION.RELEASE` caller
@@ -308,7 +313,8 @@ separate and gated on remaining product blockers and explicit authorization.
      bounded correctness obligation without enlarging this repair.
    - **Track 2 -- Restart #6 (`33dcb794f`) fenced-voter recovery progress
      repair & restart-lifecycle progress census (`work/track-restart6-20261213`,
-     based on `b8596f623`):**
+     based on `b8596f623`, landed on `main` through `864ece5a6` including
+     `ccd050ba2`, `e4905abf7`, and `864ece5a6`):**
      Preserved `membership_recovery_retired_member_fenced` intact and
      discharged all five upstream progress defects observed on Restart #6
      (`dcdfd91b` stalled at `joinCheckpointTarget=MEMBERSHIP_WRITTEN` while
@@ -539,9 +545,54 @@ separate and gated on remaining product blockers and explicit authorization.
      load ops / `685` succeeded `99.6%` / **`3` failed**, latencies `p50=146ms`,
      `p95=2694ms`, `p99=7532ms`, `0` invariant breaches, `lossDetected: false`
      across all 7 nodes, and **`0` `ServiceResponseWriter` socket resets**
-     across all 7 node logs).
-3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
-   Consensus Study (this branch, independently `APPROVE`d by
+     across all 7 node logs). Subsequent runtime commits landed on `main` through
+     `864ece5a6`, so this `0a39d4f50` pass remains source-bound to `0a39d4f50`
+     and is not automatically attributed to `864ece5a6`.
+     - **Recovered `864ece5a6` physical qualification runs** (`bootedSrcFingerprint:
+       ` `7a83e6aa553d412a`, preserved in
+       `track-restart6-20261213/test-output/`):
+       - **3-host lab Scenario A smoke (`local-045-smoke-864ece5a6`):**
+         `completed`, `closureComplete: true`, `lagrange/scenarioA/smoke`
+         `valid-observed`, **9/9 semantic gate PASS** (including live container
+         restart durability on `192.168.86.20` with exact
+         `stateBeforeRestartSha256 === stateAfterRestartSha256`, `56/56` RF=3
+         partitions recovered in `37.8s`); campaign `exitCode: 3` only because
+         historical version anchors (`@v0.4.0/@v0.4.2/@v0.4.4`) were not
+         measured in this run.
+       - **3-host lab Scenario B v3 (`local-045-sbv3-864ece5a6`):** **2/2
+         completed** (`seedVerified: true`, `finalStateStatus: "reconciled"`,
+         `closureStatus: "complete"`, `0` conflicts/errors; Trial 1 `w=2@2/s`
+         `formationReadyMs=136.3s`, `10/10` committed, `p50=297.1ms`,
+         `p95=534.2ms`; Trial 2 `w=4@4/s` `16/16` committed `3.86/s`,
+         `p50=317.5ms`, `p95=545.8ms`).
+       - **Open qualification blockers observed on `864ece5a6`:** (a) 7-node
+         GCP Scenario B v3 `gcp-045d-sbv3-864ece5a6` failed 240s formation
+         (`readiness_exhausted`, `14` `under_replicated_partitions`); (b)
+         7-node GCP Scenario B v3 `gcp-045e-sbv3-864ece5a6` formed in `327.6s`
+         then failed bulk load (`XX000: No partition found for key:
+         ["acc-2558","ae-2558-17"]`; all 5/5 GCP spend ledgers verified
+         `torn-down` / `cleanupVerified: true`); (c) 3-host lab
+         `fresh-formation-user-table-routability` failed
+         (`e-write-readback-every-node (readback_row_mismatch:public-pg-wire)`
+         and 6 priority partitions stalled in
+         `priority_recovery_rebalancer_handoff_stalled`); (d) 7-on-3
+         `rolling-restart` has not yet been re-qualified on `864ece5a6`+
+         post-repair HEAD.
+     - **Hosted `864ece5a6` CI dispositions preserved & repaired:** Hosted
+       change-gate analysis failed `test:metrics:from-report` on duplication
+       ratchets (`src+scripts` 33/1051 vs 32/1025; `test` 580/20541 vs
+       573/20372), and ordinary proof first-attempt failed 2/1,104 files before
+       passing on standalone retry: `test/scripts/code-navigability-budget.test.js`
+       (`ETIMEDOUT` under `ordinary` `jobs=4` contention; measured `57.87s` real
+       / `83.66s` user CPU -> reclassified `exclusive`) and
+       `test/partition/participant-release-protocol.test.js` line 937
+       (`assert.notEqual(participantCutoverPauseOf(service), null)` caused by
+       `src/node/replica-handler-release-recovery.js` `dispatch()` pushing an
+       in-flight `running.has(partitionId)` wake to `+1000ms`
+       `BOUND.RECOVERY_RETRY_MS`, leaving a stale boot timer that re-opened
+       `services-p1` when CI contention pushed `controlWindowMs > 1000ms`).
+3. **Track B & Track D -- Multi-Raft Increment 1a-1d, Native Raft Increment 2a/2b & Adversarial Metadata
+   Consensus Study (Increment 1a-1d landed on `main` through `6ddb30b93`, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
    - Persisted disambiguated Stage 5 baseline and full Increment 1a-1d
      measurements in
@@ -550,15 +601,20 @@ separate and gated on remaining product blockers and explicit authorization.
      SQLite txs, `-100%` unsynced txs, `-35.4%` p50, `+63.8%` wps; real 3-node
      `PartitionService` `proposeBatch` + zero-timer `queueMicrotask` coalescing
      cuts leader FULL fsyncs `-50% / -75% / -87.5%` at `w=2/4/8` with zero
-     `w=1` penalty; Increment 2 WASM-side `propose_batch` & fused Ready remain
-     design-only until Increment 1 lands).
+     `w=1` penalty; Increment 1a-1d landed on `main` at `6ddb30b93`, followed by
+     Native Raft Increment 2a WASM-side `propose_batch` (`e877f2b10`) and
+     Increment 2b `F2` fused per-group Ready (`7f0e68cdf`, complexity baseline
+     tightened `1540 -> 1538` at `8dd0db9e1`), both integrated and active in the
+     `0a39d4f50` 7-on-3 `rolling-restart` PASS above and subsequent `864ece5a6`
+     qualification runs).
    - Persisted adversarial failure-path Metadata Consensus audit in
      [`metadata-consensus.md`](../specs/consensus-and-execution-economics/metadata-consensus.md)
      (32 internal consumer registrations, 6 non-watchable surfaces, 7 live
      cross-domain invariants including the `releaseControlOwnerFirst ->
      sql_transactions-p1` circularity independently observed above, rejecting
      fixed single-group `meta-tx` in favor of key-addressed sharded transaction
-     custody; design study only, migration NOT approved).
+     custody, plus the `TransactionCustodyBarrier` W1-W6 discriminating model
+     landed at `ee43e575e`; design/model only, migration NOT approved).
 4. **Preserved dirty workspace:** Original `/home/peter/projects/lagrange`
    (`candidate/reconciliation-20261119` @ `edbf84c2d`) remains untouched and
    durably preserved at

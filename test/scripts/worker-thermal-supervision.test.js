@@ -198,6 +198,42 @@ function assertStopCaseOutcome(stop, status, log) {
   }
 }
 
+function buildSuperviseCommand(runner, root, options) {
+  return 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
+    'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
+    'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{' + options +
+    ',read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
+}
+
+function spawnPrivateWorker(t, root, command, timeoutMs = 7000) {
+  const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
+    '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
+  {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
+  const result = once(child, 'close');
+  let log = '';
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on('data', (data) => {
+      log += data;
+    });
+  }
+  const kill = () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  };
+  const timeout = setTimeout(kill, timeoutMs);
+  t.after(() => {
+    clearTimeout(timeout);
+    kill();
+  });
+  return {child, result, getLog: () => log};
+}
+
+async function waitForReadyFile(child, ready, expectedSize, pollMs) {
+  for (let i = 0; i < 200 && child.exitCode === null; i += 1) {
+    if (fs.existsSync(ready) && fs.statSync(ready).size === expectedSize) break;
+    await delay(pollMs);
+  }
+}
+
 // A blocked runner and two signal-resistant descendants, one in another
 // session. Never signal a PID reported by a test child. The only kill target
 // here is the test's own unshare leader while still owned by ChildProcess.
@@ -211,32 +247,10 @@ for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
       'process.execPath,["-e",' + JSON.stringify(sleeper) + '],{stdio:"ignore",detached});' +
       'setTimeout(()=>{},12000)';
     const maxHoldOption = stop === 'hold-timeout' ? ',maxHoldMs:120' : '';
-    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
-      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
-      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:30' + maxHoldOption +
-      ',read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
-    const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
-      '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
-    {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
-    const result = once(child, 'close');
-    let log = '';
-    for (const stream of [child.stdout, child.stderr]) {
-      stream.on('data', (data) => {
-        log += data;
-      });
-    }
-    const kill = () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    };
-    const timeout = setTimeout(kill, 7000);
-    t.after(() => {
-      clearTimeout(timeout); kill();
-    });
-    for (let i = 0; i < 200 && child.exitCode === null; i += 1) {
-      if (fs.existsSync(ready) && fs.statSync(ready).size === 2) break;
-      await delay(20);
-    }
-    assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, log);
+    const command = buildSuperviseCommand(runner, root, 'intervalMs:30' + maxHoldOption);
+    const {child, result, getLog} = spawnPrivateWorker(t, root, command);
+    await waitForReadyFile(child, ready, 2, 20);
+    assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, getLog());
     const [init] = children(child.pid);
     const [parent] = children(init);
     const sleepers = children(parent);
@@ -244,7 +258,7 @@ for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
     assert.ok(sleepers.every(live));
     triggerStopCase(stop, child, cpu, write, remove);
     const [status] = await result;
-    assertStopCaseOutcome(stop, status, log);
+    assertStopCaseOutcome(stop, status, getLog());
     assert.ok([init, parent, ...sleepers].every((pid) => !live(pid)));
   });
 }
@@ -263,32 +277,10 @@ test('private worker pauses namespace descendants on 75C hold, respects 68C hyst
       'const kids=[true,false].map(detached=>cp.spawn(process.execPath,["-e",' +
       JSON.stringify(sleeper) + '],{stdio:"ignore",detached}));' +
       'let left=kids.length;for(const k of kids)k.on("close",()=>{if(--left===0)process.exit(0);});';
-    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
-      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
-      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:25,maxHoldMs:5000,' +
-      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
-    const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
-      '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
-    {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
-    const result = once(child, 'close');
-    let log = '';
-    for (const stream of [child.stdout, child.stderr]) {
-      stream.on('data', (data) => {
-        log += data;
-      });
-    }
-    const kill = () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    };
-    const timeout = setTimeout(kill, 7000);
-    t.after(() => {
-      clearTimeout(timeout); kill();
-    });
-    for (let i = 0; i < 200 && child.exitCode === null; i += 1) {
-      if (fs.existsSync(ready) && fs.statSync(ready).size === 2) break;
-      await delay(15);
-    }
-    assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, log);
+    const command = buildSuperviseCommand(runner, root, 'intervalMs:25,maxHoldMs:5000');
+    const {child, result, getLog} = spawnPrivateWorker(t, root, command);
+    await waitForReadyFile(child, ready, 2, 15);
+    assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, getLog());
     const [init] = children(child.pid);
     const [parent] = children(init);
     const sleepers = children(parent);
@@ -299,8 +291,8 @@ test('private worker pauses namespace descendants on 75C hold, respects 68C hyst
       await delay(15);
     }
     assert.ok([parent, ...sleepers].every((pid) => procState(pid) === 'T'),
-      '75C hold must SIGSTOP parent and detached descendants: ' + log);
-    assert.match(log, /thermal: watchdog hold - CPU package 75C >= 75C \(pausing until <= 68C\)/u);
+      '75C hold must SIGSTOP parent and detached descendants: ' + getLog());
+    assert.match(getLog(), /thermal: watchdog hold - CPU package 75C >= 75C \(pausing until <= 68C\)/u);
     write(cpu, '70000');
     await delay(80);
     assert.ok([parent, ...sleepers].every((pid) => procState(pid) === 'T'),
@@ -308,8 +300,8 @@ test('private worker pauses namespace descendants on 75C hold, respects 68C hyst
     write('proceed', 'go');
     write(cpu, '68000');
     const [status] = await result;
-    assert.equal(status, 0, log);
-    assert.match(log, /thermal: watchdog cooled - resuming/u);
+    assert.equal(status, 0, getLog());
+    assert.match(getLog(), /thermal: watchdog cooled - resuming/u);
     assert.equal(fs.readFileSync(done, 'utf8'), 'dd');
   });
 
@@ -319,34 +311,15 @@ test('private worker waits out an initial 75C hold before spawning child, then l
     const started = path.join(root, 'started');
     write(cpu, '76000');
     const runner = 'require("node:fs").writeFileSync(' + JSON.stringify(started) + ',"yes");';
-    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
-      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
-      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:25,maxHoldMs:5000,' +
-      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
-    const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
-      '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
-    {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
-    const result = once(child, 'close');
-    let log = '';
-    for (const stream of [child.stdout, child.stderr]) {
-      stream.on('data', (data) => {
-        log += data;
-      });
-    }
-    const timeout = setTimeout(() => {
-      if (child.exitCode === null) child.kill('SIGKILL');
-    }, 5000);
-    t.after(() => {
-      clearTimeout(timeout);
-      if (child.exitCode === null) child.kill('SIGKILL');
-    });
-    for (let i = 0; i < 100 && !log.includes('watchdog hold'); i += 1) await delay(15);
-    assert.match(log, /thermal: watchdog hold - CPU package 76C >= 75C/u);
+    const command = buildSuperviseCommand(runner, root, 'intervalMs:25,maxHoldMs:5000');
+    const {result, getLog} = spawnPrivateWorker(t, root, command, 5000);
+    for (let i = 0; i < 100 && !getLog().includes('watchdog hold'); i += 1) await delay(15);
+    assert.match(getLog(), /thermal: watchdog hold - CPU package 76C >= 75C/u);
     assert.equal(fs.existsSync(started), false, 'child must not spawn while hot');
     write(cpu, '67000');
     const [status] = await result;
-    assert.equal(status, 0, log);
-    assert.match(log, /thermal: watchdog cooled - resuming/u);
+    assert.equal(status, 0, getLog());
+    assert.match(getLog(), /thermal: watchdog cooled - resuming/u);
     assert.equal(fs.readFileSync(started, 'utf8'), 'yes');
   });
 
@@ -356,10 +329,7 @@ test('explicit paced-unmeasurable mode admits sensorless WSL2 hosts while strict
     remove(cpu);
     const ran = path.join(root, 'ran');
     const runner = 'require("node:fs").writeFileSync(' + JSON.stringify(ran) + ',"ok");';
-    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
-      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
-      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:25,' +
-      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
+    const command = buildSuperviseCommand(runner, root, 'intervalMs:25');
     const invoke = (extraEnv = {}) => spawnSync('/usr/bin/unshare', [
       '--user', '--map-current-user', '--pid', '--fork', '--mount-proc', '--kill-child=KILL',
       process.execPath, '--input-type=module', '-e', command,
@@ -726,38 +696,20 @@ test('a hot claim stops the namespace without waiting for a watchdog tick', asyn
     supervisePlacement([${at('runner.mjs')}],{
       intervalMs:60000,read:()=>({state:'ok',cpuCelsius:52})});
   `;
-  const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
-    '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
-  {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root},
-    stdio: ['ignore', 'pipe', 'pipe']});
-  const result = once(child, 'close');
-  let log = '';
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.on('data', (data) => {
-      log += data;
-    });
-  }
-  const kill = () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  };
-  const timeout = setTimeout(kill, 6500);
-  t.after(() => {
-    clearTimeout(timeout);
-    kill();
-  });
+  const {child, result, getLog} = spawnPrivateWorker(t, root, command, 6500);
   for (let i = 0; i < 250 && child.exitCode === null; i += 1) {
     if (fs.existsSync(path.join(root, 'ready'))) break;
     await delay(15);
   }
-  assert.ok(fs.existsSync(path.join(root, 'ready')), log);
+  assert.ok(fs.existsSync(path.join(root, 'ready')), getLog());
   const [init] = children(child.pid);
   const [classified] = children(init);
   const [active] = children(classified);
   const [sleeper] = children(active);
-  assert.ok(sleeper && live(sleeper), log);
+  assert.ok(sleeper && live(sleeper), getLog());
   write('release', 'release');
   const [status] = await result;
-  assert.equal(status, thermal.THERMAL_REFUSAL_EXIT, log);
-  assert.match(log, /^thermal: thermal-headroom-exhausted - CPU package 88C/mu);
+  assert.equal(status, thermal.THERMAL_REFUSAL_EXIT, getLog());
+  assert.match(getLog(), /^thermal: thermal-headroom-exhausted - CPU package 88C/mu);
   assert.ok([init, classified, active, sleeper].every((pid) => !live(pid)));
 });

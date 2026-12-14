@@ -787,7 +787,7 @@ async function sendReplicaAdmissionRequest(service, request) {
 }
 
 export {
-  driveReplicaAdmission,
+  REPLICA_ADMISSION_REQUEST_STATE, driveReplicaAdmission,
   drivePendingReplicaAdmission,
   handleReplicaAdmissionRequest,
   readCommittedConfChangeState,

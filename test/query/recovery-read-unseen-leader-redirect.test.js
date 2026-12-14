@@ -321,49 +321,55 @@ test('Negative 2 & 3 & 4: quarantined, known non-routable (removing), malformed,
   }
 });
 
+async function runInFlightRedirectMutation(mutateInFlight) {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const harness = buildExecutorHarness({
+    deliverImpl: async (address, request) => {
+      if (address === FOLLOWER_ADDR) {
+        return buildDeliveryEnvelope({acknowledged: true}, {
+          leaderAddress: NEW_LEADER_ADDR,
+          redirect: QUERY_RESPONSE_TYPE.LEADER_REDIRECT,
+          success: false,
+        });
+      }
+      entered.resolve();
+      await release.promise;
+      return buildDeliveryEnvelope({acknowledged: true}, {
+        readAuthorityWitness: buildLeaderWitness({
+          leaderRead: request.leaderRead,
+          nodeId: NEW_LEADER_NODE,
+          replicaId: NEW_LEADER_REPLICA,
+          term: 3,
+        }),
+        rowSetComplete: true,
+        rows: [{endpoint_id: 'ep-1'}],
+        success: true,
+      });
+    },
+  });
+  const readPromise = harness.executor.executeOnPartition(
+    PARTITION, READ_SQL, ['ep-1'], true, true, false, RECOVERY_READ_OPTIONS,
+  );
+  await entered.promise;
+  mutateInFlight(harness);
+  release.resolve();
+  return readPromise;
+}
+
 test('Negative 5, 6, 7: peer socket swap mid-flight, stale term below floor, and origin removed mid-flight all fail closed', async () => {
   // (5) Peer socket replaced mid-flight on redirected unseen target
   {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const {conns, executor} = buildExecutorHarness({
-      deliverImpl: async (address, request) => {
-        if (address === FOLLOWER_ADDR) {
-          return buildDeliveryEnvelope({acknowledged: true}, {
-            leaderAddress: NEW_LEADER_ADDR,
-            redirect: QUERY_RESPONSE_TYPE.LEADER_REDIRECT,
-            success: false,
-          });
-        }
-        entered.resolve();
-        await release.promise;
-        return buildDeliveryEnvelope({acknowledged: true}, {
-          readAuthorityWitness: buildLeaderWitness({
-            leaderRead: request.leaderRead,
-            nodeId: NEW_LEADER_NODE,
-            replicaId: NEW_LEADER_REPLICA,
-            term: 3,
-          }),
-          rowSetComplete: true,
-          rows: [{endpoint_id: 'ep-1'}],
-          success: true,
-        });
-      },
+    const res = await runInFlightRedirectMutation(({conns}) => {
+      conns.set(NEW_LEADER_NODE, {
+        authenticated: true,
+        bootIncarnation: 'boot-nl-2',
+        connectionId: 'conn-nl-2',
+        generation: 2,
+        socket: {id: 'sock-nl-2'},
+        state: 'connected',
+      });
     });
-    const readPromise = executor.executeOnPartition(
-      PARTITION, READ_SQL, ['ep-1'], true, true, false, RECOVERY_READ_OPTIONS,
-    );
-    await entered.promise;
-    conns.set(NEW_LEADER_NODE, {
-      authenticated: true,
-      bootIncarnation: 'boot-nl-2',
-      connectionId: 'conn-nl-2',
-      generation: 2,
-      socket: {id: 'sock-nl-2'},
-      state: 'connected',
-    });
-    release.resolve();
-    const res = await readPromise;
     assert.equal(res.success, false);
     assert.equal(res.failureCode, READ_ROUTE_SUPERSEDED_CODE);
   }
@@ -438,41 +444,11 @@ test('Negative 5, 6, 7: peer socket swap mid-flight, stale term below floor, and
 
   // (7) Origin follower removed from cache while unseen redirect is in flight
   {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const {cache, executor} = buildExecutorHarness({
-      deliverImpl: async (address, request) => {
-        if (address === FOLLOWER_ADDR) {
-          return buildDeliveryEnvelope({acknowledged: true}, {
-            leaderAddress: NEW_LEADER_ADDR,
-            redirect: QUERY_RESPONSE_TYPE.LEADER_REDIRECT,
-            success: false,
-          });
-        }
-        entered.resolve();
-        await release.promise;
-        return buildDeliveryEnvelope({acknowledged: true}, {
-          readAuthorityWitness: buildLeaderWitness({
-            leaderRead: request.leaderRead,
-            nodeId: NEW_LEADER_NODE,
-            replicaId: NEW_LEADER_REPLICA,
-            term: 3,
-          }),
-          rowSetComplete: true,
-          rows: [{endpoint_id: 'ep-1'}],
-          success: true,
-        });
-      },
+    const res = await runInFlightRedirectMutation(({cache}) => {
+      cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.DELETE, {
+        service_id: FOLLOWER_REPLICA,
+      });
     });
-    const readPromise = executor.executeOnPartition(
-      PARTITION, READ_SQL, ['ep-1'], true, true, false, RECOVERY_READ_OPTIONS,
-    );
-    await entered.promise;
-    cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.DELETE, {
-      service_id: FOLLOWER_REPLICA,
-    });
-    release.resolve();
-    const res = await readPromise;
     assert.equal(res.success, false);
     assert.deepEqual(res.rows, []);
     assert.equal(res.failureCode, OWNER_FACT_UNAVAILABLE_REASON.PUBLISHED_LEADER_UNUSABLE);

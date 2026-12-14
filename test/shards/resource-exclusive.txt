@@ -1,7 +1,13 @@
 # Shared-output and aggregate-sensitive tests. These tests own process-global
 # evidence paths or consume enough of the host that co-scheduling changes their
 # meaning. The classified runner executes the complete set serially.
+#
+# Measured 2026-12-14 on 864ece5a6 (20-core controller, jobs=1):
+#   57.87s real / 83.66s user CPU / 1.45x cores  code-navigability-budget
+#   (spawns two full-repo AST/ESLint scans with timeout=170_000; hit ETIMEDOUT
+#    under ordinary jobs=4 contention on the 2-vCPU hosted change-gate runner).
 
 test/distributed/harness/__tests__/comparative-efficiency-claim-projection.test.js
+test/scripts/code-navigability-budget.test.js
 test/scripts/exact-election-evidence-same-turn-model-contract.test.js
 test/scripts/local-leader-row-visibility-model-contract.test.js
