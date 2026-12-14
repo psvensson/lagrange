@@ -12,7 +12,7 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 335,
+    "placement-rebalance": 336,
     "query-sql": 263,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,8 +25,8 @@
     "transport-messaging": 127,
     "wasm-toolchain": 75
   },
-  "censusSize": 3116,
-  "digest": "fnv1a32-6c863861",
+  "censusSize": 3117,
+  "digest": "fnv1a32-6f846822",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-0142163c",
   "classes": {
@@ -2329,6 +2329,7 @@
     "test/rebalancer/priority-follow-up-target-readiness.test.js": "placement-rebalance",
     "test/rebalancer/priority-publication-per-leg-evidence-census.test.js": "placement-rebalance",
     "test/rebalancer/priority-recovery-dispatch-pending-timeout-reentry.test.js": "placement-rebalance",
+    "test/rebalancer/priority-recovery-drain-failed-source-removal-required.test.js": "placement-rebalance",
     "test/rebalancer/priority-recovery-follow-up-count-aware-add-gate.test.js": "placement-rebalance",
     "test/rebalancer/priority-recovery-planning-gate-diagnostic.test.js": "placement-rebalance",
     "test/rebalancer/priority-recovery-reserved-slot-authoritative-admission.test.js": "placement-rebalance",

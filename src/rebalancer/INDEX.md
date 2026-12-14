@@ -90,7 +90,7 @@ documentClass: generated
 - [operation-workflow-priority-recovery-errors.js](operation-workflow-priority-recovery-errors.js) - Build priority recovery superseded target error message. (importers: few)
 - [operation-workflow-priority-recovery-superseded-target-decision.js](operation-workflow-priority-recovery-superseded-target-decision.js) - No leading comment; first export: PRIORITY_RECOVERY_SUPERSEDED_TARGET_DECISION_STATE. (importers: few)
 - [operation-workflow-reconcile-outcome.js](operation-workflow-reconcile-outcome.js) - No leading comment; first export: OPERATION_RECONCILE_OUTCOME. (importers: hub)
-- [operation-workflow-recovery-drain.js](operation-workflow-recovery-drain.js) - A remote non-owner settles an intermediate priority ADD whose owner is unavailable when the operation's OWN target... (importers: one)
+- [operation-workflow-recovery-drain.js](operation-workflow-recovery-drain.js) - A remote non-owner settles an intermediate priority ADD whose owner is unavailable when the operation's OWN target... (importers: few)
 - [operation-workflow-recovery-observation.js](operation-workflow-recovery-observation.js) - No leading comment; first export: OperationWorkflowRecoveryObservation. (importers: one)
 - [operation-workflow-recovery-reconcile-dispatch-pending.js](operation-workflow-recovery-reconcile-dispatch-pending.js) - No leading comment; first export: applyPriorityRecoveryDispatchPendingOwnerProgress. (importers: few)
 - [operation-workflow-recovery-reconcile-shared.js](operation-workflow-recovery-reconcile-shared.js) - No leading comment; first export: OPERATION_WORKFLOW_OWNER_SEGMENT_7_STAGE_SHARED. (importers: hub)

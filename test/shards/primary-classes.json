@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2728,
+    "unit": 2729,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3116,
-  "digest": "fnv1a32-27d80a71",
+  "censusSize": 3117,
+  "digest": "fnv1a32-b5d43ea3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2310,6 +2310,7 @@
     "test/rebalancer/priority-follow-up-target-readiness.test.js": "unit",
     "test/rebalancer/priority-publication-per-leg-evidence-census.test.js": "unit",
     "test/rebalancer/priority-recovery-dispatch-pending-timeout-reentry.test.js": "unit",
+    "test/rebalancer/priority-recovery-drain-failed-source-removal-required.test.js": "unit",
     "test/rebalancer/priority-recovery-follow-up-count-aware-add-gate.test.js": "unit",
     "test/rebalancer/priority-recovery-planning-gate-diagnostic.test.js": "unit",
     "test/rebalancer/priority-recovery-reserved-slot-authoritative-admission.test.js": "unit",
