@@ -477,6 +477,58 @@ separate and gated on remaining product blockers and explicit authorization.
      entry (`beginReplaceOwnerEvaluation`). Proved RED -> GREEN in
      `test/rebalancer/replace-effect-revalidation-self-refresh.test.js` and
      `test/rebalancer/replace-remove-safety-wake-property.test.js`.
+     Subsequent iterative live 7-on-3 physical-host `rolling-restart` witnesses
+     (`2806f0f3f` through `d101d88aa`) surfaced and discharged eleven additional
+     systematic product defects plus one harness split-lineage verifier defect
+     (every commit independently `APPROVE`d by `subagent:dce4add3`, complexity
+     ratchet tightened `1538 -> 1534`):
+     (1) `3db0ace37`: `answerSettledRemoteWrite` forwards `operationId` and
+     `idempotencyKey` on post-failover settled remote-write commit witnesses;
+     (2) `149f63557`: fail-closed split-lineage-aware read-authority verifier
+     (`test/distributed/harness/acknowledged-write-visibility.js`);
+     (3) `2d3e5f3e0` + `9a451890a`: control-plane incarnation-write error
+     unpoisoning and readback `NOT_APPLIED` classification for untouched older
+     incarnations (`endpoint-incarnation-authority.js`);
+     (4) `2191ff9d6`: live-router inbound transport guard (`getNodeInboundActivityAt`)
+     preventing false permanent-loss retirement during reconnects, plus
+     `services-p1` self-source `REPLACE` exclusion;
+     (5) `60c96d3df`: 3-link convergence deadlock repair (pre-intent `ACTIVE`
+     `REPLACE` termination at `<= minReplicaCount`, non-ledger placement
+     unstarving, host-spread preference in autonomous recovery);
+     (6) `7ff31cfc1`: durable-rejoin registration retries (`2 -> 6`), bounded
+     partition activation concurrency (`4`), and preserved-resume dedup;
+     (7) `19efc237f`: silent `quorum = 3/4` orphaned `syncing` voter retirement
+     (`failedOrDeadDeficit`, authoritative untracked `VOTER_RETIREMENT`, Raft
+     `ABSENT` before `SERVICES` delete);
+     (8) `8ee974687`: fail-closed unseen-leader pre-CDC recovery-read redirect;
+     (9) `80c5f3801` + `e766ace01`: single-table `readCommittedNodes()`
+     decoupling breaking `nodes-p1 <-> control_plane_publications-p1` circularity
+     with armed lease-expiry invalidation;
+     (10) `c9eb385d7` + `ab38bf79c`: `ServiceResponseWriter` real-time kernel
+     flushed-byte stall clock (`_handle.bytesWritten - _handle.writeQueueSize`),
+     priority-aware `CRITICAL`/`READINESS` `SERVICE_RESPONSE` headroom up to
+     `6 MiB`, and pre-`ws.send` `peer_socket_buffer` backpressure on
+     `SERVICE_MESSAGE` preserving `>= 2 MiB` Raft headroom;
+     (11) `d101d88aa`: prevented permanent 2/4 Raft quorum loss & on-disk voter
+     deletion (gating recovery-intent self-fence and `SELECT_BY_SOURCE_REPLICA_ID`
+     on `isRecoverySourceAbsentFromVoters` with `RemoveNode` fencing on
+     `MEMBERSHIP_CHANGED`, publishing promoted target `SERVICES` rows while
+     source still retires, protecting non-excluded committed voters in
+     `sweepRemovedReplicaCleanupDebt`, and restoring/admitting unpublished
+     promoted recovery-target voters on durable rejoin);
+     (12) `ff8666c38` + `0a39d4f50`: `OperationWorkflowRecoveryDrain` maps
+     `ReplicaStatus.FAILED -> REMOVAL_REQUIRED` (never `REMOVAL_CONFIRMED`),
+     parked `CREATE_REPLICA` retained activations attach terminal wakes, and
+     `recoverRetainedCreateAdmissionRows` prioritizes locally-claimed rows with
+     one boot-incarnation check per scan.
+     **Live 7-on-3 physical-host `rolling-restart` PASS on `0a39d4f50`**
+     (`tv-dator`, `adams-gamla`, `lenovo-laptop`, 3+2+2 packed hosts,
+     composed atop `origin/main` `ee43e575e` including Native Raft Inc 2a
+     `propose_batch` + Inc 2b `F2` Fused Ready): **1/1 PASS** (`809.4s`,
+     6/6 sequential restarts closed cleanly, `688` load ops / `685` succeeded
+     `99.6%`, `p50=146ms`, `0` invariant breaches, `lossDetected: false` across
+     all 7 nodes, and **`0` `ServiceResponseWriter` socket resets** across all
+     7 node logs).
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
