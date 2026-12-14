@@ -402,10 +402,29 @@ function isAbortActivationError(options, error) {
     error?.abortedAfterSubmission === true;
 }
 
-async function handlePartitionActivationEntryError(options, entry, error) {
+const ACTIVATION_ENTRY_OUTCOME = Object.freeze({
+  ACTIVATED: 'activated',
+  SUPERSEDED: 'superseded',
+  DEFERRED: 'deferred',
+  FATAL: 'fatal',
+});
+
+function classifyPartitionActivationEntryError(options, error) {
   if (isAbortActivationError(options, error)) {
-    throw error;
+    return ACTIVATION_ENTRY_OUTCOME.FATAL;
   }
+  if (options.retireSupersededReplicas === true &&
+      isSupersededReplicaActivationError(error)) {
+    return ACTIVATION_ENTRY_OUTCOME.SUPERSEDED;
+  }
+  if (isTransientActivationError(error)) {
+    return ACTIVATION_ENTRY_OUTCOME.DEFERRED;
+  }
+  return ACTIVATION_ENTRY_OUTCOME.FATAL;
+}
+
+async function handlePartitionActivationEntryError(options, entry, error) {
+  const outcome = classifyPartitionActivationEntryError(options, error);
   const payload = {
     partitionId: entry.partitionId,
     replicaId: entry.replicaId,
@@ -413,18 +432,75 @@ async function handlePartitionActivationEntryError(options, entry, error) {
     service: entry.service,
     error,
   };
-  if (options.retireSupersededReplicas === true &&
-      isSupersededReplicaActivationError(error)) {
+  switch (outcome) {
+  case ACTIVATION_ENTRY_OUTCOME.SUPERSEDED:
     await Promise.resolve(options.onSupersededReplica?.(payload));
-    return;
-  }
-  if (isTransientActivationError(error)) {
+    return {activated: false, outcome, error};
+  case ACTIVATION_ENTRY_OUTCOME.DEFERRED:
     await Promise.resolve(options.onDeferredActivation?.(payload));
     if (options.deferTransientFailures === true) {
-      return;
+      return {activated: false, outcome, error};
     }
+    throw error;
+  default:
+    throw error;
   }
-  throw error;
+}
+
+const DEFAULT_PARTITION_ACTIVATION_CONCURRENCY = 4;
+
+function resolvePartitionActivationConcurrency(options, entryCount) {
+  const configured = options?.concurrency;
+  const cap = Number.isInteger(configured) && configured >= 1 ?
+    configured :
+    DEFAULT_PARTITION_ACTIVATION_CONCURRENCY;
+  return Math.min(cap, entryCount);
+}
+
+async function activateSinglePartitionServiceEntry(
+  owner,
+  options,
+  entry,
+  isReplicaHandlerRegistered,
+  nowFn,
+) {
+  const {
+    partitionId,
+    replicaId,
+    registrationEvidence,
+    expectedReplicaIncarnation,
+    service,
+  } = entry;
+  try {
+    const budget = resolveRemainingActivationBudget(options, nowFn, replicaId);
+    await owner.activateReplica({
+      partitionId,
+      replicaId,
+      nodeId: options.nodeId,
+      service,
+      registrationEvidence,
+      expectedReplicaIncarnation,
+      ...budget,
+      // Checked inside the replica's lifecycle lane immediately before the
+      // ACTIVE CAS (the preflight above is only an early refusal).
+      isEffectHandlerCurrent: () =>
+        isReplicaHandlerRegistered(replicaId, service) === true,
+    });
+    if (options.signal?.aborted) {
+      throw buildPostSubmissionAbortError(replicaId, options.signal.reason || null);
+    }
+    await settlePartitionServiceActiveAdmission({
+      partitionId,
+      replicaId,
+      service,
+    });
+    return {
+      activated: true,
+      outcome: ACTIVATION_ENTRY_OUTCOME.ACTIVATED,
+    };
+  } catch (error) {
+    return handlePartitionActivationEntryError(options, entry, error);
+  }
 }
 
 async function activatePartitionServiceRows(options = {}) {
@@ -436,49 +512,47 @@ async function activatePartitionServiceRows(options = {}) {
   }
   const {entries, isReplicaHandlerRegistered} =
     await preflightPartitionServiceActivationEntries(options);
+  if (entries.length === 0) {
+    return 0;
+  }
   const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
   const owner = new PartitionServiceRowOwner({
     systemTableWriter: options.systemTableWriter,
     replicaStateMachine: options.replicaStateMachine,
     now: nowFn,
   });
+  const workerCount = resolvePartitionActivationConcurrency(options, entries.length);
+  let nextIndex = 0;
   let activatedCount = 0;
+  let firstFatalError = null;
 
-  for (const entry of entries) {
-    const {
-      partitionId,
-      replicaId,
-      registrationEvidence,
-      expectedReplicaIncarnation,
-      service,
-    } = entry;
-    try {
-      const budget = resolveRemainingActivationBudget(options, nowFn, replicaId);
-      await owner.activateReplica({
-        partitionId,
-        replicaId,
-        nodeId: options.nodeId,
-        service,
-        registrationEvidence,
-        expectedReplicaIncarnation,
-        ...budget,
-        // Checked inside the replica's lifecycle lane immediately before the
-        // ACTIVE CAS (the preflight above is only an early refusal).
-        isEffectHandlerCurrent: () =>
-          isReplicaHandlerRegistered(replicaId, service) === true,
-      });
-      if (options.signal?.aborted) {
-        throw buildPostSubmissionAbortError(replicaId, options.signal.reason || null);
+  const runWorker = async () => {
+    while (firstFatalError === null && nextIndex < entries.length) {
+      const entry = entries[nextIndex];
+      nextIndex += 1;
+      try {
+        const result = await activateSinglePartitionServiceEntry(
+          owner,
+          options,
+          entry,
+          isReplicaHandlerRegistered,
+          nowFn,
+        );
+        if (result.activated) {
+          activatedCount += 1;
+        }
+      } catch (error) {
+        if (firstFatalError === null) {
+          firstFatalError = error;
+        }
+        throw error;
       }
-      await settlePartitionServiceActiveAdmission({
-        partitionId,
-        replicaId,
-        service,
-      });
-      activatedCount += 1;
-    } catch (error) {
-      await handlePartitionActivationEntryError(options, entry, error);
     }
+  };
+
+  await Promise.allSettled(Array.from({length: workerCount}, () => runWorker()));
+  if (firstFatalError !== null) {
+    throw firstFatalError;
   }
 
   return activatedCount;

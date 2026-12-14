@@ -153,6 +153,7 @@ class NodeJoiningMessageGroupRuntimeDelegation extends NodeJoiningReplicaDescrip
     const replicaId = options.replicaId;
     if (this.partitionServices.get(replicaId) === partition) {
       this.partitionServices.delete(replicaId);
+      this.forgetActivatedJoinPartitionReplica(replicaId);
     }
     if (handler === this.replicaHandler && handler?.localServices.get(replicaId) === partition) {
       handler.localServices.delete(replicaId);
@@ -497,6 +498,21 @@ class NodeJoiningMessageGroupRuntimeDelegation extends NodeJoiningReplicaDescrip
   }
   clearDeferredPartitionServiceRowActivations() {
     this.deferredPartitionActivationOwner?.clear();
+    this.activatedJoinPartitionReplicaServices?.clear();
+  }
+  isJoinPartitionReplicaAlreadyActivated(replicaId, service) {
+    return Boolean(service) &&
+      this.activatedJoinPartitionReplicaServices?.get(replicaId) === service;
+  }
+  recordActivatedJoinPartitionReplica(replicaId, service) {
+    if (!service) return;
+    if (!(this.activatedJoinPartitionReplicaServices instanceof Map)) {
+      this.activatedJoinPartitionReplicaServices = new Map();
+    }
+    this.activatedJoinPartitionReplicaServices.set(replicaId, service);
+  }
+  forgetActivatedJoinPartitionReplica(replicaId) {
+    this.activatedJoinPartitionReplicaServices?.delete(replicaId);
   }
   async retryDeferredPartitionServiceRowsIfNeeded() {
     if (!this.deferredPartitionActivationOwner) return 0;
@@ -544,6 +560,7 @@ class NodeJoiningMessageGroupRuntimeDelegation extends NodeJoiningReplicaDescrip
       },
     );
     this.partitionServices.delete(replicaId);
+    this.forgetActivatedJoinPartitionReplica(replicaId);
     this.replicaHandler?.localServices?.delete?.(replicaId);
     this.replicaHandler?.localReplicas?.delete?.(replicaId);
     await this.shutdownSupersededJoinPartitionReplica(
@@ -622,6 +639,7 @@ class NodeJoiningMessageGroupRuntimeDelegation extends NodeJoiningReplicaDescrip
     for (const [replicaId, service] of partitionServices.entries()) {
       if (!deferredIds.has(replicaId) && !supersededIds.has(replicaId)) {
         owner.markSettled(replicaId, service);
+        this.recordActivatedJoinPartitionReplica(replicaId, service);
       }
     }
     if (owner.hasPending()) {

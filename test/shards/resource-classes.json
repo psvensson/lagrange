@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3083,
+    "ordinary": 3084,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3110,
-  "digest": "fnv1a32-8a027bd8",
+  "censusSize": 3111,
+  "digest": "fnv1a32-ff07514e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -161,6 +161,7 @@
     "test/bootstrap/durable-rejoin-partition-activation-recovery.test.js": "ordinary",
     "test/bootstrap/durable-rejoin-partition-restore-planner.test.js": "ordinary",
     "test/bootstrap/durable-rejoin-registration-invariants.test.js": "ordinary",
+    "test/bootstrap/durable-rejoin-registration-retries-and-bounded-activation.test.js": "ordinary",
     "test/bootstrap/durable-rejoin-storage-admission.test.js": "ordinary",
     "test/bootstrap/dynamic-partition-cdc-subscription.test.js": "ordinary",
     "test/bootstrap/fresh-join-multi-peer-contact.test.js": "ordinary",

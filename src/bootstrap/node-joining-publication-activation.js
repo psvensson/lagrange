@@ -118,11 +118,19 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
     }
     this.applySystemCacheToPartitions?.(systemTableCache);
     this.startDurableRejoinLocalPartitionElections(restoredPlans);
-    await this.activateJoinPartitionServiceRows(restoredReplicaIds, {
-      deferTransientFailures: true,
-      retireSupersededReplicas: true,
-      expectedReplicaIncarnationByReplicaId,
-    });
+    const pendingActivationReplicaIds = restoredReplicaIds.filter(
+      (replicaId) => !this.isJoinPartitionReplicaAlreadyActivated?.(
+        replicaId,
+        this.partitionServices.get(replicaId),
+      ),
+    );
+    if (pendingActivationReplicaIds.length > 0) {
+      await this.activateJoinPartitionServiceRows(pendingActivationReplicaIds, {
+        deferTransientFailures: true,
+        retireSupersededReplicas: true,
+        expectedReplicaIncarnationByReplicaId,
+      });
+    }
     this.durableRejoinRestoreState =
       this.hasPendingDeferredPartitionServiceActivations?.() === true ?
         JOIN_REJOIN_PROMOTION_RESTORE_STATE.RESTORING :

@@ -4,12 +4,12 @@
   "counts": {
     "unit": 2723,
     "integration": 143,
-    "bootstrap": 237,
+    "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3110,
-  "digest": "fnv1a32-70b230ba",
+  "censusSize": 3111,
+  "digest": "fnv1a32-858e4506",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -162,6 +162,7 @@
     "test/bootstrap/durable-rejoin-partition-activation-recovery.test.js": "bootstrap",
     "test/bootstrap/durable-rejoin-partition-restore-planner.test.js": "bootstrap",
     "test/bootstrap/durable-rejoin-registration-invariants.test.js": "bootstrap",
+    "test/bootstrap/durable-rejoin-registration-retries-and-bounded-activation.test.js": "bootstrap",
     "test/bootstrap/durable-rejoin-storage-admission.test.js": "bootstrap",
     "test/bootstrap/dynamic-partition-cdc-subscription.test.js": "bootstrap",
     "test/bootstrap/fresh-join-multi-peer-contact.test.js": "bootstrap",

@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 22,
-    "bootstrap-membership": 380,
+    "bootstrap-membership": 381,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 252,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3110,
-  "digest": "fnv1a32-a914dae6",
+  "censusSize": 3111,
+  "digest": "fnv1a32-502e91f9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d9b77360",
+  "observationDigest": "fnv1a32-94c351cd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -181,6 +181,7 @@
     "test/bootstrap/durable-rejoin-partition-activation-recovery.test.js": "bootstrap-membership",
     "test/bootstrap/durable-rejoin-partition-restore-planner.test.js": "bootstrap-membership",
     "test/bootstrap/durable-rejoin-registration-invariants.test.js": "bootstrap-membership",
+    "test/bootstrap/durable-rejoin-registration-retries-and-bounded-activation.test.js": "bootstrap-membership",
     "test/bootstrap/durable-rejoin-storage-admission.test.js": "bootstrap-membership",
     "test/bootstrap/dynamic-partition-cdc-subscription.test.js": "bootstrap-membership",
     "test/bootstrap/fresh-join-multi-peer-contact.test.js": "bootstrap-membership",
@@ -3949,6 +3950,14 @@
     "test/bootstrap/durable-rejoin-registration-invariants.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js"
+      ]
+    },
+    "test/bootstrap/durable-rejoin-registration-retries-and-bounded-activation.test.js": {
+      "files": [
+        "src/bootstrap/phases/query-system-state-phase.js",
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/bootstrap/dynamic-partition-cdc-subscription.test.js": {
