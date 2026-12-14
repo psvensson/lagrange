@@ -202,6 +202,21 @@ function canReconcileRemovedReplica(replica, partitionId, shortcutAllowed) {
     shortcutAllowed;
 }
 
+function answerAlreadyRemovedCleanupError(
+  handler, request, operationId, replicaId, partitionId, error,
+) {
+  if (request?.[ReplicaOperationField.GROUP_RETIREMENT]) {
+    return handler.answerRemovedGroupMember(request, error);
+  }
+  handler.logger.error(REPLICA_HANDLER_LOG_MSG.REMOVE_FAILED, {
+    operationId, replicaId, partitionId, error: error.message, stack: error.stack,
+  });
+  return handler.buildReplicaOperationResponse(
+    ReplicaOperationResponseStatus.ERROR,
+    buildRemovalErrorResponseFields(error, {operationId, replicaId, nodeId: handler.nodeId}),
+  );
+}
+
 function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
   class ReplicaHandlerRemoveRequestMethods {
     /**
@@ -440,28 +455,6 @@ function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
         },
       );
     }
-    async answerAlreadyRemovedReplicaRequest(request, operationId, replicaId, partitionId) {
-      try {
-        await this.reconcileRemovedReplicaCleanup(replicaId, partitionId, operationId);
-      } catch (error) {
-        if (request?.[ReplicaOperationField.GROUP_RETIREMENT]) {
-          return this.answerRemovedGroupMember(request, error);
-        }
-        this.logger.error(REPLICA_HANDLER_LOG_MSG.REMOVE_FAILED, {
-          operationId, replicaId, partitionId, error: error.message, stack: error.stack,
-        });
-        return this.buildReplicaOperationResponse(
-          ReplicaOperationResponseStatus.ERROR,
-          buildRemovalErrorResponseFields(error, {operationId, replicaId, nodeId: this.nodeId}),
-        );
-      }
-      this.logger.info(REPLICA_HANDLER_LOG_MSG.REMOVE_ALREADY_REMOVED, {
-        replicaId, nodeId: this.nodeId,
-      });
-      return this.buildReplicaOperationResponse(
-        ReplicaOperationResponseStatus.COMPLETED, {replicaId, nodeId: this.nodeId},
-      );
-    }
     /**
      * Handle REMOVE_REPLICA request.
      * Returns immediately with 'initiated', then does async work.
@@ -589,8 +582,18 @@ function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
         partitionId,
         mayUseLocalRemovalShortcut,
       )) {
-        return this.answerAlreadyRemovedReplicaRequest(
-          request, operationId, replicaId, partitionId,
+        try {
+          await this.reconcileRemovedReplicaCleanup(replicaId, partitionId, operationId);
+        } catch (error) {
+          return answerAlreadyRemovedCleanupError(
+            this, request, operationId, replicaId, partitionId, error,
+          );
+        }
+        this.logger.info(REPLICA_HANDLER_LOG_MSG.REMOVE_ALREADY_REMOVED, {
+          replicaId, nodeId: this.nodeId,
+        });
+        return this.buildReplicaOperationResponse(
+          ReplicaOperationResponseStatus.COMPLETED, {replicaId, nodeId: this.nodeId},
         );
       }
       const cleanupAdmission = await this.admitFailedCreateTargetCleanup(

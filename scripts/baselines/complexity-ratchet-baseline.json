@@ -566,7 +566,7 @@
   "src/node/replica-handler-participant-release.js::Function 'observationStatusDisposition'#1": 27,
   "src/node/replica-handler-remove-execution-methods.js::Method 'buildReplicaRemovalLifecycleSnapshot'#1": 15,
   "src/node/replica-handler-remove-request-methods.js::Async method 'admitFailedCreateTargetCleanup'#1": 15,
-  "src/node/replica-handler-remove-request-methods.js::Async method 'handleRemoveReplica'#1": 26,
+  "src/node/replica-handler-remove-request-methods.js::Async method 'handleRemoveReplica'#1": 24,
   "src/node/replica-handler-runtime-metadata-methods.js::Async method 'hydrateMetadataFromAuthority'#1": 15,
   "src/node/replica-handler-runtime-metadata-methods.js::Method 'mergeHydratedServices'#1": 17,
   "src/node/replica-handler-runtime-metadata-methods.js::Method 'resolveReplicaContext'#1": 20,
