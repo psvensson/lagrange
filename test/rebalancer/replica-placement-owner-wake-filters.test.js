@@ -7,8 +7,13 @@ import {
   PLACEMENT_ADAPTIVE_BUDGET_REASON,
   createAdaptivePlacementBudgetController,
 } from '../../src/rebalancer/replica-placement-adaptive-budget.js';
-import {PLACEMENT_DISPATCH_HOLD} from '../../src/rebalancer/replica-placement-owner-constants.js';
+import {UNIFIED_SERVICE_TYPE} from '../../src/constants/unified-service-lifecycle.js';
 import {
+  PLACEMENT_DISPATCH_HOLD,
+  PLACEMENT_TRIGGER,
+} from '../../src/rebalancer/replica-placement-owner-constants.js';
+import {
+  canSkipBusyServiceOnlyPass,
   hasStorageExclusionChanged,
   shouldWakeOnCommittedLedgerEntry,
 } from '../../src/rebalancer/replica-placement-owner-wake-filters.js';
@@ -241,4 +246,116 @@ test('adaptive placement budget suppresses idle healthy heartbeats but wakes on 
     eventLoopUtilizationPercent: 98,
   }, 12_000);
   assert.equal(wakes, 3);
+});
+
+test('adaptive placement budget suppresses idle heartbeats after boot reset and direct-sensor-less max window', () => {
+  let wakes = 0;
+  const controller = createAdaptivePlacementBudgetController();
+  controller.subscribe(() => {
+    wakes += 1;
+  });
+  const sensorlessHealthyObs = (ts, bootIncarnation = 1) => ({
+    sampledAtMs: ts,
+    bootIncarnation,
+    eventLoopUtilizationPercent: 12,
+    eventLoopDelayP99Ms: 2,
+    mainThreadCpuPercent: 18,
+    memoryAvailableRatio: 0.8,
+    processRssRatio: 0.2,
+    storageHardConstrained: false,
+  });
+
+  // Seed boot incarnation 1, then rotate to boot incarnation 2 with 0 demand -> BOOT_INCARNATION_RESET.
+  controller.recordObservation('n2', sensorlessHealthyObs(500, 1), 500);
+  controller.evaluatePassBudgets({
+    nowMs: 600,
+    nodeInput: {eligibility: {eligibleNodeIds: ['n2'], nodeBoots: new Map([['n2', 1]])}},
+    occupancy: {bySource: new Map([['n2', 0]]), byTarget: new Map([['n2', 0]])},
+    waitingBySource: new Map([['n2', 0]]),
+    waitingByTarget: new Map([['n2', 0]]),
+  });
+  controller.recordObservation('n2', sensorlessHealthyObs(1000, 2), 1000);
+  const bootDecision = controller.evaluatePassBudgets({
+    nowMs: 1100,
+    nodeInput: {eligibility: {eligibleNodeIds: ['n2'], nodeBoots: new Map([['n2', 2]])}},
+    occupancy: {bySource: new Map([['n2', 0]]), byTarget: new Map([['n2', 0]])},
+    waitingBySource: new Map([['n2', 0]]),
+    waitingByTarget: new Map([['n2', 0]]),
+  });
+  assert.equal(bootDecision.sourceDecisions.get('n2').reason,
+    PLACEMENT_ADAPTIVE_BUDGET_REASON.BOOT_INCARNATION_RESET);
+  const wakesAfterBoot = wakes;
+  // Idle follower heartbeats after BOOT_INCARNATION_RESET must NOT wake TARGET_CAPACITY_CHANGED.
+  controller.recordObservation('n2', sensorlessHealthyObs(6000, 2), 6000);
+  controller.recordObservation('n2', sensorlessHealthyObs(11_000, 2), 11_000);
+  assert.equal(wakes, wakesAfterBoot);
+
+  // Sensorless node at its effectiveMaxLimit (initialLimit=6 source / K_TGT=3 target) evaluates
+  // AT_MAXIMUM_WINDOW; subsequent routine heartbeats must NOT wake.
+  const maxDecision = controller.evaluatePassBudgets({
+    nowMs: 11_100,
+    nodeInput: {eligibility: {eligibleNodeIds: ['n2'], nodeBoots: new Map([['n2', 2]])}},
+    occupancy: {bySource: new Map([['n2', 6]]), byTarget: new Map([['n2', 3]])},
+    waitingBySource: new Map([['n2', 4]]),
+    waitingByTarget: new Map([['n2', 4]]),
+  });
+  assert.equal(maxDecision.sourceDecisions.get('n2').reason,
+    PLACEMENT_ADAPTIVE_BUDGET_REASON.AT_MAXIMUM_WINDOW);
+  assert.equal(maxDecision.targetDecisions.get('n2').reason,
+    PLACEMENT_ADAPTIVE_BUDGET_REASON.AT_MAXIMUM_WINDOW);
+  controller.recordObservation('n2', sensorlessHealthyObs(18_000, 2), 18_000);
+  assert.equal(wakes, wakesAfterBoot);
+});
+
+test('canSkipBusyServiceOnlyPass skips only when every dirty service partition is busy and unheld', () => {
+  const serviceOnly = new Set([PLACEMENT_TRIGGER.SERVICES_CHANGED]);
+  const busyCensus = [
+    {entityType: UNIFIED_SERVICE_TYPE.PARTITION, entityId: 'p1', incomplete: true},
+    {entityType: UNIFIED_SERVICE_TYPE.PARTITION, entityId: 'p2', incomplete: true},
+  ];
+  assert.equal(canSkipBusyServiceOnlyPass({
+    triggers: serviceOnly,
+    repeatOnly: false,
+    hasLastDecision: true,
+    serviceScope: {partitionIds: ['p1', 'p2'], unscoped: false},
+    census: busyCensus,
+  }), true);
+  // Any non-busy dirty partition must NOT skip.
+  assert.equal(canSkipBusyServiceOnlyPass({
+    triggers: serviceOnly,
+    repeatOnly: false,
+    hasLastDecision: true,
+    serviceScope: {partitionIds: ['p1', 'p3'], unscoped: false},
+    census: busyCensus,
+  }), false);
+  // Unscoped service wake, repeatOnly diagnostic pass, or dispatchHold must NOT skip.
+  assert.equal(canSkipBusyServiceOnlyPass({
+    triggers: serviceOnly,
+    repeatOnly: false,
+    hasLastDecision: true,
+    serviceScope: {partitionIds: ['p1'], unscoped: true},
+    census: busyCensus,
+  }), false);
+  assert.equal(canSkipBusyServiceOnlyPass({
+    triggers: serviceOnly,
+    repeatOnly: true,
+    hasLastDecision: true,
+    serviceScope: {partitionIds: ['p1'], unscoped: false},
+    census: busyCensus,
+  }), false);
+  assert.equal(canSkipBusyServiceOnlyPass({
+    triggers: serviceOnly,
+    repeatOnly: false,
+    hasLastDecision: true,
+    serviceScope: {partitionIds: ['p1'], unscoped: false},
+    census: [{...busyCensus[0], dispatchHold: PLACEMENT_DISPATCH_HOLD.LEDGER_AWAITING_COPY_IDLE}],
+  }), false);
+  // Any non-service trigger (e.g. LEDGER_COMMIT) must NOT skip.
+  assert.equal(canSkipBusyServiceOnlyPass({
+    triggers: new Set([PLACEMENT_TRIGGER.SERVICES_CHANGED, PLACEMENT_TRIGGER.LEDGER_COMMIT]),
+    repeatOnly: false,
+    hasLastDecision: true,
+    serviceScope: {partitionIds: ['p1'], unscoped: false},
+    census: busyCensus,
+  }), false);
 });

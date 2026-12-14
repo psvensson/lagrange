@@ -1,16 +1,56 @@
-import {COLUMN} from '../constants/index.js';
+import {isDeepStrictEqual} from 'node:util';
+import {COLUMN, TABLES} from '../constants/index.js';
+import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
 import {PARTITION_CDC_COMMAND} from '../partition/partition-cdc-obligation-constants.js';
 import {COPY_PHASE_WORKFLOW_STEPS} from './replica-operation-step-policy.js';
 import {classifyNodeStorageExclusion} from './replica-placement-owner-capacity.js';
 import {isFunction} from './replica-placement-owner-collaborators.js';
-import {PLACEMENT_DISPATCH_HOLD} from './replica-placement-owner-constants.js';
+import {PLACEMENT_DISPATCH_HOLD, PLACEMENT_TRIGGER} from './replica-placement-owner-constants.js';
 
 const CACHE_OP_DELETE = 'DELETE';
 const CACHE_OP_UPDATE = 'UPDATE';
 const SIGNATURE_SEPARATOR = ':';
+const SERVICE_SIG_SEPARATOR = '\0';
+const SERVICE_PLACEMENT_FIELDS = Object.freeze([
+  COLUMN.SERVICE_TYPE, COLUMN.PARTITION_ID, COLUMN.REPLICA_ID, COLUMN.NODE_ID,
+  COLUMN.STATUS, COLUMN.RAFT_ROLE, 'caught_up', 'caughtUp',
+  'cleanup_token', 'previous_state', COLUMN.CREATED_AT,
+]);
 const OPERATION_SIGNATURE_SQL = Object.freeze({
   BY_ID: 'SELECT workflow_step, status, steps_history FROM replica_operations WHERE operation_id = ?',
 });
+
+const servicePlacementSignatureOf = (row) =>
+  SERVICE_PLACEMENT_FIELDS.map((f) => String(row[f] ?? '')).join(SERVICE_SIG_SEPARATOR);
+
+function seedSeenServices(systemTableCache) {
+  const seen = new Map();
+  for (const row of systemTableCache?.getAll?.(TABLES.SERVICES) || []) {
+    const id = row?.[COLUMN.SERVICE_ID];
+    if (typeof id === 'string' && id.length > 0) {
+      seen.set(id, {sig: servicePlacementSignatureOf(row),
+        hasPartition: Boolean(row[COLUMN.PARTITION_ID]), row});
+    }
+  }
+  return seen;
+}
+
+const isNoOpServiceUpdate = (prev, row, sig, op) => op === CACHE_OP_UPDATE && Boolean(prev) &&
+  prev.sig === sig && !isDeepStrictEqual(prev.row, row);
+
+function shouldWakeOnServiceChange(seenServices, row, op) {
+  const id = row?.[COLUMN.SERVICE_ID];
+  if (typeof id !== 'string' || id.length === 0) return true;
+  const prev = seenServices.get(id);
+  if (op === CACHE_OP_DELETE) {
+    seenServices.delete(id);
+    return Boolean(prev ? prev.hasPartition : (row[COLUMN.PARTITION_ID] ?? true));
+  }
+  const hasPartition = Boolean(row[COLUMN.PARTITION_ID]);
+  const sig = servicePlacementSignatureOf(row);
+  seenServices.set(id, {sig, hasPartition, row});
+  return (hasPartition || Boolean(prev?.hasPartition)) && !isNoOpServiceUpdate(prev, row, sig, op);
+}
 
 function readLedgerOperationRowById(ledgerService, operationId) {
   const store = ledgerService?.db;
@@ -105,10 +145,62 @@ function hasStorageExclusionChanged(change) {
     classifyNodeStorageExclusion({projection: change.projection});
 }
 
+function recordPendingServiceWakePartition(serviceWakes, row) {
+  const pid = row?.[COLUMN.PARTITION_ID];
+  if (typeof pid === 'string' && pid.length > 0) {
+    serviceWakes.pendingPartitionIds.add(pid);
+  } else {
+    serviceWakes.pendingUnscoped = true;
+  }
+}
+
+function takePendingServiceWakeScope(serviceWakes) {
+  const scope = {
+    partitionIds: [...serviceWakes.pendingPartitionIds],
+    unscoped: serviceWakes.pendingUnscoped,
+  };
+  serviceWakes.pendingPartitionIds.clear();
+  serviceWakes.pendingUnscoped = false;
+  return scope;
+}
+
+function collectUnheldBusyPartitions(census) {
+  const busyPartitions = new Set();
+  for (const row of census) {
+    if (!row.incomplete) continue;
+    if (row.dispatchHold) return null;
+    if (row.entityType === UNIFIED_SERVICE_TYPE.PARTITION) {
+      busyPartitions.add(row.entityId);
+    }
+  }
+  return busyPartitions;
+}
+
+function canSkipBusyServiceOnlyPass({
+  triggers, repeatOnly, hasLastDecision, serviceScope, census,
+}) {
+  if (!hasLastDecision || repeatOnly) return false;
+  if (triggers.size !== 1 || !triggers.has(PLACEMENT_TRIGGER.SERVICES_CHANGED)) return false;
+  if (!serviceScope || serviceScope.unscoped || serviceScope.partitionIds.length === 0) {
+    return false;
+  }
+  const busyPartitions = collectUnheldBusyPartitions(census);
+  if (!busyPartitions) return false;
+  for (const pid of serviceScope.partitionIds) {
+    if (!busyPartitions.has(pid)) return false;
+  }
+  return true;
+}
+
 export {
+  canSkipBusyServiceOnlyPass,
   hasStorageExclusionChanged,
   readLedgerOperationRowById,
+  recordPendingServiceWakePartition,
   rowSignatureOf,
+  seedSeenServices,
   shouldWakeOnCommittedLedgerEntry,
   shouldWakeOnOperationRowChange,
+  shouldWakeOnServiceChange,
+  takePendingServiceWakeScope,
 };

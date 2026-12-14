@@ -46,14 +46,14 @@ import {CANDIDATE_FAILED, classifyCandidateFailure, createProposalProgress, isCo
   recordProposalHandover} from './replica-placement-owner-proposal-knowledge.js';
 import {PLACEMENT_TERM_START, createTenureCustody, isTermStartApplied, requestLeadershipStartCdcDrive,
   tenureFenceRefusal} from './replica-placement-owner-tenure.js';
-import {hasStorageExclusionChanged, readLedgerOperationRowById, rowSignatureOf,
-  shouldWakeOnCommittedLedgerEntry, shouldWakeOnOperationRowChange} from
-  './replica-placement-owner-wake-filters.js';
+import {canSkipBusyServiceOnlyPass, hasStorageExclusionChanged, readLedgerOperationRowById,
+  recordPendingServiceWakePartition, rowSignatureOf, seedSeenServices,
+  shouldWakeOnCommittedLedgerEntry, shouldWakeOnOperationRowChange, shouldWakeOnServiceChange,
+  takePendingServiceWakeScope} from './replica-placement-owner-wake-filters.js';
 
 const PLACEMENT_RESYNC_INTERVAL_MS = 60_000;
 const ENTRY_KIND_RELEASE = 'release'; const ENTRY_KIND_ADMIT = 'admit';
 const CACHE_OP_DELETE = 'DELETE'; const CACHE_OP_UPDATE = 'UPDATE';
-const SERVICE_SIG_SEPARATOR = '\0';
 const DISPOSITION = Object.freeze({
   EXCLUDED_STATUS: 'excluded_status', EVALUATION_UNEXAMINED: 'evaluation_unexamined',
   REFUSED: 'refused', TENURE_ENDED: 'tenure_ended', UNCONFIRMED: 'unconfirmed',
@@ -66,42 +66,9 @@ const CACHE_TABLE_TRIGGER = Object.freeze({
   [TABLES.PARTITIONS]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
   [TABLES.TABLES]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
 });
-const SERVICE_PLACEMENT_FIELDS = Object.freeze([
-  COLUMN.SERVICE_TYPE, COLUMN.PARTITION_ID, COLUMN.REPLICA_ID, COLUMN.NODE_ID,
-  COLUMN.STATUS, COLUMN.RAFT_ROLE, 'caught_up', 'caughtUp',
-  'cleanup_token', 'previous_state', COLUMN.CREATED_AT,
-]);
 const BURSTY_COALESCE_TRIGGERS = Object.freeze(new Set([
   PLACEMENT_TRIGGER.SERVICES_CHANGED, PLACEMENT_TRIGGER.TARGET_CAPACITY_CHANGED]));
 
-const servicePlacementSignatureOf = (row) =>
-  SERVICE_PLACEMENT_FIELDS.map((f) => String(row[f] ?? '')).join(SERVICE_SIG_SEPARATOR);
-function seedSeenServices(systemTableCache) {
-  const seen = new Map();
-  for (const row of systemTableCache?.getAll?.(TABLES.SERVICES) || []) {
-    const id = row?.[COLUMN.SERVICE_ID];
-    if (typeof id === 'string' && id.length > 0) {
-      seen.set(id, {sig: servicePlacementSignatureOf(row),
-        hasPartition: Boolean(row[COLUMN.PARTITION_ID]), row});
-    }
-  }
-  return seen;
-}
-const isNoOpServiceUpdate = (prev, row, sig, op) => op === CACHE_OP_UPDATE && Boolean(prev) &&
-  prev.sig === sig && !isDeepStrictEqual(prev.row, row);
-function shouldWakeOnServiceChange(seenServices, row, op) {
-  const id = row?.[COLUMN.SERVICE_ID];
-  if (typeof id !== 'string' || id.length === 0) return true;
-  const prev = seenServices.get(id);
-  if (op === CACHE_OP_DELETE) {
-    seenServices.delete(id);
-    return Boolean(prev ? prev.hasPartition : (row[COLUMN.PARTITION_ID] ?? true));
-  }
-  const hasPartition = Boolean(row[COLUMN.PARTITION_ID]);
-  const sig = servicePlacementSignatureOf(row);
-  seenServices.set(id, {sig, hasPartition, row});
-  return (hasPartition || Boolean(prev?.hasPartition)) && !isNoOpServiceUpdate(prev, row, sig, op);
-}
 const isBurstyCoalesceOnly = (retained, pending) => retained.size === 0 && pending.size > 0 &&
   [...pending].every((trigger) => BURSTY_COALESCE_TRIGGERS.has(trigger));
 
@@ -204,6 +171,7 @@ class ReplicaPlacementOwner {
     this.custody = createTenureCustody(tenure);
     this.custody.seenServices = seedSeenServices(this.systemTableCache);
     this.custody.serviceWakes = {previousUpdate: null, pendingUpdates: 0, pendingRepeats: 0,
+      pendingPartitionIds: new Set(), pendingUnscoped: false,
       totals: {adjacentRepeatedUpdates: 0, serviceOnlyPasses: 0, serviceOnlyEvaluations: 0,
         repeatOnlyPasses: 0, repeatOnlyEvaluations: 0, repeatOnlyProposals: 0,
         repeatOnlyAdmissions: 0}};
@@ -287,7 +255,7 @@ class ReplicaPlacementOwner {
     if (!this.isLeader) return;
     if (tableName === TABLES.SERVICES) {
       if (shouldWakeOnServiceChange(this.custody.seenServices, row, op)) {
-        this.notify(PLACEMENT_TRIGGER.SERVICES_CHANGED, op === CACHE_OP_UPDATE ? row : null);
+        this.notify(PLACEMENT_TRIGGER.SERVICES_CHANGED, op === CACHE_OP_UPDATE ? row : null, row);
       }
       return;
     }
@@ -295,12 +263,12 @@ class ReplicaPlacementOwner {
     if (directTrigger) return void this.notify(directTrigger, op === CACHE_OP_UPDATE ? row : null);
     this.handleNonServiceCacheChange(tableName, row, op);
   }
-  notify(trigger, updatedRow = null) {
+  notify(trigger, updatedRow = null, scopeRow = updatedRow) {
     if (!this.isLeader) return;
     if (Object.hasOwn(PLACEMENT_TRIGGER, trigger)) this.observation.triggerNotifications[trigger]++;
     if (trigger === PLACEMENT_TRIGGER.SERVICES_CHANGED) {
       const wakes = this.custody.serviceWakes;
-      wakes.pendingUpdates++;
+      wakes.pendingUpdates++; recordPendingServiceWakePartition(wakes, scopeRow);
       // One previous apply-time image per tenure. Interleaved keys undercount repeats.
       if (updatedRow?.[COLUMN.SERVICE_ID] && wakes.previousUpdate?.[COLUMN.SERVICE_ID] ===
           updatedRow[COLUMN.SERVICE_ID] && isDeepStrictEqual(wakes.previousUpdate, updatedRow)) {
@@ -335,9 +303,10 @@ class ReplicaPlacementOwner {
     const wakes = custody.serviceWakes;
     const repeatOnly = custody.retainedTriggers.size === 0 && wakes.pendingUpdates > 0 &&
       wakes.pendingRepeats === wakes.pendingUpdates;
+    const serviceScope = takePendingServiceWakeScope(wakes);
     wakes.pendingUpdates = 0; wakes.pendingRepeats = 0;
     custody.retainedTriggers.clear(); this.pendingTriggers.clear();
-    return {triggers, repeatOnly};
+    return {triggers, repeatOnly, serviceScope};
   }
   async awaitBurstyCoalesceReady(custody) {
     await Promise.resolve();
@@ -350,9 +319,9 @@ class ReplicaPlacementOwner {
       do {
         if (isBurstyCoalesceOnly(custody.retainedTriggers, this.pendingTriggers) &&
             !await this.awaitBurstyCoalesceReady(custody)) break;
-        const {triggers, repeatOnly} = this.takePendingPassInput(custody);
+        const {triggers, repeatOnly, serviceScope} = this.takePendingPassInput(custody);
         try {
-          await this.runPass(triggers, repeatOnly);
+          await this.runPass(triggers, repeatOnly, serviceScope);
         } catch (error) {
           for (const trigger of triggers) custody.retainedTriggers.add(trigger);
           this.logger.warn(LOG_PASS_FAILED, {nodeId: this.nodeId,
@@ -766,10 +735,14 @@ class ReplicaPlacementOwner {
         r.entityType === UNIFIED_SERVICE_TYPE.PARTITION && r.entityId === LEDGER_PARTITION_ID),
     });
   }
-  async runPassSteps(pass) {
+  async runPassSteps(pass, repeatOnly, serviceScope) {
     if (!this.checkpoint(pass, CHECKPOINT.PASS_START) || !this.passTermStartBarrier(pass)) return;
     const census = await this.readPassCensus(pass);
     if (census === null || !this.checkpoint(pass, CHECKPOINT.AFTER_CENSUS)) return;
+    if (canSkipBusyServiceOnlyPass({triggers: pass.triggers, repeatOnly,
+      hasLastDecision: this.lastPlacementDecision !== null, serviceScope, census})) {
+      return void completePass(pass, SERVE_ELIGIBILITY_STATE.READY);
+    }
     const nowMs = this.now();
     const nodeInput = readPlacementNodeInputs(this.nodeAuthority, nowMs);
     if (nodeInput.state !== SERVE_ELIGIBILITY_STATE.READY) {
@@ -778,10 +751,10 @@ class ReplicaPlacementOwner {
     await this.planAndAdmit(pass, census, nodeInput, nowMs);
     completePass(pass, SERVE_ELIGIBILITY_STATE.READY);
   }
-  async runPass(triggers, repeatOnly = false) {
+  async runPass(triggers, repeatOnly = false, serviceScope) {
     const pass = beginPlacementPass(this.observation, this.custody, triggers);
     try {
-      await this.runPassSteps(pass);
+      await this.runPassSteps(pass, repeatOnly, serviceScope);
     } catch (error) {
       recordPassFailure(pass, error); throw error;
     } finally {

@@ -645,8 +645,8 @@ function isObservationConstrained(obs, config) {
 function canWindowAdvanceNow(stateEntry, config, nowMs) {
   if (!stateEntry) return true;
   if ((stateEntry.limit >= config.maxLimit ||
-      (stateEntry.lastDecisionReason === REASON.WORKLOAD_IDLE_OR_UNCONSTRAINED &&
-        stateEntry.lastPassHadUnmetDemand !== true)) &&
+      stateEntry.lastDecisionReason === REASON.AT_MAXIMUM_WINDOW ||
+      stateEntry.lastPassHadUnmetDemand !== true) &&
       stateEntry.hardAdmissionAllowed !== false) return false;
   if (!Number.isFinite(stateEntry.lastAdjustedAtMs)) return true;
   return nowMs - stateEntry.lastAdjustedAtMs >= config.minAdjustIntervalMs;
