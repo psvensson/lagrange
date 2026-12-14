@@ -37,6 +37,8 @@ import {STORAGE_DEFAULT} from '../../storage/storage-constants.js';
 import {RAFT_ROLE} from '../../raft/constants.js';
 import {inspectOnDiskDurableReplicaVoter} from
   '../../partition/durable-replica-voter-inspection.js';
+import {isDurableReplicaLifecycleClosed} from
+  '../../node/replica-handler-remove-execution-methods.js';
 
 
 const RESTORABLE_DURABLE_REJOIN_PARTITION_STATUSES = new Set([
@@ -433,7 +435,11 @@ function discoverUnpublishedVotersInPartitionDir({
       continue;
     }
     const inspection = inspectOnDiskDurableReplicaVoter(
-      path.join(partitionDir, fileEntry.name), partitionId, replicaId);
+      path.join(partitionDir, fileEntry.name),
+      partitionId,
+      replicaId,
+      {isLifecycleClosed: isDurableReplicaLifecycleClosed},
+    );
     if (!isUnpublishedRecoveryTargetCandidate(inspection, replicaId, nodeId)) continue;
     candidates.push({
       partitionId,

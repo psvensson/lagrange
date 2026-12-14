@@ -764,6 +764,22 @@ class RaftRsDurableStore {
     });
     return readView.hasDurableRecord(groupId);
   }
+
+  /**
+   * Read the durable active voter peer IDs (current + outgoing joint voters)
+   * from an open SQLite handle without exposing raw confState outside src/raft.
+   * @param {Object} db - A better-sqlite3 database.
+   * @param {string} groupId - The group.
+   * @return {Set<string>} Active voter peer IDs.
+   */
+  static readDurableActiveVoterPeerIdsIn(db, groupId) {
+    const durableRecord = RaftRsDurableStore.readDurableMetadataIn(db, groupId);
+    const confState = durableRecord?.confState;
+    return new Set([
+      ...(confState?.voters || []).map(String),
+      ...(confState?.votersOutgoing || []).map(String),
+    ]);
+  }
 }
 
 export {

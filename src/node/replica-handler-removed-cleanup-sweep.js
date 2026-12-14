@@ -292,13 +292,16 @@ function isProtectedUnassignedVoterOnDisk(
   if (startupAuthorities?.has?.(replicaId)) return false;
   const tracked = handler.getTrackedService?.(replicaId);
   if (tracked && tracked.isShutdown !== true) return true;
+  const isLifecycleClosed = () => {
+    const lc = handler.readReplicaDurableLifecycle?.(partitionId, replicaId);
+    return lc ? handler.lifecycleVerdictsOf?.(lc)?.retired === true : false;
+  };
   const inspection = inspectOnDiskDurableReplicaVoter(
-    options.path.join(partitionsDir, key), partitionId, replicaId);
+    options.path.join(partitionsDir, key), partitionId, replicaId, {isLifecycleClosed});
   if (inspection.committedVoter !== true || inspection.locallyExcludedFenced ||
       inspection.lifecycleClosed) return false;
-  handler.logger.warn(SWEEP_SKIPPED_COMMITTED_VOTER_MSG, {
-    replicaId, partitionId, nodeId: handler.nodeId,
-  });
+  handler.logger.warn(SWEEP_SKIPPED_COMMITTED_VOTER_MSG,
+    {replicaId, partitionId, nodeId: handler.nodeId});
   return true;
 }
 
@@ -309,9 +312,7 @@ async function sweepSingleOrphanCandidate(
   const {partitionId, replicaId} = parseReplicaFileKey(key);
   if (isProtectedUnassignedVoterOnDisk(
     handler, options, startupAuthorities, partitionsDir, key, partitionId, replicaId,
-  )) {
-    return SWEEP_CANDIDATE_OUTCOME.SKIPPED;
-  }
+  )) return SWEEP_CANDIDATE_OUTCOME.SKIPPED;
   const owner = handler.getReplicaCleanupTombstoneOwner();
   let acquiredAuthority;
   try {

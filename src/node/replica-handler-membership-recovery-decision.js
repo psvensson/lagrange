@@ -109,10 +109,10 @@ function hasAnyUnreachableOrDeadClusterNode(handler) {
 }
 
 function maxKnownBoot(targetBoot, rowBoot) {
-  return Math.max(
-    isPositiveSafeInteger(targetBoot) ? targetBoot : 0,
-    isPositiveSafeInteger(rowBoot) ? rowBoot : 0,
-  );
+  const validTarget = isPositiveSafeInteger(targetBoot) ? targetBoot : null;
+  const validRow = isPositiveSafeInteger(rowBoot) ? rowBoot : null;
+  if (validTarget === null || validRow === null) return validTarget ?? validRow;
+  return Math.max(validTarget, validRow);
 }
 
 function candidateBootIncarnation(nodeId, nodeRow, targetBoots) {
@@ -162,10 +162,11 @@ function replacementSelectionOf(eligibleNodes, activeReplace) {
     }
   }
   const first = eligibleNodes[0];
-  return first ? {
+  if (!first) return null;
+  return {
     targetNodeId: first.nodeId, targetNodeBootIncarnation: first.bootIncarnation,
     targetReplicaId: null,
-  } : null;
+  };
 }
 
 function selectEligibleReplacementTargetNode(

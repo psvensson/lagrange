@@ -361,27 +361,21 @@ function readCommittedMembershipRecoveryByIdIn(target, decisionId) {
   const db = resolveDatabaseHandle(target);
   if (!db || db.open === false || !isNonEmptyString(decisionId)) return null;
   ensureMembershipRecoveryTables(db);
-  return rowToRecoveryRecord(
-    db.prepare(SQL.SELECT_BY_DECISION_ID).get(decisionId),
-  );
+  return rowToRecoveryRecord(db.prepare(SQL.SELECT_BY_DECISION_ID).get(decisionId));
 }
 
 function readCommittedMembershipRecoveryByEntryIn(target, entryId) {
   const db = resolveDatabaseHandle(target);
   if (!db || db.open === false || !isNonEmptyString(entryId)) return null;
   ensureMembershipRecoveryTables(db);
-  return rowToRecoveryRecord(
-    db.prepare(SQL.SELECT_BY_ENTRY_ID).get(entryId),
-  );
+  return rowToRecoveryRecord(db.prepare(SQL.SELECT_BY_ENTRY_ID).get(entryId));
 }
 
 function readCommittedMembershipRecoveriesIn(target) {
   const db = resolveDatabaseHandle(target);
   if (!db || db.open === false) return Object.freeze([]);
   ensureMembershipRecoveryTables(db);
-  return Object.freeze(
-    db.prepare(SQL.SELECT_ALL_RECOVERIES).all().map(rowToRecoveryRecord),
-  );
+  return Object.freeze(db.prepare(SQL.SELECT_ALL_RECOVERIES).all().map(rowToRecoveryRecord));
 }
 
 function validateMembershipRecoveryIntentAtLogEntry(service, command, options = {}) {
@@ -396,10 +390,7 @@ function validateMembershipRecoveryIntentAtLogEntry(service, command, options = 
     service.db, service.partitionId);
   const confState = durableRecord.confState;
   if (isRecoveryConfigurationInTransition(service, confState, options)) {
-    return Object.freeze({
-      valid: false,
-      failureCode: ERROR.CONFIGURATION_IN_TRANSITION,
-    });
+    return Object.freeze({valid: false, failureCode: ERROR.CONFIGURATION_IN_TRANSITION});
   }
   const currentConfigurationKey = raftRsConfStateKey(confState);
   const currentGenerationIndex = Number(durableRecord.membershipGenerationIndex);
@@ -414,7 +405,7 @@ function validateMembershipRecoveryIntentAtLogEntry(service, command, options = 
   const reservations = readRaftRsPeerIdentityReservations(service.db);
   const sourceRefusal = recoverySourceRefusalOf(service, command, reservations, options);
   if (sourceRefusal !== null) return sourceRefusal;
-  const targetRefusal = recoveryTargetRefusalOf(command, confState, voters, reservations);
+  const targetRefusal = recoveryTargetRefusalOf(service, command, confState, voters, reservations);
   if (targetRefusal !== null) return targetRefusal;
   return Object.freeze({valid: true, replayed: false});
 }
@@ -501,7 +492,19 @@ function isTargetPeerInLearners(confState, targetPeerId) {
   return learners.includes(targetPeerId) || learnersNext.includes(targetPeerId);
 }
 
-function recoveryTargetRefusalOf(command, confState, voters, reservations) {
+function isUnadmittedSameRecoveryTargetRetry(service, command, targetReservation) {
+  if (isNonEmptyString(targetReservation.nodeId) ||
+      isNonEmptyString(targetReservation.learnerAdmission)) {
+    return false;
+  }
+  return readCommittedMembershipRecoveriesIn(service.db).some((record) =>
+    record.configurationKey === command.configurationKey &&
+    String(record.sourcePeerId) === command.sourcePeerId &&
+    record.targetReplicaId === command.targetReplicaId &&
+    record.targetNodeId === command.targetNodeId);
+}
+
+function recoveryTargetRefusalOf(service, command, confState, voters, reservations) {
   if (voters.includes(command.targetPeerId) ||
       (confState.votersOutgoing || []).map(String).includes(command.targetPeerId)) {
     return Object.freeze({valid: false, failureCode: ERROR.TARGET_INVALID});
@@ -514,7 +517,8 @@ function recoveryTargetRefusalOf(command, confState, voters, reservations) {
       targetReservation.replicaIdentity !== command.targetReplicaId ||
       (isNonEmptyString(targetReservation.nodeId) &&
         targetReservation.nodeId !== command.targetNodeId);
-    if (mismatch || !isTargetPeerInLearners(confState, command.targetPeerId)) {
+    if (mismatch || (!isTargetPeerInLearners(confState, command.targetPeerId) &&
+        !isUnadmittedSameRecoveryTargetRetry(service, command, targetReservation))) {
       return Object.freeze({valid: false, failureCode: ERROR.TARGET_INVALID});
     }
   }
@@ -578,14 +582,19 @@ function isRecoverySourceAbsentFromVoters(handle, service, asSource) {
   const partitionId = isNonEmptyString(service?.partitionId) ?
     service.partitionId : asSource?.partition_id;
   if (!isNonEmptyString(partitionId)) return false;
-  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(handle, partitionId);
-  const confState = durableRecord?.confState;
-  const activeVoters = new Set([
+  const activeVoters = RaftRsDurableStore.readDurableActiveVoterPeerIdsIn(handle, partitionId);
+  return activeVoters.size > 0 && !activeVoters.has(String(asSource.source_peer_id));
+}
+
+function isSourcePeerAbsentFromObservedOrDurableVoters(service, recovery, confState) {
+  const observedVoters = new Set([
     ...(confState?.voters || []).map(String),
     ...(confState?.votersOutgoing || []).map(String),
   ]);
-  if (activeVoters.size === 0) return false;
-  return !activeVoters.has(String(asSource.source_peer_id));
+  if (observedVoters.size > 0) return !observedVoters.has(String(recovery.sourcePeerId));
+  return isRecoverySourceAbsentFromVoters(service.db, service, {
+    partition_id: recovery.partitionId, source_peer_id: recovery.sourcePeerId,
+  });
 }
 
 function isExcludedRecoveryServiceReplica(replicaId, createdAt = null, holder = null) {
@@ -721,50 +730,38 @@ function readSourceRecoveryRow(db, peerQuery) {
 
 function excludedMemberFenceRefusalOf(service) {
   return Object.freeze({
-    success: false,
-    partitionId: service?.partitionId ?? null,
-    failureCode: ERROR.RETIRED_MEMBER_FENCED,
-    error: ERROR.RETIRED_MEMBER_FENCED,
+    success: false, partitionId: service?.partitionId ?? null,
+    failureCode: ERROR.RETIRED_MEMBER_FENCED, error: ERROR.RETIRED_MEMBER_FENCED,
   });
 }
 
 function extractSenderPeerId(payload) {
   const nestedFrom = payload?.message?.from;
-  if (nestedFrom !== undefined && nestedFrom !== null) {
-    return String(nestedFrom);
-  }
+  if (nestedFrom !== undefined && nestedFrom !== null) return String(nestedFrom);
   const topFrom = payload?.from;
   return topFrom !== undefined && topFrom !== null ? String(topFrom) : null;
 }
 
 function extractSenderReplicaId(envelope, payload) {
-  if (isNonEmptyString(envelope?.sourceReplica)) {
-    return envelope.sourceReplica;
-  }
+  if (isNonEmptyString(envelope?.sourceReplica)) return envelope.sourceReplica;
   return isNonEmptyString(payload?.sourceReplica) ? payload.sourceReplica : null;
 }
 
 function checkExcludedMemberEnvelopeFence(service, envelope, payload) {
-  if (isLocalReplicaExcludedFenced(service)) {
-    return excludedMemberFenceRefusalOf(service);
-  }
+  if (isLocalReplicaExcludedFenced(service)) return excludedMemberFenceRefusalOf(service);
   const excludedSender = isPeerExcludedInGroup(service, {
     peerId: extractSenderPeerId(payload),
     replicaId: extractSenderReplicaId(envelope, payload),
   });
-  if (excludedSender === null) {
-    return null;
-  }
+  if (excludedSender === null) return null;
   if (service.transport) {
     const excludedAddress =
       `${excludedSender.sourceNodeId}/partition/${excludedSender.sourceReplicaId}`;
     void Promise.resolve(service.transport.deliver?.(excludedAddress, {
-      type: PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE_TYPE,
-      recovery: excludedSender,
+      type: PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE_TYPE, recovery: excludedSender,
     })).catch((error) => {
       service.logger?.debug?.(ERROR.RETIRED_MEMBER_FENCED, {
-        partitionId: service.partitionId,
-        error: error?.message,
+        partitionId: service.partitionId, error: error?.message,
       });
     });
   }
@@ -781,6 +778,7 @@ export {
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
   isRecoverySourceAbsentFromVoters,
+  isSourcePeerAbsentFromObservedOrDurableVoters,
   markLocalReplicaExcludedFence,
   noteExcludedRecoveryServiceReplica,
   noteMembershipRecoveryOrFenceRowWritten,

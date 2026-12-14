@@ -3,14 +3,13 @@
  *
  * Opens a partition replica's SQLite file with `{readonly: true, fileMustExist: true}`
  * (zero DDL, zero sidecar creation) to determine whether the local durable
- * `confState` still commits this replica as a voter, whether it is locally
+ * voter set still commits this replica as a voter, whether it is locally
  * excluded-fenced, and whether it was promoted by autonomous membership recovery.
  */
 
 import fs from 'node:fs';
 import Database from 'better-sqlite3';
 import {RaftRsDurableStore} from '../raft/raft-rs-durable-store.js';
-import {raftRsLifecycleAdministration} from '../raft/raft-rs-lifecycle-administration.js';
 import {deriveRaftRsPeerId} from '../raft/raft-rs-peer-identity.js';
 import {
   PARTITION_MEMBERSHIP_RECOVERY_SQL as SQL,
@@ -81,15 +80,6 @@ function readRecoveryFactsIn(db, replicaId, activeVoters) {
   return {locallyExcludedFenced, recoveryTargetRecord};
 }
 
-function readActiveVotersIn(db, partitionId) {
-  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(db, partitionId);
-  const confState = durableRecord?.confState;
-  return new Set([
-    ...(confState?.voters || []).map(String),
-    ...(confState?.votersOutgoing || []).map(String),
-  ]);
-}
-
 function hasReadableInspectionInputs(dbPath, partitionId, replicaId) {
   return isNonEmptyString(dbPath) && isNonEmptyString(partitionId) &&
     isNonEmptyString(replicaId) && fs.existsSync(dbPath);
@@ -101,23 +91,25 @@ function closeReadOnlyDatabase(db) {
   }
 }
 
-function inspectOnDiskDurableReplicaVoter(dbPath, partitionId, replicaId) {
+const DEFAULT_LIFECYCLE_CLOSED_CHECK = () => false;
+
+function inspectOnDiskDurableReplicaVoter(
+  dbPath, partitionId, replicaId, {isLifecycleClosed = DEFAULT_LIFECYCLE_CLOSED_CHECK} = {},
+) {
   if (!hasReadableInspectionInputs(dbPath, partitionId, replicaId)) {
     return unreadableInspection();
   }
   let db = null;
   try {
     db = new Database(dbPath, {readonly: true, fileMustExist: true});
-    const activeVoters = readActiveVotersIn(db, partitionId);
+    const activeVoters = RaftRsDurableStore.readDurableActiveVoterPeerIdsIn(db, partitionId);
     const peerId = String(deriveRaftRsPeerId(replicaId));
     const committedVoter = activeVoters.size > 0 && activeVoters.has(peerId);
     const {locallyExcludedFenced, recoveryTargetRecord} = readRecoveryFactsIn(
       db, replicaId, activeVoters);
     closeReadOnlyDatabase(db);
     db = null;
-    const lifecycle = raftRsLifecycleAdministration.readReplicaLifecycle(
-      dbPath, partitionId, replicaId);
-    const lifecycleClosed = raftRsLifecycleAdministration.isRetired(lifecycle);
+    const lifecycleClosed = Boolean(isLifecycleClosed(dbPath, partitionId, replicaId));
     return Object.freeze({
       readable: true,
       committedVoter,

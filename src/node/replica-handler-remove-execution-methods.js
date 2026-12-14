@@ -407,6 +407,12 @@ function readReplicaLifecycleFile(handler, partitionId, replicaId) {
     replicaId);
 }
 
+function isDurableReplicaLifecycleClosed(dbPath, partitionId, replicaId) {
+  const lifecycle = raftRsLifecycleAdministration.readReplicaLifecycle(
+    dbPath, partitionId, replicaId);
+  return raftRsLifecycleAdministration.isRetired(lifecycle);
+}
+
 function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
   class ReplicaHandlerRemoveExecutionMethods {
     /**
@@ -767,6 +773,7 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
 export {
   assignReplicaHandlerRemoveExecutionMethods,
   hasActiveReplicaRemoval,
+  isDurableReplicaLifecycleClosed,
   retireReplicaRuntimeGeneration,
   runExclusiveReplicaRemoval,
 };

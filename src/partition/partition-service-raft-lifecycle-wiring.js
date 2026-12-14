@@ -19,6 +19,7 @@ import {runLeaderDeterminismSelfCheck} from
 import {reconcileLocalExcludedFenceAfterMembershipChange} from
   './partition-membership-recovery.js';
 
+const PENDING_ADMISSION_STATE = 'pending';
 const {
   INITIAL_PARTITION_IDS,
   PARTITION_SERVICE_EVENT,
@@ -253,8 +254,20 @@ function voterSetContainsServiceReplica(voterSet, service) {
   return statusId !== undefined && statusId !== null && voterSet.has(String(statusId));
 }
 
+function isGrowthPromoteOwnedService(service) {
+  if (service?.pendingReplicaAdmission?.state === PENDING_ADMISSION_STATE) {
+    return false;
+  }
+  return (
+    service?.learnerFirstAdmission === true ||
+    service?.rejoinedAsCommittedRaftLearner === true ||
+    service?.rebalanceCoordinator?.placementAdmissionEnabled === true
+  );
+}
+
 function isPromotedLearnerVoterObservation(service, observation) {
   if (
+    !isGrowthPromoteOwnedService(service) ||
     !isCatchupLearnerRaftRole(service?.role) ||
     isJointConfStateObservation(observation)
   ) {

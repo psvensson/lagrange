@@ -50,6 +50,7 @@ import {
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
   isRecoverySourceAbsentFromVoters,
+  isSourcePeerAbsentFromObservedOrDurableVoters,
   markLocalReplicaExcludedFence,
   noteExcludedRecoveryServiceReplica,
   noteMembershipRecoveryOrFenceRowWritten,
@@ -516,26 +517,13 @@ function isPreviouslyReservedOrRecoveredReplica(leaderService, replicaId) {
     record.sourceReplicaId === replicaId || record.targetReplicaId === replicaId);
 }
 
-function isSourcePeerAbsentFromObservedOrDurableVoters(service, recovery, confState) {
-  const observedVoters = new Set([
-    ...(confState?.voters || []).map(String),
-    ...(confState?.votersOutgoing || []).map(String),
-  ]);
-  if (observedVoters.size > 0) {
-    return !observedVoters.has(String(recovery.sourcePeerId));
-  }
-  return isRecoverySourceAbsentFromVoters(service.db, service, {
-    partition_id: recovery.partitionId,
-    source_peer_id: recovery.sourcePeerId,
-  });
-}
-
-function reconcileLocalExcludedFenceAfterMembershipChange(service, confState = null) {
+function reconcileLocalExcludedFenceAfterMembershipChange(service, membershipState = null) {
   if (!service || service.isShutdown || service.excludedMemberGenerationFenced === true) {
     return false;
   }
   const recovery = readCommittedSourceRecoveryForReplicaIn(service.db, service.replicaId);
-  if (!recovery || !isSourcePeerAbsentFromObservedOrDurableVoters(service, recovery, confState)) {
+  if (!recovery ||
+      !isSourcePeerAbsentFromObservedOrDurableVoters(service, recovery, membershipState)) {
     return false;
   }
   markLocalReplicaExcludedFence(service, recovery);

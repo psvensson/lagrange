@@ -135,6 +135,8 @@ function reconcileOpenedLearnerRole(service) {
     service.isJoiningExistingGroup = true;
     service.role = RaftRole.LEARNER;
   }
+  service.rejoinedAsCommittedRaftLearner =
+    openedAsLearner && !service.bootstrapMembership;
   return openedAsLearner;
 }
 
