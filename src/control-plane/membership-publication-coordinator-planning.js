@@ -149,10 +149,7 @@ function formatClusterCandidateBaseMemoKey(
   nodesFingerprint,
   liveGuardFingerprint,
 ) {
-  const semanticSeq =
-    owner.semanticGenerationTracker?.semanticChangeSequence ?? 0;
   return `${identity.globalPlanningGeneration}:` +
-    `${semanticSeq}:` +
     `${owner.cacheGeneration}:` +
     `${owner.membershipOwnerGeneration}:` +
     `${owner.recoveryEpochRevision}:` +

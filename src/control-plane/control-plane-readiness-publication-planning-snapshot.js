@@ -415,7 +415,11 @@ function resolveMemoizedPriorityRecoveryPlanningProjectionSync(service, nodeId, 
   // input identity is unchanged — the observable
   // projection-planning-identity-memoization pins.
   const projection = service.buildTrackedPriorityRecoveryPlanningProjection(
-    service.deriveMembershipPublicationPlanningSnapshotSync(nodeId, observedAt),
+    service.deriveMembershipPublicationPlanningSnapshotSync(
+      nodeId,
+      observedAt,
+      {rawCandidate: true},
+    ),
   );
   recordPriorityRecoveryPlanningProjectionReuse(service, memoKey, false);
   if (memo && memoKey) {

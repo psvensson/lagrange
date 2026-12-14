@@ -81,15 +81,17 @@ const PRE_CHANGE_HEAVY_BUILDS = 1724;
 // deep-freezing canonical projection/gate outputs tightens this to 60 (12/s),
 // with every fresh node evaluation on genuine semantic/publication advances
 // retained.
-const AFTER_HEAVY_BUILDS = 60;
+// Skipping duplicate raw-candidate normalization on planning projection misses
+// tightens this further from 60 to 50 (10/s).
+const AFTER_HEAVY_BUILDS = 50;
 // The publication recovery gate snapshot was the largest instrumented site on
 // the failing seed (586/s). It must not regress: measured 4118 -> 3184 builds
 // over the same sequence after frozen observation gates gained identity reuse.
 const PRE_CHANGE_GATE_BUILDS = 4118;
 // R09 direct-publication custody tightened 3184 -> 3164; per-publisher sync
 // candidate reuse tightened to 1500; semantic candidate memo keying + deep-frozen
-// immutable outputs enabling WeakMap cache hits tightens this to 150.
-const AFTER_GATE_BUILDS = 150;
+// immutable outputs tightened to 150; raw-candidate projection dedup tightens to 140.
+const AFTER_GATE_BUILDS = 140;
 // The publications winner read is the one live read the planning memo version
 // key performs. The identity owner adds none: it reuses the floored source
 // generation the normalizer already computed.
@@ -97,9 +99,9 @@ const PUBLICATION_WINNER_READ_BOUND = 824;
 const BURST_CALL_COUNT = 40;
 const OWNER_NODE_ID = 'node-0';
 const FLOOR_WINDOW_MS = 250;
-// One source-owner-forced rebuild, the publication merge, and the verification
-// that makes the fresh projection canonical for re-normalising sub-builders.
-const VERSION_KEY_ADVANCE_BUILDS = 3;
+// One source-owner-forced rebuild (from raw candidate without duplicate pre-normalization)
+// and the verification that makes the fresh projection canonical for re-normalising sub-builders.
+const VERSION_KEY_ADVANCE_BUILDS = 2;
 const READINESS_PLANNING_MAX_CONCURRENCY = 1;
 const READINESS_PLANNING_MAX_ITEMS_PER_DRAIN = 1;
 const AUDIT_CALL_COUNT = 200;
@@ -1074,7 +1076,47 @@ test('complete accounting rejects the actual fresh-bulk omission schedule', (t) 
     'the defective schedule still does the three candidate builds');
   const expectedNodeIds = Array.from({length: NODE_COUNT}, (_, index) => `node-${index}`);
   assert.throws(() => assertPublicationAdvanceWork(work, expectedNodeIds),
-    'missing completed node observations fail even though total work fell to three');
+    'missing completed node observations fail even though total work fell to two');
+});
+
+test('async getMembershipPublicationDiagnostics reuses frozen identity when stamp and row match', async (t) => {
+  const {readiness, cache, clock} = createFixture();
+  t.after(() => readiness.shutdown());
+  const syncDiag = readiness.getMembershipPublicationDiagnosticsSync(OWNER_NODE_ID, clock.value);
+  const asyncDiag = await readiness.getMembershipPublicationDiagnostics(OWNER_NODE_ID, clock.value);
+  assert.equal(asyncDiag, syncDiag,
+    'unchanged async publication diagnostics reuses exact frozen identity for downstream WeakMaps');
+  cache.applySystemTableChange(TABLES.CONTROL_PLANE_PUBLICATIONS, 'UPDATE', {
+    publication_id: 'pub-1', publication_kind: 'cluster_membership',
+    publication_epoch: 9, status: 'PUBLISHED',
+  });
+  const afterUpdate = await readiness.getMembershipPublicationDiagnostics(
+    OWNER_NODE_ID, clock.value,
+  );
+  assert.notEqual(afterUpdate, syncDiag, 'updated publication row mints a fresh diagnostics object');
+  assert.equal(afterUpdate.publicationEpoch, 9);
+});
+
+test('non-priority service updates do not invalidate cluster candidate base memo', (t) => {
+  const {readiness, coordinator, cache, clock} = createFixture();
+  t.after(() => readiness.shutdown());
+  const opts = {
+    deferNestedPriorityRecoveryPlanning: true,
+    publisherNodeId: OWNER_NODE_ID,
+    nowMs: clock.value,
+  };
+  const first = coordinator.deriveClusterMembershipCandidateSync(opts);
+  cache.applySystemTableChange(TABLES.SERVICES, 'INSERT', {
+    service_id: 'user_orders-p1-r2',
+    service_type: SERVICE_TYPE.PARTITION,
+    partition_id: 'user_orders-p1',
+    node_id: 'node-1',
+    status: SERVICE_STATUS.ACTIVE,
+    raft_role: 'follower',
+  });
+  const afterNonPriority = coordinator.deriveClusterMembershipCandidateSync(opts);
+  assert.equal(afterNonPriority, first,
+    'non-priority user partition service change preserves cluster candidate base memo');
 });
 
 function tracePublicationPlanningWork(readiness) {

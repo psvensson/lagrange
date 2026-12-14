@@ -7,6 +7,7 @@
  * Prohibited fallbacks: no direct publication reads that bypass owner read modes.
  * Primary tests: test/control-plane/control-plane-readiness-service.test.js.
  */
+import {isDeepStrictEqual} from 'node:util';
 import {CONTROL_PLANE_READINESS_SERVICE_SHARED} from './control-plane-readiness-service-shared.js';
 import {readWiredCollaborator} from './control-plane-readiness-collaborators.js';
 import {
@@ -46,6 +47,15 @@ const ASYNC_PLANNING_DERIVATION_UNAVAILABLE = Object.freeze({
   planningCandidateUnavailable: true,
 });
 
+function isMemoizableMembershipPublicationDiagnosticsRead(service, readOptions) {
+  return resolveMembershipPublicationReadLane(readOptions?.lane) ===
+      MEMBERSHIP_PUBLICATION_READ_LANE.DIAGNOSTICS &&
+    resolveMembershipPublicationReadScope(readOptions?.scope) ===
+      MEMBERSHIP_PUBLICATION_READ_SCOPE.CLUSTER &&
+    readWiredCollaborator(service, COLLABORATOR.MEMBERSHIP_PUBLICATION) !==
+      UNWIRED;
+}
+
 async function getMembershipPublicationDiagnostics(
   service,
   nodeId,
@@ -56,11 +66,33 @@ async function getMembershipPublicationDiagnostics(
       UNWIRED) {
     return null;
   }
+  const memoizableRead =
+    isMemoizableMembershipPublicationDiagnosticsRead(service, readOptions);
+  const stampBefore = memoizableRead ?
+    snapshotProjectionReadinessPublicationMemoStamp(service.systemTableCache) :
+    null;
   const row = await service.getLatestMembershipPublicationRow(
     nodeId,
     readOptions,
   );
-  return service.buildMembershipPublicationDiagnostics(row, observedAt);
+  const stampAfter = memoizableRead ?
+    snapshotProjectionReadinessPublicationMemoStamp(service.systemTableCache) :
+    null;
+  const memo = memoizableRead ? service.membershipPublicationDiagnosticsMemo : null;
+  if (memo && memo.memoStamp === stampAfter &&
+      memo.hasRow === true && isDeepStrictEqual(memo.row, row)) {
+    return memo.diagnostics;
+  }
+  const diagnostics = service.buildMembershipPublicationDiagnostics(row, observedAt);
+  if (memoizableRead && stampBefore === stampAfter) {
+    service.membershipPublicationDiagnosticsMemo = {
+      memoStamp: stampAfter,
+      hasRow: true,
+      row,
+      diagnostics,
+    };
+  }
+  return diagnostics;
 }
 
 function getMembershipPublicationDiagnosticsSync(
@@ -69,32 +101,8 @@ function getMembershipPublicationDiagnosticsSync(
   observedAt,
   readOptions = {},
 ) {
-  // CL-019: this sits on the getNodeReadinessSync hot path (per routing
-  // decision, per CDC forward selection). The diagnostics are a pure
-  // function of the latest publication row, which changes ~once per epoch
-  // — memoize per change. Only the CLUSTER-scope read is node-independent
-  // and memoizable; TARGET_NODE reads recompute.
-  //
-  // The memo is keyed on the synchronous CONTROL_PLANE_PUBLICATIONS
-  // mutation version rather than cleared only by the
-  // control_plane_publications cache-change listener: that listener fires on
-  // setImmediate, so a sync readiness build scheduled between a publication
-  // apply and its listener would otherwise observe STALE diagnostics (quest
-  // projection-readiness-per-node-generation-granularity, receipt A6). The
-  // memoized diagnostics object is frozen, so the evidence generation's
-  // per-object digest cache digests it once per version. The listener clear
-  // (handleCacheChange) stays as belt-and-suspenders for caches without a
-  // version surface.
   const memoizableRead =
-    resolveMembershipPublicationReadLane(readOptions?.lane) ===
-      MEMBERSHIP_PUBLICATION_READ_LANE.DIAGNOSTICS &&
-    resolveMembershipPublicationReadScope(readOptions?.scope) ===
-      MEMBERSHIP_PUBLICATION_READ_SCOPE.CLUSTER &&
-    readWiredCollaborator(service, COLLABORATOR.MEMBERSHIP_PUBLICATION) !==
-      UNWIRED;
-  // A generation stamp read, not a competing truth source: an absent
-  // version surface yields one constant token, so such fixtures keep the
-  // listener-cleared behavior.
+    isMemoizableMembershipPublicationDiagnosticsRead(service, readOptions);
   const memoStamp = memoizableRead ?
     snapshotProjectionReadinessPublicationMemoStamp(service.systemTableCache) :
     null;
@@ -108,14 +116,12 @@ function getMembershipPublicationDiagnosticsSync(
     observedAt,
   );
   if (memoizableRead) {
-    // Production rows come through normalizeControlPlanePublicationRow,
-    // which emits NO created_at/updated_at — the diagnostics' createdAt/
-    // updatedAt are therefore observedAt-derived on every build already,
-    // and their only consumers are provenance descriptors (enteredAt with
-    // fallbacks), never gating logic. Freezing them at memo-build time is
-    // no staler than today's per-call now(); content staleness is bounded
-    // by the publication-change invalidation that clears this memo.
-    service.membershipPublicationDiagnosticsMemo = {memoStamp, diagnostics};
+    service.membershipPublicationDiagnosticsMemo = {
+      memoStamp,
+      hasRow: true,
+      row,
+      diagnostics,
+    };
   }
   return diagnostics;
 }
@@ -272,45 +278,80 @@ function readMembershipPlanningDerivationMemoCurrency(service, nodeId, observedA
  * @param {number|string|null} observedAt
  * @return {Object|null}
  */
-function deriveMembershipPublicationPlanningSnapshotSync(service, nodeId, observedAt) {
+function resolveMemoizedDerivedPlanningSnapshot(service, memo, rawCandidate) {
+  if (rawCandidate) return memo.rawCandidate ?? memo.snapshot;
+  if (!memo.snapshot && memo.rawCandidate) {
+    memo.snapshot = Object.freeze(
+      service.normalizeMembershipPublicationPlanningSnapshot(memo.rawCandidate),
+    );
+  }
+  return memo.snapshot;
+}
+
+const SYNC_PLANNING_CANDIDATE_UNAVAILABLE = Object.freeze({
+  planningCandidateUnavailable: true,
+});
+
+function derivePublicationServiceCandidateSnapshotSync(
+  service,
+  publicationService,
+  publisherNodeId,
+  observedAt,
+  rawCandidate,
+) {
+  const versionKey = service.readMembershipPlanningDerivationMemoCurrency(
+    publisherNodeId,
+    observedAt,
+  );
+  if (!service.membershipPlanningSnapshotSyncMemoByPublisher) {
+    service.membershipPlanningSnapshotSyncMemoByPublisher = new Map();
+  }
+  const memo =
+    service.membershipPlanningSnapshotSyncMemoByPublisher.get(publisherNodeId);
+  if (versionKey !== null && memo && planningMemoCurrencyEquals(
+    memo.versionKey,
+    versionKey,
+  )) {
+    return resolveMemoizedDerivedPlanningSnapshot(service, memo, rawCandidate);
+  }
+  const candidate = publicationService.deriveClusterMembershipCandidateSync({
+    deferNestedPriorityRecoveryPlanning: true,
+    publisherNodeId,
+    nowMs: observedAt,
+  });
+  if (!candidate || typeof candidate !== 'object') {
+    return SYNC_PLANNING_CANDIDATE_UNAVAILABLE;
+  }
+  const snapshot = rawCandidate ? null : Object.freeze(
+    service.normalizeMembershipPublicationPlanningSnapshot(candidate),
+  );
+  if (versionKey !== null) {
+    service.membershipPlanningSnapshotSyncMemoByPublisher.set(
+      publisherNodeId,
+      {versionKey, rawCandidate: candidate, snapshot},
+    );
+  }
+  return rawCandidate ? candidate : snapshot;
+}
+
+function deriveMembershipPublicationPlanningSnapshotSync(
+  service,
+  nodeId,
+  observedAt,
+  options = {},
+) {
+  const rawCandidate = options?.rawCandidate === true;
   const publicationService =
     readWiredCollaborator(service, COLLABORATOR.MEMBERSHIP_PUBLICATION);
   if (publicationService !== UNWIRED) {
-    const publisherNodeId = nodeId || service.nodeId;
-    const versionKey = service.readMembershipPlanningDerivationMemoCurrency(
-      publisherNodeId,
+    const derived = derivePublicationServiceCandidateSnapshotSync(
+      service,
+      publicationService,
+      nodeId || service.nodeId,
       observedAt,
+      rawCandidate,
     );
-    if (!service.membershipPlanningSnapshotSyncMemoByPublisher) {
-      service.membershipPlanningSnapshotSyncMemoByPublisher = new Map();
-    }
-    const memo =
-      service.membershipPlanningSnapshotSyncMemoByPublisher.get(
-        publisherNodeId,
-      );
-    if (versionKey !== null && memo && planningMemoCurrencyEquals(
-      memo.versionKey,
-      versionKey,
-    )) {
-      return memo.snapshot;
-    }
-    const candidate = publicationService.deriveClusterMembershipCandidateSync({
-      deferNestedPriorityRecoveryPlanning: true,
-      publisherNodeId,
-      nowMs: observedAt,
-    });
-    if (candidate && typeof candidate === 'object') {
-      const snapshot = Object.freeze(
-        service.normalizeMembershipPublicationPlanningSnapshot(candidate),
-      );
-      if (versionKey !== null) {
-        service.membershipPlanningSnapshotSyncMemoByPublisher.set(
-          publisherNodeId,
-          {versionKey, snapshot},
-        );
-      }
-      return snapshot;
-    }
+    if (derived !== SYNC_PLANNING_CANDIDATE_UNAVAILABLE) return derived;
   }
   const membershipPublication = service.getMembershipPublicationDiagnosticsSync(
     nodeId,
@@ -320,11 +361,10 @@ function deriveMembershipPublicationPlanningSnapshotSync(service, nodeId, observ
       scope: MEMBERSHIP_PUBLICATION_READ_SCOPE.CLUSTER,
     },
   );
-  return service.buildMembershipPublicationPlanningSnapshot({
-    nodeId,
-    observedAt,
-    membershipPublication,
-  });
+  const context = {nodeId, observedAt, membershipPublication};
+  return rawCandidate ?
+    service.buildMembershipPublicationProtocolInput(context) :
+    service.buildMembershipPublicationPlanningSnapshot(context);
 }
 
 

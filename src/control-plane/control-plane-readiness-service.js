@@ -180,8 +180,9 @@ class ControlPlaneReadinessService {
   readMembershipPlanningDerivationMemoCurrency(nodeId, observedAt) {
     return diagnostics.readMembershipPlanningDerivationMemoCurrency(this, nodeId, observedAt);
   }
-  deriveMembershipPublicationPlanningSnapshotSync(nodeId, observedAt) {
-    return diagnostics.deriveMembershipPublicationPlanningSnapshotSync(this, nodeId, observedAt);
+  deriveMembershipPublicationPlanningSnapshotSync(nodeId, observedAt, options) {
+    return diagnostics.deriveMembershipPublicationPlanningSnapshotSync(
+      this, nodeId, observedAt, options);
   }
   shouldAllowTransportBackedRecoveryGrace(context) {
     return evidence.shouldAllowTransportBackedRecoveryGrace(this, context);
