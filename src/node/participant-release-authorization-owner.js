@@ -15,6 +15,12 @@ import {TABLES} from '../constants/tables.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {OperationType, ReplicaStatus,
   readOriginalCreateBootstrapMembership} from '../rebalancer/replica-status.js';
+import {
+  FOUNDING_COHORT_ABORT_REASON,
+  findFailedFoundingCohortSibling,
+  foundingCohortRecordFromSqlRow,
+  readMultiFounderPartitionAdd,
+} from '../rebalancer/founding-cohort-abort-policy.js';
 
 // Node-local tokens: the startup owner's FRESH_SEED outcome and an explicit
 // operator request, both decided on the node that releases. A fresh CREATE
@@ -32,6 +38,7 @@ const FRESH_CREATE_REFUSAL = Object.freeze({
   NOT_FOUNDING_ADD: 'create_operation_not_partition_add',
   NOT_OPEN: 'create_operation_not_open',
   NOT_GENESIS: 'create_operation_not_genesis_founding',
+  FOUNDING_COHORT_FAILED: FOUNDING_COHORT_ABORT_REASON,
   UNREADABLE: 'create_operation_unreadable',
 });
 const LEADER_NOT_MEMBER = 'create_operation_leader_not_member';
@@ -39,6 +46,8 @@ const REPLICA_OPERATIONS_PARTITION_ID =
   INITIAL_PARTITION_IDS[TABLES.REPLICA_OPERATIONS];
 const READ_OPERATION_SQL =
   'SELECT * FROM replica_operations WHERE operation_id = ?';
+const READ_PARTITION_OPERATIONS_SQL =
+  'SELECT * FROM replica_operations WHERE entity_type = ? AND partition_id = ?';
 const OPEN_CREATE_ADMISSION_STATES = new Set([CREATE_ADMISSION_STATE.MATERIALIZED,
   CREATE_ADMISSION_STATE.ACTIVE]);
 const PARTITION_ENTITY = 'partition';
@@ -158,10 +167,10 @@ function unreadableOperation(error) {
   return {unreadable: error};
 }
 
-async function readLocalCommittedOperation(service, operationId) {
+async function readLocalCommittedRows(service, sql, params) {
   let result;
   try {
-    result = await service.executeQuery(READ_OPERATION_SQL, [operationId]);
+    result = await service.executeQuery(sql, params);
   } catch (error) {
     return unreadableOperation(error);
   }
@@ -169,7 +178,13 @@ async function readLocalCommittedOperation(service, operationId) {
     return {deferred: {authorityOutcome: result?.outcome ?? null,
       authorityError: result?.error ?? null}};
   }
-  return {row: result.rows.length === 1 ? result.rows[0] : null};
+  return {rows: result.rows};
+}
+
+async function readLocalCommittedOperation(service, operationId) {
+  const read = await readLocalCommittedRows(service, READ_OPERATION_SQL, [operationId]);
+  if (!read.rows) return read;
+  return {row: read.rows.length === 1 ? read.rows[0] : null};
 }
 
 function authorityUnavailable(request, fields) {
@@ -198,6 +213,42 @@ function createParticipantReleaseAuthorizationOwner(handler) {
       return error?.code === CREATE_ADMISSION_ERROR_CODE.DEFERRED ?
         {deferred: error} : unreadableOperation(error);
     }
+  }
+
+  async function readFoundingPartitionOperations(partitionId) {
+    const localService = localCommittedOperationsLeader(handler);
+    if (localService !== null) {
+      return readLocalCommittedRows(
+        localService, READ_PARTITION_OPERATIONS_SQL, [PARTITION_ENTITY, partitionId],
+      );
+    }
+    try {
+      return {rows: await handler.getReplicaCreateAdmissionOwner()
+        .readPartitionOperations(partitionId)};
+    } catch (error) {
+      return error?.code === CREATE_ADMISSION_ERROR_CODE.DEFERRED ?
+        {deferred: error} : unreadableOperation(error);
+    }
+  }
+
+  async function decideFoundingCohortRefusal(request, row, leader) {
+    if (leader.hasWriteOrigin === true) return null;
+    const ownRecord = foundingCohortRecordFromSqlRow(row);
+    if (readMultiFounderPartitionAdd(ownRecord) === null) return null;
+    const cohortRead = await readFoundingPartitionOperations(leader.partitionId);
+    if (cohortRead.deferred) {
+      return authorityUnavailable(request,
+        {authorityOutcome: cohortRead.deferred.authorityOutcome ?? null,
+          authorityError: cohortRead.deferred.authorityError ?? null});
+    }
+    if (cohortRead.unreadable) {
+      return freshCreateRefusal(request, FRESH_CREATE_REFUSAL.UNREADABLE);
+    }
+    const aborted = findFailedFoundingCohortSibling(
+      ownRecord, cohortRead.rows.map(foundingCohortRecordFromSqlRow),
+    );
+    return aborted === null ? null :
+      freshCreateRefusal(request, FRESH_CREATE_REFUSAL.FOUNDING_COHORT_FAILED);
   }
 
   function freshCreateRefusal(request, reason) {
@@ -257,6 +308,9 @@ function createParticipantReleaseAuthorizationOwner(handler) {
       }
       const refusal = rowRefusalOf(read.row, identity, leader);
       if (refusal !== null) return freshCreateRefusal(request, refusal);
+      const cohortRefusal = await decideFoundingCohortRefusal(
+        request, read.row, leader);
+      if (cohortRefusal !== null) return cohortRefusal;
       // A leader committing its own removal steps down: transient, not terminal.
       return leader.memberIds.includes(leader.replicaId) ? null :
         authorityUnavailable(request, {reason: LEADER_NOT_MEMBER});

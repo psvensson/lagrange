@@ -20,6 +20,14 @@ import {buildElapsedOperationFailureGuard} from
 import {observedReplaceTargetStatus} from './operation-workflow-replace-surviving-membership.js';
 import {readLastDeferralReason} from './operation-workflow-transition-retry.js';
 import {OPERATION_RECONCILE_OUTCOME, didOperationReconcileAdvanceOrComplete, isOperationReconcileTerminal} from './operation-workflow-reconcile-outcome.js';
+import {REPLICA_OPERATION_REPOSITORY_ERROR_CODE} from
+  './replica-operation-repository-constants.js';
+import {
+  findFailedFoundingCohortSibling,
+  formatFoundingCohortAbortError,
+  foundingCohortRecordFromOperation,
+  readMultiFounderPartitionAdd,
+} from './founding-cohort-abort-policy.js';
 const {
   ACTIVE_REPLACE_SOURCE_RETIREMENT_BLOCKING_STATUSES,
   OBSERVED_OPERATION_ROW_TARGET_PROGRESS_STATUSES, OPERATION_LIFECYCLE_ACTION,
@@ -108,6 +116,45 @@ function classifyReconcileExecutionOutcome(owner, operation, previousStep, execu
     return OPERATION_RECONCILE_OUTCOME.ADVANCED;
   }
   return OPERATION_RECONCILE_OUTCOME.WAITING;
+}
+
+async function reconcileFailedFoundingCohortAbort(owner, operation) {
+  const ownRecord = foundingCohortRecordFromOperation(operation);
+  if (readMultiFounderPartitionAdd(ownRecord) === null) {
+    return OPERATION_RECONCILE_OUTCOME.WAITING;
+  }
+  let operations;
+  try {
+    operations = await owner.repository.getRequiredOperationsByEntity(
+      UNIFIED_SERVICE_TYPE.PARTITION,
+      operation.partitionId,
+    );
+  } catch (error) {
+    if (error?.reasonCode ===
+        REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE) {
+      return OPERATION_RECONCILE_OUTCOME.WAITING;
+    }
+    throw error;
+  }
+  const aborted = findFailedFoundingCohortSibling(
+    ownRecord,
+    operations.map(foundingCohortRecordFromOperation),
+  );
+  if (aborted === null) return OPERATION_RECONCILE_OUTCOME.WAITING;
+  const outcome = await owner.failOperation(
+    operation,
+    formatFoundingCohortAbortError(aborted),
+  );
+  return classifyTerminalPersistOutcome(owner, operation, outcome);
+}
+
+async function reconcileStatusAndFoundingCohort(owner, operation, actualStatus, options) {
+  const outcome = await owner.applyReconciledReplicaStatus(
+    operation, actualStatus, options,
+  );
+  return outcome === OPERATION_RECONCILE_OUTCOME.WAITING ?
+    reconcileFailedFoundingCohortAbort(owner, operation) :
+    outcome;
 }
 
 class OperationWorkflowRecoveryStatusReconcile extends OperationWorkflowRecoveryObservation {
@@ -514,7 +561,7 @@ class OperationWorkflowRecoveryStatusReconcile extends OperationWorkflowRecovery
         SQL_RECONCILIATION_REASON.RECOVERY_REPLICA_STATUS,
       );
     }
-    return this.applyReconciledReplicaStatus(operation, actualStatus, {
+    return reconcileStatusAndFoundingCohort(this, operation, actualStatus, {
       cause,
     });
   }

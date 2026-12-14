@@ -12,7 +12,7 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 336,
+    "placement-rebalance": 337,
     "query-sql": 263,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3121,
-  "digest": "fnv1a32-a43fab12",
+  "censusSize": 3122,
+  "digest": "fnv1a32-26b3f3c0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-74e73306",
+  "observationDigest": "fnv1a32-01bd910b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2307,6 +2307,7 @@
     "test/rebalancer/operation-workflow-target-sync-active-progress-contract.test.js": "placement-rebalance",
     "test/rebalancer/orphaned-operation-reconcile-redrive.test.js": "placement-rebalance",
     "test/rebalancer/orphaned-syncing-voter-failed-create-retirement.test.js": "placement-rebalance",
+    "test/rebalancer/partial-founding-cohort-abort.test.js": "placement-rebalance",
     "test/rebalancer/partition-policy-remove-retry.test.js": "placement-rebalance",
     "test/rebalancer/partition-policy-unavailability-redrive.test.js": "placement-rebalance",
     "test/rebalancer/pending-move-tracking.property.test.js": "placement-rebalance",
@@ -28123,6 +28124,22 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
+    "test/rebalancer/partial-founding-cohort-abort.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/node/participant-release-authorization-owner.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/operation-workflow-reconcile-outcome.js",
+        "src/rebalancer/operation-workflow-transition-outcome.js",
+        "src/rebalancer/replica-operation-update-disposition.js",
+        "src/rebalancer/replica-placement-owner-constants.js"
       ]
     },
     "test/rebalancer/partition-policy-remove-retry.test.js": {

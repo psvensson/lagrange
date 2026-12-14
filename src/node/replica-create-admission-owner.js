@@ -12,6 +12,7 @@ import {
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {OperationType} from '../rebalancer/replica-status.js';
+import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
 import {isTerminalFailedCreateOperationState} from '../rebalancer/failed-create-cleanup-token.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {buildReplicaCreateAttemptToken} from '../rebalancer/replica-create-admission-token.js';
@@ -37,6 +38,8 @@ const CREATE_ADMISSION_ERROR_CODE = Object.freeze({
 });
 const READ_OPERATION_SQL =
   'SELECT * FROM replica_operations WHERE operation_id = ?';
+const READ_PARTITION_OPERATIONS_SQL =
+  'SELECT * FROM replica_operations WHERE entity_type = ? AND partition_id = ?';
 const READ_REPLICA_ADMISSIONS_SQL =
   'SELECT * FROM replica_operations WHERE replica_id = ? ' +
   'AND target_node_id = ? AND create_admission_state IS NOT NULL';
@@ -366,12 +369,12 @@ class ReplicaCreateAdmissionOwner {
     return releaseReplicaCreatePhysicalWorker(this, claim);
   }
 
-  async readOperation(operationId) {
+  async readAuthoritativeOperationRows(subject, sql, params, options = {}) {
     if (!this.gateway) {
       throw admissionError(
         CREATE_ADMISSION_ERROR_CODE.DEFERRED,
-        operationId,
-        `CREATE admission authority unavailable for ${operationId}`,
+        subject,
+        `CREATE admission authority unavailable for ${subject}`,
       );
     }
     let observation;
@@ -379,17 +382,35 @@ class ReplicaCreateAdmissionOwner {
       observation = await readAuthoritativeControlPlaneRows(
         this.gateway,
         SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
-        READ_OPERATION_SQL,
-        [operationId],
+        sql,
+        params,
         CRITICAL_OPTIONS,
       );
     } catch (cause) {
-      throw readThrewDeferredError(operationId, cause);
+      throw readThrewDeferredError(subject, cause);
     }
-    if (observation?.success !== true) {
-      throw readRefusedDeferredError(operationId, observation);
+    const incomplete = options.requireCompleteRowSet === true &&
+      observation?.rowSetComplete !== true;
+    if (observation?.success !== true || !Array.isArray(observation.rows) || incomplete) {
+      throw readRefusedDeferredError(subject, observation);
     }
-    return observation.rows?.length === 1 ? observation.rows[0] : null;
+    return observation.rows;
+  }
+
+  async readOperation(operationId) {
+    const rows = await this.readAuthoritativeOperationRows(
+      operationId, READ_OPERATION_SQL, [operationId],
+    );
+    return rows.length === 1 ? rows[0] : null;
+  }
+
+  async readPartitionOperations(partitionId) {
+    return this.readAuthoritativeOperationRows(
+      partitionId,
+      READ_PARTITION_OPERATIONS_SQL,
+      [UNIFIED_SERVICE_TYPE.PARTITION, partitionId],
+      {requireCompleteRowSet: true},
+    );
   }
 
   async authorizeParticipantRelease(evidence) {
@@ -404,39 +425,9 @@ class ReplicaCreateAdmissionOwner {
   }
 
   async readReplicaAdmissions(replicaId) {
-    if (!this.gateway) {
-      throw admissionError(
-        CREATE_ADMISSION_ERROR_CODE.DEFERRED,
-        replicaId,
-        `CREATE admission authority unavailable for ${replicaId}`,
-      );
-    }
-    let observation;
-    try {
-      observation = await readAuthoritativeControlPlaneRows(
-        this.gateway,
-        SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
-        READ_REPLICA_ADMISSIONS_SQL,
-        [replicaId, this.nodeId],
-        CRITICAL_OPTIONS,
-      );
-    } catch (cause) {
-      const error = admissionError(
-        CREATE_ADMISSION_ERROR_CODE.DEFERRED,
-        replicaId,
-        `CREATE admission census deferred for ${replicaId}`,
-      );
-      error.cause = cause;
-      throw error;
-    }
-    if (observation?.success !== true || !Array.isArray(observation.rows)) {
-      throw admissionError(
-        CREATE_ADMISSION_ERROR_CODE.DEFERRED,
-        replicaId,
-        `CREATE admission census deferred for ${replicaId}`,
-      );
-    }
-    return observation.rows;
+    return this.readAuthoritativeOperationRows(
+      replicaId, READ_REPLICA_ADMISSIONS_SQL, [replicaId, this.nodeId],
+    );
   }
 
   async snapshotTargetAdmissions(entityType) {
