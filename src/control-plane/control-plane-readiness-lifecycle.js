@@ -35,6 +35,7 @@ const controlPlaneReadinessLifecycleMethods = {
     this.lastReadinessSnapshotAtMsByNodeId.clear();
     this.lastReadinessSnapshotInvalidatedAtMsByNodeId.clear();
     this.membershipPublicationDiagnosticsMemo = null;
+    this.asyncMembershipPublicationDiagnosticsMemo = null;
     this.projectionReadinessEvidenceOwner?.invalidateAll();
     this.priorityRecoveryPlanningProjectionMemoByNodeId?.clear();
     this.membershipPublicationPlanningSnapshotMemoByNodeId?.clear();

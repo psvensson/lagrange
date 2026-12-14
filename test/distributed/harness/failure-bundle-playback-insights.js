@@ -785,6 +785,34 @@ function filterOpenMissingPartitionIds(
   return open;
 }
 
+function collectPartitionIdsIntoSet(targetSet, blockedPartitions, missingIds) {
+  for (const partition of blockedPartitions) {
+    const pid = readTrimmedIdField(partition || {}, 'partitionId', null);
+    if (pid.length > ZERO) targetSet.add(pid);
+  }
+  for (const pid of missingIds) {
+    const normalized = stringTrim(String(pid || EMPTY_STRING));
+    if (normalized.length > ZERO) targetSet.add(normalized);
+  }
+}
+
+function collectClosedHistoricalPartitionIds(
+  blockedPartitions,
+  remainingBlocked,
+  missingIds,
+  remainingMissing,
+) {
+  const openSet = new Set();
+  collectPartitionIdsIntoSet(openSet, remainingBlocked, remainingMissing);
+  const allSet = new Set();
+  collectPartitionIdsIntoSet(allSet, blockedPartitions, missingIds);
+  const closed = [];
+  for (const pid of allSet) {
+    if (!openSet.has(pid)) closed.push(pid);
+  }
+  return closed;
+}
+
 function reconcileHistoricalPublicationConvergenceWithSnapshot(
   publicationConvergence,
   serviceRows,
@@ -794,7 +822,7 @@ function reconcileHistoricalPublicationConvergenceWithSnapshot(
     publicationConvergence.priorityPartitionSummary :
     null;
   if (!summary || !Array.isArray(serviceRows) || serviceRows.length === ZERO) {
-    return {publicationConvergence, reconciled: false};
+    return {publicationConvergence, reconciled: false, closedPartitionIds: []};
   }
   const activeVoters = collectActiveVoterNodeIdsByPartition(serviceRows);
   const liveOpPartitions = collectLiveOperationPartitionIds(liveReplicaOperationRows);
@@ -811,13 +839,16 @@ function reconcileHistoricalPublicationConvergenceWithSnapshot(
   );
   if (remainingBlocked.length === blockedPartitions.length &&
       remainingMissing.length === missingIds.length) {
-    return {publicationConvergence, reconciled: false};
+    return {publicationConvergence, reconciled: false, closedPartitionIds: []};
   }
   return {
     publicationConvergence: buildReconciledHistoricalConvergence(
       publicationConvergence, summary, remainingBlocked, remainingMissing,
     ),
     reconciled: true,
+    closedPartitionIds: collectClosedHistoricalPartitionIds(
+      blockedPartitions, remainingBlocked, missingIds, remainingMissing,
+    ),
   };
 }
 
@@ -831,6 +862,7 @@ function maybeReconcileHistoricalPublicationConvergence(
     return {
       publicationConvergence: rawPublicationConvergence,
       reconciledConvergence: null,
+      closedPartitionIds: [],
     };
   }
   const result = reconcileHistoricalPublicationConvergenceWithSnapshot(
@@ -841,6 +873,7 @@ function maybeReconcileHistoricalPublicationConvergence(
   return {
     publicationConvergence: result.publicationConvergence,
     reconciledConvergence: result.reconciled ? result.publicationConvergence : null,
+    closedPartitionIds: result.closedPartitionIds,
   };
 }
 
@@ -925,6 +958,7 @@ function buildPlaybackPriorityRecoveryDecisionSnapshots(
   return {
     decisionSnapshots,
     reconciledPublicationConvergence: historicalReconcile.reconciledConvergence,
+    closedHistoricalPartitionIds: historicalReconcile.closedPartitionIds,
   };
 }
 
@@ -945,6 +979,7 @@ async function collectPlaybackSnapshotInsights(
     const {
       decisionSnapshots: priorityRecoveryDecisionSnapshots,
       reconciledPublicationConvergence,
+      closedHistoricalPartitionIds,
     } = buildPlaybackPriorityRecoveryDecisionSnapshots(
       entry,
       latestSnapshot,
@@ -971,6 +1006,7 @@ async function collectPlaybackSnapshotInsights(
       },
       historicalPrioritySpreadReconciled:
         reconciledPublicationConvergence !== null,
+      closedHistoricalPartitionIds,
       terminalOperationIds: collectTerminalPlaybackOperationIds(
         replicaOperationRows,
       ),

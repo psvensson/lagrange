@@ -588,14 +588,15 @@ function decideAdaptiveResourceWindow(previousState, observation, demand = {}, r
   const {baseState, bootReset} = resolveWindowBaseState(previousState, expectedBoot, config);
   const hardGate = evaluateHardResourceGate(baseState, bootReset, observation, demand, config);
   if (hardGate !== null) return hardGate;
+  const demandState = {
+    ...baseState, lastPassHadUnmetDemand: hasUnmetWindowDemand(demand, baseState.limit),
+  };
   const freshness = evaluateObservationFreshness(observation, nowMs, expectedBoot, config);
   if (freshness.state !== OBS_STATE.FRESH) {
-    return buildWindowDecision({
-      limit: baseState.limit, previousLimit: baseState.limit,
+    return buildWindowDecision({limit: baseState.limit, previousLimit: baseState.limit,
       action: bootReset ? ACTION.RESET : ACTION.HOLD,
       reason: bootReset ? REASON.BOOT_INCARNATION_RESET : freshness.reason,
-      observationState: freshness.state, nextState: baseState,
-    });
+      observationState: freshness.state, nextState: demandState});
   }
   const pressure = classifyPlacementPressure(
     observation, resolvePressureThresholdsForState(baseState, config),
@@ -604,22 +605,17 @@ function decideAdaptiveResourceWindow(previousState, observation, demand = {}, r
     return applyCongestionDecrease(baseState, observation, nowMs, pressure.reason, config, demand);
   }
   if (pressure.reason === REASON.OBSERVATION_INCOMPLETE) {
-    return buildWindowDecision({
-      limit: baseState.limit, previousLimit: baseState.limit,
+    return buildWindowDecision({limit: baseState.limit, previousLimit: baseState.limit,
       action: bootReset ? ACTION.RESET : ACTION.HOLD,
       reason: bootReset ? REASON.BOOT_INCARNATION_RESET : REASON.OBSERVATION_INCOMPLETE,
-      observationState: OBS_STATE.INCOMPLETE, nextState: baseState,
-    });
+      observationState: OBS_STATE.INCOMPLETE, nextState: demandState});
   }
-  const sampleStampedState = {
-    ...baseState, lastSampleIdentity: resolveObservationSampleIdentity(observation),
-    lastSampledAtMs: observation.sampledAtMs,
-  };
+  const sampleStampedState = {...demandState,
+    lastSampleIdentity: resolveObservationSampleIdentity(observation),
+    lastSampledAtMs: observation.sampledAtMs};
   if (pressure.reason === REASON.HYSTERESIS_BAND_HOLD) {
-    return buildWindowDecision({
-      limit: baseState.limit, previousLimit: baseState.limit,
-      action: ACTION.HOLD, reason: REASON.HYSTERESIS_BAND_HOLD, nextState: sampleStampedState,
-    });
+    return buildWindowDecision({limit: baseState.limit, previousLimit: baseState.limit,
+      action: ACTION.HOLD, reason: REASON.HYSTERESIS_BAND_HOLD, nextState: sampleStampedState});
   }
   return evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, nowMs, config);
 }
@@ -642,10 +638,17 @@ function isObservationConstrained(obs, config) {
       isHardMemoryConstrained(obs, config.thresholds, 1)) return true;
   return classifyAttributedCongestion(obs, config.thresholds) !== null;
 }
-function canWindowAdvanceNow(stateEntry, config, nowMs) {
+function effectiveWakeMaxLimit(stateEntry, config, observation) {
+  if (stateEntry.lastDecisionReason === REASON.AT_MAXIMUM_WINDOW &&
+      observation && !hasDirectQueueOrStageSensor(observation)) {
+    return Math.min(config.maxLimit, Math.max(config.initialLimit, PLACEMENT_COPY_CAPACITY.K_TGT));
+  }
+  return config.maxLimit;
+}
+function canWindowAdvanceNow(stateEntry, config, nowMs, observation = null) {
   if (!stateEntry) return true;
-  if ((stateEntry.limit >= config.maxLimit ||
-      stateEntry.lastDecisionReason === REASON.AT_MAXIMUM_WINDOW ||
+  const maxLimit = effectiveWakeMaxLimit(stateEntry, config, observation);
+  if ((stateEntry.limit >= maxLimit ||
       stateEntry.lastPassHadUnmetDemand !== true) &&
       stateEntry.hardAdmissionAllowed !== false) return false;
   if (!Number.isFinite(stateEntry.lastAdjustedAtMs)) return true;
@@ -664,8 +667,8 @@ function canNodeAdvanceAnyWindow(
   nodeId, stamped, sourceStates, targetStates, sourceConfig, targetConfig, nowMs,
 ) {
   if (!isObservationCompleteForGrowth(stamped)) return false;
-  return canWindowAdvanceNow(sourceStates.get(nodeId), sourceConfig, nowMs) ||
-    canWindowAdvanceNow(targetStates.get(nodeId), targetConfig, nowMs);
+  return canWindowAdvanceNow(sourceStates.get(nodeId), sourceConfig, nowMs, stamped) ||
+    canWindowAdvanceNow(targetStates.get(nodeId), targetConfig, nowMs, stamped);
 }
 function previousRoleObservation(existing, resourceRole) {
   if (!existing) return null;
@@ -758,13 +761,10 @@ function createAdaptivePlacementBudgetController(options = {}) {
     getSourceBudget: currentSourceBudgetOf,
     getTargetBudget: currentTargetBudgetOf,
     getSnapshot() {
+      const limitsOf = (states) =>
+        Object.freeze(Object.fromEntries([...states.entries()].map(([k, v]) => [k, v.limit])));
       return Object.freeze({
-        sourceBudgets: Object.freeze(
-          Object.fromEntries([...sourceStates.entries()].map(([k, v]) => [k, v.limit])),
-        ),
-        targetBudgets: Object.freeze(
-          Object.fromEntries([...targetStates.entries()].map(([k, v]) => [k, v.limit])),
-        ),
+        sourceBudgets: limitsOf(sourceStates), targetBudgets: limitsOf(targetStates),
       });
     },
     recordObservation(nodeId, observation, optionsOrNowMs = {}) {

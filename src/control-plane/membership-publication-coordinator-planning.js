@@ -1,12 +1,17 @@
 import {deepFreeze} from '../utils/deep-freeze.js';
 import {
   STATE_ABSENT,
+  readLowerStateField,
   readStateField,
   readUpperStateField,
 } from '../utils/state-field-read.js';
 import {
+  COLUMN,
+  SERVICE_STATUS,
+  SERVICE_TYPE,
   TABLES,
 } from '../constants/index.js';
+import {CONTROL_PLANE_READINESS_DEFAULT} from './control-plane-readiness-constants.js';
 import {MEMBERSHIP_PUBLICATION_PLANNING_SOURCE} from './control-plane-readiness-service.js';
 import {readAllSharedRows} from '../cache/shared-row-read.js';
 import {
@@ -96,14 +101,78 @@ function formatStateFieldForMemo(value) {
   return state === STATE_ABSENT ? '' : state;
 }
 
+function isNodeLoadReadyForMemo(row) {
+  const maxPct = CONTROL_PLANE_READINESS_DEFAULT.LOAD_READY_MAX_PERCENT;
+  const cpu = row?.[COLUMN.HOST_CPU_UTILIZATION_PERCENT];
+  const mem = Number(row?.[COLUMN.MEMORY_USAGE_PERCENT]);
+  const disk = Number(row?.[COLUMN.DISK_USAGE_PERCENT]);
+  return (!Number.isFinite(cpu) || cpu < maxPct) &&
+    (!Number.isFinite(mem) || mem < maxPct) &&
+    (!Number.isFinite(disk) || disk < maxPct);
+}
+
 function formatNodeRowSemanticFingerprint(row) {
   const nodeId = row?.node_id ?? '';
   const status = formatStateFieldForMemo(row?.status);
   const connectionState = formatStateFieldForMemo(row?.connection_state);
   const nodeAddress = row?.node_address ?? '';
   const bootIncarnation = row?.boot_incarnation ?? '';
+  const loadReady = isNodeLoadReadyForMemo(row) ? 1 : 0;
   return `${nodeId}|${status}|${connectionState}|` +
-    `${nodeAddress}|${bootIncarnation}`;
+    `${nodeAddress}|${bootIncarnation}|${loadReady}`;
+}
+
+const SERVICE_STATUS_SEPARATOR = ',';
+const SERVICE_PREDICATE_BIT = Object.freeze({
+  ADDRESSED: 1,
+  ACTIVE_ADDRESSED: 2,
+  MESSAGE_GROUP: 4,
+  ACTIVE_MESSAGE_GROUP: 8,
+  ACTIVE_NON_MESSAGE_GROUP: 16,
+});
+
+function updateNodeServicePredicateBucket(bucket, row) {
+  const status = readLowerStateField(row?.[COLUMN.STATUS]);
+  const isAddressed = typeof row?.[COLUMN.ADDRESS] === 'string' &&
+    row[COLUMN.ADDRESS].length > 0;
+  const isMg = row?.[COLUMN.SERVICE_TYPE] === SERVICE_TYPE.MESSAGE_GROUP;
+  if (isAddressed) bucket.flags |= SERVICE_PREDICATE_BIT.ADDRESSED;
+  if (isAddressed && status === SERVICE_STATUS.ACTIVE) {
+    bucket.flags |= SERVICE_PREDICATE_BIT.ACTIVE_ADDRESSED;
+    bucket.flags |= isMg ?
+      SERVICE_PREDICATE_BIT.ACTIVE_MESSAGE_GROUP :
+      SERVICE_PREDICATE_BIT.ACTIVE_NON_MESSAGE_GROUP;
+  }
+  if (isMg) {
+    bucket.flags |= SERVICE_PREDICATE_BIT.MESSAGE_GROUP;
+    if (isAddressed && status !== STATE_ABSENT) bucket.mgStatuses.add(status);
+  }
+}
+
+function buildServicesReadinessPredicateFingerprint(cache) {
+  const rows = cache?.getAll?.(TABLES.SERVICES);
+  if (!Array.isArray(rows) || rows.length === 0) return '';
+  const byNode = new Map();
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const nodeId = row?.[COLUMN.NODE_ID];
+    if (typeof nodeId !== 'string' || nodeId.length === 0) continue;
+    let bucket = byNode.get(nodeId);
+    if (!bucket) {
+      bucket = {flags: 0, mgStatuses: new Set()};
+      byNode.set(nodeId, bucket);
+    }
+    updateNodeServicePredicateBucket(bucket, row);
+  }
+  const nodeIds = Array.from(byNode.keys()).sort();
+  const parts = new Array(nodeIds.length);
+  for (let index = 0; index < nodeIds.length; index += 1) {
+    const nodeId = nodeIds[index];
+    const bucket = byNode.get(nodeId);
+    const statuses = Array.from(bucket.mgStatuses).sort().join(SERVICE_STATUS_SEPARATOR);
+    parts[index] = `${nodeId}|${bucket.flags}|${statuses}`;
+  }
+  return parts.join(CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR);
 }
 
 function collectNodesMemoSnapshot(cache, localNodeId) {
@@ -159,6 +228,7 @@ function formatClusterCandidateBaseMemoKey(
     `${pubVersion}:` +
     `${cache.getTableMutationVersion(TABLES.NODE_ENDPOINTS)}:` +
     `${nodesFingerprint}:` +
+    `${buildServicesReadinessPredicateFingerprint(cache)}:` +
     `${liveGuardFingerprint}`;
 }
 

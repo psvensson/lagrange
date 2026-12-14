@@ -68,17 +68,14 @@ const CACHE_TABLE_TRIGGER = Object.freeze({
 });
 const BURSTY_COALESCE_TRIGGERS = Object.freeze(new Set([
   PLACEMENT_TRIGGER.SERVICES_CHANGED, PLACEMENT_TRIGGER.TARGET_CAPACITY_CHANGED]));
-
 const isBurstyCoalesceOnly = (retained, pending) => retained.size === 0 && pending.size > 0 &&
   [...pending].every((trigger) => BURSTY_COALESCE_TRIGGERS.has(trigger));
-
 const shouldDeferLedgerCandidate = (c, s) =>
   c.placementClass === PLACEMENT_CLASS.LEDGER && s.incompleteCount > 0;
 const exhaustedStop = (deferred, examined) => (deferred && !examined ?
   ADMISSION_STOP.LEDGER_EXCLUSION : ADMISSION_STOP.ORDERED_EXHAUSTED);
 const isRetiringPartition = (tableRow, partitionId) => Boolean(tableRow) &&
   retiringWorkflowOf(tableRow).retiringPartitionIds?.includes(partitionId) === true;
-
 function moveIntentKeyOf(partitionId, move) {
   const precondition = move[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
   const suffix = precondition ? `:${precondition.cleanup_token ?? ''}:${precondition.state_entered_at ?? ''}` : '';
@@ -324,6 +321,9 @@ class ReplicaPlacementOwner {
           await this.runPass(triggers, repeatOnly, serviceScope);
         } catch (error) {
           for (const trigger of triggers) custody.retainedTriggers.add(trigger);
+          if (triggers.has(PLACEMENT_TRIGGER.SERVICES_CHANGED)) {
+            custody.serviceWakes.pendingUnscoped = true;
+          }
           this.logger.warn(LOG_PASS_FAILED, {nodeId: this.nodeId,
             triggers: [...triggers], error: error?.message ?? String(error)});
           break;
@@ -334,7 +334,6 @@ class ReplicaPlacementOwner {
       if (this.isCustodyCurrent(custody) && this.pendingTriggers.size > 0) this.drainQueue();
     }
   }
-
   // The current drain and every obsolete drain still running.
   awaitCurrentWorkIdle() {
     return Promise.all([...this.activeCustodies].map((c) => c.running));

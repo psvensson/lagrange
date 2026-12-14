@@ -351,6 +351,7 @@ const controlPlaneReadinessStoredSnapshotReuseMethods = {
       // stored readiness snapshot. Publication rows carry publication_id, not
       // node_id, so this invalidates cluster-wide.
       this.membershipPublicationDiagnosticsMemo = null;
+      this.asyncMembershipPublicationDiagnosticsMemo = null;
       this.lastReadinessSnapshotClusterInvalidatedAtMs = this.now();
       return;
     }

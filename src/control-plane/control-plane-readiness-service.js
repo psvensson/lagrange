@@ -40,12 +40,14 @@ class ControlPlaneReadinessService {
   constructor(options = {}) {
     // The owner's own empty slot: no publication diagnostics memoized yet.
     this.membershipPublicationDiagnosticsMemo = null;
+    this.asyncMembershipPublicationDiagnosticsMemo = null;
     // The committed serve-eligibility record's owner, created on first read.
     this.serveEligibilityOwner = null;
     participation.initializeControlPlaneReadinessState(this, options);
   }
   clearMembershipPublicationDiagnosticsMemo() {
     this.membershipPublicationDiagnosticsMemo = null;
+    this.asyncMembershipPublicationDiagnosticsMemo = null;
   }
   getPriorityControlPlaneRecoveryState(context = {}) {
     const state = startup.getPriorityControlPlaneRecoveryState(this, context);

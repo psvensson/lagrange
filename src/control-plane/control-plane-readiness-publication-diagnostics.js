@@ -56,6 +56,19 @@ function isMemoizableMembershipPublicationDiagnosticsRead(service, readOptions) 
       UNWIRED;
 }
 
+const PUBLICATION_DIAGNOSTICS_MEMO_MISS = Object.freeze({
+  publicationDiagnosticsMemoHit: false,
+});
+
+function lookupMatchingPublicationDiagnosticsMemo(memo, memoStamp, row) {
+  if (!memo || memo.memoStamp !== memoStamp || memo.hasRow !== true) {
+    return PUBLICATION_DIAGNOSTICS_MEMO_MISS;
+  }
+  return isDeepStrictEqual(memo.row, row) ?
+    memo.diagnostics :
+    PUBLICATION_DIAGNOSTICS_MEMO_MISS;
+}
+
 async function getMembershipPublicationDiagnostics(
   service,
   nodeId,
@@ -78,14 +91,19 @@ async function getMembershipPublicationDiagnostics(
   const stampAfter = memoizableRead ?
     snapshotProjectionReadinessPublicationMemoStamp(service.systemTableCache) :
     null;
-  const memo = memoizableRead ? service.membershipPublicationDiagnosticsMemo : null;
-  if (memo && memo.memoStamp === stampAfter &&
-      memo.hasRow === true && isDeepStrictEqual(memo.row, row)) {
-    return memo.diagnostics;
+  if (memoizableRead) {
+    const syncHit = lookupMatchingPublicationDiagnosticsMemo(
+      service.membershipPublicationDiagnosticsMemo, stampAfter, row,
+    );
+    if (syncHit !== PUBLICATION_DIAGNOSTICS_MEMO_MISS) return syncHit;
+    const asyncHit = lookupMatchingPublicationDiagnosticsMemo(
+      service.asyncMembershipPublicationDiagnosticsMemo, stampAfter, row,
+    );
+    if (asyncHit !== PUBLICATION_DIAGNOSTICS_MEMO_MISS) return asyncHit;
   }
   const diagnostics = service.buildMembershipPublicationDiagnostics(row, observedAt);
   if (memoizableRead && stampBefore === stampAfter) {
-    service.membershipPublicationDiagnosticsMemo = {
+    service.asyncMembershipPublicationDiagnosticsMemo = {
       memoStamp: stampAfter,
       hasRow: true,
       row,

@@ -215,11 +215,38 @@ async function awaitGatewayProjection(gateway, positions, statementLabel) {
   );
 }
 
+const INACTIVE_DATASET_PARTITION_STATUSES = Object.freeze(new Set([
+  'retired',
+  'retiring',
+  'deleted',
+  'removed',
+  'split',
+]));
+
+function resolveDatasetActivePartitionVersion(cache, datasetName) {
+  const tableRow = cache.get?.(TABLES.TABLES, datasetName) || null;
+  const activeVersion = Number(tableRow?.active_partition_version);
+  return Number.isInteger(activeVersion) && activeVersion > 0 ? activeVersion : null;
+}
+
+function isActiveDatasetPartitionRow(row, activeVersion) {
+  const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  if (status.length > 0 && INACTIVE_DATASET_PARTITION_STATUSES.has(status)) {
+    return false;
+  }
+  if (activeVersion === null) return true;
+  const rowVersion = Number(row.partition_version);
+  return Number.isInteger(rowVersion) && rowVersion === activeVersion;
+}
+
 function resolveExistingDatasetPartitionCount(indexService, datasetName) {
   const cache = indexService?.systemTableCache;
   if (!cache?.getAll) return 1;
+  const activeVersion = resolveDatasetActivePartitionVersion(cache, datasetName);
   const matching = (cache.getAll(TABLES.PARTITIONS) || []).filter(
-    (row) => row && (row.table_name === datasetName || row.table_id === datasetName),
+    (row) => row &&
+      (row.table_name === datasetName || row.table_id === datasetName) &&
+      isActiveDatasetPartitionRow(row, activeVersion),
   );
   return matching.length > 0 ? matching.length : 1;
 }

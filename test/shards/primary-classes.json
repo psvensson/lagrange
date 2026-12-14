@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2736,
+    "unit": 2737,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3124,
-  "digest": "fnv1a32-f44ea86b",
+  "censusSize": 3125,
+  "digest": "fnv1a32-d960fc8e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1441,6 +1441,7 @@
     "test/node/replica-handler-membership-recovery-run.test.js": "unit",
     "test/node/replica-handler-membership-relay.test.js": "unit",
     "test/node/replica-handler-owner-path-bypass.test.js": "unit",
+    "test/node/replica-handler-priority-cutover-wake.test.js": "unit",
     "test/node/replica-handler-release-recovery-reconcile.test.js": "unit",
     "test/node/replica-handler-release-recovery.test.js": "unit",
     "test/node/replica-handler-replacement-election-already-leader.test.js": "unit",

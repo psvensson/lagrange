@@ -305,6 +305,40 @@ test('adaptive placement budget suppresses idle heartbeats after boot reset and 
     PLACEMENT_ADAPTIVE_BUDGET_REASON.AT_MAXIMUM_WINDOW);
   controller.recordObservation('n2', sensorlessHealthyObs(18_000, 2), 18_000);
   assert.equal(wakes, wakesAfterBoot);
+
+  // Negative control: when direct queue/stage sensors arrive on a node capped at sensorless
+  // AT_MAXIMUM_WINDOW with unmet demand, effectiveMaxLimit rises to maxLimit -> MUST wake.
+  controller.recordObservation('n2', {
+    ...sensorlessHealthyObs(24_000, 2),
+    eventLoopDelayMs: 1,
+  }, 24_000);
+  assert.equal(wakes, wakesAfterBoot + 1);
+
+  // Negative control: idle -> burst unmet demand arrives during OBSERVATION_STALE -> fresh
+  // healthy observation arrives -> MUST wake (lastPassHadUnmetDemand updated on stale pass).
+  controller.evaluatePassBudgets({
+    nowMs: 25_000,
+    nodeInput: {eligibility: {eligibleNodeIds: ['n2'], nodeBoots: new Map([['n2', 2]])}},
+    occupancy: {bySource: new Map([['n2', 0]]), byTarget: new Map([['n2', 0]])},
+    waitingBySource: new Map([['n2', 0]]),
+    waitingByTarget: new Map([['n2', 0]]),
+  });
+  const staleBurst = controller.evaluatePassBudgets({
+    nowMs: 120_000,
+    nodeInput: {eligibility: {eligibleNodeIds: ['n2'], nodeBoots: new Map([['n2', 2]])}},
+    occupancy: {bySource: new Map([['n2', 0]]), byTarget: new Map([['n2', 0]])},
+    waitingBySource: new Map([['n2', 10]]),
+    waitingByTarget: new Map([['n2', 0]]),
+  });
+  assert.equal(staleBurst.sourceDecisions.get('n2').reason,
+    PLACEMENT_ADAPTIVE_BUDGET_REASON.OBSERVATION_STALE);
+  assert.equal(staleBurst.sourceDecisions.get('n2').nextState.lastPassHadUnmetDemand, true);
+  const wakesBeforeRecovery = wakes;
+  controller.recordObservation('n2', {
+    ...sensorlessHealthyObs(125_000, 2),
+    eventLoopDelayMs: 1,
+  }, 125_000);
+  assert.equal(wakes, wakesBeforeRecovery + 1);
 });
 
 test('canSkipBusyServiceOnlyPass skips only when every dirty service partition is busy and unheld', () => {

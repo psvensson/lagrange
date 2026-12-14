@@ -275,7 +275,8 @@ function createParticipantReleaseRecovery(handler) {
     return services.some((service) =>
       service?.initialized && !service.isShutdown &&
       (participantCutoverPauseOf(service) !== null ||
-        hasUnpersistedCompletedRecovery(service)));
+        hasUnpersistedCompletedRecovery(service) ||
+        hasUnpublishedCompletedMembershipRecovery(handler, service)));
   }
 
   function enqueuePriorityHostedPartitions(delay = 0, excludePartitionId = null) {

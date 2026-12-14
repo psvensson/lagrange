@@ -247,13 +247,42 @@ function propagatePlaybackSnapshotDiagnosticsToNodes(
   }
 }
 
+function pruneClosedPartitionsFromStartupDecisionSnapshots(
+  startupSnapshots,
+  closedPartitionIds,
+) {
+  if (!isRecord(startupSnapshots) ||
+      !Array.isArray(closedPartitionIds) ||
+      closedPartitionIds.length === ZERO) {
+    return startupSnapshots || null;
+  }
+  const closedSet = new Set(closedPartitionIds);
+  const kept = [];
+  for (const snap of Array.isArray(startupSnapshots.snapshots) ?
+    startupSnapshots.snapshots : []) {
+    if (!closedSet.has(snap?.partitionId)) kept.push(snap);
+  }
+  if (kept.length === ZERO) return null;
+  return {
+    ...startupSnapshots,
+    snapshots: kept,
+    snapshotCount: kept.length,
+    partitionCount: kept.length,
+  };
+}
+
 function applyPlaybackSnapshotInsights(result, playbackSnapshotInsights) {
   if (!playbackSnapshotInsights?.controlPlaneFallback) return;
   const fallback = playbackSnapshotInsights.controlPlaneFallback;
+  const rawStartupFallback =
+    result.playbackControlPlane?.priorityRecoveryDecisionSnapshots || null;
   const startupFallbackDecisionSnapshots =
     playbackSnapshotInsights.historicalPrioritySpreadReconciled === true ?
-      null :
-      result.playbackControlPlane?.priorityRecoveryDecisionSnapshots || null;
+      pruneClosedPartitionsFromStartupDecisionSnapshots(
+        rawStartupFallback,
+        playbackSnapshotInsights.closedHistoricalPartitionIds,
+      ) :
+      rawStartupFallback;
   const reconciledSnapshots =
     reconcilePlaybackDecisionSnapshotsWithStartupFallback(
       fallback.priorityRecoveryDecisionSnapshots,

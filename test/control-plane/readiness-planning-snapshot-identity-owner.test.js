@@ -1079,13 +1079,28 @@ test('complete accounting rejects the actual fresh-bulk omission schedule', (t) 
     'missing completed node observations fail even though total work fell to two');
 });
 
-test('async getMembershipPublicationDiagnostics reuses frozen identity when stamp and row match', async (t) => {
+test('async getMembershipPublicationDiagnostics reuses frozen identity when stamp and row match and never poisons sync memo', async (t) => {
   const {readiness, cache, clock} = createFixture();
   t.after(() => readiness.shutdown());
   const syncDiag = readiness.getMembershipPublicationDiagnosticsSync(OWNER_NODE_ID, clock.value);
   const asyncDiag = await readiness.getMembershipPublicationDiagnostics(OWNER_NODE_ID, clock.value);
   assert.equal(asyncDiag, syncDiag,
     'unchanged async publication diagnostics reuses exact frozen identity for downstream WeakMaps');
+
+  // Divergent/null async owner-RPC read must NEVER overwrite or poison the sync memo.
+  const origGetLatest = readiness.getLatestMembershipPublicationRow.bind(readiness);
+  readiness.getLatestMembershipPublicationRow = async () => null;
+  const nullAsyncDiag = await readiness.getMembershipPublicationDiagnostics(
+    OWNER_NODE_ID, clock.value,
+  );
+  assert.equal(nullAsyncDiag, null);
+  assert.equal(
+    readiness.getMembershipPublicationDiagnosticsSync(OWNER_NODE_ID, clock.value),
+    syncDiag,
+    'null async read must not poison sync diagnostics memo',
+  );
+  readiness.getLatestMembershipPublicationRow = origGetLatest;
+
   cache.applySystemTableChange(TABLES.CONTROL_PLANE_PUBLICATIONS, 'UPDATE', {
     publication_id: 'pub-1', publication_kind: 'cluster_membership',
     publication_epoch: 9, status: 'PUBLISHED',
@@ -1097,26 +1112,117 @@ test('async getMembershipPublicationDiagnostics reuses frozen identity when stam
   assert.equal(afterUpdate.publicationEpoch, 9);
 });
 
-test('non-priority service updates do not invalidate cluster candidate base memo', (t) => {
+test('cluster candidate base memo skips benign non-priority churn but invalidates on message_group, routable-service, and load-readiness transitions', (t) => {
   const {readiness, coordinator, cache, clock} = createFixture();
   t.after(() => readiness.shutdown());
-  const opts = {
+  const opts0 = {
     deferNestedPriorityRecoveryPlanning: true,
     publisherNodeId: OWNER_NODE_ID,
     nowMs: clock.value,
   };
-  const first = coordinator.deriveClusterMembershipCandidateSync(opts);
-  cache.applySystemTableChange(TABLES.SERVICES, 'INSERT', {
-    service_id: 'user_orders-p1-r2',
-    service_type: SERVICE_TYPE.PARTITION,
-    partition_id: 'user_orders-p1',
-    node_id: 'node-1',
-    status: SERVICE_STATUS.ACTIVE,
-    raft_role: 'follower',
+  const opts1 = {
+    deferNestedPriorityRecoveryPlanning: true,
+    publisherNodeId: 'node-1',
+    nowMs: clock.value,
+  };
+  // Seed canonical WS endpoints and active message_group on node-0; node-1 starts JOINING with STOPPED message_group.
+  for (const nid of ['node-0', 'node-1']) {
+    cache.applySystemTableChange(TABLES.NODE_ENDPOINTS, 'UPSERT', {
+      endpoint_id: `ep-${nid}`, node_id: nid, transport_type: 'ws',
+      address: `${nid}:9000`, status: SERVICE_STATUS.ACTIVE, boot_incarnation: 1,
+    });
+  }
+  cache.applySystemTableChange(TABLES.NODES, 'UPSERT', {
+    [COLUMN.NODE_ID]: 'node-1', [COLUMN.STATUS]: 'joining',
+    [COLUMN.CONNECTION_STATE]: 'connected', [COLUMN.BOOT_INCARNATION]: 1,
+    [COLUMN.LAST_HEARTBEAT]: clock.value, [COLUMN.READY_LEASE_EXPIRES_AT]: clock.value + 60_000,
+    [COLUMN.NODE_ADDRESS]: 'node-1:9000',
   });
-  const afterNonPriority = coordinator.deriveClusterMembershipCandidateSync(opts);
-  assert.equal(afterNonPriority, first,
-    'non-priority user partition service change preserves cluster candidate base memo');
+  cache.applySystemTableChange(TABLES.SERVICES, 'UPSERT', {
+    service_id: 'mg-node-1', service_type: SERVICE_TYPE.MESSAGE_GROUP,
+    partition_id: null, node_id: 'node-1', status: SERVICE_STATUS.STOPPED,
+    address: 'node-1/mg/mg-node-1',
+  });
+  // Benign non-priority partition service on already-active node-0 does not bust base memo.
+  cache.applySystemTableChange(TABLES.SERVICES, 'UPSERT', {
+    service_id: 'user_seed-p1-r1', service_type: SERVICE_TYPE.PARTITION,
+    partition_id: 'user_seed-p1', node_id: OWNER_NODE_ID, status: SERVICE_STATUS.ACTIVE,
+    raft_role: 'leader', address: 'node-0/partition/user_seed-p1-r1',
+  });
+  const opts2 = {
+    deferNestedPriorityRecoveryPlanning: true,
+    publisherNodeId: 'node-2',
+    nowMs: clock.value,
+  };
+  const base2 = coordinator.deriveClusterMembershipCandidateSync(opts2);
+  let planningReads = 0;
+  const origRead = coordinator.readPublicationPlanningSnapshotSync.bind(coordinator);
+  coordinator.readPublicationPlanningSnapshotSync = (...args) => {
+    planningReads += 1;
+    return origRead(...args);
+  };
+  cache.applySystemTableChange(TABLES.SERVICES, 'UPSERT', {
+    service_id: 'user_orders-p1-r2', service_type: SERVICE_TYPE.PARTITION,
+    partition_id: 'user_orders-p1', node_id: OWNER_NODE_ID, status: SERVICE_STATUS.ACTIVE,
+    raft_role: 'follower', address: 'node-0/partition/user_orders-p1-r2',
+  });
+  assert.equal(
+    coordinator.deriveClusterMembershipCandidateSync(opts2),
+    base2,
+    'additional active non-priority partition on already-routable node preserves base memo',
+  );
+  assert.equal(
+    planningReads,
+    0,
+    'base memo hit executes zero cold planning snapshot reads',
+  );
+  coordinator.readPublicationPlanningSnapshotSync = origRead;
+
+  // Negative control 1: message_group STOPPED -> ACTIVE on JOINING node-1 MUST invalidate both node-0 and node-1.
+  const beforeMg0 = coordinator.deriveClusterMembershipCandidateSync(opts0);
+  const beforeMg1 = coordinator.deriveClusterMembershipCandidateSync(opts1);
+  cache.applySystemTableChange(TABLES.SERVICES, 'UPSERT', {
+    service_id: 'mg-node-1', service_type: SERVICE_TYPE.MESSAGE_GROUP,
+    partition_id: null, node_id: 'node-1', status: SERVICE_STATUS.ACTIVE,
+    address: 'node-1/mg/mg-node-1',
+  });
+  const afterMg0 = coordinator.deriveClusterMembershipCandidateSync(opts0);
+  const afterMg1 = coordinator.deriveClusterMembershipCandidateSync(opts1);
+  assert.notEqual(afterMg0, beforeMg0, 'message_group activation invalidates peer publisher memo');
+  assert.notEqual(afterMg1, beforeMg1, 'message_group activation invalidates self publisher base memo');
+
+  // Negative control 2: addressed non-priority partition becoming ACTIVE while mg is STOPPED flips startup write grace.
+  cache.applySystemTableChange(TABLES.SERVICES, 'UPSERT', {
+    service_id: 'mg-node-1', service_type: SERVICE_TYPE.MESSAGE_GROUP,
+    partition_id: null, node_id: 'node-1', status: SERVICE_STATUS.STOPPED,
+    address: 'node-1/mg/mg-node-1',
+  });
+  const beforeGrace = coordinator.deriveClusterMembershipCandidateSync(opts0);
+  cache.applySystemTableChange(TABLES.SERVICES, 'UPSERT', {
+    service_id: 'user_orders-p1-r1', service_type: SERVICE_TYPE.PARTITION,
+    partition_id: 'user_orders-p1', node_id: 'node-1', status: SERVICE_STATUS.ACTIVE,
+    raft_role: 'follower', address: 'node-1/partition/user_orders-p1-r1',
+  });
+  assert.notEqual(
+    coordinator.deriveClusterMembershipCandidateSync(opts0),
+    beforeGrace,
+    'first active addressed non-mg service flips startup write grace and invalidates base memo',
+  );
+
+  // Negative control 3: TABLES.NODES load readiness threshold crossing invalidates base memo.
+  const beforeLoad = coordinator.deriveClusterMembershipCandidateSync(opts0);
+  cache.applySystemTableChange(TABLES.NODES, 'UPSERT', {
+    [COLUMN.NODE_ID]: 'node-1', [COLUMN.STATUS]: 'joining',
+    [COLUMN.CONNECTION_STATE]: 'connected', [COLUMN.BOOT_INCARNATION]: 1,
+    [COLUMN.LAST_HEARTBEAT]: clock.value, [COLUMN.READY_LEASE_EXPIRES_AT]: clock.value + 60_000,
+    [COLUMN.NODE_ADDRESS]: 'node-1:9000',
+    [COLUMN.HOST_CPU_UTILIZATION_PERCENT]: 100,
+  });
+  assert.notEqual(
+    coordinator.deriveClusterMembershipCandidateSync(opts0),
+    beforeLoad,
+    'load-readiness threshold crossing invalidates base memo',
+  );
 });
 
 function tracePublicationPlanningWork(readiness) {

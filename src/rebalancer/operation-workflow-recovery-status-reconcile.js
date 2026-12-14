@@ -1,3 +1,4 @@
+import {SERVICE_STATUS, TABLES} from '../constants/index.js';
 import {captureReplaceRemovalEffectTurn} from './operation-workflow-replace-owner-state.js';
 import {
   isPlacementBootstrapAwaitingAuthority, isPlacementBootstrapBeforeDeadline,
@@ -118,9 +119,22 @@ function classifyReconcileExecutionOutcome(owner, operation, previousStep, execu
   return OPERATION_RECONCILE_OUTCOME.WAITING;
 }
 
+function hasActivePartitionServiceRow(owner, partitionId) {
+  const cache = owner?.systemTableCache;
+  if (!cache) return false;
+  const rows = cache.filter(
+    TABLES.SERVICES,
+    (row) => row && row.partition_id === partitionId && row.status === SERVICE_STATUS.ACTIVE,
+  );
+  return Array.isArray(rows) && rows.length > 0;
+}
+
 async function reconcileFailedFoundingCohortAbort(owner, operation) {
   const ownRecord = foundingCohortRecordFromOperation(operation);
   if (readMultiFounderPartitionAdd(ownRecord) === null) {
+    return OPERATION_RECONCILE_OUTCOME.WAITING;
+  }
+  if (hasActivePartitionServiceRow(owner, operation.partitionId)) {
     return OPERATION_RECONCILE_OUTCOME.WAITING;
   }
   let operations;
