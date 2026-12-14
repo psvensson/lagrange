@@ -1311,8 +1311,8 @@ test('Unit 4 Public Path Witness: PostgresWireAdapter -> SQLCore / ' +
     [[20n, 200n, 'p2-first']],
   );
   const multiPartitions = [
-    {partition_id: 'p1', table_name: TABLE, partition_key_start: null, partition_key_end: null},
-    {partition_id: 'p2', table_name: TABLE, partition_key_start: null, partition_key_end: null},
+    {partition_id: 'p1', table_name: TABLE, partition_key_type: 'INTEGER', partition_key_start: null, partition_key_end: 20},
+    {partition_id: 'p2', table_name: TABLE, partition_key_type: 'INTEGER', partition_key_start: 20, partition_key_end: null},
   ];
   const multiHarness = await createPublicSelectHarness({
     partitions: multiPartitions,

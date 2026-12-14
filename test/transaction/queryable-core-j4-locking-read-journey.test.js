@@ -86,9 +86,9 @@ function createJourneyHarness(options = {}) {
   ];
   const partitions = [
     {table_name: 'accounts', partition_id: 'accounts-p1', partition_key_start: null, partition_key_end: 100, partition_key_type: 'INTEGER'},
-    {table_name: 'accounts', partition_id: 'accounts-p2', partition_key_start: 101, partition_key_end: null, partition_key_type: 'INTEGER'},
-    {table_name: 'regional_inventory', partition_id: 'reg-p1', partition_key_start: null, partition_key_end: null, partition_key_type: 'TEXT'},
-    {table_name: 'regional_inventory', partition_id: 'reg-p2', partition_key_start: null, partition_key_end: null, partition_key_type: 'TEXT'},
+    {table_name: 'accounts', partition_id: 'accounts-p2', partition_key_start: 100, partition_key_end: null, partition_key_type: 'INTEGER'},
+    {table_name: 'regional_inventory', partition_id: 'reg-p1', partition_key_start: null, partition_key_end: 'm', partition_key_type: 'TEXT'},
+    {table_name: 'regional_inventory', partition_id: 'reg-p2', partition_key_start: 'm', partition_key_end: null, partition_key_type: 'TEXT'},
   ];
 
   const partitionDbs = new Map();

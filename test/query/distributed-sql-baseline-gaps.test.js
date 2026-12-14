@@ -95,24 +95,28 @@ test('baseline gap: SQLQueryEngine JOIN requires explicit join partition plannin
     {
       partition_id: 'users-p1',
       table_name: 'users',
+      partition_key_type: 'INTEGER',
       partition_key_start: null,
       partition_key_end: 2,
     },
     {
       partition_id: 'users-p2',
       table_name: 'users',
+      partition_key_type: 'INTEGER',
       partition_key_start: 2,
       partition_key_end: null,
     },
     {
       partition_id: 'orders-p1',
       table_name: 'orders',
+      partition_key_type: 'INTEGER',
       partition_key_start: null,
       partition_key_end: 11,
     },
     {
       partition_id: 'orders-p2',
       table_name: 'orders',
+      partition_key_type: 'INTEGER',
       partition_key_start: 11,
       partition_key_end: null,
     },
@@ -122,8 +126,8 @@ test('baseline gap: SQLQueryEngine JOIN requires explicit join partition plannin
   );
   const cache = createSystemCache({
     tables: [
-      {table_name: 'users', primaryKey: 'id'},
-      {table_name: 'orders', primaryKey: 'order_id'},
+      {table_name: 'users', primaryKey: 'id', partition_key_type: 'INTEGER'},
+      {table_name: 'orders', primaryKey: 'order_id', partition_key_type: 'INTEGER'},
     ],
     partitions,
     services,

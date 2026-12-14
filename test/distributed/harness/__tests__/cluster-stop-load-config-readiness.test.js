@@ -991,9 +991,14 @@ test('Unit: remote hosts creates one provider per host', async () => {
     'tcp://192.168.1.2:2376',
     'tcp://192.168.1.3:2376',
   ];
+  const hostInfo = [
+    {externalIp: '192.168.1.1', internalIp: '192.168.1.1', hostName: 'host-1'},
+    {externalIp: '192.168.1.2', internalIp: '192.168.1.2', hostName: 'host-2'},
+    {externalIp: '192.168.1.3', internalIp: '192.168.1.3', hostName: 'host-3'},
+  ];
   const cluster = createCluster({
     size: 9,
-    docker: {hosts},
+    docker: {hosts, hostInfo},
     nodesPerHost: 3,
     image: 'distributed-db:test',
   });
@@ -1033,6 +1038,12 @@ test('Unit: remote config distributes nodes across hosts', async () => {
       hosts: [
         'tcp://10.0.0.1:2376',
         'tcp://10.0.0.2:2376',
+        'tcp://10.0.0.3:2376',
+      ],
+      hostInfo: [
+        {externalIp: '10.0.0.1', internalIp: '10.0.0.1', hostName: 'host-a'},
+        {externalIp: '10.0.0.2', internalIp: '10.0.0.2', hostName: 'host-b'},
+        {externalIp: '10.0.0.3', internalIp: '10.0.0.3', hostName: 'host-c'},
       ],
     },
     nodesPerHost: 4,
@@ -1045,16 +1056,16 @@ test('Unit: remote config distributes nodes across hosts', async () => {
     'should have 6 host assignments',
   );
 
-  const perHost = [0, 0];
+  const perHost = [0, 0, 0];
   for (const idx of cluster._hostAssignment) {
     perHost[idx]++;
   }
   assert.ok(
-    perHost[0] <= 4 && perHost[1] <= 4,
+    perHost[0] <= 4 && perHost[1] <= 4 && perHost[2] <= 4,
     'no host should exceed nodesPerHost limit of 4',
   );
   assert.strictEqual(
-    perHost[0] + perHost[1],
+    perHost[0] + perHost[1] + perHost[2],
     6,
     'total assignments should equal cluster size',
   );

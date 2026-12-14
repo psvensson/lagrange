@@ -20,6 +20,8 @@ function createSystemCache(options = {}) {
       {
         table_id: tableId,
         table_name: tableName,
+        partition_count: 1,
+        active_partition_version: 1,
       },
     ],
     [TABLES.PARTITIONS]: [
@@ -27,6 +29,10 @@ function createSystemCache(options = {}) {
         partition_id: `${tableId}-p1`,
         table_id: tableId,
         table_name: tableName,
+        partition_key_start: null,
+        partition_key_end: null,
+        partition_version: 1,
+        state: 'NORMAL',
         leader_node_id: 'node-1',
       },
     ],

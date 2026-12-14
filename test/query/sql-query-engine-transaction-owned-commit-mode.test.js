@@ -45,11 +45,11 @@ function buildEngineHarness(partitionIds) {
   });
   const cache = createMockSystemCache(
     [{table_name: 'users', primaryKey: 'id'}],
-    partitionIds.map((partitionId) => ({
+    partitionIds.map((partitionId, index) => ({
       partition_id: partitionId,
       table_name: 'users',
-      partition_key_start: null,
-      partition_key_end: null,
+      partition_key_start: index === 0 ? null : `k${index}`,
+      partition_key_end: index === partitionIds.length - 1 ? null : `k${index + 1}`,
     })),
   );
   const executePlanCalls = [];

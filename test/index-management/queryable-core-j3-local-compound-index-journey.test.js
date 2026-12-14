@@ -534,6 +534,8 @@ async function verifyChildPartitionLifecycle(engine, context, t) {
   const {partitionsMap, gateway, cache} = context;
   const p3 = await createTestPartition('orders-p3', 'orders-p3-r1');
   partitionsMap.set('orders-p3', p3);
+  const p2Entry = cache.partitions.find((p) => p.partition_id === 'orders-p2');
+  if (p2Entry) p2Entry.partition_key_end = 100;
   cache.partitions.push({
     partition_id: 'orders-p3',
     table_id: 'orders',
@@ -709,10 +711,10 @@ test('Unit J3: End-to-end Local & Compound Index Lifecycle Journey', async (t) =
   const gateway = createTestSystemGateway(initialTables, initialPartitions);
 
   const cache = createMockSystemCache(
-    [{table_name: 'orders', primaryKey: 'id', partition_key: 'id'}],
+    [{table_name: 'orders', primaryKey: 'id', partition_key: 'id', partition_key_type: 'INTEGER'}],
     [
-      {partition_id: 'orders-p1', table_name: 'orders', partition_key_start: null, partition_key_end: 50},
-      {partition_id: 'orders-p2', table_name: 'orders', partition_key_start: 50, partition_key_end: null},
+      {partition_id: 'orders-p1', table_name: 'orders', partition_key_type: 'INTEGER', partition_key_start: null, partition_key_end: 50},
+      {partition_id: 'orders-p2', table_name: 'orders', partition_key_type: 'INTEGER', partition_key_start: 50, partition_key_end: null},
     ],
   );
 

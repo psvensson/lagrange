@@ -202,7 +202,7 @@ test('Transaction - single-partition operations succeed', async (t) => {
   const cache = createMockSystemCache(
     [{table_name: 'users', primaryKey: 'id'}],
     [
-      {partition_id: 'p1', table_name: 'users', partition_key_start: null, partition_key_end: 'm'},
+      {partition_id: 'p1', table_name: 'users', partition_key_start: null, partition_key_end: null},
     ],
   );
 
@@ -354,7 +354,7 @@ test('Transaction - getTransactionPartition returns bound partition', async (t) 
   const cache = createMockSystemCache(
     [{table_name: 'users', primaryKey: 'id'}],
     [
-      {partition_id: 'p1', table_name: 'users', partition_key_start: null, partition_key_end: 'm'},
+      {partition_id: 'p1', table_name: 'users', partition_key_start: null, partition_key_end: null},
     ],
   );
 

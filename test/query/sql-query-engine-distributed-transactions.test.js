@@ -330,7 +330,12 @@ async (t) => {
   const expectedFailedDimension = 'publishedConvergencePending';
   const cache = createMockSystemCache(
     [{table_name: TABLES.TABLES, primaryKey: 'table_id'}],
-    [],
+    [{
+      partition_id: 'tables-p1',
+      table_name: TABLES.TABLES,
+      partition_key_start: null,
+      partition_key_end: null,
+    }],
     [],
   );
   const distributedWriteCoordinator = {
