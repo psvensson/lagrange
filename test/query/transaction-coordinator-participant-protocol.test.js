@@ -89,8 +89,10 @@ function harness(options = {}) {
   const log = [];
   const clock = options.clock ?? {offsetMs: 0};
   const partitionIds = options.partitions ?? ['p1'];
-  const cache = createMockSystemCache([{table_name: TABLE, primaryKey: 'id'}],
-    partitionIds.map((partitionId) => PARTITIONS[partitionId]));
+  const partitionRows = partitionIds.length === 1 ?
+    [{...PARTITIONS[partitionIds[0]], partition_key_start: null, partition_key_end: null}] :
+    partitionIds.map((partitionId) => PARTITIONS[partitionId]);
+  const cache = createMockSystemCache([{table_name: TABLE, primaryKey: 'id'}], partitionRows);
   const gateway = createTransactionPersistenceGateway({
     db: options.db,
     beforeMutation: async (mutation) => {

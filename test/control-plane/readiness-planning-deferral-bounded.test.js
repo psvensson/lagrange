@@ -65,8 +65,9 @@ const ALL_FILTERED = 'all_services_filtered_by_readiness';
 // write-driven baseline.
 // R09 direct-publication custody tightened 585 -> 565; semantic candidate memo
 // keying + preserved sync planning answer identity + deep-frozen immutable
-// projection/gate outputs tighten the same complete rig to 60.
-const SEALED_RIG_HEAVY_BUILDS = 60;
+// projection/gate outputs tightened to 60; raw planning projection miss
+// deduplication + non-priority candidate base memo tighten the complete rig to 50.
+const SEALED_RIG_HEAVY_BUILDS = 50;
 // The number of serve admissions this audit OBSERVES on this drive (23
 // routing samples x 3 replicas = 69 reuse admissions under semantic
 // planning, down from 646 when the retired legacy lane re-checked

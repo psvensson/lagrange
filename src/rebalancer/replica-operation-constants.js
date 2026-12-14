@@ -155,6 +155,12 @@ function isGenesisFoundingCreateOperation(operation) {
 
 const LEARNER_MEMBERSHIP_CLEARED_REASON = 'placement_learner_membership_cleared';
 
+const BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS = Object.freeze(new Set([
+  OPERATION_METADATA_KEY.REPLICA_IDS,
+  OPERATION_METADATA_KEY.PEER_ADDRESSES,
+  OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP,
+]));
+
 const LEARNER_RETIREMENT_OUTCOME = Object.freeze({
   NOT_APPLICABLE: 'not_applicable',
   DEFERRED: 'learner_membership_deferred',
@@ -295,6 +301,7 @@ function compactTerminalOperationForPersistence(projectedOperation) {
 }
 
 export {
+  BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS,
   LEARNER_MEMBERSHIP_CLEARED_REASON,
   LEARNER_RETIREMENT_OUTCOME,
   compactTerminalOperationForPersistence,

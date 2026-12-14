@@ -246,8 +246,8 @@ function composeCluster(options = {}) {
   const executeWrite = createWritePath(plane, writeSchedule);
   const user = createUserPartitions(options);
   executeWrite('INSERT INTO tables (table_id, table_name, schema_definition, ' +
-    'partition_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-  ['users', 'users', JSON.stringify(USER_SCHEMA), 'id', SEED_MS, SEED_MS]);
+    'partition_key, partition_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ['users', 'users', JSON.stringify(USER_SCHEMA), 'id', USER_PARTITIONS.length, SEED_MS, SEED_MS]);
   for (const partitionId of USER_PARTITIONS) {
     executeWrite('INSERT INTO partitions (partition_id, table_id, table_name, ' +
       'partition_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',

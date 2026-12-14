@@ -1,5 +1,8 @@
 import {FIELD} from '../constants/fields.js';
-import {ReplicaOperationField} from './replica-operation-constants.js';
+import {
+  BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS,
+  ReplicaOperationField,
+} from './replica-operation-constants.js';
 import {
   GROWTH_PROMOTION_COHORT_UNRESOLVED, readGrowthPromotionCohort,
 } from './growth-promotion-subject.js';
@@ -8,7 +11,7 @@ import {assertCanonicalRebalancerEntityIdentity} from './rebalancer-entity-ident
 import {isDeepStrictEqual} from 'node:util';
 import {WORKFLOW_STEP} from '../constants/index.js';
 import {
-  OPERATION_METADATA_KEY, OperationType, ReplicaStatus, WORKFLOW_STEP_TO_STATUS,
+  OperationType, ReplicaStatus, WORKFLOW_STEP_TO_STATUS,
   COORDINATOR_OWNED_OPERATION_TYPES, isMonotonicReplicaOperationStepProgression,
   isTerminalReplicaOperationRecord, isTerminalStep, isValidWorkflowStep,
 } from './replica-operation-progress.js';
@@ -331,12 +334,6 @@ function matchesOperationSubjectAndBindings(expected, observed) {
   return (expected.targetClaimKey ?? null) === (observed.targetClaimKey ?? null) &&
     matchesMembershipPublicationEpochBinding(expected, observed);
 }
-
-const BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS = Object.freeze(new Set([
-  OPERATION_METADATA_KEY.REPLICA_IDS,
-  OPERATION_METADATA_KEY.PEER_ADDRESSES,
-  OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP,
-]));
 
 function isPlainStepRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
