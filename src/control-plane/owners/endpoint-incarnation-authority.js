@@ -144,14 +144,27 @@ function rowReachedDestination(row, destination) {
     row?.[column] === value);
 }
 
+function classifyEndpointIncarnationMismatch(observedIncarnation, bootIncarnation,
+  allowOlderIncarnation) {
+  if (allowOlderIncarnation && observedIncarnation < bootIncarnation) {
+    return ENDPOINT_INCARNATION_OUTCOME.NOT_APPLIED;
+  }
+  return ENDPOINT_INCARNATION_OUTCOME.REFUSED_STALE_INCARNATION;
+}
+
 function classifyEndpointReadback(read, bootIncarnation, matchesDestination,
-  absentOutcome = ENDPOINT_INCARNATION_OUTCOME.ALREADY_ABSENT) {
+  {
+    absentOutcome = ENDPOINT_INCARNATION_OUTCOME.ALREADY_ABSENT,
+    allowOlderIncarnation = false,
+  } = {}) {
   if (read.available !== true) {
     return ENDPOINT_INCARNATION_OUTCOME.AUTHORITY_UNAVAILABLE;
   }
   if (!read.row) return absentOutcome;
-  if (endpointIncarnationOf(read.row) !== bootIncarnation) {
-    return ENDPOINT_INCARNATION_OUTCOME.REFUSED_STALE_INCARNATION;
+  const observedIncarnation = endpointIncarnationOf(read.row);
+  if (observedIncarnation !== bootIncarnation) {
+    return classifyEndpointIncarnationMismatch(
+      observedIncarnation, bootIncarnation, allowOlderIncarnation);
   }
   return matchesDestination(read.row) ?
     ENDPOINT_INCARNATION_OUTCOME.RESOLVED_BY_READBACK :
@@ -256,8 +269,10 @@ async function attemptNamedEndpointWrite(row, verb, write) {
 }
 
 function resolveEndpointWriteReadback(attempt, read, bootIncarnation) {
-  const outcome = classifyEndpointReadback(read, bootIncarnation, attempt.confirmWriteEffect,
-    ENDPOINT_INCARNATION_OUTCOME.NOT_APPLIED);
+  const outcome = classifyEndpointReadback(read, bootIncarnation, attempt.confirmWriteEffect, {
+    absentOutcome: ENDPOINT_INCARNATION_OUTCOME.NOT_APPLIED,
+    allowOlderIncarnation: true,
+  });
   if (outcome === ENDPOINT_INCARNATION_OUTCOME.RESOLVED_BY_READBACK) {
     attempt.confirmReadback(read.row);
   }

@@ -28,7 +28,11 @@ import {
   isRetryableControlPlaneError,
 } from '../../src/control-plane/control-plane-error-classification.js';
 import {
+  PARTITION_WRITE_LEADERSHIP_REFUSAL,
+} from '../../src/partition/partition-service-constants.js';
+import {
   ENDPOINT_INCARNATION_OUTCOME,
+  mutateEndpointAtIncarnation,
   writeEndpointAtIncarnation,
 } from '../../src/control-plane/owners/endpoint-incarnation-authority.js';
 import {
@@ -446,5 +450,136 @@ describe('incarnation write AUTHORITY_UNAVAILABLE/UNRESOLVED unpoisoned errors',
     assert.equal(twinErr.code, NODE_IDENTITY_TWIN_SUSPECTED);
     assert.equal(twinErr.retryable, false);
     assert.equal(isRetryableControlPlaneError(twinErr), false);
+  });
+
+  it('Positive 4 (Endpoint advance timeout against older incarnation): boot 2 CAS ' +
+    'advance failing with retryable cutover-paused/timeout while readback still shows ' +
+    'boot 1 returns NOT_APPLIED with retryable error preserved', async () => {
+    initEnv();
+    const cutoverPausedError = new Error(
+      'Partition node_endpoints-p1 write paused for cutover',
+    );
+    cutoverPausedError.failureCode = PARTITION_WRITE_LEADERSHIP_REFUSAL.CUTOVER_PAUSED;
+    cutoverPausedError.retryable = true;
+    const boot1Row = makeEndpointRow(G1);
+
+    const outcome = await writeEndpointAtIncarnation({
+      row: makeEndpointRow(G2),
+      bootIncarnation: G2,
+      observe: async () => ({available: true, row: boot1Row}),
+      readback: async () => ({available: true, row: boot1Row}),
+      insert: async () => {
+        throw new Error('insert must not be called when boot-1 row is observed');
+      },
+      update: async () => {
+        throw cutoverPausedError;
+      },
+    });
+    assert.equal(outcome.outcome, ENDPOINT_INCARNATION_OUTCOME.NOT_APPLIED);
+    assert.equal(outcome.error, cutoverPausedError);
+
+    // End-to-end through NodeRegistrationOwner -> isRetryableControlPlaneError ->
+    // NodeJoiningService.resolveRetryableJoinResumeDecision
+    const gateway = {
+      readAuthoritativeRows: async () => ({success: true, rows: [boot1Row]}),
+      insertSystemTableRow: async () => {
+        throw new Error('insert must not be called when boot-1 row is observed');
+      },
+      updateSystemTableRow: async () => {
+        throw cutoverPausedError;
+      },
+    };
+    const owner = createRegistrationOwner(gateway);
+    let thrownRegistrationError = null;
+    try {
+      await owner.registerNodeEndpoint(NOW);
+    } catch (error) {
+      thrownRegistrationError = error;
+    }
+    assert.equal(thrownRegistrationError, cutoverPausedError);
+    assert.equal(isRetryableControlPlaneError(thrownRegistrationError), true);
+
+    const joinService = createResumeDecisionService();
+    const decision = joinService.resolveRetryableJoinResumeDecision(
+      thrownRegistrationError,
+      {phase: JoiningPhase.QUERYING_STATE, error: thrownRegistrationError.message},
+      1,
+      {enabled: true, maxAttempts: 4, maxElapsedMs: 60_000},
+    );
+    assert.equal(decision.action, 'resume');
+  });
+
+  it('Negative 3 (Genuine newer incarnation on advance readback): readback returning ' +
+    'boot 3 > boot 2 still yields unpoisoned REFUSED_STALE_INCARNATION (retryable: false)', async () => {
+    initEnv();
+    const timeoutError = new Error('ROUTER_MESSAGE_TIMEOUT');
+    timeoutError.code = 'ROUTER_MESSAGE_TIMEOUT';
+    timeoutError.retryable = true;
+    const boot1Row = makeEndpointRow(G1);
+    const boot3Row = makeEndpointRow(G2 + 1);
+
+    const outcome = await writeEndpointAtIncarnation({
+      row: makeEndpointRow(G2),
+      bootIncarnation: G2,
+      observe: async () => ({available: true, row: boot1Row}),
+      readback: async () => ({available: true, row: boot3Row}),
+      insert: async () => {
+        throw new Error('insert must not be called');
+      },
+      update: async () => {
+        throw timeoutError;
+      },
+    });
+    assert.equal(outcome.outcome, ENDPOINT_INCARNATION_OUTCOME.REFUSED_STALE_INCARNATION);
+    assert.equal(outcome.error, null);
+    assert.equal(outcome.result, null);
+
+    let readCount = 0;
+    const gateway = {
+      readAuthoritativeRows: async () => {
+        readCount += 1;
+        return {success: true, rows: [readCount === 1 ? boot1Row : boot3Row]};
+      },
+      insertSystemTableRow: async () => {
+        throw new Error('insert must not be called');
+      },
+      updateSystemTableRow: async () => {
+        throw timeoutError;
+      },
+    };
+    const owner = createRegistrationOwner(gateway);
+    let staleErr = null;
+    try {
+      await owner.registerNodeEndpoint(NOW);
+    } catch (error) {
+      staleErr = error;
+    }
+    assert.ok(staleErr instanceof Error);
+    assert.equal(isRetryableControlPlaneError(staleErr), false);
+
+    const joinService = createResumeDecisionService();
+    const decision = joinService.resolveRetryableJoinResumeDecision(
+      staleErr,
+      {phase: JoiningPhase.QUERYING_STATE, error: staleErr.message},
+      1,
+      {enabled: true, maxAttempts: 4, maxElapsedMs: 60_000},
+    );
+    assert.equal(decision.action, 'stop');
+  });
+
+  it('Negative 4 (Exact-incarnation withdraw/mutate on older boot-1 row): ' +
+    'mutateEndpointAtIncarnation still returns REFUSED_STALE_INCARNATION', async () => {
+    initEnv();
+    const boot1Row = makeEndpointRow(G1);
+    const outcome = await mutateEndpointAtIncarnation({
+      bootIncarnation: G2,
+      whereClause: {[COLUMN.ENDPOINT_ID]: ENDPOINT_ID},
+      destination: {[COLUMN.STATUS]: ENDPOINT_STATUS.INACTIVE},
+      write: async () => ({success: true, affectedRows: 0}),
+      observe: async () => ({available: true, row: boot1Row}),
+    });
+    assert.equal(outcome.outcome, ENDPOINT_INCARNATION_OUTCOME.REFUSED_STALE_INCARNATION);
+    assert.equal(outcome.error, null);
+    assert.equal(outcome.result, null);
   });
 });
