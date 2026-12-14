@@ -789,15 +789,14 @@ function isValidProbeSpec(probe) {
   );
 }
 
-function matchesProbeRows(read, probe, publicPg = false) {
+function matchesProbeRows(read, probe) {
   if (!isValidProbeSpec(probe) || !Array.isArray(read?.rows) ||
       read.rows.length !== ONE) return false;
-  // The public pg-wire owner describes every output column as PostgreSQL TEXT.
-  // Admin queries expose the integer from the engine in their JSON result.
-  const expectedValue = publicPg ? String(probe.probeValue) : probe.probeValue;
+  // Both public pg-wire (INT4 OID 23 for INTEGER columns) and admin JSON return
+  // the exact integer probe_value from the engine.
   const firstRow = read.rows[ZERO] ?? {};
   return firstRow.probe_id === probe.probeId &&
-    firstRow.probe_value === expectedValue;
+    firstRow.probe_value === probe.probeValue;
 }
 
 function checkSinglePublicProbeReadback(entry, input, reasons) {
@@ -811,7 +810,7 @@ function checkSinglePublicProbeReadback(entry, input, reasons) {
   if (record.error) reasons.push(`readback_failed:${record.via}`);
   if (
     record.rowCount !== ONE ||
-    !matchesProbeRows(entry, input.publicProbe, record.nodeId === null)
+    !matchesProbeRows(entry, input.publicProbe)
   ) {
     reasons.push(`readback_row_mismatch:${record.via}`);
   }
