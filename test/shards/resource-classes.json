@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3090,
+    "ordinary": 3091,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3117,
-  "digest": "fnv1a32-c9d6228f",
+  "censusSize": 3118,
+  "digest": "fnv1a32-97a5778a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2981,6 +2981,7 @@
     "test/transport/message-router-join-request.test.js": "ordinary",
     "test/transport/message-router-late-response-classification.test.js": "ordinary",
     "test/transport/message-router-ping-wait-bound-spent.test.js": "ordinary",
+    "test/transport/message-router-priority-buffer-admission.test.js": "ordinary",
     "test/transport/message-router-quarantine-liveness-guard.test.js": "ordinary",
     "test/transport/message-router-query-transport-failure-shape.test.js": "ordinary",
     "test/transport/message-router-readiness-inflight-reserve.test.js": "ordinary",

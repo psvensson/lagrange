@@ -22,11 +22,11 @@
     "storage-raft": 185,
     "test-infrastructure": 197,
     "transactions": 19,
-    "transport-messaging": 127,
+    "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3117,
-  "digest": "fnv1a32-6f846822",
+  "censusSize": 3118,
+  "digest": "fnv1a32-4995b44d",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-0142163c",
   "classes": {
@@ -3001,6 +3001,7 @@
     "test/transport/message-router-join-request.test.js": "transport-messaging",
     "test/transport/message-router-late-response-classification.test.js": "transport-messaging",
     "test/transport/message-router-ping-wait-bound-spent.test.js": "transport-messaging",
+    "test/transport/message-router-priority-buffer-admission.test.js": "transport-messaging",
     "test/transport/message-router-quarantine-liveness-guard.test.js": "transport-messaging",
     "test/transport/message-router-query-transport-failure-shape.test.js": "transport-messaging",
     "test/transport/message-router-readiness-inflight-reserve.test.js": "transport-messaging",

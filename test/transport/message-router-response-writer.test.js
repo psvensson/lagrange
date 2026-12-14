@@ -1373,7 +1373,8 @@ test('MessageRouter propagates inbound deliveryPriority so CRITICAL release repl
   const respPort = ports.getPort();
   const responder = new MessageRouter({
     bootIncarnation: TEST_BOOT_INCARNATION, nodeId: 'prio-resp', wsHost: HOST, wsPort: respPort,
-    serviceResponseBufferHighWaterBytes: 1024, serviceResponseMaxDrainBatchFrames: 16,
+    serviceResponseBufferHighWaterBytes: 1024, serviceResponseMaxSocketBufferedBytes: 2048,
+    serviceResponseMaxDrainBatchFrames: 16,
   });
   const requester = new MessageRouter({
     bootIncarnation: TEST_BOOT_INCARNATION, nodeId: 'prio-req', wsHost: HOST, wsPort: ports.getPort(),
@@ -1415,8 +1416,7 @@ test('MessageRouter propagates inbound deliveryPriority so CRITICAL release repl
     assert.equal(sentResponseOrder[0].messageId, 'crit-release-1');
     assert.equal(Object.hasOwn(sentResponseOrder[0], 'deliveryPriority'), false);
   } finally {
-    await requester.shutdown();
-    await responder.shutdown();
+    await Promise.all([requester.shutdown(), responder.shutdown()]);
     resetRouterProcess();
   }
 });
