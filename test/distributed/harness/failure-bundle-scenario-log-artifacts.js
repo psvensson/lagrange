@@ -230,6 +230,53 @@ async function retainRunLogWindows(result, {
  *   needs only its convergence evidence).
  * @return {Promise<Object>}
  */
+function propagatePlaybackSnapshotDiagnosticsToNodes(
+  snapshotByNodeId,
+  reconciledConvergence,
+  mergedDecisionSnapshots,
+) {
+  if (!isRecord(snapshotByNodeId)) return;
+  for (const snapshotEntry of Object.values(snapshotByNodeId)) {
+    if (!isRecord(snapshotEntry?.controlPlaneDiagnostics)) continue;
+    if (reconciledConvergence) {
+      snapshotEntry.controlPlaneDiagnostics.publicationConvergence =
+        reconciledConvergence;
+    }
+    snapshotEntry.controlPlaneDiagnostics.priorityRecoveryDecisionSnapshots =
+      mergedDecisionSnapshots;
+  }
+}
+
+function applyPlaybackSnapshotInsights(result, playbackSnapshotInsights) {
+  if (!playbackSnapshotInsights?.controlPlaneFallback) return;
+  const fallback = playbackSnapshotInsights.controlPlaneFallback;
+  const startupFallbackDecisionSnapshots =
+    playbackSnapshotInsights.historicalPrioritySpreadReconciled === true ?
+      null :
+      result.playbackControlPlane?.priorityRecoveryDecisionSnapshots || null;
+  const reconciledSnapshots =
+    reconcilePlaybackDecisionSnapshotsWithStartupFallback(
+      fallback.priorityRecoveryDecisionSnapshots,
+      startupFallbackDecisionSnapshots,
+      playbackSnapshotInsights.terminalOperationIds,
+    );
+  const mergedPriorityRecoveryDecisionSnapshots =
+    mergePriorityRecoveryDecisionSnapshots(
+      reconciledSnapshots.primarySnapshots,
+      reconciledSnapshots.fallbackSnapshots,
+    );
+  result.playbackControlPlane = {
+    ...(isRecord(result.playbackControlPlane) ? result.playbackControlPlane : {}),
+    ...fallback,
+    priorityRecoveryDecisionSnapshots: mergedPriorityRecoveryDecisionSnapshots,
+  };
+  propagatePlaybackSnapshotDiagnosticsToNodes(
+    result.playbackControlSnapshotByNodeId,
+    fallback.publicationConvergence || null,
+    mergedPriorityRecoveryDecisionSnapshots,
+  );
+}
+
 async function collectScenarioLogArtifacts(
   scenarioDir,
   relevantNodeIds,
@@ -347,37 +394,7 @@ async function collectScenarioLogArtifacts(
     entry,
     result.playbackControlPlane,
   );
-  if (playbackSnapshotInsights?.controlPlaneFallback) {
-    const reconciledSnapshots =
-      reconcilePlaybackDecisionSnapshotsWithStartupFallback(
-        playbackSnapshotInsights.controlPlaneFallback
-          .priorityRecoveryDecisionSnapshots,
-        result.playbackControlPlane?.priorityRecoveryDecisionSnapshots || null,
-        playbackSnapshotInsights.terminalOperationIds,
-      );
-    const mergedPriorityRecoveryDecisionSnapshots =
-      mergePriorityRecoveryDecisionSnapshots(
-        reconciledSnapshots.primarySnapshots,
-        reconciledSnapshots.fallbackSnapshots,
-      );
-    const mergedPlaybackControlPlane = {
-      ...(isRecord(result.playbackControlPlane) ? result.playbackControlPlane : {}),
-      ...playbackSnapshotInsights.controlPlaneFallback,
-      priorityRecoveryDecisionSnapshots:
-        mergedPriorityRecoveryDecisionSnapshots,
-    };
-    result.playbackControlPlane = mergedPlaybackControlPlane;
-    if (isRecord(result.playbackControlSnapshotByNodeId)) {
-      for (const snapshotEntry of Object.values(
-        result.playbackControlSnapshotByNodeId,
-      )) {
-        if (isRecord(snapshotEntry?.controlPlaneDiagnostics)) {
-          snapshotEntry.controlPlaneDiagnostics.priorityRecoveryDecisionSnapshots =
-            mergedPriorityRecoveryDecisionSnapshots;
-        }
-      }
-    }
-  }
+  applyPlaybackSnapshotInsights(result, playbackSnapshotInsights);
 
   const logPriorityRecoveryObservation =
     buildPriorityRecoveryObservationFromDecisionArtifactsByNodeId(

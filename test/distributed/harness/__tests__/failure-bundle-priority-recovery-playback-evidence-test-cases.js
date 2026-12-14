@@ -1091,4 +1091,171 @@ export function registerFailureBundlePriorityRecoveryPlaybackEvidenceTests(conte
       ]);
     },
   );
+
+  it(
+    'clears historical startup priority gaps proven 3/3 active in latest snapshot without masking still-open gaps',
+    async () => {
+      refreshState();
+      const scenarioName = 'fresh-formation-user-table-routability';
+      const scenarioDir = join(tempDir, scenarioName);
+      await mkdir(scenarioDir, {recursive: true});
+
+      const mkBlocked = (partitionId, spreadGap, readyCount) => ({
+        partitionId,
+        spreadGap,
+        requiredDistinctNodeCount: 3,
+        readyDistinctNodeCount: readyCount,
+        readyReplicaCount: readyCount,
+        expectedReplicaCount: 3,
+      });
+      const events = [
+        {
+          type: 'cluster.stage',
+          timestamp: 1000,
+          details: {
+            stage: 'setup.cluster.active',
+            mode: 'startup',
+            state: 'ready',
+            ready: true,
+            attempts: 3,
+            elapsedMs: 5000,
+            snapshotCoverage: {
+              selectedNodeId: 'node-1',
+              selectedCapturedAtMs: 1000,
+              selectedObservedNodeIds: ['node-1', 'node-2', 'node-3'],
+              selectedPublicationConvergence: {
+                publicationEpoch: 4,
+                publicationStatus: 'PUBLISHED',
+                publishedActiveNodeIds: ['node-1', 'node-2', 'node-3'],
+                pendingAckNodeIds: [],
+                pendingAckCount: 0,
+                recoveryProtocolState: 'priority_spread_pending',
+                prioritySpreadPending: true,
+                priorityRecoveryReasonCodes: ['priority_partitions_not_spread'],
+                priorityPartitionSummary: {
+                  satisfied: false,
+                  requiredDistinctNodeCount: 3,
+                  readyEligibleNodeCount: 3,
+                  totalPriorityPartitionCount: 2,
+                  missingPartitionIds: ['replica_operations-p1', 'services-p1'],
+                  blockedPartitions: [
+                    mkBlocked('replica_operations-p1', 2, 1),
+                    mkBlocked('services-p1', 1, 2),
+                  ],
+                  blockedPartitionCount: 2,
+                  largestSpreadGap: 2,
+                  totalSpreadGap: 3,
+                },
+              },
+            },
+          },
+        },
+        {
+          type: 'scenario.step',
+          timestamp: 9000,
+          details: {step: 'e-write-readback-every-node', phase: 'end', status: 'error'},
+        },
+      ];
+      await writeFile(
+        join(scenarioDir, 'events.ndjson'),
+        `${JSON.stringify(events[0])}\n${JSON.stringify(events[1])}\n`,
+        UTF8_ENCODING,
+      );
+      const mkActiveVoter = (partitionId, nodeId, role, idx) => ({
+        service_id: `${partitionId}-r${idx}`,
+        service_type: 'partition',
+        partition_id: partitionId,
+        node_id: nodeId,
+        status: 'active',
+        raft_role: role,
+      });
+      const writeBundleAndRead = async (services) => {
+        await writeFile(
+          join(scenarioDir, 'snapshots.ndjson'),
+          `${JSON.stringify({
+            timestamp: 9000,
+            services,
+            replicaOperations: [
+              {
+                operation_id: 'add-closed-1',
+                partition_id: 'replica_operations-p1',
+                entity_type: 'partition',
+                type: 'ADD',
+                target_node_id: 'node-2',
+                replica_id: 'replica_operations-p1-r2',
+                status: 'active',
+                workflow_step: 'ACTIVE',
+                created_at: 1100,
+                updated_at: 3000,
+              },
+              {
+                operation_id: 'promote-closed-2',
+                partition_id: 'replica_operations-p1',
+                entity_type: 'partition',
+                type: 'GROWTH_PROMOTE',
+                target_node_id: 'node-3',
+                replica_id: 'replica_operations-p1-r3',
+                status: 'active',
+                workflow_step: 'ACTIVE',
+                created_at: 1200,
+                updated_at: 3500,
+              },
+            ],
+          })}\n`,
+          UTF8_ENCODING,
+        );
+        const reportPath = join(tempDir, 'report-hist-reconcile.json');
+        const writer = new ReportWriter(reportPath);
+        writer.addResult(scenarioName, {
+          passed: false,
+          duration: 9000,
+          error: 'readback_row_mismatch:public-pg-wire',
+        });
+        await writer.write();
+        const {scenarioBundles} = await writeFailureBundlesForReport({
+          scenarios: JSON.parse(await readFile(reportPath, UTF8_ENCODING)).scenarios,
+          reportOutputPath: reportPath,
+          outputDir: tempDir,
+          workspaceRoot: tempDir,
+        });
+        return JSON.parse(
+          await readFile(resolve(tempDir, scenarioBundles[0].links.jsonPath), UTF8_ENCODING),
+        );
+      };
+
+      const partialServices = [
+        mkActiveVoter('replica_operations-p1', 'node-1', 'leader', 1),
+        mkActiveVoter('replica_operations-p1', 'node-2', 'follower', 2),
+        mkActiveVoter('replica_operations-p1', 'node-3', 'follower', 3),
+        mkActiveVoter('services-p1', 'node-1', 'leader', 1),
+        mkActiveVoter('services-p1', 'node-2', 'follower', 2),
+      ];
+      const partialBundle = await writeBundleAndRead(partialServices);
+      const partialSummary = partialBundle.publicationConvergence.priorityPartitionSummary;
+      assert.equal(partialSummary.blockedPartitionCount, 1);
+      assert.deepEqual(partialSummary.missingPartitionIds, ['services-p1']);
+      assert.equal(partialSummary.largestSpreadGap, 1);
+      assert.equal(partialSummary.totalSpreadGap, 1);
+      const partialSnaps =
+        partialBundle.controlPlane.priorityRecoveryDecisionSnapshots.snapshots;
+      assert.equal(partialSnaps.length, 1);
+      assert.equal(partialSnaps[0].partitionId, 'services-p1');
+
+      const fullBundle = await writeBundleAndRead([
+        ...partialServices,
+        mkActiveVoter('services-p1', 'node-3', 'follower', 3),
+      ]);
+      const fullSummary = fullBundle.publicationConvergence.priorityPartitionSummary;
+      assert.equal(fullSummary.blockedPartitionCount, 0);
+      assert.equal(fullSummary.largestSpreadGap, 0);
+      assert.equal(fullSummary.totalSpreadGap, 0);
+      assert.equal(fullBundle.publicationConvergence.prioritySpreadPending, false);
+      assert.equal(fullBundle.publicationConvergence.recoveryProtocolState, 'steady_published');
+      assert.deepEqual(fullBundle.publicationConvergence.priorityRecoveryPartitionWitnesses, []);
+      assert.equal(
+        fullBundle.controlPlane.priorityRecoveryDecisionSnapshots?.snapshots?.length ?? 0,
+        0,
+      );
+    },
+  );
 }

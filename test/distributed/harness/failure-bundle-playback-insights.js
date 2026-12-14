@@ -72,6 +72,16 @@ const TERMINAL_REPLICA_OPERATION_STATUS_SET = Object.freeze(new Set([
   'failed',
   'removed',
 ]));
+const TERMINAL_NON_REPLACE_OPERATION_STATUS = 'active';
+const TERMINAL_NON_REPLACE_OPERATION_WORKFLOW_STEP = 'ACTIVE';
+const REPLACE_OPERATION_TYPE = 'REPLACE';
+const ACTIVE_VOTER_SERVICE_STATUS = 'active';
+const PARTITION_SERVICE_TYPE = 'partition';
+const ACTIVE_VOTER_RAFT_ROLES = Object.freeze(new Set([
+  'leader',
+  'follower',
+  'candidate',
+]));
 const TERMINAL_REPLICA_OPERATION_WORKFLOW_STEP_SET = Object.freeze(new Set([
   'CANCELLED',
   'COMPLETED',
@@ -568,6 +578,28 @@ function selectLatestPlaybackSnapshot(snapshotStates = []) {
   })[ZERO] || null;
 }
 
+function isTerminalPlaybackOperationRow(row) {
+  const status = stringToLowerCase(
+    stringTrim(String(row.status || EMPTY_STRING)),
+  );
+  const workflowStep = stringToUpperCase(
+    stringTrim(String(row.workflow_step || row.workflowStep || EMPTY_STRING)),
+  );
+  if (
+    TERMINAL_REPLICA_OPERATION_STATUS_SET.has(status) ||
+    TERMINAL_REPLICA_OPERATION_WORKFLOW_STEP_SET.has(workflowStep)
+  ) {
+    return true;
+  }
+  const type = stringToUpperCase(
+    stringTrim(String(row.type || row.operation_type || EMPTY_STRING)),
+  );
+  return type !== REPLACE_OPERATION_TYPE && (
+    status === TERMINAL_NON_REPLACE_OPERATION_STATUS ||
+    workflowStep === TERMINAL_NON_REPLACE_OPERATION_WORKFLOW_STEP
+  );
+}
+
 function collectTerminalPlaybackOperationIds(replicaOperationRows = []) {
   const terminalIds = new Set();
   for (const row of Array.isArray(replicaOperationRows) ?
@@ -582,22 +614,234 @@ function collectTerminalPlaybackOperationIds(replicaOperationRows = []) {
     if (operationId.length === ZERO) {
       continue;
     }
-    const status = stringToLowerCase(
-      stringTrim(String(row.status || EMPTY_STRING)),
-    );
-    const workflowStep = stringToUpperCase(
-      stringTrim(
-        String(row.workflow_step || row.workflowStep || EMPTY_STRING),
-      ),
-    );
-    if (
-      TERMINAL_REPLICA_OPERATION_STATUS_SET.has(status) ||
-      TERMINAL_REPLICA_OPERATION_WORKFLOW_STEP_SET.has(workflowStep)
-    ) {
+    if (isTerminalPlaybackOperationRow(row)) {
       terminalIds.add(operationId);
     }
   }
   return [...terminalIds];
+}
+
+function readNormalizedField(row, primaryKey, secondaryKey, toUpper = false) {
+  const raw = row[primaryKey] ?? (secondaryKey ? row[secondaryKey] : null);
+  const trimmed = stringTrim(String(raw ?? EMPTY_STRING));
+  return toUpper ? stringToUpperCase(trimmed) : stringToLowerCase(trimmed);
+}
+
+function readTrimmedIdField(row, primaryKey, secondaryKey) {
+  const raw = row[primaryKey] ?? (secondaryKey ? row[secondaryKey] : null);
+  return stringTrim(String(raw ?? EMPTY_STRING));
+}
+
+function isActivePartitionVoterRow(row) {
+  if (!isRecord(row)) return false;
+  return readNormalizedField(row, 'service_type', 'serviceType') ===
+      PARTITION_SERVICE_TYPE &&
+    readNormalizedField(row, 'status', null) === ACTIVE_VOTER_SERVICE_STATUS &&
+    ACTIVE_VOTER_RAFT_ROLES.has(
+      readNormalizedField(row, 'raft_role', 'raftRole'),
+    );
+}
+
+function collectActiveVoterNodeIdsByPartition(serviceRows = []) {
+  const byPartition = new Map();
+  for (const row of Array.isArray(serviceRows) ? serviceRows : []) {
+    if (!isActivePartitionVoterRow(row)) continue;
+    const partitionId = readTrimmedIdField(row, 'partition_id', 'partitionId');
+    const nodeId = readTrimmedIdField(row, 'node_id', 'nodeId');
+    if (partitionId.length === ZERO || nodeId.length === ZERO) continue;
+    let nodes = byPartition.get(partitionId);
+    if (!nodes) {
+      nodes = new Set();
+      byPartition.set(partitionId, nodes);
+    }
+    nodes.add(nodeId);
+  }
+  return byPartition;
+}
+
+function collectLiveOperationPartitionIds(replicaOperationRows = []) {
+  const livePartitions = new Set();
+  for (const row of Array.isArray(replicaOperationRows) ? replicaOperationRows : []) {
+    if (!isRecord(row)) continue;
+    const partitionId = readTrimmedIdField(row, 'partition_id', 'partitionId');
+    if (partitionId.length > ZERO) livePartitions.add(partitionId);
+  }
+  return livePartitions;
+}
+
+function isHistoricalPartitionClosedInSnapshot(
+  partitionId,
+  requiredCount,
+  defaultRequired,
+  activeVotersByPartition,
+  liveOpPartitions,
+) {
+  const required = Number.isFinite(requiredCount) && requiredCount > ZERO ?
+    requiredCount : defaultRequired;
+  if (!Number.isFinite(required) || required <= ZERO) return false;
+  if (liveOpPartitions.has(partitionId)) return false;
+  const activeNodes = activeVotersByPartition.get(partitionId);
+  return Boolean(activeNodes && activeNodes.size >= required);
+}
+
+function computeSpreadGapTotals(remainingBlocked) {
+  let largestSpreadGap = ZERO;
+  let totalSpreadGap = ZERO;
+  for (const partition of remainingBlocked) {
+    const gap = normalizeNonNegativeCount(partition?.spreadGap);
+    if (gap > largestSpreadGap) largestSpreadGap = gap;
+    totalSpreadGap += gap;
+  }
+  return {largestSpreadGap, totalSpreadGap};
+}
+
+function applyClosedHistoricalSpreadState(nextConvergence) {
+  nextConvergence.prioritySpreadPending = false;
+  if (nextConvergence.recoveryProtocolState === 'priority_spread_pending') {
+    nextConvergence.recoveryProtocolState = 'steady_published';
+  }
+  if (Array.isArray(nextConvergence.priorityRecoveryReasonCodes)) {
+    const filtered = [];
+    for (const code of nextConvergence.priorityRecoveryReasonCodes) {
+      if (code !== 'priority_partitions_not_spread') filtered.push(code);
+    }
+    nextConvergence.priorityRecoveryReasonCodes = filtered;
+  }
+}
+
+function collectRemainingBlockedIds(remainingBlocked) {
+  const ids = [];
+  for (const partition of remainingBlocked) {
+    const pid = readTrimmedIdField(partition || {}, 'partitionId', null);
+    if (pid.length > ZERO) ids.push(pid);
+  }
+  return ids;
+}
+
+function buildReconciledHistoricalConvergence(
+  publicationConvergence,
+  summary,
+  remainingBlocked,
+  remainingMissing,
+) {
+  const remainingBlockedIds = collectRemainingBlockedIds(remainingBlocked);
+  const {largestSpreadGap, totalSpreadGap} =
+    computeSpreadGapTotals(remainingBlocked);
+  const allClosed =
+    remainingBlocked.length === ZERO && remainingMissing.length === ZERO;
+  const nextConvergence = {
+    ...publicationConvergence,
+    priorityPartitionSummary: {
+      ...summary,
+      blockedPartitions: remainingBlocked,
+      blockedPartitionIds: remainingBlockedIds,
+      blockedPartitionCount: remainingBlocked.length,
+      missingPartitionIds: remainingMissing,
+      missingPartitionCount: remainingMissing.length,
+      largestSpreadGap,
+      totalSpreadGap,
+      satisfied: allClosed,
+      ready: allClosed,
+    },
+  };
+  if (allClosed) applyClosedHistoricalSpreadState(nextConvergence);
+  return nextConvergence;
+}
+
+function filterOpenBlockedPartitions(
+  blockedPartitions,
+  defaultRequired,
+  activeVoters,
+  liveOpPartitions,
+) {
+  const open = [];
+  for (const partition of blockedPartitions) {
+    const pid = readTrimmedIdField(partition || {}, 'partitionId', null);
+    const req = normalizeNonNegativeCount(partition?.requiredDistinctNodeCount);
+    if (pid.length === ZERO || !isHistoricalPartitionClosedInSnapshot(
+      pid, req, defaultRequired, activeVoters, liveOpPartitions,
+    )) {
+      open.push(partition);
+    }
+  }
+  return open;
+}
+
+function filterOpenMissingPartitionIds(
+  missingIds,
+  defaultRequired,
+  activeVoters,
+  liveOpPartitions,
+) {
+  const open = [];
+  for (const pid of missingIds) {
+    const normalized = stringTrim(String(pid || EMPTY_STRING));
+    if (normalized.length === ZERO || !isHistoricalPartitionClosedInSnapshot(
+      normalized, defaultRequired, defaultRequired, activeVoters, liveOpPartitions,
+    )) {
+      open.push(pid);
+    }
+  }
+  return open;
+}
+
+function reconcileHistoricalPublicationConvergenceWithSnapshot(
+  publicationConvergence,
+  serviceRows,
+  liveReplicaOperationRows,
+) {
+  const summary = isRecord(publicationConvergence?.priorityPartitionSummary) ?
+    publicationConvergence.priorityPartitionSummary :
+    null;
+  if (!summary || !Array.isArray(serviceRows) || serviceRows.length === ZERO) {
+    return {publicationConvergence, reconciled: false};
+  }
+  const activeVoters = collectActiveVoterNodeIdsByPartition(serviceRows);
+  const liveOpPartitions = collectLiveOperationPartitionIds(liveReplicaOperationRows);
+  const defaultRequired = normalizeNonNegativeCount(summary.requiredDistinctNodeCount);
+  const blockedPartitions = Array.isArray(summary.blockedPartitions) ?
+    summary.blockedPartitions : [];
+  const remainingBlocked = filterOpenBlockedPartitions(
+    blockedPartitions, defaultRequired, activeVoters, liveOpPartitions,
+  );
+  const missingIds = Array.isArray(summary.missingPartitionIds) ?
+    summary.missingPartitionIds : [];
+  const remainingMissing = filterOpenMissingPartitionIds(
+    missingIds, defaultRequired, activeVoters, liveOpPartitions,
+  );
+  if (remainingBlocked.length === blockedPartitions.length &&
+      remainingMissing.length === missingIds.length) {
+    return {publicationConvergence, reconciled: false};
+  }
+  return {
+    publicationConvergence: buildReconciledHistoricalConvergence(
+      publicationConvergence, summary, remainingBlocked, remainingMissing,
+    ),
+    reconciled: true,
+  };
+}
+
+function maybeReconcileHistoricalPublicationConvergence(
+  controlPlaneDiagnostics,
+  rawPublicationConvergence,
+  serviceRows,
+  replicaOperationRows,
+) {
+  if (controlPlaneDiagnostics?.activeGateSnapshotHistorical !== true) {
+    return {
+      publicationConvergence: rawPublicationConvergence,
+      reconciledConvergence: null,
+    };
+  }
+  const result = reconcileHistoricalPublicationConvergenceWithSnapshot(
+    rawPublicationConvergence,
+    serviceRows,
+    replicaOperationRows,
+  );
+  return {
+    publicationConvergence: result.publicationConvergence,
+    reconciledConvergence: result.reconciled ? result.publicationConvergence : null,
+  };
 }
 
 function buildPlaybackPriorityRecoveryDecisionSnapshots(
@@ -606,20 +850,20 @@ function buildPlaybackPriorityRecoveryDecisionSnapshots(
   fallbackControlPlaneDiagnostics = null,
 ) {
   if (!isRecord(latestSnapshot)) {
-    return null;
+    return {decisionSnapshots: null, reconciledPublicationConvergence: null};
   }
   const controlPlaneDiagnostics =
     resolveControlPlaneDiagnostics(entry) ||
     (isRecord(fallbackControlPlaneDiagnostics) ?
       fallbackControlPlaneDiagnostics :
       null);
-  const publicationConvergence = isRecord(
+  const rawPublicationConvergence = isRecord(
     controlPlaneDiagnostics?.publicationConvergence,
   ) ?
     controlPlaneDiagnostics.publicationConvergence :
     null;
-  if (!isRecord(publicationConvergence)) {
-    return null;
+  if (!isRecord(rawPublicationConvergence)) {
+    return {decisionSnapshots: null, reconciledPublicationConvergence: null};
   }
   const rawReplicaOperationRows = Array.isArray(
     latestSnapshot?.[PLAYBACK_PRIORITY_RECOVERY_SNAPSHOT_FIELD.REPLICA_OPERATIONS],
@@ -647,9 +891,16 @@ function buildPlaybackPriorityRecoveryDecisionSnapshots(
     latestSnapshot[PLAYBACK_PRIORITY_RECOVERY_SNAPSHOT_FIELD.SERVICES] :
     [];
   if (rawReplicaOperationRows.length === ZERO && serviceRows.length === ZERO) {
-    return null;
+    return {decisionSnapshots: null, reconciledPublicationConvergence: null};
   }
-  return buildSharedPriorityRecoveryDecisionSnapshots({
+  const historicalReconcile = maybeReconcileHistoricalPublicationConvergence(
+    controlPlaneDiagnostics,
+    rawPublicationConvergence,
+    serviceRows,
+    replicaOperationRows,
+  );
+  const publicationConvergence = historicalReconcile.publicationConvergence;
+  const decisionSnapshots = buildSharedPriorityRecoveryDecisionSnapshots({
     capturedAt: normalizeNonNegativeCount(
       latestSnapshot?.[PLAYBACK_PRIORITY_RECOVERY_SNAPSHOT_FIELD.TIMESTAMP],
     ),
@@ -671,6 +922,10 @@ function buildPlaybackPriorityRecoveryDecisionSnapshots(
       controlPlaneDiagnostics.logsTable :
       null,
   });
+  return {
+    decisionSnapshots,
+    reconciledPublicationConvergence: historicalReconcile.reconciledConvergence,
+  };
 }
 
 async function collectPlaybackSnapshotInsights(
@@ -687,13 +942,15 @@ async function collectPlaybackSnapshotInsights(
     const latestSnapshot = selectLatestPlaybackSnapshot(
       parsePlaybackSnapshotStates(content),
     );
-    const priorityRecoveryDecisionSnapshots =
-      buildPlaybackPriorityRecoveryDecisionSnapshots(
-        entry,
-        latestSnapshot,
-        fallbackControlPlaneDiagnostics,
-      );
-    if (!priorityRecoveryDecisionSnapshots) {
+    const {
+      decisionSnapshots: priorityRecoveryDecisionSnapshots,
+      reconciledPublicationConvergence,
+    } = buildPlaybackPriorityRecoveryDecisionSnapshots(
+      entry,
+      latestSnapshot,
+      fallbackControlPlaneDiagnostics,
+    );
+    if (!priorityRecoveryDecisionSnapshots && !reconciledPublicationConvergence) {
       return null;
     }
     const replicaOperationRows = Array.isArray(
@@ -708,7 +965,12 @@ async function collectPlaybackSnapshotInsights(
     return {
       controlPlaneFallback: {
         priorityRecoveryDecisionSnapshots,
+        ...(reconciledPublicationConvergence ?
+          {publicationConvergence: reconciledPublicationConvergence} :
+          {}),
       },
+      historicalPrioritySpreadReconciled:
+        reconciledPublicationConvergence !== null,
       terminalOperationIds: collectTerminalPlaybackOperationIds(
         replicaOperationRows,
       ),
