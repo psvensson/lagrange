@@ -576,9 +576,9 @@ async function retireSupersededEvidenceAndParkedWork(handler, evidence, error = 
   );
 }
 
-async function takeOverRetainedRowOrRetire(owner, row, retireRowAndWork, scanContext = null) {
+async function takeOverRetainedRowOrRetire(owner, row, retireRowAndWork) {
   try {
-    const evidence = await owner.takeoverRetained(row, scanContext);
+    const evidence = await owner.takeoverRetained(row);
     const sameNodeWithIncarnation = owner.ownerIncarnation !== null &&
       row.target_node_id === owner.nodeId;
     if (!evidence && (isClosedOrCompletedRow(row) || sameNodeWithIncarnation)) {
@@ -588,6 +588,7 @@ async function takeOverRetainedRowOrRetire(owner, row, retireRowAndWork, scanCon
   } catch (error) {
     if (isSupersededAdmissionError(error)) {
       await retireRowAndWork(error);
+      if (error?.bootIncarnationSuperseded === true) throw error;
       return null;
     }
     throw error;
@@ -613,6 +614,7 @@ async function settleRetainedLifecycleProgress(
   } catch (error) {
     if (isSupersededAdmissionError(error)) {
       await retireEvidenceAndWork(error);
+      if (error?.bootIncarnationSuperseded === true) throw error;
       return false;
     }
     throw error;
@@ -663,44 +665,43 @@ async function settleTerminalRetainedOperation(handler, owner, row, reconciled) 
   releaseParkedRetainedCreateWork(handler, reconciled.evidence);
 }
 
+async function reconcileAndVerifyBoot(
+  handler, owner, evidence, reconcileLifecycle, retireEvidenceAndWork,
+) {
+  try {
+    const reconciled = await reconcileLifecycle(handler, evidence);
+    await owner.requireCurrentBootIncarnation();
+    return reconciled;
+  } catch (error) {
+    if (isSupersededAdmissionError(error)) {
+      await retireEvidenceAndWork(error);
+      if (error?.bootIncarnationSuperseded === true) throw error;
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function recoverRetainedCreateAdmissionRow(
-  handler,
-  owner,
-  row,
-  {reconcileLifecycle, scanContext = null},
+  handler, owner, row, {reconcileLifecycle},
 ) {
   await owner.runExclusive(row.operation_id, async () => {
     handler.throwIfShuttingDown();
     const retireRowAndWork = (error = null) =>
       retireSupersededRowAndParkedWork(handler, row, error);
-    const evidence = await takeOverRetainedRowOrRetire(
-      owner, row, retireRowAndWork, scanContext,
-    );
+    const evidence = await takeOverRetainedRowOrRetire(owner, row, retireRowAndWork);
     if (!evidence) return;
     const retireEvidenceAndWork = (error = null) =>
       retireSupersededEvidenceAndParkedWork(handler, evidence, error);
-    let reconciled;
-    try {
-      reconciled = await reconcileLifecycle(handler, evidence);
-    } catch (error) {
-      if (isSupersededAdmissionError(error)) {
-        await retireEvidenceAndWork(error);
-        return;
-      }
-      throw error;
-    }
+    const reconciled = await reconcileAndVerifyBoot(
+      handler, owner, evidence, reconcileLifecycle, retireEvidenceAndWork,
+    );
+    if (!reconciled) return;
     const lifecycleStatus = readStateField(reconciled.row?.status);
-    if (
-      lifecycleStatus === ReplicaStatus.ACTIVE ||
-      lifecycleStatus === ReplicaStatus.FAILED
-    ) {
+    if (lifecycleStatus === ReplicaStatus.ACTIVE || lifecycleStatus === ReplicaStatus.FAILED) {
       await claimRetainedTerminalFailedCreateRow(handler, reconciled);
       const settled = await settleRetainedLifecycleProgress(
-        owner,
-        row,
-        reconciled.evidence,
-        lifecycleStatus,
-        retireEvidenceAndWork,
+        owner, row, reconciled.evidence, lifecycleStatus, retireEvidenceAndWork,
       );
       if (settled) {
         if (lifecycleStatus === ReplicaStatus.FAILED) {
@@ -739,51 +740,46 @@ function orderRetainedRows(handler, rows) {
   return claimed.length > 0 ? [...claimed, ...other] : rows;
 }
 
+async function handleRetainedRowError(handler, owner, row, error, scan) {
+  handler.throwIfShuttingDown();
+  if (isSupersededAdmissionError(error)) {
+    if (error?.bootIncarnationSuperseded === true) scan.supersededBootError = error;
+    disarmRetainedBootstrapWake(handler, row.operation_id);
+    await owner.runExclusive(row.operation_id, () =>
+      retireSupersededRowAndParkedWork(handler, row, error));
+    return;
+  }
+  if (error?.code === RETAINED_CREATE_BOOTSTRAP_UNRESOLVED) {
+    parkUnresolvedBootstrap(handler, row, error, scan.onFailure);
+    return;
+  }
+  if (error?.deferRetry === true || error?.code === CREATE_ADMISSION_ERROR_CODE.DEFERRED) {
+    scan.deferredOperationIds.push(row.operation_id);
+    return;
+  }
+  scan.onFailure?.(row, error);
+}
+
 async function recoverRetainedCreateAdmissionRows(
-  handler,
-  owner,
-  rows,
-  {reconcileLifecycle, onFailure},
+  handler, owner, rows, {reconcileLifecycle, onFailure},
 ) {
-  const deferredOperationIds = [];
-  const scanContext = {verifiedBootIncarnation: null};
+  const scan = {deferredOperationIds: [], supersededBootError: null, onFailure};
   for (const row of orderRetainedRows(handler, rows)) {
     handler.throwIfShuttingDown();
-    if (row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED) {
+    if (scan.supersededBootError || row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED) {
       disarmRetainedBootstrapWake(handler, row.operation_id);
       await owner.runExclusive(row.operation_id, () =>
-        retireSupersededRowAndParkedWork(handler, row));
+        retireSupersededRowAndParkedWork(handler, row, scan.supersededBootError));
       continue;
     }
     try {
-      await recoverRetainedCreateAdmissionRow(handler, owner, row, {
-        reconcileLifecycle,
-        scanContext,
-      });
+      await recoverRetainedCreateAdmissionRow(handler, owner, row, {reconcileLifecycle});
       disarmRetainedBootstrapWake(handler, row.operation_id);
     } catch (error) {
-      handler.throwIfShuttingDown();
-      if (isSupersededAdmissionError(error)) {
-        disarmRetainedBootstrapWake(handler, row.operation_id);
-        await owner.runExclusive(row.operation_id, () =>
-          retireSupersededRowAndParkedWork(handler, row, error));
-        continue;
-      }
-      if (error?.code === RETAINED_CREATE_BOOTSTRAP_UNRESOLVED) {
-        parkUnresolvedBootstrap(handler, row, error, onFailure);
-        continue;
-      }
-      if (
-        error?.deferRetry === true ||
-        error?.code === CREATE_ADMISSION_ERROR_CODE.DEFERRED
-      ) {
-        deferredOperationIds.push(row.operation_id);
-        continue;
-      }
-      onFailure?.(row, error);
+      await handleRetainedRowError(handler, owner, row, error, scan);
     }
   }
-  return deferredOperationIds;
+  return scan.deferredOperationIds;
 }
 
 export {

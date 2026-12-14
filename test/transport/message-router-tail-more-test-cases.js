@@ -809,6 +809,7 @@ export async function registerMessageRouterTailMoreTests({
         connectionId: 'node-b',
         ws: {
           readyState: 1,
+          bufferedAmount: 0,
           send: () => {},
         },
         state: ConnectionState.CONNECTED,
@@ -946,6 +947,7 @@ export async function registerMessageRouterTailMoreTests({
         connectionId: 'node-b-stale',
         ws: {
           readyState: 1,
+          bufferedAmount: 0,
           send: () => {},
         },
         state: ConnectionState.CONNECTED,

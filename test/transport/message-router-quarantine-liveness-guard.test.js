@@ -46,6 +46,7 @@ function initializeEnvironment() {
 function installPeerConnection(router) {
   const ws = {
     readyState: 1,
+    bufferedAmount: 0,
     send: () => {},
     terminateCalled: false,
     terminate() {
@@ -264,10 +265,15 @@ test('unavailable socket backlog cannot prevent the delivery timeout or quaranti
     initializeEnvironment();
     const router = await buildRouter(t);
     const {connection, ws} = installPeerConnection(router);
+    let sent = false;
     Object.defineProperty(ws, 'bufferedAmount', {get() {
-      throw new Error('unavailable');
+      if (sent) throw new Error('unavailable');
+      return 0;
     }});
-    ws.send = (_bytes, _options, callback) => callback();
+    ws.send = (_bytes, _options, callback) => {
+      sent = true;
+      callback();
+    };
     const result = await router.deliver(PEER_NODE_ID + '/service/no-ack', {type: 'TEST'});
     t.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(result)), false);
     t.not(router.nodeConnections.get(PEER_NODE_ID), connection);

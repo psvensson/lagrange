@@ -504,11 +504,14 @@ separate and gated on remaining product blockers and explicit authorization.
      (9) `80c5f3801` + `e766ace01`: single-table `readCommittedNodes()`
      decoupling breaking `nodes-p1 <-> control_plane_publications-p1` circularity
      with armed lease-expiry invalidation;
-     (10) `c9eb385d7` + `ab38bf79c`: `ServiceResponseWriter` real-time kernel
-     flushed-byte stall clock (`_handle.bytesWritten - _handle.writeQueueSize`),
-     priority-aware `CRITICAL`/`READINESS` `SERVICE_RESPONSE` headroom up to
-     `6 MiB`, and pre-`ws.send` `peer_socket_buffer` backpressure on
-     `SERVICE_MESSAGE` preserving `>= 2 MiB` Raft headroom;
+     (10) `c9eb385d7` + `ab38bf79c` + adversarial follow-up: `ServiceResponseWriter`
+     real-time kernel flushed-byte stall clock (`_handle.bytesWritten -
+     _handle.writeQueueSize`), priority-aware per-socket buffered-byte admission
+     bounds (`CRITICAL`/`READINESS` up to `6 MiB` `maxSocketBufferedBytes`,
+     ordinary priorities paused at `1 MiB` `highWaterBytes` while enforcing the
+     hard `6 MiB` projected ceiling for all priorities), exact UTF-8 byte
+     accounting (`Buffer.byteLength`), and fail-closed typed retryable refusal on
+     unavailable `ws.bufferedAmount` observations;
      (11) `d101d88aa`: prevented permanent 2/4 Raft quorum loss & on-disk voter
      deletion (gating recovery-intent self-fence and `SELECT_BY_SOURCE_REPLICA_ID`
      on `isRecoverySourceAbsentFromVoters` with `RemoveNode` fencing on
@@ -516,19 +519,27 @@ separate and gated on remaining product blockers and explicit authorization.
      source still retires, protecting non-excluded committed voters in
      `sweepRemovedReplicaCleanupDebt`, and restoring/admitting unpublished
      promoted recovery-target voters on durable rejoin);
-     (12) `ff8666c38` + `0a39d4f50`: `OperationWorkflowRecoveryDrain` maps
-     `ReplicaStatus.FAILED -> REMOVAL_REQUIRED` (never `REMOVAL_CONFIRMED`),
-     parked `CREATE_REPLICA` retained activations attach terminal wakes, and
-     `recoverRetainedCreateAdmissionRows` prioritizes locally-claimed rows with
-     one boot-incarnation check per scan.
-     **Live 7-on-3 physical-host `rolling-restart` PASS on `0a39d4f50`**
-     (`tv-dator`, `adams-gamla`, `lenovo-laptop`, 3+2+2 packed hosts,
+     (12) `ff8666c38` + `0a39d4f50` + adversarial follow-up:
+     `OperationWorkflowRecoveryDrain` maps `ReplicaStatus.FAILED ->
+     REMOVAL_REQUIRED` (never `REMOVAL_CONFIRMED`), parked `CREATE_REPLICA`
+     retained activations attach terminal wakes, and
+     `recoverRetainedCreateAdmissionRows` prioritizes locally-claimed rows, skips
+     `NODES` reads for non-actionable same-owner rows, and enforces fresh
+     `requireCurrentBootIncarnation()` fencing at every effect boundary (both in
+     `takeoverRetained` and after awaited `reconcileLifecycle`, short-circuiting
+     remaining scan rows on `bootIncarnationSuperseded`).
+     **Live 7-on-3 physical-host `rolling-restart` PASS on `0a39d4f5022f`**
+     (image ID `76de8b50de5b`, `srcFingerprint: e32aee0e7b169ce4`,
+     `tv-dator` / `adams-gamla` / `lenovo-laptop`, 3+2+2 packed hosts,
      composed atop `origin/main` `ee43e575e` including Native Raft Inc 2a
-     `propose_batch` + Inc 2b `F2` Fused Ready): **1/1 PASS** (`809.4s`,
-     6/6 sequential restarts closed cleanly, `688` load ops / `685` succeeded
-     `99.6%`, `p50=146ms`, `0` invariant breaches, `lossDetected: false` across
-     all 7 nodes, and **`0` `ServiceResponseWriter` socket resets** across all
-     7 node logs).
+     `propose_batch` + Inc 2b `F2` Fused Ready; original playback bundle at
+     `test-output/.playback/report/rolling-restart` &
+     `test-output/.playback/report/run-status.json`, `2026-12-14T05:08:45.401Z`):
+     **1/1 PASS** (`809.4s`, 6/6 sequential restarts closed cleanly, `688` total
+     load ops / `685` succeeded `99.6%` / **`3` failed**, latencies `p50=146ms`,
+     `p95=2694ms`, `p99=7532ms`, `0` invariant breaches, `lossDetected: false`
+     across all 7 nodes, and **`0` `ServiceResponseWriter` socket resets**
+     across all 7 node logs).
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

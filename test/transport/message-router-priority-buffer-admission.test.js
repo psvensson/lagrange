@@ -241,3 +241,182 @@ test('outbound SERVICE_MESSAGE enforces priority-tiered ws.bufferedAmount backpr
     LoggingService.resetInstance();
   }
 });
+
+test('Adversarial Check 1: SERVICE_MESSAGE enforces exact UTF-8 byte accounting, hard ceiling ' +
+  'for large ordinary frames, and fail-closed refusal on unavailable bufferedAmount',
+async () => {
+  const highWaterBytes = 1024;
+  const maxSocketBufferedBytes = 4096;
+  const router = await createRealRouter(highWaterBytes, maxSocketBufferedBytes);
+  try {
+    // 1. Non-ASCII multi-byte UTF-8 near ceiling:
+    //    '€' is 1 UTF-16 code unit (.length === 1) but 3 UTF-8 bytes.
+    //    With buffered = 2500 and 700 '€' chars:
+    //      JS .length (~850) -> 2500 + 850 + 14 = 3364 <= 4096 (BUGGY code would allow!)
+    //      UTF-8 bytes (~2250) -> 2500 + 2250 + 14 = 4764 > 4096 (MUST reject!)
+    const wsUtf8 = new MockPrioritySocket(2500);
+    const connUtf8 = {ws: wsUtf8, connectionId: 'conn-utf8', state: 'connected'};
+    const euroText = '€'.repeat(700);
+    await assert.rejects(
+      sendMessage(
+        router,
+        connUtf8,
+        'node-target/service/replica-handler',
+        'msg-utf8-near-ceiling',
+        {type: 'UTF8_TEST', text: euroText},
+        'node-target',
+        'corr-utf8',
+        500,
+        {deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.CRITICAL},
+      ),
+      (error) => {
+        assert.equal(error.code, OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE);
+        assert.equal(error.backpressureScope, 'peer_socket_buffer');
+        assert.equal(error.limitBytes, maxSocketBufferedBytes);
+        return true;
+      },
+    );
+    assert.equal(wsUtf8.sent.length, 0, 'non-ASCII UTF-8 frame exceeding maxSocketBufferedBytes must NOT send');
+    assert.equal(wsUtf8.terminated, false, 'socket must remain open');
+
+    // 2. Large ordinary (BACKGROUND) frame when buffered < highWaterBytes (512 < 1024)
+    //    yet buffered + wireBytes > maxSocketBufferedBytes (512 + ~3800 > 4096):
+    //    MUST reject on hard projected ceiling with limitBytes === maxSocketBufferedBytes!
+    const wsLargeBg = new MockPrioritySocket(512);
+    const connLargeBg = {ws: wsLargeBg, connectionId: 'conn-large-bg', state: 'connected'};
+    await assert.rejects(
+      sendMessage(
+        router,
+        connLargeBg,
+        'node-target/service/logs',
+        'msg-large-bg',
+        {type: 'BULK', data: 'a'.repeat(3700)},
+        'node-target',
+        'corr-large-bg',
+        500,
+        {deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.BACKGROUND},
+      ),
+      (error) => {
+        assert.equal(error.code, OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE);
+        assert.equal(error.backpressureScope, 'peer_socket_buffer');
+        assert.equal(error.limitBytes, maxSocketBufferedBytes);
+        return true;
+      },
+    );
+    assert.equal(wsLargeBg.sent.length, 0, 'large BACKGROUND frame breaching hard ceiling must NOT send');
+    assert.equal(wsLargeBg.terminated, false, 'socket must remain open');
+
+    // 3. Unavailable / invalid ws.bufferedAmount observations:
+    //    throws, NaN, Infinity, -1, undefined -> ALL MUST fail closed with typed
+    //    OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE, zero ws.send(), zero socket reset!
+    const badBacklogCases = [
+      ['throws', () => {
+        const s = new MockPrioritySocket(0);
+        Object.defineProperty(s, 'bufferedAmount', {
+          get() {
+            throw new Error('socket backlog unreadable');
+          },
+        });
+        return s;
+      }],
+      ['NaN', () => new MockPrioritySocket(Number.NaN)],
+      ['Infinity', () => new MockPrioritySocket(Number.POSITIVE_INFINITY)],
+      ['negative', () => new MockPrioritySocket(-1)],
+      ['undefined', () => {
+        const s = new MockPrioritySocket(0);
+        s.bufferedAmount = undefined;
+        return s;
+      }],
+    ];
+    for (const [label, makeWs] of badBacklogCases) {
+      const wsBad = makeWs();
+      const connBad = {ws: wsBad, connectionId: `conn-bad-${label}`, state: 'connected'};
+      await assert.rejects(
+        sendMessage(
+          router,
+          connBad,
+          'node-target/service/replica-handler',
+          `msg-bad-${label}`,
+          {type: 'PING_OP'},
+          'node-target',
+          `corr-bad-${label}`,
+          500,
+          {deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.CRITICAL},
+        ),
+        (error) => {
+          assert.equal(error.code, OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE, `${label}: typed backpressure code`);
+          assert.equal(error.retryable, true, `${label}: retryable`);
+          assert.equal(error.bufferUnavailable, true, `${label}: marks bufferUnavailable`);
+          return true;
+        },
+      );
+      assert.equal(wsBad.sent.length, 0, `${label}: must NOT enter ws.send`);
+      assert.equal(wsBad.terminated, false, `${label}: must NOT auto-reset socket`);
+      assert.equal(router.pendingMessages.size, 0, `${label}: no leaked pendingMessages`);
+    }
+  } finally {
+    await router.shutdown();
+    ConfigurationManager.resetInstance();
+    LoggingService.resetInstance();
+  }
+});
+
+test('Adversarial Check 1b: ServiceResponseWriter accounts exact UTF-8 bytes, enforces hard ' +
+  'ceiling for large BACKGROUND frames, and fails closed on unavailable bufferedAmount',
+async () => {
+  const resets = [];
+  const writer = new ServiceResponseWriter({
+    highWaterBytes: 1024,
+    maxSocketBufferedBytes: 4096,
+    maxTotalSocketBufferedBytes: 8192,
+    maxFrameBytes: 8192,
+    onSocketReset: (ws, reason, details) => resets.push({ws, reason, details}),
+  });
+  try {
+    // 1. Non-ASCII UTF-8 near ceiling: 2500 buffered + 700 '€' (> 2100 UTF-8 bytes) > 4096
+    const wsUtf8 = new MockPrioritySocket(2500);
+    writer.enqueue(wsUtf8, buildResponse('resp-utf8', '€'.repeat(700)), {
+      deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.CRITICAL,
+    });
+    assert.equal(wsUtf8.sent.length, 0, 'non-ASCII UTF-8 response exceeding maxSocketBufferedBytes stays queued');
+    assert.equal(writer.getQueueDepth(wsUtf8), 1);
+
+    // 2. Large BACKGROUND frame with buffered < highWaterBytes (512 < 1024) but projected > 4096
+    const wsLargeBg = new MockPrioritySocket(512);
+    writer.enqueue(wsLargeBg, buildResponse('resp-large-bg', 'a'.repeat(3700)), {
+      deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.BACKGROUND,
+    });
+    assert.equal(wsLargeBg.sent.length, 0, 'large BACKGROUND response exceeding hard ceiling stays queued');
+    assert.equal(writer.getQueueDepth(wsLargeBg), 1);
+
+    // 3. Unavailable bufferedAmount (throws, NaN, -1, undefined) -> refuses immediate send, zero crash/reset
+    for (const [label, makeWs] of [
+      ['throws', () => {
+        const s = new MockPrioritySocket(0);
+        Object.defineProperty(s, 'bufferedAmount', {
+          get() {
+            throw new Error('unreadable');
+          },
+        });
+        return s;
+      }],
+      ['NaN', () => new MockPrioritySocket(Number.NaN)],
+      ['negative', () => new MockPrioritySocket(-1)],
+      ['undefined', () => {
+        const s = new MockPrioritySocket(0);
+        s.bufferedAmount = undefined;
+        return s;
+      }],
+    ]) {
+      const wsBad = makeWs();
+      writer.enqueue(wsBad, buildResponse(`resp-bad-${label}`), {
+        deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.CRITICAL,
+      });
+      assert.equal(wsBad.sent.length, 0, `ServiceResponseWriter ${label}: must NOT send when bufferedAmount unreadable`);
+      assert.equal(wsBad.terminated, false, `ServiceResponseWriter ${label}: must NOT reset immediately`);
+    }
+    assert.equal(resets.length, 0, 'zero immediate socket resets');
+  } finally {
+    writer.clearAll();
+  }
+});

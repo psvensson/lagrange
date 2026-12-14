@@ -241,22 +241,29 @@ async () => {
   }
 });
 
-test('Bug C2: recoverRetainedCreateAdmissionRows prioritizes locally-claimed rows first ' +
-  'and verifies requireCurrentBootIncarnation once per scan while failing closed when unavailable',
+test('Bug C2 + Adversarial Check 2: local-claim prioritization, zero NODES reads on ' +
+  'non-actionable rows, and fresh boot-incarnation fencing between rows and before effects',
 async () => {
+  // Witness C: Local-claim prioritization + non-actionable rows skip NODES reads,
+  // while actionable rows run fresh authority checks.
   const rows = [
+    makeRetainedRow('hist-closed', {create_admission_state: CREATE_ADMISSION_STATE.MATERIALIZED}),
     makeRetainedRow('hist-1'),
     makeRetainedRow('hist-2'),
-    makeRetainedRow('hist-3'),
     makeRetainedRow('local-1'),
     makeRetainedRow('local-2'),
   ];
   const rowById = new Map(rows.map((r) => [r.operation_id, r]));
+  // Simulate hist-closed having closed durably since the snapshot was taken.
+  rowById.set('hist-closed', makeRetainedRow('hist-closed', {
+    create_admission_state: CREATE_ADMISSION_STATE.CLOSED,
+  }));
   let nodeIncarnationReads = 0;
+  const currentAuthoritativeIncarnation = BOOT_INCARNATION;
   let incarnationAvailable = true;
 
   const gateway = {
-    async readAuthoritativeRows(tableName, sql, params) {
+    async readAuthoritativeRows(tableName, _sql, params) {
       if (tableName === TABLES.NODES) {
         nodeIncarnationReads += 1;
         if (!incarnationAvailable) return {success: false, error: 'unavailable'};
@@ -264,7 +271,7 @@ async () => {
           success: true,
           rows: [{
             [COLUMN.NODE_ID]: NODE_ID,
-            [COLUMN.BOOT_INCARNATION]: BOOT_INCARNATION,
+            [COLUMN.BOOT_INCARNATION]: currentAuthoritativeIncarnation,
             [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
           }],
         };
@@ -304,35 +311,221 @@ async () => {
     },
   };
 
+  // First test ONLY the non-actionable row -> MUST perform 0 NODES reads!
+  const deferredNonActionable = await recoverRetainedCreateAdmissionRows(
+    handler, owner, [rows[0]], {
+      reconcileLifecycle: async (_h, evidence) => ({evidence, row: null}),
+      onFailure: (_row, err) => {
+        throw err;
+      },
+    },
+  );
+  assert.deepEqual(deferredNonActionable, []);
+  assert.equal(
+    nodeIncarnationReads,
+    0,
+    'non-actionable same-owner row whose current durable row is CLOSED must perform 0 NODES reads',
+  );
+
+  // Full scan preserves local-claim prioritization (local-1, local-2 before hist-1, hist-2)
+  // and runs fresh authority checks on actionable rows.
   const deferred = await recoverRetainedCreateAdmissionRows(handler, owner, rows, {
     reconcileLifecycle: async (_h, evidence) => ({evidence, row: null}),
     onFailure: (_row, err) => {
       throw err;
     },
   });
-
   assert.deepEqual(deferred, []);
   assert.deepEqual(
     processedOrder,
-    ['local-1', 'local-2', 'hist-1', 'hist-2', 'hist-3'],
+    ['local-1', 'local-2', 'hist-1', 'hist-2'],
     'locally-claimed retained rows must execute BEFORE historical non-claimed rows',
-  );
-  assert.equal(
-    nodeIncarnationReads,
-    1,
-    `requireCurrentBootIncarnation must run ONCE for the 5-row scan (got ${nodeIncarnationReads})`,
   );
 
   // Fail-closed negative control: when boot incarnation authority is unavailable,
-  // zero takeovers proceed and all rows defer cleanly!
+  // zero takeovers proceed and all actionable rows defer cleanly!
   incarnationAvailable = false;
   processedOrder.length = 0;
-  const deferredUnavailable = await recoverRetainedCreateAdmissionRows(handler, owner, rows, {
+  const deferredUnavailable = await recoverRetainedCreateAdmissionRows(
+    handler, owner, rows.slice(1), {
+      reconcileLifecycle: async (_h, evidence) => ({evidence, row: null}),
+      onFailure: (_row, err) => {
+        throw err;
+      },
+    },
+  );
+  assert.deepEqual(processedOrder, [], 'zero takeovers may proceed when boot authority is unavailable');
+  assert.equal(deferredUnavailable.length, 4, 'all actionable rows defer cleanly when boot authority unavailable');
+});
+
+test('Adversarial Check 2A: incarnation supersession between Row 1 and Row 2 blocks ' +
+  'all physical activation, cleanup, and settlement on Row 2+', async () => {
+  const rows = [
+    makeRetainedRow('row-1'),
+    makeRetainedRow('row-2'),
+    makeRetainedRow('row-3'),
+  ];
+  const rowById = new Map(rows.map((r) => [r.operation_id, r]));
+  let authoritativeIncarnation = BOOT_INCARNATION;
+  const gateway = {
+    async readAuthoritativeRows(tableName, _sql, params) {
+      if (tableName === TABLES.NODES) {
+        return {
+          success: true,
+          rows: [{
+            [COLUMN.NODE_ID]: NODE_ID,
+            [COLUMN.BOOT_INCARNATION]: authoritativeIncarnation,
+            [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+          }],
+        };
+      }
+      if (tableName === TABLES.REPLICA_OPERATIONS) {
+        const op = rowById.get(params?.[0]);
+        return {success: true, rows: op ? [op] : []};
+      }
+      return {success: true, rows: []};
+    },
+    async updateSystemTableRow() {
+      return {success: true, affectedRows: 1};
+    },
+  };
+  const owner = new ReplicaCreateAdmissionOwner({
+    nodeId: NODE_ID,
+    ownerIncarnation: BOOT_INCARNATION,
+    gateway,
+  });
+  const activated = [];
+  const row3Tracker = {
+    operationId: 'row-3',
+    retainedActivation: {
+      work: {operationId: 'row-3', replicaId: 'replace-row-3'},
+      released: false,
+      release() {
+        this.released = true;
+      },
+    },
+  };
+  const handler = {
+    nodeId: NODE_ID,
+    shuttingDown: false,
+    throwIfShuttingDown: () => {},
+    inProgressOperations: new Map([['row-3', row3Tracker]]),
+    getTrackedService: () => null,
+    resumeRetainedReplicaCreateActivation: async (evidence) => {
+      activated.push(evidence.operationId);
+      // Supersede this process's boot incarnation right as the first row executes!
+      authoritativeIncarnation = BOOT_INCARNATION + 1;
+      return true;
+    },
+    handleCreateReplica: async (request) => {
+      activated.push(request.operationId);
+    },
+  };
+
+  // Place row-1 and row-2 ahead by passing rows without row-3 in inProgressOperations first?
+  // Note: row-3 IS in inProgressOperations so row-3 runs FIRST, then supersedes before row-1 & row-2!
+  const deferred = await recoverRetainedCreateAdmissionRows(handler, owner, rows, {
     reconcileLifecycle: async (_h, evidence) => ({evidence, row: null}),
     onFailure: (_row, err) => {
       throw err;
     },
   });
-  assert.deepEqual(processedOrder, [], 'zero takeovers may proceed when boot authority is unavailable');
-  assert.equal(deferredUnavailable.length, 5, 'all rows defer cleanly when boot authority unavailable');
+  assert.deepEqual(deferred, []);
+  assert.deepEqual(
+    activated,
+    ['row-3'],
+    'once boot incarnation is superseded after the first row, zero subsequent rows may activate',
+  );
+});
+
+test('Adversarial Check 2B: incarnation supersession DURING awaited reconcileLifecycle ' +
+  'blocks BOTH physical activation AND failed-create cleanup effects', async () => {
+  const activeRow = makeRetainedRow('op-activate');
+  const failedRow = makeRetainedRow('op-failed-cleanup', {
+    create_admission_state: CREATE_ADMISSION_STATE.FAILED,
+  });
+  const rowById = new Map([
+    [activeRow.operation_id, activeRow],
+    [failedRow.operation_id, failedRow],
+  ]);
+
+  for (const scenario of ['activation', 'failed_cleanup']) {
+    let authoritativeIncarnation = BOOT_INCARNATION;
+    const effects = [];
+    const gateway = {
+      async readAuthoritativeRows(tableName, _sql, params) {
+        if (tableName === TABLES.NODES) {
+          return {
+            success: true,
+            rows: [{
+              [COLUMN.NODE_ID]: NODE_ID,
+              [COLUMN.BOOT_INCARNATION]: authoritativeIncarnation,
+              [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+            }],
+          };
+        }
+        if (tableName === TABLES.REPLICA_OPERATIONS) {
+          const op = rowById.get(params?.[0]);
+          return {success: true, rows: op ? [op] : []};
+        }
+        return {success: true, rows: []};
+      },
+      async updateSystemTableRow() {
+        effects.push('update_op');
+        return {success: true, affectedRows: 1};
+      },
+    };
+    const owner = new ReplicaCreateAdmissionOwner({
+      nodeId: NODE_ID,
+      ownerIncarnation: BOOT_INCARNATION,
+      gateway,
+    });
+    const handler = {
+      nodeId: NODE_ID,
+      shuttingDown: false,
+      throwIfShuttingDown: () => {},
+      inProgressOperations: new Map(),
+      getTrackedService: () => null,
+      replicaStateMachine: {
+        claimFailedCreateCleanup: async () => {
+          effects.push('claim_failed_cleanup');
+        },
+      },
+      resumeRetainedReplicaCreateActivation: async () => {
+        effects.push('resume_activation');
+        return true;
+      },
+      handleCreateReplica: async () => {
+        effects.push('handle_create');
+      },
+    };
+    const targetRow = scenario === 'activation' ? activeRow : failedRow;
+    await recoverRetainedCreateAdmissionRows(handler, owner, [targetRow], {
+      reconcileLifecycle: async (_h, evidence) => {
+        // Supersede boot incarnation WHILE reconcileLifecycle RPC is in flight!
+        authoritativeIncarnation = BOOT_INCARNATION + 1;
+        if (scenario === 'failed_cleanup') {
+          return {
+            evidence: {...evidence, operationTerminal: true, operationTerminalFailed: true},
+            row: {
+              service_id: targetRow.replica_id,
+              partition_id: PARTITION_ID,
+              status: ReplicaStatus.FAILED,
+              cleanup_token: null,
+              create_attempt_token: targetRow.create_admission_attempt_token,
+            },
+          };
+        }
+        return {evidence, row: null};
+      },
+      onFailure: (_row, err) => {
+        throw err;
+      },
+    });
+    assert.deepEqual(
+      effects,
+      [],
+      `${scenario}: supersession during reconcileLifecycle must execute ZERO physical/cleanup/mutation effects`,
+    );
+  }
 });

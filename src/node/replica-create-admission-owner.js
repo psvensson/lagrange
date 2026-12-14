@@ -477,23 +477,21 @@ class ReplicaCreateAdmissionOwner {
     return row;
   }
 
-  async takeoverRetained(row, scanContext = null) {
+  async takeoverRetained(row) {
     const request = requestFromAdmissionRow(row);
     if (!isRetainedAdmissionRowEligible(row, request, this.nodeId)) return null;
     const previousOwner = nullableSafeInteger(row.create_admission_owner_incarnation);
     if (!isRetainedOwnerEligible(previousOwner, this.ownerIncarnation)) return null;
     const retainedEvidence = admissionEvidenceFromRow(row, request);
-    if (scanContext?.verifiedBootIncarnation !== this.ownerIncarnation) {
-      await this.requireCurrentBootIncarnation();
-      if (scanContext) scanContext.verifiedBootIncarnation = this.ownerIncarnation;
-    }
     if (this.ownerIncarnation === previousOwner) {
       const current = await this.readOperation(row.operation_id);
       if (!currentRowMatchesRetainedAdmission(
         current, retainedEvidence, this.ownerIncarnation,
       )) return null;
+      await this.requireCurrentBootIncarnation();
       return admissionEvidenceFromRow(current, requestFromAdmissionRow(current));
     }
+    await this.requireCurrentBootIncarnation();
     let result = null;
     try {
       result = await this.gateway.updateSystemTableRow(

@@ -12,7 +12,7 @@
 
 import {EventEmitter} from 'events';
 import WebSocket from 'ws';
-import {TRANSPORT_EVENT, TRANSPORT_TYPEOF} from '../constants/transport.js';
+import {TRANSPORT_EVENT, TRANSPORT_NUM, TRANSPORT_TYPEOF} from '../constants/transport.js';
 
 // queueMicrotask is a global in Node.js, but ESLint doesn't know about it
 const queueMicrotaskFn = globalThis.queueMicrotask;
@@ -61,6 +61,8 @@ class InProcWebSocket extends EventEmitter {
     super();
     /** @type {number} WebSocket readyState constant */
     this.readyState = WebSocket.CONNECTING;
+    /** @type {number} Queued outbound bytes for buffer-admission checks */
+    this.bufferedAmount = TRANSPORT_NUM.ZERO;
     /** @type {InProcWebSocket|null} Peer socket for message delivery */
     this._peer = null;
   }

@@ -3,11 +3,12 @@ import {assertDeliveryOpen, deliveryAbortReason, remainingDeliveryMs, withDelive
   from './message-router-delivery-lifetime.js';
 import {MESSAGE_ROUTER_SHARED} from './message-router-shared.js';
 import {encodeDeliveryMessage} from './message-router-delivery-encoding.js';
-import {TRANSPORT_DEFAULT, TRANSPORT_NUM} from '../constants/transport.js';
+import {TRANSPORT_DEFAULT, TRANSPORT_NUM, TRANSPORT_TYPEOF} from '../constants/transport.js';
 import {OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE} from './transport-error-codes.js';
 
 const DELIVERY_SETTLEMENT_REJECTED = 'rejected';
 const PEER_SOCKET_BUFFER_BACKPRESSURE_SCOPE = 'peer_socket_buffer';
+const UTF8_ENCODING = 'utf8';
 
 const {
   OutboundDeliveryPriority,
@@ -27,23 +28,49 @@ function resolvePositiveLimit(value, defaultLimit) {
   return Number.isFinite(value) && value > TRANSPORT_NUM.ZERO ? Math.floor(value) : defaultLimit;
 }
 
+function encodedWirePayloadByteLength(payload) {
+  if (typeof payload === TRANSPORT_TYPEOF.STRING) {
+    return Buffer.byteLength(payload, UTF8_ENCODING);
+  }
+  if (ArrayBuffer.isView(payload) || payload instanceof ArrayBuffer) {
+    return payload.byteLength;
+  }
+  return TRANSPORT_NUM.ZERO;
+}
+
 function readSocketBufferedBacklog(ws) {
   try {
     const amount = ws?.bufferedAmount;
-    const buffered = Number.isFinite(amount) && amount > TRANSPORT_NUM.ZERO ?
-      amount : TRANSPORT_NUM.ZERO;
-    return Object.freeze({readable: true, buffered});
+    if (!Number.isFinite(amount) || amount < TRANSPORT_NUM.ZERO) {
+      return Object.freeze({readable: false, buffered: TRANSPORT_NUM.ZERO});
+    }
+    return Object.freeze({readable: true, buffered: amount});
   } catch (error) {
     return Object.freeze({readable: false, buffered: TRANSPORT_NUM.ZERO, error});
   }
 }
 
+function buildSocketBufferBackpressureError(
+  targetNodeId, wireDeliveryPriority, message, details,
+) {
+  const error = new Error(message);
+  error.code = OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE;
+  error.errorCode = OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE;
+  error.backpressureScope = PEER_SOCKET_BUFFER_BACKPRESSURE_SCOPE;
+  error.retryAfterMs = TRANSPORT_DEFAULT.OUTBOUND_QUEUE_BACKPRESSURE_RETRY_AFTER_MS;
+  error.retryable = true;
+  error.targetNodeId = targetNodeId;
+  error.deliveryPriority = wireDeliveryPriority;
+  Object.assign(error, details);
+  return error;
+}
+
+// Per-socket buffered-byte admission bounds (not an independent bandwidth
+// reservation): every priority enforces the hard projected socket ceiling
+// (maxSocketBufferedBytes), while ordinary priorities also pause at highWaterBytes.
 function readServiceMessageSocketBufferBackpressureError(
   router, ws, byteLength, wireDeliveryPriority, targetNodeId,
 ) {
-  const backlog = readSocketBufferedBacklog(ws);
-  if (!backlog.readable) return null;
-  const {buffered} = backlog;
   const writer = router?.serviceResponseWriter;
   const highWaterBytes = resolvePositiveLimit(
     writer?.highWaterBytes, TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
@@ -53,24 +80,32 @@ function readServiceMessageSocketBufferBackpressureError(
   );
   const elevated = wireDeliveryPriority === OutboundDeliveryPriority.CRITICAL ||
     wireDeliveryPriority === OutboundDeliveryPriority.READINESS;
+  const backlog = readSocketBufferedBacklog(ws);
+  if (!backlog.readable) {
+    const limitBytes = elevated ? maxSocketBufferedBytes : highWaterBytes;
+    return buildSocketBufferBackpressureError(
+      targetNodeId,
+      wireDeliveryPriority,
+      `Outbound queue for node ${targetNodeId} peer socket buffer unavailable ` +
+      `(limit ${limitBytes} bytes, priority ${wireDeliveryPriority})`,
+      {bufferedBytes: null, limitBytes, bufferUnavailable: true},
+    );
+  }
+  const {buffered} = backlog;
   const wireBytes = byteLength + TRANSPORT_DEFAULT.WS_MAX_FRAME_HEADER_BYTES;
-  const limitBytes = elevated ? maxSocketBufferedBytes : highWaterBytes;
-  const exceeded = elevated ?
-    (buffered + wireBytes > maxSocketBufferedBytes) : (buffered >= highWaterBytes);
-  if (!exceeded) return null;
-  const error = new Error(
+  const projectedBytes = buffered + wireBytes;
+  const exceedsMax = projectedBytes > maxSocketBufferedBytes;
+  const exceedsHighWater = !elevated && buffered >= highWaterBytes;
+  if (!exceedsMax && !exceedsHighWater) return null;
+  const limitBytes = exceedsMax ? maxSocketBufferedBytes : highWaterBytes;
+  return buildSocketBufferBackpressureError(
+    targetNodeId,
+    wireDeliveryPriority,
     `Outbound queue for node ${targetNodeId} peer socket buffer backpressured ` +
-    `(${buffered} bytes, limit ${limitBytes} bytes, priority ${wireDeliveryPriority})`,
+    `(${buffered} buffered, ${projectedBytes} projected bytes, limit ${limitBytes} bytes, ` +
+    `priority ${wireDeliveryPriority})`,
+    {bufferedBytes: buffered, projectedBytes, limitBytes, bufferUnavailable: false},
   );
-  error.code = OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE;
-  error.errorCode = OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE;
-  error.backpressureScope = PEER_SOCKET_BUFFER_BACKPRESSURE_SCOPE;
-  error.retryAfterMs = TRANSPORT_DEFAULT.OUTBOUND_QUEUE_BACKPRESSURE_RETRY_AFTER_MS;
-  error.retryable = true;
-  error.targetNodeId = targetNodeId;
-  error.bufferedBytes = buffered;
-  error.limitBytes = limitBytes;
-  return error;
 }
 
 function rejectBeforeSend(router, connection, targetNodeId, reject) {
@@ -219,7 +254,7 @@ function sendWithAck(router, connection, targetAddress, messageId, payload, targ
       return;
     }
     const bufferBackpressureError = readServiceMessageSocketBufferBackpressureError(
-      router, ws, bytes.length, wireDeliveryPriority, targetNodeId,
+      router, ws, encodedWirePayloadByteLength(bytes), wireDeliveryPriority, targetNodeId,
     );
     if (bufferBackpressureError) {
       finish(reject, bufferBackpressureError);

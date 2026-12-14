@@ -35,6 +35,7 @@ export async function registerMessageRouterTailFinalTests({
       connectionId: 'node-b-timeout-override',
       ws: {
         readyState: 1,
+        bufferedAmount: 0,
         send: () => {},
       },
       state: ConnectionState.CONNECTED,
@@ -92,6 +93,7 @@ export async function registerMessageRouterTailFinalTests({
 
       const staleWs = {
         readyState: 1,
+        bufferedAmount: 0,
         send: () => {},
         terminateCalled: false,
         terminate() {
@@ -159,6 +161,7 @@ export async function registerMessageRouterTailFinalTests({
         });
         connectionInfo.ws = {
           readyState: 1,
+          bufferedAmount: 0,
           send: () => {},
         };
         connectionInfo.state = ConnectionState.CONNECTED;
@@ -272,6 +275,7 @@ export async function registerMessageRouterTailFinalTests({
           connectionId: 'node-b-fresh-fallback',
           ws: {
             readyState: 1,
+            bufferedAmount: 0,
             send: () => {},
           },
           state: ConnectionState.CONNECTED,
@@ -365,6 +369,7 @@ export async function registerMessageRouterTailFinalTests({
           connectionId: 'node-b-fresh-observed',
           ws: {
             readyState: 1,
+            bufferedAmount: 0,
             send: () => {},
           },
           state: ConnectionState.CONNECTED,
@@ -455,6 +460,7 @@ export async function registerMessageRouterTailFinalTests({
         }
         connectionInfo.ws = {
           readyState: 1,
+          bufferedAmount: 0,
           send: () => {},
         };
         connectionInfo.state = ConnectionState.CONNECTED;
@@ -584,7 +590,7 @@ export async function registerMessageRouterTailFinalTests({
               nodeId,
               nodeAddress: address,
               connectionId: 'node-b-fresh-handshake',
-              ws: {readyState: 1, send: () => {}},
+              ws: {readyState: 1, bufferedAmount: 0, send: () => {}},
               state: ConnectionState.CONNECTED,
               isIncoming: false,
               reconnectAttempts: 0,
@@ -690,6 +696,7 @@ export async function registerMessageRouterTailFinalTests({
           connectionId: 'node-b-authoritative-address',
           ws: {
             readyState: 1,
+            bufferedAmount: 0,
             send: () => {},
           },
           state: ConnectionState.CONNECTED,
@@ -771,6 +778,7 @@ export async function registerMessageRouterTailFinalTests({
         dialedAddresses.push(connection.address);
         connection.ws = {
           readyState: 1,
+          bufferedAmount: 0,
           send: () => {},
         };
         connection.state = ConnectionState.CONNECTED;
@@ -836,7 +844,7 @@ export async function registerMessageRouterTailFinalTests({
         nodeId,
         nodeAddress: address,
         connectionId: 'node-b-recovered',
-        ws: {readyState: 1, send: () => {}},
+        ws: {readyState: 1, bufferedAmount: 0, send: () => {}},
         state: ConnectionState.CONNECTED,
         isIncoming: false,
         reconnectAttempts: 0,

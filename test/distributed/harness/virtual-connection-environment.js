@@ -51,6 +51,7 @@ class VirtualLinkSocket extends EventEmitter {
   constructor({link, endId}) {
     super();
     this.readyState = SOCKET_STATE.CONNECTING;
+    this.bufferedAmount = 0;
     this._link = link;
     this._endId = endId;
   }

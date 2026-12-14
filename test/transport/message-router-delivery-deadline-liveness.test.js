@@ -60,6 +60,7 @@ function childProgram(mode, deadlineMs) {
     await router.initialize({startServer: false});
     const ws = Object.assign(new EventEmitter(), {
       readyState: 1,
+      bufferedAmount: 0,
       terminate() {
         this.readyState = 3;
         setImmediate(() => this.emit('close'));
