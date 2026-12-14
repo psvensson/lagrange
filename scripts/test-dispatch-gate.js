@@ -18,8 +18,12 @@ import {
   THERMAL_REFUSAL_EXIT,
   THERMAL_SKIP_ENV,
   THERMAL_STATE,
+  THERMAL_THRESHOLDS,
   createWorkerThermalReader,
+  criticalAbortReason,
   formatThermalOutcome,
+  isThermalCooled,
+  isThermalCriticalAbort,
   readThermalHeadroom,
   waitForThermalHeadroomAsync,
 } from './checks/wait-for-thermal-headroom.js';
@@ -38,8 +42,28 @@ const DISPATCH_GATE_THERMAL_ENV = 'LAGRANGE_DISPATCH_GATE_THERMAL';
 const DISPATCH_GATE_REFUSAL_FILE_ENV = 'LAGRANGE_DISPATCH_REFUSAL_FILE';
 const DISPATCH_GATE_THERMAL_ENABLED = '1';
 const DISPATCH_GATE_WORKER = 'worker-native';
+const WORKER_THERMAL_MODE_ENV = 'LAGRANGE_WORKER_THERMAL_MODE';
+const WORKER_THERMAL_MODE = Object.freeze({
+  STRICT_NATIVE: 'strict-native',
+  PACED_UNMEASURABLE: 'paced-unmeasurable',
+});
+const WORKER_THERMAL_MAX_HOLD_MS_ENV = 'LAGRANGE_WORKER_THERMAL_MAX_HOLD_MS';
+const DEFAULT_WORKER_THERMAL_MAX_HOLD_MS = 180_000;
+const DEFAULT_WORKER_THERMAL_POLL_MS = 2000;
+const WORKER_ACTION = Object.freeze({PROCEED: 'proceed', WAIT: 'wait', REFUSE: 'refuse'});
+const WORKER_HOLD_PREFIX = 'thermal: watchdog hold - ';
+const WORKER_HOLD_SUFFIX = ` (waiting until <= ${THERMAL_THRESHOLDS.CPU_RESUME_C}C)`;
+const WORKER_COOLED_LINE = 'thermal: watchdog cooled - resuming';
+const WORKER_MAX_HOLD_PREFIX = 'max thermal hold exceeded (';
+const WORKER_MAX_HOLD_SUFFIX = ')';
+const WORKER_MISSING_SENSORS = 'native thermal sensors unavailable';
+const INVALID_WORKER_THERMAL_MODE = `invalid ${WORKER_THERMAL_MODE_ENV}: `;
+const INVALID_WORKER_MAX_HOLD = `invalid ${WORKER_THERMAL_MAX_HOLD_MS_ENV}: `;
 const WORKER_STOP_PIPE_ENV = 'LAGRANGE_WORKER_REFUSAL_PIPE';
 const WORKER_STOP_PIPE = 3;
+const SLEEP_BUFFER_BYTES = 4;
+const SLEEP_INDEX = 0;
+const SLEEP_EXPECTED = 0;
 const INHERIT = 'inherit';
 const STOP_EVENT = 'abort';
 const NO_WORKER_GATE = null;
@@ -149,18 +173,158 @@ function workerLaneStdio(env) {
   return supervisedWorker(env) ? [INHERIT, INHERIT, INHERIT, WORKER_STOP_PIPE] : INHERIT;
 }
 
-function workerAdmission(env, write, sources, stop) {
+function syncSleepMs(ms) {
+  if (!(ms > 0)) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(SLEEP_BUFFER_BYTES)),
+    SLEEP_INDEX, SLEEP_EXPECTED, ms);
+}
+
+function asyncSleepMs(ms) {
+  if (!(ms > 0)) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveWorkerThermalMode(env) {
+  const raw = env?.[WORKER_THERMAL_MODE_ENV];
+  if (raw === undefined || raw === '') {
+    return {ok: true, mode: WORKER_THERMAL_MODE.STRICT_NATIVE};
+  }
+  if (raw === WORKER_THERMAL_MODE.STRICT_NATIVE ||
+      raw === WORKER_THERMAL_MODE.PACED_UNMEASURABLE) {
+    return {ok: true, mode: raw};
+  }
+  return {ok: false, reason: `${INVALID_WORKER_THERMAL_MODE}${String(raw)}`};
+}
+
+function resolveWorkerMaxHoldMs(env, override) {
+  const raw = env?.[WORKER_THERMAL_MAX_HOLD_MS_ENV];
+  if (override !== undefined) {
+    return typeof override === 'number' && Number.isFinite(override) && override >= 0 ?
+      {ok: true, value: override} :
+      {ok: false, reason: `${INVALID_WORKER_MAX_HOLD}${String(override)}`};
+  } else if (raw === undefined || raw === '') {
+    return {ok: true, value: DEFAULT_WORKER_THERMAL_MAX_HOLD_MS};
+  } else if (typeof raw !== 'string' || !regExpExec(POSITIVE_INTEGER_PATTERN, raw)) {
+    return {ok: false, reason: `${INVALID_WORKER_MAX_HOLD}${String(raw)}`};
+  }
+  return {ok: true, value: numberParseInt(raw, DECIMAL_RADIX)};
+}
+
+function classifyWorkerReading(reading, mode, holding) {
+  let verdict;
+  if (!reading || reading.state === THERMAL_STATE.UNMEASURABLE) {
+    verdict = !holding && mode === WORKER_THERMAL_MODE.PACED_UNMEASURABLE ?
+      {action: WORKER_ACTION.PROCEED} :
+      {action: WORKER_ACTION.REFUSE, reason: reading?.reason || WORKER_MISSING_SENSORS};
+  } else if (isThermalCriticalAbort(reading)) {
+    verdict = {action: WORKER_ACTION.REFUSE, reason: criticalAbortReason(reading)};
+  } else if (holding) {
+    verdict = reading.state === THERMAL_STATE.OK && isThermalCooled(reading) ?
+      {action: WORKER_ACTION.PROCEED} :
+      {action: WORKER_ACTION.WAIT, reason: reading.reason};
+  } else {
+    verdict = reading.state === THERMAL_STATE.OK ?
+      {action: WORKER_ACTION.PROCEED} :
+      {action: WORKER_ACTION.WAIT, reason: reading.reason};
+  }
+  return verdict;
+}
+
+function refuseWorkerAdmission(env, write, stop, reason) {
+  if (supervisedWorker(env)) writeSync(WORKER_STOP_PIPE, reason);
+  else write(WORKER_REFUSAL + reason + NEWLINE);
+  const refusal = thermalRefusal();
+  stop?.abort(refusal);
+  return refusal;
+}
+
+function resolveWorkerAdmissionConfig(env, options) {
+  const modeCheck = resolveWorkerThermalMode(env);
+  const holdCheck = modeCheck.ok ? resolveWorkerMaxHoldMs(env, options.maxHoldMs) : null;
+  let config;
+  if (!modeCheck.ok) {
+    config = {ok: false, reason: modeCheck.reason};
+  } else if (!holdCheck.ok) {
+    config = {ok: false, reason: holdCheck.reason};
+  } else {
+    config = {
+      ok: true,
+      mode: modeCheck.mode,
+      maxHoldMs: holdCheck.value,
+      pollMs: options.pollMs ?? DEFAULT_WORKER_THERMAL_POLL_MS,
+      now: options.now || Date.now,
+    };
+  }
+  return config;
+}
+
+function workerAdmission(env, write, sources, stop, options = {}) {
   if (env[DISPATCH_GATE_THERMAL_ENV] !== DISPATCH_GATE_WORKER) return NO_WORKER_GATE;
+  const config = resolveWorkerAdmissionConfig(env, options);
+  if (!config.ok) return () => refuseWorkerAdmission(env, write, stop, config.reason);
   const read = createWorkerThermalReader(sources);
+  const sleep = options.sleep || syncSleepMs;
   return () => {
-    if (stop?.signal.aborted) return stop.signal.reason;
-    const reading = read();
-    if (reading.state === THERMAL_STATE.OK) return PROCEED_GATE;
-    if (supervisedWorker(env)) writeSync(WORKER_STOP_PIPE, reading.reason);
-    else write(WORKER_REFUSAL + reading.reason + NEWLINE);
-    const refusal = thermalRefusal();
-    stop?.abort(refusal);
-    return refusal;
+    let holding = false;
+    let startedAt = 0;
+    while (true) {
+      if (stop?.signal.aborted) return stop.signal.reason;
+      const verdict = classifyWorkerReading(read(), config.mode, holding);
+      if (verdict.action === WORKER_ACTION.PROCEED) {
+        if (holding) write(`${WORKER_COOLED_LINE}${NEWLINE}`);
+        return PROCEED_GATE;
+      }
+      if (verdict.action === WORKER_ACTION.REFUSE) {
+        return refuseWorkerAdmission(env, write, stop, verdict.reason);
+      }
+      if (!holding) {
+        holding = true;
+        startedAt = config.now();
+        write(`${WORKER_HOLD_PREFIX}${verdict.reason}${WORKER_HOLD_SUFFIX}${NEWLINE}`);
+      }
+      const remaining = config.maxHoldMs - (config.now() - startedAt);
+      if (remaining <= 0) {
+        return refuseWorkerAdmission(
+          env, write, stop, `${WORKER_MAX_HOLD_PREFIX}${verdict.reason}${WORKER_MAX_HOLD_SUFFIX}`,
+        );
+      }
+      sleep(Math.min(config.pollMs, remaining));
+    }
+  };
+}
+
+function workerAdmissionAsync(env, write, sources, stop, options = {}) {
+  if (env[DISPATCH_GATE_THERMAL_ENV] !== DISPATCH_GATE_WORKER) return NO_WORKER_GATE;
+  const config = resolveWorkerAdmissionConfig(env, options);
+  if (!config.ok) return async () => refuseWorkerAdmission(env, write, stop, config.reason);
+  const read = createWorkerThermalReader(sources);
+  const sleep = options.sleep || asyncSleepMs;
+  return async () => {
+    let holding = false;
+    let startedAt = 0;
+    while (true) {
+      if (stop?.signal.aborted) return stop.signal.reason;
+      const verdict = classifyWorkerReading(read(), config.mode, holding);
+      if (verdict.action === WORKER_ACTION.PROCEED) {
+        if (holding) write(`${WORKER_COOLED_LINE}${NEWLINE}`);
+        return PROCEED_GATE;
+      }
+      if (verdict.action === WORKER_ACTION.REFUSE) {
+        return refuseWorkerAdmission(env, write, stop, verdict.reason);
+      }
+      if (!holding) {
+        holding = true;
+        startedAt = config.now();
+        write(`${WORKER_HOLD_PREFIX}${verdict.reason}${WORKER_HOLD_SUFFIX}${NEWLINE}`);
+      }
+      const remaining = config.maxHoldMs - (config.now() - startedAt);
+      if (remaining <= 0) {
+        return refuseWorkerAdmission(
+          env, write, stop, `${WORKER_MAX_HOLD_PREFIX}${verdict.reason}${WORKER_MAX_HOLD_SUFFIX}`,
+        );
+      }
+      await sleep(Math.min(config.pollMs, remaining));
+    }
   };
 }
 
@@ -185,6 +349,8 @@ function createPeriodicDispatchGate({
   write = (text) => process.stdout.write(text),
   thermalSources = {},
   thermalSleep,
+  workerPollMs,
+  workerMaxHoldMs,
   reservationOptions = {},
   now = Date.now,
   intervalMs = DEFAULT_DISPATCH_GATE_INTERVAL_MS,
@@ -196,7 +362,12 @@ function createPeriodicDispatchGate({
   const log = (line) => write(`${line}${NEWLINE}`);
   const thermalEnv = unskippedThermalEnv(env);
   const stop = new AbortController();
-  const admitFile = workerAdmission(env, write, thermalSources, stop);
+  const admitFile = workerAdmissionAsync(env, write, thermalSources, stop, {
+    sleep: thermalSleep,
+    pollMs: workerPollMs,
+    maxHoldMs: workerMaxHoldMs,
+    now,
+  });
 
   async function admit() {
     const window = await waitForControllerReservationClearAsync({
@@ -257,16 +428,16 @@ function createIndexClaimer(fileCount, dispatchGate) {
   let refusal = null;
   let pendingGate = null;
 
-  async function runSingleFlightGate() {
-    const check = dispatchGate.admit();
-    pendingGate = check;
+  async function runSingleFlight(checkPromise) {
+    pendingGate = checkPromise;
     let admission;
     try {
-      admission = await check;
+      admission = await checkPromise;
     } finally {
-      if (pendingGate === check) pendingGate = null;
+      if (pendingGate === checkPromise) pendingGate = null;
     }
-    if (admission.decision === GATE_DECISION.REFUSE) refusal = admission;
+    if (admission?.decision === GATE_DECISION.REFUSE) refusal = admission;
+    return admission;
   }
 
   async function claim() {
@@ -277,15 +448,16 @@ function createIndexClaimer(fileCount, dispatchGate) {
         continue;
       }
       if (dispatchGate.isDue()) {
-        await runSingleFlightGate();
+        await runSingleFlight(dispatchGate.admit());
         continue;
       }
       // Each actual worker claim requires a fresh native sample even
       // between reservation checks. A refusal stops the shared queue.
-      const admission = dispatchGate.admitFile?.();
-      if (admission?.decision === GATE_DECISION.REFUSE) {
-        refusal = admission;
-        return NO_INDEX;
+      if (dispatchGate.admitFile) {
+        const admission = await runSingleFlight(Promise.resolve(dispatchGate.admitFile()));
+        if (refusal !== null || admission?.decision === GATE_DECISION.REFUSE) {
+          return NO_INDEX;
+        }
       }
       return nextFileIndex++;
     }
@@ -363,6 +535,8 @@ export {
   parseDispatchGateIntervalMs,
   runContinuousQueue,
   WORKER_STOP_PIPE, WORKER_STOP_PIPE_ENV,
+  WORKER_THERMAL_MODE, WORKER_THERMAL_MODE_ENV,
+  resolveWorkerMaxHoldMs, resolveWorkerThermalMode,
   workerAdmission, workerLaneStdio,
   writeDispatchRefusal,
 };

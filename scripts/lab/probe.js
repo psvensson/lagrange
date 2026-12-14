@@ -28,8 +28,8 @@ import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
 import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
-  classifiedWorkerLaunchLines, placementPreparationLines, remoteLaneJobsCap, run,
-  sshControlIsolationArgs} from './process.js';
+  classifiedWorkerLaunchLines, placementPreparationLines, remoteWorkerJobsCap, run,
+  sshControlIsolationArgs, workerThermalModeFor} from './process.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
 import {loadState, saveState} from './state.js';
 
@@ -1382,7 +1382,7 @@ function assignByCost(costs, machines, setupMs) {
 }
 
 function jobsOn(machine, cost) {
-  const cap = machine.controller ? null : remoteLaneJobsCap(machine.cores, machine.memKiB);
+  const cap = machine.controller ? null : remoteWorkerJobsCap(machine);
   return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 
@@ -1834,7 +1834,7 @@ const PLACEMENT_SCRIPT_HEAD = [
   'set -u',
   'repo="$1"; sha="$2"; node_major="$3"; factor="$4"; run="$5"; bundle="$6"',
   'retry="$7"; tap_timeout="$8"; check_base="$9"; results="${10}"; lock_wait="${11}"',
-  'holder_head="${12}"; expected_minutes="${13}"; exec_report="${14:-}"',
+  'holder_head="${12}"; expected_minutes="${13}"; exec_report="${14:-}"; thermal_mode="${15:-}"',
   // Before nvm, which reads its arguments (see the capability script).
   'set --',
   'pid=""; holding=""; contained=""',
@@ -2198,7 +2198,7 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
       ...forwardedArgs(forward), results,
       ...labLockArgs({waitMs: holder.expectedMs, purpose: holder.purpose,
         expectedMs: holder.expectedMs, sha, env}),
-      executionReport], {fromStdin: true})),
+      executionReport, workerThermalModeFor(machine)], {fromStdin: true})),
     scriptFile,
   });
   const output = fs.openSync(logFile, PLACEMENT_WRITE_FLAG);

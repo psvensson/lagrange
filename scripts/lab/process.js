@@ -1,7 +1,10 @@
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import os from 'node:os';
-import {THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT} from '../checks/wait-for-thermal-headroom.js';
+import {
+  THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT, THERMAL_SOURCE,
+} from '../checks/wait-for-thermal-headroom.js';
+import {WORKER_THERMAL_MODE, WORKER_THERMAL_MODE_ENV} from '../test-dispatch-gate.js';
 
 const CHILD_EVENT = Object.freeze({CLOSE: 'close', ERROR: 'error', EXIT: 'exit', DATA: 'data'});
 const BROKEN_PIPE_ERRORS = Object.freeze(['EPIPE', 'ERR_STREAM_DESTROYED']);
@@ -29,6 +32,9 @@ const PLACEMENT_IONICE_CLASS = 2;
 const PLACEMENT_IONICE_PRIORITY = 7;
 const PLACEMENT_CPU_DIVISOR = 2;
 const PLACEMENT_MIN_LANE_JOBS = 1;
+const PLACEMENT_MAX_REMOTE_LANE_JOBS = 2;
+const PLACEMENT_LOW_CORE_THRESHOLD = 4;
+const PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP = 1;
 const PLACEMENT_MEM_RESERVE_KIB = 4 * 1024 * 1024;
 const PLACEMENT_MEM_PER_JOB_KIB = 4 * 1024 * 1024;
 const PLACEMENT_PRIORITY_IGNORED_ERRORS = Object.freeze(['ESRCH', 'EPERM', 'EACCES']);
@@ -37,11 +43,15 @@ const PLACEMENT_LANE_CAP_BODY = Object.freeze([
   'cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"',
   'mem_kib="$(awk \'/^MemTotal:/{print $2}\' /proc/meminfo 2>/dev/null)"',
   'cap=""',
-  `case "$cores" in ""|*[!0-9]*|0) ;; *) cap=$((cores / ${PLACEMENT_CPU_DIVISOR})); ` +
-    `[ "$cap" -lt ${PLACEMENT_MIN_LANE_JOBS} ] && cap=${PLACEMENT_MIN_LANE_JOBS};; esac`,
+  'case "$cores" in ""|*[!0-9]*|0) ;; *) ' +
+    `if [ "$cores" -le ${PLACEMENT_LOW_CORE_THRESHOLD} ]; then cap=${PLACEMENT_MIN_LANE_JOBS}; ` +
+    `else cap=$((cores / ${PLACEMENT_CPU_DIVISOR})); ` +
+    `[ "$cap" -lt ${PLACEMENT_MIN_LANE_JOBS} ] && cap=${PLACEMENT_MIN_LANE_JOBS}; ` +
+    `[ "$cap" -gt ${PLACEMENT_MAX_REMOTE_LANE_JOBS} ] && cap=${PLACEMENT_MAX_REMOTE_LANE_JOBS}; fi;; esac`,
   'case "$mem_kib" in ""|*[!0-9]*|0) ;; *) ' +
     `mem_cap=$(((mem_kib - ${PLACEMENT_MEM_RESERVE_KIB}) / ${PLACEMENT_MEM_PER_JOB_KIB})); ` +
     `[ "$mem_cap" -lt ${PLACEMENT_MIN_LANE_JOBS} ] && mem_cap=${PLACEMENT_MIN_LANE_JOBS}; ` +
+    `[ "$mem_cap" -gt ${PLACEMENT_MAX_REMOTE_LANE_JOBS} ] && mem_cap=${PLACEMENT_MAX_REMOTE_LANE_JOBS}; ` +
     'if [ -z "$cap" ] || [ "$mem_cap" -lt "$cap" ]; then cap="$mem_cap"; fi;; esac',
 ]);
 const PLACEMENT_IONICE_PROBE =
@@ -198,21 +208,31 @@ export async function waitForDockerPing(port, timeoutMs = DOCKER_PING_TIMEOUT_MS
 }
 
 /**
- * Interactive-host lane worker ceiling from measured host facts: keep at least
- * half of online threads free and budget 4 GiB OS headroom + 4 GiB per worker.
+ * Interactive-host lane worker ceiling from measured host facts: pace remote
+ * hosts conservatively (at most 2 concurrent workers, and 1 on <= 4-thread or
+ * low-RAM hosts) while budgeting 4 GiB OS headroom + 4 GiB per worker.
  * Returns null when neither fact is positive (matching unset shell cap).
  * @param {number|null|undefined} cores
  * @param {number|null|undefined} memKiB
  * @return {number|null}
  */
 export function remoteLaneJobsCap(cores, memKiB) {
-  const cpuCap = cores > 0 ?
-    Math.max(PLACEMENT_MIN_LANE_JOBS, Math.floor(cores / PLACEMENT_CPU_DIVISOR)) :
-    null;
+  let cpuCap = null;
+  if (cores > 0) {
+    cpuCap = cores <= PLACEMENT_LOW_CORE_THRESHOLD ?
+      PLACEMENT_MIN_LANE_JOBS :
+      Math.min(
+        PLACEMENT_MAX_REMOTE_LANE_JOBS,
+        Math.max(PLACEMENT_MIN_LANE_JOBS, Math.floor(cores / PLACEMENT_CPU_DIVISOR)),
+      );
+  }
   const memCap = memKiB > 0 ?
-    Math.max(
-      PLACEMENT_MIN_LANE_JOBS,
-      Math.floor((memKiB - PLACEMENT_MEM_RESERVE_KIB) / PLACEMENT_MEM_PER_JOB_KIB),
+    Math.min(
+      PLACEMENT_MAX_REMOTE_LANE_JOBS,
+      Math.max(
+        PLACEMENT_MIN_LANE_JOBS,
+        Math.floor((memKiB - PLACEMENT_MEM_RESERVE_KIB) / PLACEMENT_MEM_PER_JOB_KIB),
+      ),
     ) :
     null;
   if (cpuCap === null) return memCap;
@@ -264,6 +284,7 @@ export function placementPreparationLines(remote, graph, setupExit) {
   const node = remote ? REMOTE_NODE + METADATA : LOCAL_NODE;
   const quiet = remote ? '' : DISCARD_OUTPUT;
   return [
+    ...placementThermalModeScriptLines(),
     ...preflight,
     `if [ -f ${graph.PRODUCER} ]; then`,
     ...placementRunnerLaunchLines(`${node} ${graph.PRODUCER} ${graph.FLAG}${quiet}${REDIRECT}`),
@@ -277,11 +298,34 @@ export function classifiedWorkerLaunchLines(remote) {
   return placementRunnerLaunchLines((remote ? REMOTE_NODE : LOCAL_NODE) + RUNNER + REDIRECT);
 }
 
+export function workerThermalModeFor(machine) {
+  return machine?.capability?.thermal === THERMAL_SOURCE.UNMEASURABLE ?
+    WORKER_THERMAL_MODE.PACED_UNMEASURABLE :
+    EMPTY;
+}
+
+export function remoteWorkerJobsCap(machine) {
+  if (workerThermalModeFor(machine) === WORKER_THERMAL_MODE.PACED_UNMEASURABLE) {
+    return PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP;
+  }
+  return remoteLaneJobsCap(machine.cores, machine.memKiB);
+}
+
+function placementThermalModeScriptLines() {
+  return [
+    `if [ "$thermal_mode" = "${WORKER_THERMAL_MODE.PACED_UNMEASURABLE}" ]; then ` +
+      `export ${WORKER_THERMAL_MODE_ENV}="$thermal_mode"; ` +
+      `else unset ${WORKER_THERMAL_MODE_ENV}; fi`,
+  ];
+}
+
 export function placementLaneCapScriptLines(laneJobsCapEnv) {
   return [
     `unset ${laneJobsCapEnv}`,
     ...PLACEMENT_LANE_CAP_BODY,
     `if [ -n "$cap" ]; then export ${laneJobsCapEnv}="$cap"; fi`,
+    `if [ "$thermal_mode" = "${WORKER_THERMAL_MODE.PACED_UNMEASURABLE}" ]; then ` +
+      `export ${laneJobsCapEnv}=${PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP}; fi`,
   ];
 }
 

@@ -14,7 +14,9 @@ import {
   retryFailedOnce, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
 } from '../../scripts/run-test-files.js';
 import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
-import {dispatchGateFromEnv, runContinuousQueue} from '../../scripts/test-dispatch-gate.js';
+import {
+  dispatchGateFromEnv, runContinuousQueue, WORKER_THERMAL_MODE, WORKER_THERMAL_MODE_ENV,
+} from '../../scripts/test-dispatch-gate.js';
 
 const {
   acquireControllerReservation, acquireExclusiveControllerLease, activeForeignReservation,
@@ -160,13 +162,18 @@ test('a supervisor without a private PID namespace refuses before launching', ()
   assert.match(result.stdout.trim(), thermal.THERMAL_REFUSAL_LINE);
 });
 
-function live(pid) {
+function procState(pid) {
   try {
-    return fs.readFileSync('/proc/' + pid + '/stat', 'utf8').split(' ')[2] !== 'Z';
+    return fs.readFileSync('/proc/' + pid + '/stat', 'utf8').split(' ')[2];
   } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if (error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+function live(pid) {
+  const state = procState(pid);
+  return state !== null && state !== 'Z';
 }
 
 function children(pid) {
@@ -174,10 +181,27 @@ function children(pid) {
     .trim().split(' ').filter(Boolean).map(Number);
 }
 
+function triggerStopCase(stop, child, cpu, write, remove) {
+  if (stop === 'interrupted') process.kill(-child.pid, 'SIGTERM');
+  else if (stop === 'lost') remove(cpu);
+  else write(cpu, stop === 'hold-timeout' ? '75000' : '88000');
+}
+
+function assertStopCaseOutcome(stop, status, log) {
+  assert.equal(status, stop === 'interrupted' ? 143 : thermal.THERMAL_REFUSAL_EXIT, log);
+  if (stop !== 'interrupted') {
+    assert.ok(log.split('\n').some((line) => thermal.THERMAL_REFUSAL_LINE.test(line)), log);
+  }
+  if (stop === 'hold-timeout') {
+    assert.match(log, /thermal: watchdog hold - CPU package 75C >= 75C \(pausing until <= 68C\)/u);
+    assert.match(log, /max thermal hold exceeded/u);
+  }
+}
+
 // A blocked runner and two signal-resistant descendants, one in another
 // session. Never signal a PID reported by a test child. The only kill target
 // here is the test's own unshare leader while still owned by ChildProcess.
-for (const stop of ['hold', 'critical', 'lost', 'interrupted']) {
+for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
   test('private worker closes the entire sleeping tree on ' + stop, async (t) => {
     const {root, cpu, write, remove} = fixture(t);
     const ready = path.join(root, 'ready');
@@ -186,10 +210,11 @@ for (const stop of ['hold', 'critical', 'lost', 'interrupted']) {
     const runner = 'for(const detached of [true,false])require("node:child_process").spawn(' +
       'process.execPath,["-e",' + JSON.stringify(sleeper) + '],{stdio:"ignore",detached});' +
       'setTimeout(()=>{},12000)';
+    const maxHoldOption = stop === 'hold-timeout' ? ',maxHoldMs:120' : '';
     const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
       'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
-      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:30,' +
-      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
+      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:30' + maxHoldOption +
+      ',read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
     const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
       '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
     {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
@@ -217,15 +242,243 @@ for (const stop of ['hold', 'critical', 'lost', 'interrupted']) {
     const sleepers = children(parent);
     assert.equal(sleepers.length, 2);
     assert.ok(sleepers.every(live));
-    if (stop === 'interrupted') process.kill(-child.pid, 'SIGTERM');
-    else if (stop === 'lost') remove(cpu);
-    else write(cpu, stop === 'hold' ? '75000' : '88000');
+    triggerStopCase(stop, child, cpu, write, remove);
     const [status] = await result;
-    assert.equal(status, stop === 'interrupted' ? 143 : thermal.THERMAL_REFUSAL_EXIT, log);
-    if (stop !== 'interrupted') assert.match(log.trim(), thermal.THERMAL_REFUSAL_LINE);
+    assertStopCaseOutcome(stop, status, log);
     assert.ok([init, parent, ...sleepers].every((pid) => !live(pid)));
   });
 }
+
+test('private worker pauses namespace descendants on 75C hold, respects 68C hysteresis, and resumes cleanly',
+  async (t) => {
+    const {root, cpu, write} = fixture(t);
+    const ready = path.join(root, 'ready');
+    const proceed = path.join(root, 'proceed');
+    const done = path.join(root, 'done');
+    const sleeper = 'require("node:fs").appendFileSync(' + JSON.stringify(ready) + ',"x");' +
+      'const wait=()=>{if(require("node:fs").existsSync(' + JSON.stringify(proceed) +
+      ')){require("node:fs").appendFileSync(' + JSON.stringify(done) + ',"d");process.exit(0);}' +
+      'setTimeout(wait,15);};wait();';
+    const runner = 'const cp=require("node:child_process");' +
+      'const kids=[true,false].map(detached=>cp.spawn(process.execPath,["-e",' +
+      JSON.stringify(sleeper) + '],{stdio:"ignore",detached}));' +
+      'let left=kids.length;for(const k of kids)k.on("close",()=>{if(--left===0)process.exit(0);});';
+    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
+      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
+      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:25,maxHoldMs:5000,' +
+      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
+    const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
+      '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
+    {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
+    const result = once(child, 'close');
+    let log = '';
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', (data) => {
+        log += data;
+      });
+    }
+    const kill = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    };
+    const timeout = setTimeout(kill, 7000);
+    t.after(() => {
+      clearTimeout(timeout); kill();
+    });
+    for (let i = 0; i < 200 && child.exitCode === null; i += 1) {
+      if (fs.existsSync(ready) && fs.statSync(ready).size === 2) break;
+      await delay(15);
+    }
+    assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, log);
+    const [init] = children(child.pid);
+    const [parent] = children(init);
+    const sleepers = children(parent);
+    assert.equal(sleepers.length, 2);
+    write(cpu, '75000');
+    for (let i = 0; i < 100; i += 1) {
+      if ([parent, ...sleepers].every((pid) => procState(pid) === 'T')) break;
+      await delay(15);
+    }
+    assert.ok([parent, ...sleepers].every((pid) => procState(pid) === 'T'),
+      '75C hold must SIGSTOP parent and detached descendants: ' + log);
+    assert.match(log, /thermal: watchdog hold - CPU package 75C >= 75C \(pausing until <= 68C\)/u);
+    write(cpu, '70000');
+    await delay(80);
+    assert.ok([parent, ...sleepers].every((pid) => procState(pid) === 'T'),
+      '70C stays paused above the 68C hysteresis resume threshold');
+    write('proceed', 'go');
+    write(cpu, '68000');
+    const [status] = await result;
+    assert.equal(status, 0, log);
+    assert.match(log, /thermal: watchdog cooled - resuming/u);
+    assert.equal(fs.readFileSync(done, 'utf8'), 'dd');
+  });
+
+test('private worker waits out an initial 75C hold before spawning child, then launches once cooled',
+  async (t) => {
+    const {root, cpu, write} = fixture(t);
+    const started = path.join(root, 'started');
+    write(cpu, '76000');
+    const runner = 'require("node:fs").writeFileSync(' + JSON.stringify(started) + ',"yes");';
+    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
+      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
+      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:25,maxHoldMs:5000,' +
+      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
+    const child = spawn('/usr/bin/unshare', ['--user', '--map-current-user', '--pid', '--fork',
+      '--mount-proc', '--kill-child=KILL', process.execPath, '--input-type=module', '-e', command],
+    {detached: true, env: {...process.env, ...WORKER, LAB_LOCK_DIR: root}, stdio: ['ignore', 'pipe', 'pipe']});
+    const result = once(child, 'close');
+    let log = '';
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', (data) => {
+        log += data;
+      });
+    }
+    const timeout = setTimeout(() => {
+      if (child.exitCode === null) child.kill('SIGKILL');
+    }, 5000);
+    t.after(() => {
+      clearTimeout(timeout);
+      if (child.exitCode === null) child.kill('SIGKILL');
+    });
+    for (let i = 0; i < 100 && !log.includes('watchdog hold'); i += 1) await delay(15);
+    assert.match(log, /thermal: watchdog hold - CPU package 76C >= 75C/u);
+    assert.equal(fs.existsSync(started), false, 'child must not spawn while hot');
+    write(cpu, '67000');
+    const [status] = await result;
+    assert.equal(status, 0, log);
+    assert.match(log, /thermal: watchdog cooled - resuming/u);
+    assert.equal(fs.readFileSync(started, 'utf8'), 'yes');
+  });
+
+test('explicit paced-unmeasurable mode admits sensorless WSL2 hosts while strict-native and critical heat still fail closed',
+  async (t) => {
+    const {root, cpu, write, remove} = fixture(t);
+    remove(cpu);
+    const ran = path.join(root, 'ran');
+    const runner = 'require("node:fs").writeFileSync(' + JSON.stringify(ran) + ',"ok");';
+    const command = 'import {supervisePlacement} from "./scripts/lab/placement-worker.js";' +
+      'import {createWorkerThermalReader} from "./scripts/checks/wait-for-thermal-headroom.js";' +
+      'supervisePlacement(["-e",' + JSON.stringify(runner) + '],{intervalMs:25,' +
+      'read:createWorkerThermalReader({sysRoot:' + JSON.stringify(root) + '})});';
+    const invoke = (extraEnv = {}) => spawnSync('/usr/bin/unshare', [
+      '--user', '--map-current-user', '--pid', '--fork', '--mount-proc', '--kill-child=KILL',
+      process.execPath, '--input-type=module', '-e', command,
+    ], {
+      env: {...process.env, ...WORKER, LAB_LOCK_DIR: root, ...extraEnv},
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    const strictRefusal = invoke();
+    assert.equal(strictRefusal.status, thermal.THERMAL_REFUSAL_EXIT, strictRefusal.stderr);
+    assert.match(strictRefusal.stdout.trim(), thermal.THERMAL_REFUSAL_LINE);
+    assert.equal(fs.existsSync(ran), false, 'strict-native must refuse sensorless hosts');
+
+    const invalidMode = invoke({[WORKER_THERMAL_MODE_ENV]: 'unsafe-fallback'});
+    assert.equal(invalidMode.status, thermal.THERMAL_REFUSAL_EXIT, invalidMode.stderr);
+    assert.match(invalidMode.stdout, /invalid LAGRANGE_WORKER_THERMAL_MODE/u);
+    assert.equal(fs.existsSync(ran), false, 'invalid mode must fail closed');
+
+    const paced = invoke({[WORKER_THERMAL_MODE_ENV]: WORKER_THERMAL_MODE.PACED_UNMEASURABLE});
+    assert.equal(paced.status, 0, paced.stdout + paced.stderr);
+    assert.equal(fs.readFileSync(ran, 'utf8'), 'ok');
+
+    // If native sensors DO answer on a paced-unmeasurable host, critical heat still aborts.
+    fs.unlinkSync(ran);
+    write(cpu, '88000');
+    const hotPaced = invoke({[WORKER_THERMAL_MODE_ENV]: WORKER_THERMAL_MODE.PACED_UNMEASURABLE});
+    assert.equal(hotPaced.status, thermal.THERMAL_REFUSAL_EXIT, hotPaced.stderr);
+    assert.match(hotPaced.stdout, /thermal: thermal-headroom-exhausted - CPU package 88C/u);
+    assert.equal(fs.existsSync(ran), false);
+  });
+
+test('between-claim worker admission cools out 75C hold to <=68C and still fails closed on timeout or strict unmeasurable',
+  async (t) => {
+    const {sources, cpu, write, remove, reservationOptions} = fixture(t);
+    const lines = [];
+    let polls = 0;
+    const gate = dispatchGateFromEnv(WORKER, {
+      thermalSources: sources,
+      reservationOptions,
+      write: (line) => lines.push(line),
+      workerPollMs: 10,
+      workerMaxHoldMs: 5000,
+      thermalSleep: async () => {
+        polls += 1;
+        if (polls === 1) write(cpu, '70000');
+        else write(cpu, '68000');
+      },
+    });
+    const ran = [];
+    const cooled = await runContinuousQueue(['a', 'b', 'c'], {
+      jobs: 1,
+      dispatchGate: gate,
+      runFile: async (file) => {
+        ran.push(file);
+        if (file === 'a') write(cpu, '75000');
+        return {file, ok: true};
+      },
+    });
+    assert.deepEqual(ran, ['a', 'b', 'c']);
+    assert.equal(cooled.refusal, null);
+    assert.equal(polls, 2, 'must stay held at 70C until <= 68C hysteresis');
+    assert.ok(lines.some((line) => line.includes('thermal: watchdog hold - CPU package 75C')));
+    assert.ok(lines.some((line) => line.includes('thermal: watchdog cooled - resuming')));
+
+    // Bounded cooldown expiry fails closed with exit 75.
+    write(cpu, '76000');
+    let clock = 1000;
+    const expiredGate = dispatchGateFromEnv(WORKER, {
+      thermalSources: sources,
+      reservationOptions,
+      write() {},
+      now: () => clock,
+      workerPollMs: 50,
+      workerMaxHoldMs: 100,
+      thermalSleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    const timedOut = await runContinuousQueue(['a', 'b'], {
+      jobs: 1,
+      dispatchGate: expiredGate,
+      runFile: async (file) => ({file, ok: true}),
+    });
+    assert.equal(timedOut.refusal.status, thermal.THERMAL_REFUSAL_EXIT);
+    assert.deepEqual(timedOut.notRun, ['a', 'b']);
+
+    // Explicit paced-unmeasurable admits sensorless claims; strict-native refuses.
+    remove(cpu);
+    const pacedGate = dispatchGateFromEnv({
+      ...WORKER,
+      [WORKER_THERMAL_MODE_ENV]: WORKER_THERMAL_MODE.PACED_UNMEASURABLE,
+    }, {thermalSources: sources, reservationOptions, write() {}});
+    const pacedResult = await runContinuousQueue(['a', 'b'], {
+      jobs: 1,
+      dispatchGate: pacedGate,
+      runFile: async (file) => ({file, ok: true}),
+    });
+    assert.equal(pacedResult.refusal, null);
+    assert.equal(pacedResult.results.length, 2);
+
+    // Placement script forwards paced-unmeasurable mode and cap=1 only when declared.
+    const script = placementScript([FILE]);
+    assert.match(script, /thermal_mode="\$\{15:-\}"/u);
+    assert.match(script, /if \[ "\$thermal_mode" = "paced-unmeasurable" \]; then export LAGRANGE_WORKER_THERMAL_MODE="\$thermal_mode"; else unset LAGRANGE_WORKER_THERMAL_MODE; fi/u);
+    assert.match(script, /if \[ "\$thermal_mode" = "paced-unmeasurable" \]; then export LAGRANGE_LANE_JOBS_CAP=1; fi/u);
+    const costs = Array.from({length: 20}, (_, index) => ({
+      file: `test/u${index}.test.js`, ms: 20000, jobs: 4,
+    }));
+    const placed = placeTestFiles(costs, [
+      {name: 'measured', speed: 1, cores: 12, memKiB: 16 * 1024 * 1024,
+        capability: {thermal: thermal.THERMAL_SOURCE.MEASURED}},
+      {name: 'wsl', speed: 1, cores: 12, memKiB: 16 * 1024 * 1024,
+        capability: {thermal: thermal.THERMAL_SOURCE.UNMEASURABLE}},
+    ], {setupMs: 0});
+    const measuredCount = placed.find((s) => s.machine.name === 'measured').files.length;
+    const wslCount = placed.find((s) => s.machine.name === 'wsl').files.length;
+    assert.ok(measuredCount > wslCount && wslCount > 0,
+      `measured (cap 2) should take more than paced unmeasurable (cap 1): ${measuredCount} vs ${wslCount}`);
+  });
 
 test('actual generated shell protects graph and runner before invoking their programs', (t) => {
   const {root, cpu, write, remove} = fixture(t);

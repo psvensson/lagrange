@@ -942,10 +942,12 @@ function expectedLocalLaneCap() {
   const memMatch = fs.existsSync('/proc/meminfo') ?
     /^MemTotal:\s+(\d+)/mu.exec(fs.readFileSync('/proc/meminfo', 'utf8')) : null;
   const memKiB = memMatch ? Number(memMatch[1]) : 0;
-  const cpuCap = Math.max(1, Math.floor(cores / 2));
-  return memKiB > 0 ?
-    Math.min(cpuCap, Math.max(1, Math.floor((memKiB - 4 * 1024 * 1024) / (4 * 1024 * 1024)))) :
-    cpuCap;
+  const cpuCap = cores <= 4 ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 2)));
+  const memCap = Math.min(
+    2,
+    Math.max(1, Math.floor((memKiB - 4 * 1024 * 1024) / (4 * 1024 * 1024))),
+  );
+  return memKiB > 0 ? Math.min(cpuCap, memCap) : cpuCap;
 }
 
 test('a lab machine proves the exact commit in a throwaway worktree and leaves nothing behind',

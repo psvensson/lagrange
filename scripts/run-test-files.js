@@ -935,7 +935,7 @@ async function retryFailedOnce(summary, options = {}, {
   const findings = [];
   for (const failed of failedResults) {
     const {file} = failed;
-    const admission = options.dispatchGate?.admitFile?.();
+    const admission = await options.dispatchGate?.admitFile?.();
     if (admission?.refusal) {
       writeDispatchRefusal(admission, env);
       return admission.status;

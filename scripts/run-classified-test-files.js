@@ -459,7 +459,7 @@ function laneJobsCap(env) {
 // reservation to clear, then ask the one thermal owner. Either exhaustion
 // refuses with its typed diagnostic and exit code before starting any test.
 function createBatchGate({env, write, sources, sleep, reservation}) {
-  const admitWorker = workerAdmission(env, write, sources);
+  const admitWorker = workerAdmission(env, write, sources, null, {sleep});
   let announced = false;
   return () => {
     const window = waitForControllerReservationClear({

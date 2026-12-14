@@ -273,37 +273,46 @@ test('a split prints its plan and every skipped machine before any share starts'
     reserved.join('\n'));
 });
 
-test('a split caps low-RAM hosts to one concurrent worker in proportion to interactive RAM headroom',
+test('a split paces low-RAM and <=4-core hosts to one concurrent worker and caps remotes at two',
   () => {
     const lowRam = lab('low-ram', 1.5, {cores: 12, memKiB: Math.floor(7.5 * 1024 * 1024)});
+    const thinLaptop = lab('thin-laptop', 1.5, {cores: 4, memKiB: 16 * 1024 * 1024});
     const desktop = lab('desktop', 1.5, {cores: 12, memKiB: 16 * 1024 * 1024});
     const workstation = lab('workstation', 1.5, {cores: 12, memKiB: 32 * 1024 * 1024});
-    const split = placeLabLanes(CHANGED_367, [lowRam, desktop, workstation], {
+    const split = placeLabLanes(CHANGED_367, [lowRam, thinLaptop, desktop, workstation], {
       split: true,
       controller: OBSERVED_CONTROLLER,
       costs: CHANGED_COSTS,
       controllerHeadroom: HOT,
     });
     const lowRamShare = shareOf(split, 'low-ram');
+    const thinLaptopShare = shareOf(split, 'thin-laptop');
     const desktopShare = shareOf(split, 'desktop');
     const workstationShare = shareOf(split, 'workstation');
-    assert.equal(lowRamShare + desktopShare + workstationShare, 367, 'every file placed once');
-    assert.ok(workstationShare > desktopShare && desktopShare > lowRamShare,
-      '32GiB (cap 6, clamped to 4) > 16GiB (cap 3) > 7.5GiB (cap 1) at equal speed: ' +
-      `[${workstationShare}, ${desktopShare}, ${lowRamShare}]`);
+    assert.equal(lowRamShare + thinLaptopShare + desktopShare + workstationShare, 367,
+      'every file placed once');
+    assert.ok(desktopShare > lowRamShare && workstationShare > lowRamShare,
+      '16/32GiB 12-core remotes (cap 2) > 7.5GiB remote (cap 1) at equal speed: ' +
+      `[${workstationShare}, ${desktopShare}, ${lowRamShare}, ${thinLaptopShare}]`);
+    assert.ok(desktopShare > thinLaptopShare && workstationShare > thinLaptopShare,
+      '12-core remotes (cap 2) > 4-core remote (cap 1) at equal speed: ' +
+      `[${workstationShare}, ${desktopShare}, ${thinLaptopShare}]`);
   });
 
-test('remoteLaneJobsCap matches the interactive CPU/RAM ceiling across edge tuples', () => {
+test('remoteLaneJobsCap matches the conservative interactive CPU/RAM ceiling across edge tuples', () => {
   const GiB = 1024 * 1024;
   assert.equal(remoteLaneJobsCap(null, null), null);
   assert.equal(remoteLaneJobsCap(0, 0), null);
-  assert.equal(remoteLaneJobsCap(null, 32 * GiB), 7);
-  assert.equal(remoteLaneJobsCap(0, 16 * GiB), 3);
+  assert.equal(remoteLaneJobsCap(null, 32 * GiB), 2);
+  assert.equal(remoteLaneJobsCap(0, 16 * GiB), 2);
   assert.equal(remoteLaneJobsCap(1, null), 1);
+  assert.equal(remoteLaneJobsCap(4, 16 * GiB), 1);
+  assert.equal(remoteLaneJobsCap(4, 32 * GiB), 1);
+  assert.equal(remoteLaneJobsCap(6, 16 * GiB), 2);
   assert.equal(remoteLaneJobsCap(12, Math.floor(7.5 * GiB)), 1);
   assert.equal(remoteLaneJobsCap(12, Math.floor(15.5 * GiB)), 2);
-  assert.equal(remoteLaneJobsCap(12, 16 * GiB), 3);
-  assert.equal(remoteLaneJobsCap(12, 32 * GiB), 6);
+  assert.equal(remoteLaneJobsCap(12, 16 * GiB), 2);
+  assert.equal(remoteLaneJobsCap(12, 32 * GiB), 2);
 });
 
 test('applyPlacementNiceLevel lowers live child priority and ignores ESRCH on exited PIDs',
