@@ -22,13 +22,13 @@
     "storage-raft": 185,
     "test-infrastructure": 197,
     "transactions": 19,
-    "transport-messaging": 126,
+    "transport-messaging": 127,
     "wasm-toolchain": 75
   },
-  "censusSize": 3114,
-  "digest": "fnv1a32-6097d379",
+  "censusSize": 3115,
+  "digest": "fnv1a32-bda07c29",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-94c351cd",
+  "observationDigest": "fnv1a32-0142163c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -3003,6 +3003,7 @@
     "test/transport/message-router-query-transport-failure-shape.test.js": "transport-messaging",
     "test/transport/message-router-readiness-inflight-reserve.test.js": "transport-messaging",
     "test/transport/message-router-readiness-reserve.test.js": "transport-messaging",
+    "test/transport/message-router-response-writer-stall-progress.test.js": "transport-messaging",
     "test/transport/message-router-response-writer.test.js": "transport-messaging",
     "test/transport/message-router-superseded-delivery-completion.test.js": "transport-messaging",
     "test/transport/message-router-transport-cleanup.test.js": "transport-messaging",
@@ -38159,6 +38160,11 @@
     "test/transport/message-router-query-transport-failure-shape.test.js": {
       "files": [
         "src/transport/transport-error-codes.js"
+      ]
+    },
+    "test/transport/message-router-response-writer-stall-progress.test.js": {
+      "directories": [
+        "data"
       ]
     },
     "test/transport/message-router-response-writer.test.js": {

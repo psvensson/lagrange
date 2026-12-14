@@ -20,10 +20,16 @@ import {
 } from '../constants/transport.js';
 import {resolveTimeSource} from '../time/time-source.js';
 import {ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE} from './transport-error-codes.js';
+import {
+  STALL_UNSET,
+  readSocketFlushedBytes,
+  resetStallDrainClock,
+  startStallDrainClock,
+  updateStallDrainClock,
+} from './message-router-response-writer-stall-clock.js';
 
 const {ZERO, ONE} = TRANSPORT_NUM;
 const UTF8_ENCODING = 'utf8';
-const STALL_UNSET = null;
 const NOOP_CALLBACK = () => {};
 const PRIORITY_TIER_ORDER = Object.freeze([PRIO.CRITICAL, PRIO.READINESS, PRIO.BACKGROUND]);
 const WRITER_PHASE = Object.freeze({IDLE: 'idle', ACTIVE: 'active'});
@@ -211,13 +217,6 @@ function selectBufferedSocketEvictionVictim(
   return best;
 }
 
-function updateStallDrainClock(state, nowMs, buffered) {
-  if (state.stalledSinceMs === STALL_UNSET || buffered < state.lastObservedBufferedBytes) {
-    state.stalledSinceMs = nowMs;
-    state.lastObservedBufferedBytes = buffered;
-  }
-}
-
 function resolveWriterConfig(options) {
   const pos = resolvePositiveInt;
   const highWaterBytes = pos(options.highWaterBytes, DEF.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES);
@@ -275,8 +274,7 @@ class ServiceResponseWriter {
     cancelWriterSchedule(state, this.timeSource);
     this.totalQueuedBytes = Math.max(ZERO, this.totalQueuedBytes - state.queuedBytes);
     state.queuedBytes = ZERO;
-    state.stalledSinceMs = STALL_UNSET;
-    state.lastObservedBufferedBytes = ZERO;
+    resetStallDrainClock(state);
     clearPriorityQueues(state);
     state.phase = WRITER_PHASE.IDLE;
     ws?.removeListener?.(TRANSPORT_EVENT.CLOSE, state.onClose);
@@ -369,6 +367,7 @@ class ServiceResponseWriter {
       queues: createPriorityQueues(), queuedCount: ZERO, queuedBytes: ZERO,
       consecutiveCriticalWrites: ZERO, consecutiveElevatedWrites: ZERO,
       stalledSinceMs: STALL_UNSET, lastObservedBufferedBytes: ZERO,
+      lastObservedFlushedBytes: STALL_UNSET,
       phase: WRITER_PHASE.IDLE, schedule: {kind: SCHEDULE_KIND.NONE, handle: undefined}, onClose,
     };
     this.socketStates.set(ws, created);
@@ -416,8 +415,7 @@ class ServiceResponseWriter {
       return;
     }
     if (this.isSocketStateActive(ws, state)) {
-      state.stalledSinceMs = STALL_UNSET;
-      state.lastObservedBufferedBytes = ZERO;
+      resetStallDrainClock(state);
       this.scheduleDrain(ws, state, true);
     }
   }
@@ -425,7 +423,7 @@ class ServiceResponseWriter {
   handleBackpressuredDrain(ws, state, head) {
     const nowMs = this.timeSource.now();
     const buffered = socketBufferedBytes(ws);
-    updateStallDrainClock(state, nowMs, buffered);
+    updateStallDrainClock(state, nowMs, buffered, readSocketFlushedBytes(ws));
     const stalledMs = nowMs - state.stalledSinceMs;
     if (stalledMs < this.maxStallMs) {
       this.scheduleDrain(ws, state, false);
@@ -443,13 +441,12 @@ class ServiceResponseWriter {
   handlePostWriteDrainMonitor(ws, state) {
     const buffered = socketBufferedBytes(ws);
     if (buffered < this.highWaterBytes) {
-      state.stalledSinceMs = STALL_UNSET;
-      state.lastObservedBufferedBytes = ZERO;
+      resetStallDrainClock(state);
       state.phase = WRITER_PHASE.IDLE;
       return;
     }
     const nowMs = this.timeSource.now();
-    updateStallDrainClock(state, nowMs, buffered);
+    updateStallDrainClock(state, nowMs, buffered, readSocketFlushedBytes(ws));
     const stalledMs = nowMs - state.stalledSinceMs;
     if (stalledMs >= this.maxStallMs) {
       this.failAndResetSocket(ws, RESET.STALL_TIMEOUT, {
@@ -466,16 +463,15 @@ class ServiceResponseWriter {
     const nextHead = peekNextQueuedFrame(state, this.priorityFairnessBurst);
     const immediate = nextHead === null ?
       buffered < this.highWaterBytes : this.canWriteFrame(ws, nextHead.byteLength);
-    state.stalledSinceMs = immediate ? STALL_UNSET : this.timeSource.now();
-    state.lastObservedBufferedBytes = immediate ? ZERO : buffered;
+    if (immediate) resetStallDrainClock(state);
+    else startStallDrainClock(state, this.timeSource.now(), buffered, readSocketFlushedBytes(ws));
     this.scheduleDrain(ws, state, immediate);
   }
 
   finishDrainTurn(ws, state) {
     if (state.queuedCount === ZERO && socketBufferedBytes(ws) < this.highWaterBytes) {
       cancelWriterSchedule(state, this.timeSource);
-      state.stalledSinceMs = STALL_UNSET;
-      state.lastObservedBufferedBytes = ZERO;
+      resetStallDrainClock(state);
       state.phase = WRITER_PHASE.IDLE;
       return;
     }
@@ -743,11 +739,12 @@ class ServiceResponseWriter {
     );
     const wakeBackpressured = state.phase !== WRITER_PHASE.IDLE &&
       headWritable && state.schedule.kind === SCHEDULE_KIND.BACKPRESSURE;
-    const markStalled = !headWritable && state.stalledSinceMs === STALL_UNSET;
-    state.stalledSinceMs = wakeBackpressured ? STALL_UNSET :
-      (markStalled ? this.timeSource.now() : state.stalledSinceMs);
-    state.lastObservedBufferedBytes = wakeBackpressured ? ZERO :
-      (markStalled ? socketBufferedBytes(ws) : state.lastObservedBufferedBytes);
+    if (wakeBackpressured) resetStallDrainClock(state);
+    else if (!headWritable && state.stalledSinceMs === STALL_UNSET) {
+      startStallDrainClock(
+        state, this.timeSource.now(), socketBufferedBytes(ws), readSocketFlushedBytes(ws),
+      );
+    }
     if (state.phase === WRITER_PHASE.IDLE) this.activateWriter(ws, state, headWritable);
     else if (wakeBackpressured) this.scheduleDrain(ws, state, true);
   }
