@@ -808,3 +808,92 @@ test(
     );
   },
 );
+
+test(
+  'JoinReadinessEvaluator - self-source REPLACE on discovery-critical services-p1 converges while MOVE_REPLICA still blocks',
+  async (t) => {
+    const makeServicesCache = (opType) => ({
+      getAll(tableName) {
+        switch (tableName) {
+        case JOIN_READINESS_TEST_TABLE.NODES:
+          return [{
+            node_id: JOIN_READINESS_TEST_NODE_ID,
+            status: JOIN_READINESS_TEST_NODE_STATUS.JOINING,
+          }, {
+            node_id: JOIN_READINESS_TEST_SEED_NODE_ID,
+            status: JOIN_READINESS_TEST_NODE_STATUS.ACTIVE,
+          }, {
+            node_id: JOIN_READINESS_TEST_TARGET_NODE_ID,
+            status: JOIN_READINESS_TEST_NODE_STATUS.ACTIVE,
+          }];
+        case JOIN_READINESS_TEST_TABLE.PARTITIONS:
+          return [{
+            partition_id: 'services-p1',
+            table_name: 'services',
+          }];
+        case JOIN_READINESS_TEST_TABLE.SERVICES:
+          return [];
+        case JOIN_READINESS_TEST_TABLE.REPLICA_OPERATIONS:
+          return [{
+            operation_id: 'svc-self-op-1',
+            type: opType,
+            entity_type: 'partition',
+            entity_id: 'services-p1',
+            partition_id: 'services-p1',
+            replica_id: 'services-p1-r2',
+            source_node_id: JOIN_READINESS_TEST_NODE_ID,
+            target_node_id: JOIN_READINESS_TEST_TARGET_NODE_ID,
+            status: JOIN_READINESS_TEST_OPERATION_STATUS.SYNCING,
+            workflow_step: JOIN_READINESS_TEST_WORKFLOW_STEP.SYNCING,
+            updated_at: JOIN_READINESS_TEST_OPERATION_UPDATED_AT_MS,
+          }];
+        default:
+          return [];
+        }
+      },
+    });
+    const harness = createEvaluatorHarness();
+    harness.evaluator.delegates.getMissingSystemServiceLeaders = () => ({
+      partitions: [],
+      messageGroups: [],
+    });
+    harness.evaluator.delegates.getBlockingSystemServiceLeaders = () => ({
+      partitions: [],
+      messageGroups: [],
+    });
+
+    const replaceCache = makeServicesCache(JOIN_READINESS_TEST_OPERATION_TYPE.REPLACE);
+    const replaceDetails =
+      harness.evaluator.collectCanonicalInFlightReplicaOperationDetails(replaceCache);
+    t.equal(
+      replaceDetails.inFlightOperations.length,
+      JOIN_READINESS_TEST_NO_BLOCKERS,
+      'self-source REPLACE on services-p1 to an active target should not block join readiness',
+    );
+    t.equal(
+      replaceDetails.excludedSelfSourceDiscoveryCriticalCount,
+      JOIN_READINESS_TEST_ONE_EXCLUSION,
+      'self-source REPLACE on services-p1 should be tracked under discovery-critical self-source replacements',
+    );
+    t.equal(
+      replaceDetails.excludedSelfSourcePriorityControlPlaneCount,
+      JOIN_READINESS_TEST_NO_BLOCKERS,
+      'services-p1 is non-priority and should not increment the priority control-plane counter',
+    );
+    const replaceTopology =
+      harness.evaluator.evaluateCanonicalJoinTopologyReadiness(replaceCache);
+    t.equal(replaceTopology.ready, true);
+
+    const moveCache = makeServicesCache('MOVE_REPLICA');
+    const moveDetails =
+      harness.evaluator.collectCanonicalInFlightReplicaOperationDetails(moveCache);
+    t.equal(
+      moveDetails.inFlightOperations.length,
+      1,
+      'self-source MOVE_REPLICA on services-p1 must continue to block join readiness',
+    );
+    const moveTopology =
+      harness.evaluator.evaluateCanonicalJoinTopologyReadiness(moveCache);
+    t.equal(moveTopology.ready, false);
+  },
+);

@@ -8,7 +8,7 @@ import {createHash} from 'node:crypto';
 import {createPartitionConstructionHandoff} from '../bootstrap/shared/partition-service-construction.js';
 import {getSchemaByTableName} from '../bootstrap/system-table-schemas-constants.js';
 import {COLUMN, NODE_STATE, SERVICE_STATUS, STATE, TABLES} from '../constants/index.js';
-import {hasLiveTransportEvidence} from '../control-plane/live-transport-evidence.js';
+import {hasLiveTransportEvidence, hasRecentInboundTransportEvidence} from '../control-plane/live-transport-evidence.js';
 import {NodeReadyLeaseAuthority} from '../control-plane/node-ready-lease-authority.js';
 import {projectNodeLivenessSemantics} from '../control-plane/node-liveness-semantic-projection.js';
 import {
@@ -62,28 +62,29 @@ function observesCommittedNodeLossRow(row) {
     row[COLUMN.READY_LEASE_EXPIRES_AT] === null;
 }
 
+function hasNodeLeaseExpiredWithoutRecentInbound(handler, nodeId, nodeRow, nowMs) {
+  const leaseAuthority = NodeReadyLeaseAuthority.fromConfiguration();
+  if (!leaseAuthority.isExpired(nodeRow, nowMs)) return false;
+  return !hasRecentInboundTransportEvidence(nodeId, {
+    messageRouter: handler?.messageRouter, nowMs, windowMs: leaseAuthority.readyLeaseMs,
+  });
+}
+
 function isNodeEligibleForPermanentLossRecovery(handler, nodeId, nowMs) {
   if (!isNonEmptyString(nodeId) || nodeId === handler?.nodeId) return false;
-  if (hasLiveTransportEvidence(nodeId, {messageRouter: handler?.messageRouter})) {
-    return false;
-  }
+  if (hasLiveTransportEvidence(nodeId, {messageRouter: handler?.messageRouter})) return false;
   const nodeRow = cachedNodeRow(handler, nodeId);
   if (!nodeRow) return false;
   if (observesCommittedNodeLossRow(nodeRow)) return true;
-  const leaseAuthority = NodeReadyLeaseAuthority.fromConfiguration();
-  return leaseAuthority.isExpired(nodeRow, nowMs);
+  return hasNodeLeaseExpiredWithoutRecentInbound(handler, nodeId, nodeRow, nowMs);
 }
 
 function isNodeUnreachablePendingExpiry(handler, nodeId, nowMs) {
   if (!isNonEmptyString(nodeId) || nodeId === handler?.nodeId) return false;
-  if (hasLiveTransportEvidence(nodeId, {messageRouter: handler?.messageRouter})) {
-    return false;
-  }
+  if (hasLiveTransportEvidence(nodeId, {messageRouter: handler?.messageRouter})) return false;
   const nodeRow = cachedNodeRow(handler, nodeId);
-  if (!nodeRow) return false;
-  if (observesCommittedNodeLossRow(nodeRow)) return false;
-  const leaseAuthority = NodeReadyLeaseAuthority.fromConfiguration();
-  return !leaseAuthority.isExpired(nodeRow, nowMs);
+  if (!nodeRow || observesCommittedNodeLossRow(nodeRow)) return false;
+  return !hasNodeLeaseExpiredWithoutRecentInbound(handler, nodeId, nodeRow, nowMs);
 }
 
 function isClusterNodeRowUnreachableOrDead(handler, nodeRow) {

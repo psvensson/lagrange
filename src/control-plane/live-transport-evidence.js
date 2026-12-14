@@ -44,4 +44,36 @@ function hasLiveTransportEvidence(nodeId, {messageRouter} = {}) {
   return String(connectionState || '').toLowerCase() === STATE.CONNECTED;
 }
 
-export {hasLiveTransportEvidence};
+/**
+ * Live-router-only recent inbound activity evidence: returns true iff the
+ * live in-memory `messageRouter.getNodeInboundActivityAt(nodeId)` observed an
+ * authenticated inbound frame from `nodeId` strictly within `windowMs` before
+ * `nowMs`. Never reads cached `NODES` rows; fails closed (returns false) when
+ * the router, accessor, timestamp, `nowMs`, or `windowMs` is absent/invalid.
+ *
+ * @param {string} nodeId - Node ID to check.
+ * @param {{messageRouter?: Object, nowMs?: number, windowMs?: number}}
+ *   evidence - Live router accessor and liveness window bounds.
+ * @return {boolean}
+ */
+function hasRecentInboundTransportEvidence(
+  nodeId,
+  {messageRouter, nowMs, windowMs} = {},
+) {
+  if (
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(windowMs) ||
+    windowMs <= 0
+  ) {
+    return false;
+  }
+  const lastInboundAt = messageRouter?.getNodeInboundActivityAt?.(nodeId);
+  return Number.isFinite(lastInboundAt) &&
+    lastInboundAt > 0 &&
+    nowMs - lastInboundAt < windowMs;
+}
+
+export {
+  hasLiveTransportEvidence,
+  hasRecentInboundTransportEvidence,
+};

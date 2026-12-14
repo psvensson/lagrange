@@ -377,6 +377,8 @@ class JoinReadinessEvaluatorSnapshotMethods {
         excludedRemotePriorityControlPlaneOperationDetails: [],
         excludedSelfSourcePriorityControlPlaneCount: 0,
         excludedSelfSourcePriorityControlPlaneOperationDetails: [],
+        excludedSelfSourceDiscoveryCriticalCount: 0,
+        excludedSelfSourceDiscoveryCriticalOperationDetails: [],
         missingNodeEndpointNodeIds: [],
       };
     }
@@ -430,6 +432,10 @@ class JoinReadinessEvaluatorSnapshotMethods {
       excludedSelfSourcePriorityControlPlaneOperationDetails:
         operationDetails
           .excludedSelfSourcePriorityControlPlaneOperationDetails,
+      excludedSelfSourceDiscoveryCriticalCount:
+        operationDetails.excludedSelfSourceDiscoveryCriticalCount,
+      excludedSelfSourceDiscoveryCriticalOperationDetails:
+        operationDetails.excludedSelfSourceDiscoveryCriticalOperationDetails,
       missingNodeEndpointNodeIds: [],
     };
   }

@@ -33,6 +33,7 @@ import {
 } from './control-plane-system-table-gateway.js';
 import {
   hasLiveTransportEvidence,
+  hasRecentInboundTransportEvidence,
 } from './live-transport-evidence.js';
 import {
   LEASE_CONFIG_KEY,
@@ -413,7 +414,7 @@ class LeaseService extends EventEmitter {
     skippedNodeIds,
   ) {
     for (const node of expired) {
-      if (this.isNodeTransportConnected(node.node_id)) {
+      if (this.hasActiveOrRecentInboundTransport(node.node_id, now)) {
         skippedNodeIds.add(node.node_id);
         this.logger.info(
           LEASE_LOG_MSG.SWEEP_SKIPPED_TRANSPORT_CONNECTED,
@@ -489,6 +490,15 @@ class LeaseService extends EventEmitter {
     });
   }
 
+  hasActiveOrRecentInboundTransport(nodeId, now) {
+    return this.isNodeTransportConnected(nodeId) ||
+      hasRecentInboundTransportEvidence(nodeId, {
+        messageRouter: this.messageRouter,
+        nowMs: now,
+        windowMs: this.readyLeaseAuthority.readyLeaseMs,
+      });
+  }
+
   /**
    * Reap one stranded failed-join row's endpoint rows (node_endpoints and
    * service_endpoints) so no routing target survives the membership row's
@@ -556,7 +566,7 @@ class LeaseService extends EventEmitter {
 
     const reapedIds = [];
     for (const node of stranded) {
-      if (this.isNodeTransportConnected(node.node_id)) {
+      if (this.hasActiveOrRecentInboundTransport(node.node_id, now)) {
         this.logger.info(LEASE_LOG_MSG.REAPER_SKIPPED_TRANSPORT_CONNECTED,
           {nodeId: node.node_id});
         continue;

@@ -21,6 +21,8 @@ const JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND = Object.freeze({
   REMOTE_ACTIVE_PEER_RECOVERY: 'remote_active_peer_recovery',
   SELF_SOURCE_ACTIVE_TARGET_REPLACEMENT:
     'self_source_active_target_replacement',
+  SELF_SOURCE_DISCOVERY_CRITICAL_REPLACEMENT:
+    'self_source_discovery_critical_replacement',
 });
 
 // A partition operation outside the discovery-critical set has no bearing on
@@ -33,6 +35,20 @@ function isNonDiscoveryPartitionOperation(
     discoveryCriticalPartitionIds.size > 0 &&
     normalizedOperation.partitionGroupId.length > 0 &&
     !discoveryCriticalPartitionIds.has(normalizedOperation.partitionGroupId);
+}
+
+function isRemoteActivePeerRecovery(evidence) {
+  return evidence.sourceActive &&
+    evidence.targetActive &&
+    evidence.sourceIsSelf === false &&
+    evidence.targetIsSelf === false;
+}
+
+function isSelfSourceActiveTargetReplace(evidence) {
+  return evidence.isReplaceOperation &&
+    evidence.sourceIsSelf === true &&
+    evidence.targetIsSelf === false &&
+    evidence.targetActive;
 }
 
 function createJoinReadinessReplicaOperationMethods(options = {}) {
@@ -55,6 +71,8 @@ function createJoinReadinessReplicaOperationMethods(options = {}) {
           excludedRemotePriorityControlPlaneOperationDetails: [],
           excludedSelfSourcePriorityControlPlaneCount: 0,
           excludedSelfSourcePriorityControlPlaneOperationDetails: [],
+          excludedSelfSourceDiscoveryCriticalCount: 0,
+          excludedSelfSourceDiscoveryCriticalOperationDetails: [],
         };
       }
 
@@ -71,6 +89,7 @@ function createJoinReadinessReplicaOperationMethods(options = {}) {
       const inFlightOperations = [];
       const excludedRemotePriorityControlPlaneOperationDetails = [];
       const excludedSelfSourcePriorityControlPlaneOperationDetails = [];
+      const excludedSelfSourceDiscoveryCriticalOperationDetails = [];
       const excludedPriorityControlPlaneOperationDetailsByKind =
         Object.freeze({
           [JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND
@@ -79,6 +98,9 @@ function createJoinReadinessReplicaOperationMethods(options = {}) {
           [JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND
             .SELF_SOURCE_ACTIVE_TARGET_REPLACEMENT]:
             excludedSelfSourcePriorityControlPlaneOperationDetails,
+          [JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND
+            .SELF_SOURCE_DISCOVERY_CRITICAL_REPLACEMENT]:
+            excludedSelfSourceDiscoveryCriticalOperationDetails,
         });
       let excludedSelfTargetedCount = 0;
       let excludedNonParticipatingCount = 0;
@@ -158,6 +180,9 @@ function createJoinReadinessReplicaOperationMethods(options = {}) {
         excludedSelfSourcePriorityControlPlaneCount:
           excludedSelfSourcePriorityControlPlaneOperationDetails.length,
         excludedSelfSourcePriorityControlPlaneOperationDetails,
+        excludedSelfSourceDiscoveryCriticalCount:
+          excludedSelfSourceDiscoveryCriticalOperationDetails.length,
+        excludedSelfSourceDiscoveryCriticalOperationDetails,
       };
     },
 
@@ -219,30 +244,35 @@ function createJoinReadinessReplicaOperationMethods(options = {}) {
         activeNodeIds,
         discoveryCriticalPartitionIds,
       );
-      const priorityControlPlaneBase =
+      const discoveryCriticalPartitionBase =
         evidence.isPartitionOperation &&
-        evidence.discoveryCriticalPartition &&
+        evidence.discoveryCriticalPartition;
+      const priorityControlPlaneBase =
+        discoveryCriticalPartitionBase &&
         evidence.priorityControlPlanePartition;
+      const selfSourceReplace = isSelfSourceActiveTargetReplace(evidence);
       const decisions = Object.freeze([{
         kind:
           JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND
             .REMOTE_ACTIVE_PEER_RECOVERY,
         matched:
           priorityControlPlaneBase &&
-          evidence.sourceActive &&
-          evidence.targetActive &&
-          evidence.sourceIsSelf === false &&
-          evidence.targetIsSelf === false,
+          isRemoteActivePeerRecovery(evidence),
       }, {
         kind:
           JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND
             .SELF_SOURCE_ACTIVE_TARGET_REPLACEMENT,
         matched:
           priorityControlPlaneBase &&
-          evidence.isReplaceOperation &&
-          evidence.sourceIsSelf === true &&
-          evidence.targetIsSelf === false &&
-          evidence.targetActive,
+          selfSourceReplace,
+      }, {
+        kind:
+          JOIN_READINESS_PRIORITY_OPERATION_EXCLUSION_KIND
+            .SELF_SOURCE_DISCOVERY_CRITICAL_REPLACEMENT,
+        matched:
+          discoveryCriticalPartitionBase &&
+          !evidence.priorityControlPlanePartition &&
+          selfSourceReplace,
       }]);
       const matchedDecision =
         decisions.find((decision) => decision.matched === true);

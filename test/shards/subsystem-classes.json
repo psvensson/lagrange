@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 22,
-    "bootstrap-membership": 379,
+    "bootstrap-membership": 380,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 252,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3108,
-  "digest": "fnv1a32-78d7e055",
+  "censusSize": 3109,
+  "digest": "fnv1a32-80244041",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e351c242",
+  "observationDigest": "fnv1a32-e00fd3ef",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1440,6 +1440,7 @@
     "test/node/participant-release-control-refusal-observation.test.js": "bootstrap-membership",
     "test/node/participant-release-fenced-voter-recovery-progress.test.js": "bootstrap-membership",
     "test/node/participant-release-fresh-create-completion.test.js": "bootstrap-membership",
+    "test/node/permanent-loss-recent-inbound-transport-guard.test.js": "bootstrap-membership",
     "test/node/replica-cleanup-token-authority.test.js": "bootstrap-membership",
     "test/node/replica-create-abandoned-rotation-recovery.test.js": "bootstrap-membership",
     "test/node/replica-create-admission-owner.test.js": "bootstrap-membership",
@@ -16803,6 +16804,26 @@
         "src/node/participant-release-authorization-owner.js",
         "src/node/replica-handler-release-recovery.js",
         "src/partition/partition-participant-transaction-cutover-constants.js"
+      ]
+    },
+    "test/node/permanent-loss-recent-inbound-transport-guard.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/transport.js",
+        "src/control-plane/node-ready-lease-authority.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/node/replica-cleanup-token-authority.test.js": {
