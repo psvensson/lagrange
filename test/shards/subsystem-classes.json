@@ -12,7 +12,7 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 334,
+    "placement-rebalance": 335,
     "query-sql": 262,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,8 +25,8 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3111,
-  "digest": "fnv1a32-502e91f9",
+  "censusSize": 3112,
+  "digest": "fnv1a32-4a5ea0a5",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-94c351cd",
   "classes": {
@@ -2300,6 +2300,7 @@
     "test/rebalancer/operation-workflow-target-progress-advance-reentry.test.js": "placement-rebalance",
     "test/rebalancer/operation-workflow-target-sync-active-progress-contract.test.js": "placement-rebalance",
     "test/rebalancer/orphaned-operation-reconcile-redrive.test.js": "placement-rebalance",
+    "test/rebalancer/orphaned-syncing-voter-failed-create-retirement.test.js": "placement-rebalance",
     "test/rebalancer/partition-policy-remove-retry.test.js": "placement-rebalance",
     "test/rebalancer/partition-policy-unavailability-redrive.test.js": "placement-rebalance",
     "test/rebalancer/pending-move-tracking.property.test.js": "placement-rebalance",

@@ -36,8 +36,19 @@ import {PARTITION_REPLICA_MEMBERSHIP_STATE} from
   '../partition/partition-replica-membership-constants.js';
 import {readPartitionReplicaMembership} from
   '../partition/partition-service-raft-membership-administration.js';
+import {COMMITTED_MEMBERSHIP_READ_PURPOSE} from
+  '../raft/raft-committed-membership-constants.js';
 import {RAFT_EVENT} from '../raft/raft-operation-port-constants.js';
+import {COMMITTED_REPLICA_ROLE, projectReplicaRole} from
+  '../raft/raft-rs-committed-membership-read.js';
+import {readCommittedMembershipStamp} from
+  '../rebalancer/committed-membership-bootstrap-read.js';
+import {
+  ReplicaOperationField,
+  ReplicaOperationMessageType,
+} from '../rebalancer/replica-operation-constants.js';
 import {REPLICA_HANDLER_LOG_MSG} from './replica-handler-constants.js';
+import {removalRowDeleteDeferred} from './replica-removal-debt-errors.js';
 import {GROUP_RETIREMENT_REASON} from
   '../partition/group-retirement-evidence.js';
 
@@ -59,6 +70,12 @@ const EXIT_WAKE_EVENTS = Object.freeze([
 ]);
 const FUNCTION_TYPE = 'function';
 const ABORT_EVENT = 'abort';
+const REPLICA_HANDLER_TARGET_SUFFIX = '/service/replica-handler';
+// ends-on: committed membership read observes replica ABSENT or node shuts down
+const DEFAULT_UNTRACKED_VOTER_EXIT_TIMEOUT_MS = 2000;
+// ends-on: next committed membership poll tick
+const DEFAULT_UNTRACKED_VOTER_EXIT_POLL_MS = 100;
+const CRITICAL_PRIORITY = 'critical';
 
 /**
  * The exit one witness read of the replica's own configuration allows, or
@@ -149,6 +166,113 @@ function awaitReplicaConsensusExit(service, {replicaId, backstopMs, signal}) {
   });
 }
 
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function resolveLeaderTargetFromStamp(stamp) {
+  const leaderReplicaId = stamp?.leaderId;
+  if (!isNonEmptyString(leaderReplicaId)) return null;
+  const identities = stamp.identities;
+  const nodeIds = stamp.nodeIds;
+  if (!identities || !nodeIds) return null;
+  const match = Object.entries(identities).find(([, id]) => id === leaderReplicaId);
+  const leaderNodeId = match ? nodeIds[match[0]] : null;
+  return isNonEmptyString(leaderNodeId) ? {leaderNodeId, leaderReplicaId} : null;
+}
+
+async function requestLeaderRetireUntrackedVoter(handler, stamp, partitionId, replicaId) {
+  const leader = resolveLeaderTargetFromStamp(stamp);
+  if (!leader || !handler.messageRouter) return;
+  await handler.messageRouter.deliver(
+    `${leader.leaderNodeId}${REPLICA_HANDLER_TARGET_SUFFIX}`,
+    {
+      [ReplicaOperationField.TYPE]: ReplicaOperationMessageType.RETIRE_REPLICA_PEER,
+      [ReplicaOperationField.PARTITION_ID]: partitionId,
+      [ReplicaOperationField.REPLICA_ID]: leader.leaderReplicaId,
+      [ReplicaOperationField.SOURCE_REPLICA_ID]: replicaId,
+    },
+    {
+      targetNodeId: leader.leaderNodeId,
+      deliveryPriority: CRITICAL_PRIORITY,
+      timeoutMs: DEFAULT_UNTRACKED_VOTER_EXIT_TIMEOUT_MS,
+    },
+  );
+}
+
+function sleepUntrackedExitPoll(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function resolvePositiveMs(value, defaultMs) {
+  return Number.isFinite(value) && value > 0 ? value : defaultMs;
+}
+
+async function readCommittedStampForUntrackedExit(handler, request) {
+  const {operationId, partitionId, replicaId} = request;
+  let stamp = null;
+  try {
+    stamp = await readCommittedMembershipStamp(handler, partitionId, {
+      purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT,
+    });
+  } catch (error) {
+    handler.logger?.debug?.(REPLICA_HANDLER_LOG_MSG.REMOVE_CONSENSUS_EXIT, {
+      operationId, replicaId, partitionId, nodeId: handler.nodeId,
+      error: error?.message ?? String(error),
+    });
+  }
+  return stamp;
+}
+
+async function requestUntrackedVoterRetirement(handler, stamp, request) {
+  const {operationId, partitionId, replicaId} = request;
+  try {
+    await requestLeaderRetireUntrackedVoter(handler, stamp, partitionId, replicaId);
+  } catch (error) {
+    handler.logger?.debug?.(REPLICA_HANDLER_LOG_MSG.REMOVE_CONSENSUS_EXIT, {
+      operationId, replicaId, partitionId, nodeId: handler.nodeId,
+      error: error?.message ?? String(error),
+    });
+  }
+}
+
+async function awaitUntrackedVoterConsensusExit(handler, request) {
+  const {operationId, partitionId, replicaId} = request;
+  const timeoutMs = resolvePositiveMs(
+    handler.untrackedVoterConsensusExitTimeoutMs,
+    DEFAULT_UNTRACKED_VOTER_EXIT_TIMEOUT_MS,
+  );
+  const pollMs = resolvePositiveMs(
+    handler.untrackedVoterConsensusExitPollMs,
+    DEFAULT_UNTRACKED_VOTER_EXIT_POLL_MS,
+  );
+  const deadlineMs = Date.now() + timeoutMs;
+  let retireRequested = false;
+
+  while (!handler.shuttingDown) {
+    const stamp = await readCommittedStampForUntrackedExit(handler, request);
+    if (stamp && projectReplicaRole(stamp, replicaId) === COMMITTED_REPLICA_ROLE.ABSENT) {
+      const exit = Object.freeze({reason: REPLICA_CONSENSUS_EXIT_REASON.LEADER_REMOVAL_COMMITTED});
+      handler.logger.info(REPLICA_HANDLER_LOG_MSG.REMOVE_CONSENSUS_EXIT, {
+        operationId, replicaId, partitionId, nodeId: handler.nodeId, reason: exit.reason,
+      });
+      return exit;
+    }
+    if (stamp && !retireRequested) {
+      retireRequested = true;
+      await requestUntrackedVoterRetirement(handler, stamp, request);
+      continue;
+    }
+    if (Date.now() >= deadlineMs) {
+      throw removalRowDeleteDeferred(replicaId);
+    }
+    await sleepUntrackedExitPoll(Math.min(pollMs, Math.max(1, deadlineMs - Date.now())));
+  }
+  throw removalRowDeleteDeferred(replicaId);
+}
+
 /**
  * When the retiring replica leaves consensus. A replica of a group retired
  * as a unit (a verified group-retirement REMOVE, owner decision 2026-10-04)
@@ -178,6 +302,9 @@ function leaveConsensus(handler, request, service) {
       operationId, replicaId, partitionId, nodeId: handler.nodeId, reason: exit.reason,
     });
     return Promise.resolve(exit);
+  }
+  if (!service && request.voterRetirement !== undefined && handler?.messageRouter) {
+    return awaitUntrackedVoterConsensusExit(handler, request);
   }
   return handler.awaitReplicaRemovalConsensusExit(service, {
     operationId,

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3084,
+    "ordinary": 3085,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3111,
-  "digest": "fnv1a32-ff07514e",
+  "censusSize": 3112,
+  "digest": "fnv1a32-f57d89f1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2280,6 +2280,7 @@
     "test/rebalancer/operation-workflow-target-progress-advance-reentry.test.js": "ordinary",
     "test/rebalancer/operation-workflow-target-sync-active-progress-contract.test.js": "ordinary",
     "test/rebalancer/orphaned-operation-reconcile-redrive.test.js": "ordinary",
+    "test/rebalancer/orphaned-syncing-voter-failed-create-retirement.test.js": "ordinary",
     "test/rebalancer/partition-policy-remove-retry.test.js": "ordinary",
     "test/rebalancer/partition-policy-unavailability-redrive.test.js": "ordinary",
     "test/rebalancer/pending-move-tracking.property.test.js": "ordinary",

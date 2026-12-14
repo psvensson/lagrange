@@ -465,6 +465,7 @@ function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
                 reason,
                 groupRetirement,
                 learnerRetirement: request?.[ReplicaOperationField.LEARNER_RETIREMENT],
+                voterRetirement: request?.[ReplicaOperationField.VOTER_RETIREMENT],
                 groupRetirementEvidence:
                   request?.[ReplicaOperationField.GROUP_RETIREMENT] ?? null,
               }).catch((error) => {

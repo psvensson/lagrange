@@ -33,8 +33,10 @@ import {
 } from '../raft/replica-voter-readiness.js';
 import {STATE_ABSENT, readLowerStateField} from '../utils/state-field-read.js';
 import {isFailedCreateCleanupToken} from './failed-create-cleanup-token.js';
-import {matchesOrphanedPreActiveFailedCreateRow} from
-  './replica-placement-owner-orphaned-create.js';
+import {
+  matchesOrphanedPreActiveFailedCreateRow,
+  matchesOrphanedPreActiveVoterFailedCreateRow,
+} from './replica-placement-owner-orphaned-create.js';
 import {OperationType} from './replica-operation-progress.js';
 import {ReplicaStatus} from './replica-status.js';
 import {
@@ -295,6 +297,24 @@ function classifyServiceRow(row, promotedVoterReplicaIds = null) {
   };
 }
 
+function classifyOrphanedFailedVoterServiceRow(row) {
+  const replicaId = row[COLUMN.REPLICA_ID];
+  const nodeId = row[COLUMN.NODE_ID];
+  if (typeof replicaId !== 'string' || typeof nodeId !== 'string') return null;
+  return {
+    replicaId,
+    nodeId,
+    role: row[COLUMN.RAFT_ROLE],
+    isLearner: false,
+    caughtUp: false,
+    failed: true,
+    operationalVoter: false,
+    createdAt: row[COLUMN.CREATED_AT],
+    lifecycleVersion: durableRowVersion(row),
+    isLeader: false,
+  };
+}
+
 function classifyPartitionReplicaRow(
   row,
   isBusy,
@@ -309,6 +329,10 @@ function classifyPartitionReplicaRow(
   if (isBusy !== true &&
       matchesOrphanedPreActiveFailedCreateRow(row, orphanedFailedCreateAttempts)) {
     return classifyFailedCreateServiceRow(row);
+  }
+  if (isBusy !== true &&
+      matchesOrphanedPreActiveVoterFailedCreateRow(row, orphanedFailedCreateAttempts)) {
+    return classifyOrphanedFailedVoterServiceRow(row);
   }
   if (allowFailedVoterCreateCleanup && isNeverActiveFailedVoterCreateRow(row)) {
     return classifyFailedCreateServiceRow(row, true);
@@ -399,7 +423,7 @@ function countHostedReplicasByNode(inputsByPartition, eligibility, occupancyCopi
   for (const [partitionId, input] of inputsByPartition) {
     const failedCreateReplicaIds = new Set(
       (input.replicaRows || [])
-        .filter((row) => row.failedCreate === true)
+        .filter((row) => row.failedCreate === true || row.failed === true)
         .map((row) => row.replicaId),
     );
     for (const row of input.serviceRows || []) {

@@ -193,6 +193,7 @@ function enqueueRetiringContinuationIfNeeded(handler, request, service, executio
     reason: resolveRetiringContinuationReason(request),
     expectedCreatedAt: execution.expectedCreatedAt,
     learnerRetirement: request.learnerRetirement,
+    voterRetirement: request.voterRetirement,
     groupRetirement: request.groupRetirement ?? null,
     groupRetirementEvidence: request.groupRetirementEvidence ?? null,
   });

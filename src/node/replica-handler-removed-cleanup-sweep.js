@@ -695,6 +695,7 @@ function buildRetiringDebtEntry(debt, existing) {
     reason: pickDefined(debt.reason, existing?.reason),
     expectedCreatedAt: pickDefined(debt.expectedCreatedAt, existing?.expectedCreatedAt),
     learnerRetirement: pickDefined(debt.learnerRetirement, existing?.learnerRetirement),
+    voterRetirement: pickDefined(debt.voterRetirement, existing?.voterRetirement),
     groupRetirement: pickDefined(debt.groupRetirement, existing?.groupRetirement),
     groupRetirementEvidence:
       pickDefined(debt.groupRetirementEvidence, existing?.groupRetirementEvidence),

@@ -598,39 +598,30 @@ class ClusterQuiescence extends ClusterLoadOrchestration {
             stalledError.quiescence = {
               nodeId: snapshotProbe.nodeId || null,
               inFlightCount: snapshotProbe.inFlightCount,
-              effectiveInFlightCount:
-                quiescenceSnapshot.effectiveInFlightCount ?? null,
-              staleInFlightCount:
-                quiescenceSnapshot.staleInFlightCount ?? null,
+              effectiveInFlightCount: quiescenceSnapshot.effectiveInFlightCount ?? null,
+              staleInFlightCount: quiescenceSnapshot.staleInFlightCount ?? null,
               cacheVisibleSatisfiedPriorityRecoveryOperationCount:
-                quiescenceSnapshot
-                  .cacheVisibleSatisfiedPriorityRecoveryOperationCount ?? null,
+                quiescenceSnapshot.cacheVisibleSatisfiedPriorityRecoveryOperationCount ?? null,
               additionalInFlightDiscountCount:
                 quiescenceSnapshot.additionalInFlightDiscountCount ?? null,
               appliedAdditionalInFlightDiscountCount:
-                quiescenceSnapshot
-                  .appliedAdditionalInFlightDiscountCount ?? null,
-              staleInFlightDiscountCount:
-                quiescenceSnapshot.staleInFlightDiscountCount ?? null,
+                quiescenceSnapshot.appliedAdditionalInFlightDiscountCount ?? null,
+              staleInFlightDiscountCount: quiescenceSnapshot.staleInFlightDiscountCount ?? null,
               ignoreStaleInFlightReplicaOperations:
                 quiescenceSnapshot.ignoreStaleInFlightReplicaOperations,
               state: quiescenceSnapshot.state,
               canonicalBlocker: quiescenceSnapshot.canonicalBlocker,
               reasonCodes: quiescenceSnapshot.reasonCodes,
               reasons: quiescenceSnapshot.reasons,
-              controlPlanePressureSignals:
-                quiescenceSnapshot.controlPlanePressureSignals || [],
-              replicaOperationDrainRows:
-                adjustedSnapshotProbe.replicaOperationDrainRows || [],
-              candidateWindowReset:
-                quiescenceSnapshot.candidateWindowReset || null,
+              controlPlanePressureSignals: quiescenceSnapshot.controlPlanePressureSignals || [],
+              replicaOperationDrainRows: adjustedSnapshotProbe.replicaOperationDrainRows || [],
+              candidateWindowReset: quiescenceSnapshot.candidateWindowReset || null,
+              candidateWindowResetHistory: Object.freeze([...candidateWindowResetHistory]),
               stableElapsedMs: quiescenceSnapshot.stableElapsedMs,
               leaderQuietElapsedMs,
               criticalSystemDistribution:
                 criticalSystemTopology.enabled === true ?
-                  formatCriticalSystemDistributionSummary(
-                    criticalSystemTopology,
-                  ) :
+                  formatCriticalSystemDistributionSummary(criticalSystemTopology) :
                   null,
               criticalSystemTopology,
             };

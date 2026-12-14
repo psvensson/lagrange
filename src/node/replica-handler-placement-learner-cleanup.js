@@ -114,4 +114,74 @@ async function checkPlacementRemovalGeneration(handler, request) {
   });
 }
 
-export {checkPlacementRemovalGeneration};
+function isVoterOnlyRemovalRequest(request) {
+  return request?.[ReplicaOperationField.VOTER_RETIREMENT] !== undefined &&
+    request?.[ReplicaOperationField.LEARNER_RETIREMENT] === undefined &&
+    request?.[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION] === undefined;
+}
+
+async function resolveUntrackedPlacementVoterRemoval(handler, request) {
+  if (!isVoterOnlyRemovalRequest(request)) return null;
+  const operationId = request[ReplicaOperationField.OPERATION_ID];
+  const partitionId = request[ReplicaOperationField.PARTITION_ID];
+  const replicaId = request[ReplicaOperationField.REPLICA_ID];
+  const stateMachine = handler.replicaStateMachine;
+  const observation = stateMachine?.observeAuthoritativeReplicaLifecycle ?
+    await stateMachine.observeAuthoritativeReplicaLifecycle(replicaId) : null;
+  if (observation?.available !== true) {
+    return {
+      response: handler.answerFailedCreateCleanupDeferred({
+        operationId,
+        partitionId,
+        replicaId,
+        deferral: removalAuthorityDeferred(replicaId),
+      }),
+      replica: null,
+    };
+  }
+  const row = observation.row;
+  if (row === null) return null;
+  const blocked = await checkPlacementRemovalGeneration(handler, request);
+  if (blocked !== null) return {response: blocked, replica: null};
+  return {
+    response: null,
+    replica: {
+      replicaId,
+      partitionId: row.partition_id,
+      status: row.status,
+      service: null,
+    },
+    placementChecked: true,
+  };
+}
+
+async function resolveRemoveTargetReplica(
+  handler,
+  request,
+  failedCreateCleanupPrecondition,
+) {
+  const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
+  const tracked = handler.getLocalReplica(replicaId);
+  if (tracked) {
+    return {replica: tracked, response: null, placementChecked: false};
+  }
+  const untrackedGroup = await handler.answerUntrackedGroupMemberRemoval(request);
+  if (untrackedGroup) {
+    return {replica: null, response: untrackedGroup, placementChecked: false};
+  }
+  const untrackedVoter = await resolveUntrackedPlacementVoterRemoval(handler, request);
+  if (untrackedVoter) {
+    return untrackedVoter;
+  }
+  return {
+    replica: null,
+    response: handler.answerMissingRemoveReplica(
+      null,
+      failedCreateCleanupPrecondition,
+      replicaId,
+    ),
+    placementChecked: false,
+  };
+}
+
+export {checkPlacementRemovalGeneration, resolveRemoveTargetReplica};

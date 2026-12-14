@@ -92,19 +92,16 @@ function hasOrphanedCreateAttemptMetadata(row) {
   return noCleanupToken && hasAttemptToken && Number.isSafeInteger(row[COLUMN.CREATED_AT]);
 }
 
-function matchesOrphanedPreActiveRowShape(row) {
+function matchesOrphanedPreActiveBaseShape(row) {
   if (!row) return false;
   const status = readLowerStateField(row[COLUMN.STATUS]);
   if (!isOrphanedPreActiveCreateStatus(status)) return false;
-  if (isVoterRaftRole(readLowerStateField(row[COLUMN.RAFT_ROLE]))) return false;
   if (readLowerStateField(row.previous_state) === SERVICE_STATUS.ACTIVE) return false;
   return hasOrphanedCreateAttemptMetadata(row);
 }
 
-function matchesOrphanedPreActiveFailedCreateRow(row, orphanedAttemptsByReplica) {
-  if (!orphanedAttemptsByReplica || !matchesOrphanedPreActiveRowShape(row)) {
-    return false;
-  }
+function matchesOrphanedFailedCreateAttempt(row, orphanedAttemptsByReplica) {
+  if (!orphanedAttemptsByReplica) return false;
   const replicaId = row[COLUMN.REPLICA_ID];
   const attempts = typeof replicaId === 'string' ?
     orphanedAttemptsByReplica.get(replicaId) : null;
@@ -123,7 +120,20 @@ function matchesOrphanedPreActiveFailedCreateRow(row, orphanedAttemptsByReplica)
   );
 }
 
+function matchesOrphanedPreActiveFailedCreateRow(row, orphanedAttemptsByReplica) {
+  if (!matchesOrphanedPreActiveBaseShape(row)) return false;
+  if (isVoterRaftRole(readLowerStateField(row[COLUMN.RAFT_ROLE]))) return false;
+  return matchesOrphanedFailedCreateAttempt(row, orphanedAttemptsByReplica);
+}
+
+function matchesOrphanedPreActiveVoterFailedCreateRow(row, orphanedAttemptsByReplica) {
+  if (!matchesOrphanedPreActiveBaseShape(row)) return false;
+  if (!isVoterRaftRole(readLowerStateField(row[COLUMN.RAFT_ROLE]))) return false;
+  return matchesOrphanedFailedCreateAttempt(row, orphanedAttemptsByReplica);
+}
+
 export {
   matchesOrphanedPreActiveFailedCreateRow,
+  matchesOrphanedPreActiveVoterFailedCreateRow,
   readOrphanedFailedCreateAttemptsByPartition,
 };

@@ -180,7 +180,22 @@ function buildRetiringLeaveConsensusRequest(entry) {
       entry.learnerRetirement !== undefined) {
     request.learnerRetirement = entry.learnerRetirement;
   }
+  if (entry.voterRetirement !== null &&
+      entry.voterRetirement !== undefined) {
+    request.voterRetirement = entry.voterRetirement;
+  }
   return request;
+}
+
+async function leaveConsensusForRetiringContinuation(handler, entry, service) {
+  if (service) {
+    service.fenceServingAdmissionForRemoval?.();
+    await leaveConsensus(handler, buildRetiringLeaveConsensusRequest(entry), service);
+    return;
+  }
+  if (entry.voterRetirement !== null && entry.voterRetirement !== undefined) {
+    await leaveConsensus(handler, buildRetiringLeaveConsensusRequest(entry), null);
+  }
 }
 
 async function completeRetiringReplicaContinuation(handler, entry) {
@@ -195,10 +210,7 @@ async function completeRetiringReplicaContinuation(handler, entry) {
   }
   entry.expectedCreatedAt = pinnedCreatedAt;
   const service = entry.service || handler.getTrackedService(replicaId);
-  if (service) {
-    service.fenceServingAdmissionForRemoval?.();
-    await leaveConsensus(handler, buildRetiringLeaveConsensusRequest(entry), service);
-  }
+  await leaveConsensusForRetiringContinuation(handler, entry, service);
   handler.throwIfShuttingDown();
   const removingAuthority = await settleCanonicalLeaderClearOrThrow(
     handler,

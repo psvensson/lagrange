@@ -29,7 +29,10 @@ import {
 } from './replica-removal-debt-errors.js';
 import {closeRemovalCreateAdmission} from
   './replica-removal-create-admission-close.js';
-import {checkPlacementRemovalGeneration} from './replica-handler-placement-learner-cleanup.js';
+import {
+  checkPlacementRemovalGeneration,
+  resolveRemoveTargetReplica,
+} from './replica-handler-placement-learner-cleanup.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 // A failed-create cleanup request's two authority decisions. A deferral (an
@@ -505,15 +508,10 @@ function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
           request, operationId, replicaId, partitionId);
       if (receiptResponse) return receiptResponse;
       // Check if replica exists
-      const replica = this.getLocalReplica(replicaId);
-      if (!replica) {
-        return (await this.answerUntrackedGroupMemberRemoval(request)) ??
-          this.answerMissingRemoveReplica(
-            replica,
-            failedCreateCleanupPrecondition,
-            replicaId,
-          );
-      }
+      const target = await resolveRemoveTargetReplica(
+        this, request, failedCreateCleanupPrecondition);
+      if (target.response) return target.response;
+      const {replica, placementChecked} = target;
       // Cross-check partition identity before any status write or shutdown:
       // a mismatched request must never shut down the wrong replica, corrupt
       // local metadata, or silently no-op the partition-scoped row delete.
@@ -540,8 +538,10 @@ function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
           },
         );
       }
-      const blocked = await checkPlacementRemovalGeneration(this, request);
-      if (blocked !== null) return blocked;
+      if (!placementChecked) {
+        const blocked = await checkPlacementRemovalGeneration(this, request);
+        if (blocked !== null) return blocked;
+      }
       const trackedOperation = this.inProgressOperations.get(operationId);
       const sameRemovalAlreadyInProgress = isSameReplicaRemoval(
         trackedOperation,
