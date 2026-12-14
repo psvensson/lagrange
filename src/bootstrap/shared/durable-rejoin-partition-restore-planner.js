@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {durableRowVersion} from '../../utils/replica-lifecycle-version.js';
 import {readOperationRecordWorkflowStep} from '../../rebalancer/replica-operation-progress.js';
 import {assertCritical} from '../../utils/assert.js';
@@ -31,6 +33,10 @@ import {
   REPLICATION_TARGET_SOURCE,
   resolveDesiredReplicationFactor,
 } from '../replication-target-authority.js';
+import {STORAGE_DEFAULT} from '../../storage/storage-constants.js';
+import {RAFT_ROLE} from '../../raft/constants.js';
+import {inspectOnDiskDurableReplicaVoter} from
+  '../../partition/durable-replica-voter-inspection.js';
 
 
 const RESTORABLE_DURABLE_REJOIN_PARTITION_STATUSES = new Set([
@@ -324,6 +330,206 @@ function buildDurableRejoinPartitionRestoreOptions({
 
 const DURABLE_REJOIN_RESTORE_SKIPPED_MSG =
   'Durable rejoin restore skipped for partition with incomplete metadata';
+const UNPUBLISHED_RECOVERY_VOTER_DISK_SCAN_SKIPPED_MSG =
+  'Durable rejoin disk scan skipped for unpublished recovery voters';
+const QUARANTINED_SUFFIX = '.quarantined';
+
+function readDirectoryEntries(dirPath, logger, nodeId) {
+  if (!fs.existsSync(dirPath)) {
+    return Object.freeze({readable: false, entries: []});
+  }
+  try {
+    return Object.freeze({
+      readable: true,
+      entries: fs.readdirSync(dirPath, {withFileTypes: true}),
+    });
+  } catch (error) {
+    logger?.warn?.(UNPUBLISHED_RECOVERY_VOTER_DISK_SCAN_SKIPPED_MSG, {
+      nodeId,
+      dirPath,
+      error: error?.message || String(error),
+    });
+    return Object.freeze({readable: false, errorCode: error?.code ?? null, entries: []});
+  }
+}
+
+function extractReplicaIdFromDbFileName(fileName) {
+  const ext = STORAGE_DEFAULT.DB_EXT;
+  if (!fileName.endsWith(ext) || fileName.endsWith(QUARANTINED_SUFFIX)) return '';
+  return fileName.slice(0, fileName.length - ext.length);
+}
+
+function buildUnpublishedRecoveryTargetVoterPlan({
+  systemTableCache,
+  serviceRows,
+  partitionId,
+  replicaId,
+  nodeId,
+  dataDir,
+  recoveryTargetRecord,
+}) {
+  const syntheticServiceRow = {
+    service_id: replicaId,
+    replica_id: replicaId,
+    partition_id: partitionId,
+    node_id: nodeId,
+    service_type: SERVICE_TYPE.PARTITION,
+    status: SERVICE_STATUS.ACTIVE,
+    raft_role: RAFT_ROLE.FOLLOWER,
+    created_at: recoveryTargetRecord.targetReplicaCreatedAt,
+    address: `${nodeId}/partition/${replicaId}`,
+  };
+  const plan = buildDurableRejoinPartitionRestoreOptions({
+    systemTableCache,
+    serviceRows,
+    serviceRow: syntheticServiceRow,
+    partitionId,
+    replicaId,
+    nodeId,
+    dataDir,
+  });
+  return {
+    ...plan,
+    unpublishedRecoveryTargetVoter: true,
+    lifecycleAuthority: {
+      nodeId,
+      partitionId,
+      replicaId,
+      replicaCreatedAt: recoveryTargetRecord.targetReplicaCreatedAt ?? null,
+      serviceType: SERVICE_TYPE.PARTITION,
+      status: SERVICE_STATUS.ACTIVE,
+      durableVersionColumn: null,
+      durableVersion: null,
+    },
+  };
+}
+
+function isUnpublishedRecoveryTargetCandidate(inspection, replicaId, nodeId) {
+  const target = inspection.recoveryTargetRecord;
+  return inspection.committedVoter === true &&
+    inspection.locallyExcludedFenced !== true &&
+    inspection.lifecycleClosed !== true &&
+    target !== null &&
+    target.targetReplicaId === replicaId &&
+    target.targetNodeId === nodeId;
+}
+
+function discoverUnpublishedVotersInPartitionDir({
+  partitionDir,
+  partitionId,
+  nodeId,
+  seenReplicaIds,
+  knownServiceReplicaIdsOnNode,
+  logger,
+}) {
+  const dirRead = readDirectoryEntries(partitionDir, logger, nodeId);
+  if (!dirRead.readable) return [];
+  const candidates = [];
+  for (const fileEntry of dirRead.entries) {
+    if (!fileEntry.isFile()) continue;
+    const replicaId = extractReplicaIdFromDbFileName(fileEntry.name);
+    if (replicaId.length === 0 || seenReplicaIds.has(replicaId) ||
+        knownServiceReplicaIdsOnNode.has(replicaId)) {
+      continue;
+    }
+    const inspection = inspectOnDiskDurableReplicaVoter(
+      path.join(partitionDir, fileEntry.name), partitionId, replicaId);
+    if (!isUnpublishedRecoveryTargetCandidate(inspection, replicaId, nodeId)) continue;
+    candidates.push({
+      partitionId,
+      replicaId,
+      recoveryTargetRecord: inspection.recoveryTargetRecord,
+    });
+  }
+  return candidates;
+}
+
+function materializeUnpublishedRecoveryTargetPlans(candidates, context) {
+  const {
+    systemTableCache,
+    serviceRows,
+    nodeId,
+    dataDir,
+    seenReplicaIds,
+    failedPartitionIds,
+    logger,
+  } = context;
+  const plans = [];
+  for (const candidate of candidates) {
+    const {partitionId, replicaId, recoveryTargetRecord} = candidate;
+    if (seenReplicaIds.has(replicaId) || failedPartitionIds.has(partitionId)) continue;
+    try {
+      seenReplicaIds.add(replicaId);
+      plans.push(buildUnpublishedRecoveryTargetVoterPlan({
+        systemTableCache,
+        serviceRows,
+        partitionId,
+        replicaId,
+        nodeId,
+        dataDir,
+        recoveryTargetRecord,
+      }));
+    } catch (error) {
+      failedPartitionIds.add(partitionId);
+      logger?.warn?.(DURABLE_REJOIN_RESTORE_SKIPPED_MSG, {
+        nodeId,
+        partitionId,
+        replicaId,
+        error: error?.message || String(error),
+      });
+    }
+  }
+  return plans;
+}
+
+function collectUnpublishedRecoveryTargetVoterPlans(context) {
+  const {
+    systemTableCache,
+    nodeId,
+    dataDir,
+    seenReplicaIds,
+    knownServiceReplicaIdsOnNode,
+    partitionRowById,
+    failedPartitionIds,
+    logger,
+  } = context;
+  if (typeof dataDir !== 'string' || dataDir.length === 0 || nodeId.length === 0) {
+    return [];
+  }
+  const partitionsDir = path.join(dataDir, STORAGE_DEFAULT.PARTITIONS_DIRNAME);
+  const rootRead = readDirectoryEntries(partitionsDir, logger, nodeId);
+  if (!rootRead.readable) return [];
+  const candidates = [];
+  for (const partitionEntry of rootRead.entries) {
+    if (!partitionEntry.isDirectory()) continue;
+    const partitionId = partitionEntry.name;
+    if (failedPartitionIds.has(partitionId)) continue;
+    const partitionRow = partitionRowById.get(partitionId) ?? getJoinCacheRow(
+      systemTableCache,
+      TABLES.PARTITIONS,
+      partitionId,
+      (row) => normalizeJoinMetadataString(row?.partition_id) === partitionId,
+    );
+    if (!partitionRow) continue;
+    partitionRowById.set(partitionId, partitionRow);
+    candidates.push(...discoverUnpublishedVotersInPartitionDir({
+      partitionDir: path.join(partitionsDir, partitionId),
+      partitionId,
+      nodeId,
+      seenReplicaIds,
+      knownServiceReplicaIdsOnNode,
+      logger,
+    }));
+  }
+  return materializeUnpublishedRecoveryTargetPlans(candidates, context);
+}
+
+function recordKnownNodePartitionReplica(knownReplicaIds, nodeId, serviceType, serviceNodeId,
+  replicaId) {
+  if (serviceType === SERVICE_TYPE.PARTITION && serviceNodeId === nodeId && replicaId.length > 0) {
+    knownReplicaIds.add(replicaId);
+  }
+}
 
 function buildDurableRejoinPartitionRestorePlans(options = {}) {
   const systemTableCache = options.systemTableCache || null;
@@ -336,6 +542,7 @@ function buildDurableRejoinPartitionRestorePlans(options = {}) {
   );
   const restorePlans = [];
   const seenReplicaIds = new Set();
+  const knownServiceReplicaIdsOnNode = new Set();
   const partitionRowById = new Map();
   const failedPartitionIds = new Set();
 
@@ -355,6 +562,9 @@ function buildDurableRejoinPartitionRestorePlans(options = {}) {
     const status = normalizeJoinMetadataString(
       serviceRow?.status,
     ).toLowerCase();
+
+    recordKnownNodePartitionReplica(
+      knownServiceReplicaIdsOnNode, nodeId, serviceType, serviceNodeId, replicaId);
 
     if (serviceType !== SERVICE_TYPE.PARTITION ||
         serviceNodeId !== nodeId ||
@@ -415,6 +625,18 @@ function buildDurableRejoinPartitionRestorePlans(options = {}) {
       });
     }
   }
+
+  restorePlans.push(...collectUnpublishedRecoveryTargetVoterPlans({
+    systemTableCache,
+    serviceRows,
+    nodeId,
+    dataDir,
+    seenReplicaIds,
+    knownServiceReplicaIdsOnNode,
+    partitionRowById,
+    failedPartitionIds,
+    logger,
+  }));
 
   return restorePlans;
 }

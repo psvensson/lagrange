@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 22,
-    "bootstrap-membership": 381,
+    "bootstrap-membership": 382,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 253,
@@ -25,8 +25,8 @@
     "transport-messaging": 127,
     "wasm-toolchain": 75
   },
-  "censusSize": 3115,
-  "digest": "fnv1a32-bda07c29",
+  "censusSize": 3116,
+  "digest": "fnv1a32-6c863861",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-0142163c",
   "classes": {
@@ -1425,6 +1425,7 @@
     "test/node/lifecycle-readiness.test.js": "bootstrap-membership",
     "test/node/local-only-reconcile-activation-boundary.test.js": "bootstrap-membership",
     "test/node/lost-joiner-write-pause-bounded.test.js": "bootstrap-membership",
+    "test/node/membership-recovery-voter-quorum-preservation.test.js": "bootstrap-membership",
     "test/node/message-group-create-admission-recovery.test.js": "bootstrap-membership",
     "test/node/message-group-executor-activation-handler-boundary.test.js": "bootstrap-membership",
     "test/node/message-group-registration-redrive-owner.test.js": "bootstrap-membership",

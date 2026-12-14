@@ -35,6 +35,7 @@ import {
   isStrandedRemovingPartitionRow,
   resumeDurableRetiringReplicaRemoval,
 } from './replica-retiring-continuation.js';
+import {inspectOnDiskDurableReplicaVoter} from '../partition/durable-replica-voter-inspection.js';
 
 const LOCAL_DB_EXT_LENGTH = '.db'.length;
 const QUARANTINED_SUFFIX = '.quarantined';
@@ -72,6 +73,8 @@ const SWEEP_CANDIDATE_OUTCOME = Object.freeze({
   DELETED: 'deleted',
   FAILED: 'failed',
 });
+const SWEEP_SKIPPED_COMMITTED_VOTER_MSG =
+  'Skipping orphan cleanup sweep for non-excluded committed Raft voter on disk';
 
 function formatSweepErrorMessage(error) {
   return error?.message ?? String(error);
@@ -79,6 +82,18 @@ function formatSweepErrorMessage(error) {
 
 function buildReplicaFileName(replicaId, storageDefault) {
   return `${replicaId}${storageDefault.DB_EXT}`;
+}
+
+function addLiveTrackedServiceKeys(collection, storageDefault, keys) {
+  if (!collection?.values) return;
+  for (const service of collection.values()) {
+    if (!service || service.isShutdown === true) continue;
+    const {partitionId, replicaId} = service;
+    if (typeof partitionId === 'string' && partitionId.length > LOCAL_ZERO &&
+        typeof replicaId === 'string' && replicaId.length > LOCAL_ZERO) {
+      keys.add(`${partitionId}/${buildReplicaFileName(replicaId, storageDefault)}`);
+    }
+  }
 }
 
 function buildAssignedReplicaFileKeys(handler, systemTableName, storageDefault) {
@@ -99,6 +114,8 @@ function buildAssignedReplicaFileKeys(handler, systemTableName, storageDefault) 
       storageDefault,
     )}`);
   }
+  addLiveTrackedServiceKeys(handler.localServices, storageDefault, keys);
+  addLiveTrackedServiceKeys(handler.partitionServices, storageDefault, keys);
   return keys;
 }
 
@@ -269,11 +286,32 @@ async function executeSweepCandidateCleanup(
   return SWEEP_CANDIDATE_OUTCOME.DELETED;
 }
 
+function isProtectedUnassignedVoterOnDisk(
+  handler, options, startupAuthorities, partitionsDir, key, partitionId, replicaId,
+) {
+  if (startupAuthorities?.has?.(replicaId)) return false;
+  const tracked = handler.getTrackedService?.(replicaId);
+  if (tracked && tracked.isShutdown !== true) return true;
+  const inspection = inspectOnDiskDurableReplicaVoter(
+    options.path.join(partitionsDir, key), partitionId, replicaId);
+  if (inspection.committedVoter !== true || inspection.locallyExcludedFenced ||
+      inspection.lifecycleClosed) return false;
+  handler.logger.warn(SWEEP_SKIPPED_COMMITTED_VOTER_MSG, {
+    replicaId, partitionId, nodeId: handler.nodeId,
+  });
+  return true;
+}
+
 async function sweepSingleOrphanCandidate(
   handler, options, startupAuthorities, partitionsDir, key,
 ) {
   const {REPLICA_HANDLER_LOG_MSG} = options;
   const {partitionId, replicaId} = parseReplicaFileKey(key);
+  if (isProtectedUnassignedVoterOnDisk(
+    handler, options, startupAuthorities, partitionsDir, key, partitionId, replicaId,
+  )) {
+    return SWEEP_CANDIDATE_OUTCOME.SKIPPED;
+  }
   const owner = handler.getReplicaCleanupTombstoneOwner();
   let acquiredAuthority;
   try {

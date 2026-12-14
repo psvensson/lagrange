@@ -8,6 +8,7 @@ documentClass: generated
 ## Files
 
 - [cdc-event-buffer.js](cdc-event-buffer.js) - CDCEventBuffer - bounded in-memory buffer for CDC events generated before CDC subscribers are registered. (importers: many)
+- [durable-replica-voter-inspection.js](durable-replica-voter-inspection.js) - Read-only on-disk durable Raft voter and membership-recovery inspection. (importers: few)
 - [group-retirement-evidence.js](group-retirement-evidence.js) - Owner contract: Owner: whether one REMOVE retires its replica's WHOLE group as a unit (owner decision 2026-10-04,... (importers: many)
 - [group-retirement-members.js](group-retirement-members.js) - Owner contract: Owner: WHICH replicas a whole-group retirement step must hear from before it may complete, and WHICH... (importers: many)
 - [group-retirement-redrive.js](group-retirement-redrive.js) - Owner contract: Owner: the workflow owner's completion of a whole-group retirement step whose REMOVEs some members... (importers: many)

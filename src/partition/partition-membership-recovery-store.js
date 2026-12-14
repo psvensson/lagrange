@@ -575,12 +575,16 @@ function isReplicaReplacedInObservedService(replicaId, holder) {
 }
 
 function isRecoverySourceAbsentFromVoters(handle, service, asSource) {
-  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(handle, service.partitionId);
+  const partitionId = isNonEmptyString(service?.partitionId) ?
+    service.partitionId : asSource?.partition_id;
+  if (!isNonEmptyString(partitionId)) return false;
+  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(handle, partitionId);
   const confState = durableRecord?.confState;
   const activeVoters = new Set([
     ...(confState?.voters || []).map(String),
     ...(confState?.votersOutgoing || []).map(String),
   ]);
+  if (activeVoters.size === 0) return false;
   return !activeVoters.has(String(asSource.source_peer_id));
 }
 
@@ -680,29 +684,27 @@ function isLocalReplicaExcludedFenced(service) {
   }
   const recoveryRow = db.prepare(SQL.SELECT_BY_SOURCE_REPLICA_ID)
     .get(service.replicaId);
-  if (recoveryRow !== undefined) {
+  if (recoveryRow !== undefined &&
+      isRecoverySourceAbsentFromVoters(db, service, recoveryRow)) {
     service.excludedMemberGenerationFenced = true;
     return true;
   }
   return false;
 }
 
+function readCommittedSourceRecoveryForReplicaIn(target, replicaId) {
+  const db = resolveDatabaseHandle(target);
+  if (!db || db.open === false || !isNonEmptyString(replicaId)) return null;
+  if (!hasAnyMembershipRecoveryOrFenceRows(db)) return null;
+  const row = db.prepare(SQL.SELECT_BY_SOURCE_REPLICA_ID).get(replicaId);
+  return row ? rowToRecoveryRecord(row) : null;
+}
+
 function isPeerExcludedInGroup(service, peerQuery = {}) {
   const db = service?.db;
-  if (!db || db.open === false) return null;
-  if (!hasAnyMembershipRecoveryOrFenceRows(db)) return null;
+  if (!db || db.open === false || !hasAnyMembershipRecoveryOrFenceRows(db)) return null;
   const row = readSourceRecoveryRow(db, peerQuery);
-  if (!row) return null;
-  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(
-    db, service.partitionId);
-  const confState = durableRecord.confState;
-  const activeVoters = new Set([
-    ...(confState.voters || []).map(String),
-    ...(confState.votersOutgoing || []).map(String),
-  ]);
-  if (activeVoters.has(String(row.source_peer_id))) {
-    return null;
-  }
+  if (!row || !isRecoverySourceAbsentFromVoters(db, service, row)) return null;
   return rowToRecoveryRecord(row);
 }
 
@@ -778,12 +780,14 @@ export {
   isExcludedRecoveryServiceReplica,
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
+  isRecoverySourceAbsentFromVoters,
   markLocalReplicaExcludedFence,
   noteExcludedRecoveryServiceReplica,
   noteMembershipRecoveryOrFenceRowWritten,
   readCommittedMembershipRecoveriesIn,
   readCommittedMembershipRecoveryByEntryIn,
   readCommittedMembershipRecoveryByIdIn,
+  readCommittedSourceRecoveryForReplicaIn,
   readPartitionMemberBinding,
   recordPartitionMemberBinding,
   recoveryRowMatchesCommand,

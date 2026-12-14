@@ -1,4 +1,5 @@
 import {ENTITY_TYPE} from '../constants/addresses.js';
+import {SERVICE_STATUS, SERVICE_TYPE} from '../constants/index.js';
 import {
   COMMITTED_MEMBERSHIP_REFUSAL,
 } from '../raft/raft-committed-membership-constants.js';
@@ -70,10 +71,21 @@ function buildExcludedFencedRejoinError(replicaId) {
   return error;
 }
 
+function matchesRestoreIdentity(row, authority) {
+  return row?.service_id === authority?.replicaId &&
+    row?.partition_id === authority?.partitionId &&
+    row?.node_id === authority?.nodeId;
+}
+
 function matchesRestoreGeneration(row, authority) {
   return Number.isSafeInteger(authority?.replicaCreatedAt) && row?.created_at ===
-    authority.replicaCreatedAt && row.service_id === authority.replicaId &&
-    row.partition_id === authority.partitionId && row.node_id === authority.nodeId;
+    authority.replicaCreatedAt && matchesRestoreIdentity(row, authority);
+}
+
+function matchesUnpublishedRecoveryTargetRow(row, authority) {
+  return matchesRestoreIdentity(row, authority) &&
+    row?.service_type === SERVICE_TYPE.PARTITION &&
+    row?.status === SERVICE_STATUS.ACTIVE;
 }
 
 function rowMatchesRestoreAuthority(row, authority) {
@@ -135,6 +147,35 @@ async function observeAvailableReplicaLifecycle(replicaStateMachine, replicaId, 
   );
 }
 
+function isDurableRejoinRetirementOwner(row, options) {
+  const matches = options.unpublishedRecoveryTargetVoter === true ?
+    matchesRestoreIdentity(row, options.lifecycleAuthority) :
+    matchesRestoreGeneration(row, options.lifecycleAuthority);
+  return matches && isLearnerRetirementToken(row?.cleanup_token);
+}
+
+function matchesDurableRejoinAuthorityRow(row, options) {
+  return options.unpublishedRecoveryTargetVoter === true ?
+    matchesUnpublishedRecoveryTargetRow(row, options.lifecycleAuthority) :
+    rowMatchesRestoreAuthority(row, options.lifecycleAuthority);
+}
+
+function buildDurableRejoinAdmissionRefusalError(options, retirementOwnsDisk, row) {
+  const authoritativelyGone = !retirementOwnsDisk && isAuthoritativelyGoneReplicaRow(row);
+  const error = new Error(
+    `${authoritativelyGone ?
+      DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE_MSG :
+      DURABLE_REJOIN_LIFECYCLE_AUTHORITY_MISSING_MSG}: ${options.replicaId}`,
+  );
+  error.code = retirementOwnsDisk ?
+    DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK :
+    (authoritativelyGone ?
+      DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE :
+      DURABLE_REJOIN_LIFECYCLE_AUTHORITY_CHANGED);
+  error.deferRetry = !authoritativelyGone;
+  return error;
+}
+
 async function assertDurableRejoinStorageAdmission(
   replicaStateMachine,
   options,
@@ -153,28 +194,17 @@ async function assertDurableRejoinStorageAdmission(
     unavailableError.deferRetry = true;
     throw unavailableError;
   }
-  const retirementOwnsDisk =
-    matchesRestoreGeneration(observation.row, options.lifecycleAuthority) &&
-    isLearnerRetirementToken(observation.row.cleanup_token);
+  if (options.unpublishedRecoveryTargetVoter === true &&
+      (observation.row === null || observation.row === undefined)) {
+    return;
+  }
+  const retirementOwnsDisk = isDurableRejoinRetirementOwner(observation.row, options);
   if (!retirementOwnsDisk &&
-      rowMatchesRestoreAuthority(observation.row, options.lifecycleAuthority) &&
+      matchesDurableRejoinAuthorityRow(observation.row, options) &&
       await claimRestoreGeneration(replicaStateMachine, observation.row)) {
     return;
   }
-  const authoritativelyGone =
-    !retirementOwnsDisk && isAuthoritativelyGoneReplicaRow(observation.row);
-  const error = new Error(
-    `${authoritativelyGone ?
-      DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE_MSG :
-      DURABLE_REJOIN_LIFECYCLE_AUTHORITY_MISSING_MSG}: ${options.replicaId}`,
-  );
-  error.code = retirementOwnsDisk ?
-    DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK :
-    (authoritativelyGone ?
-      DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE :
-      DURABLE_REJOIN_LIFECYCLE_AUTHORITY_CHANGED);
-  error.deferRetry = !authoritativelyGone;
-  throw error;
+  throw buildDurableRejoinAdmissionRefusalError(options, retirementOwnsDisk, observation.row);
 }
 
 export {

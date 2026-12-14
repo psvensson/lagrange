@@ -491,9 +491,47 @@ function publicationStillOwed(published, gateway) {
   return !published && gateway?.submitMutation && gateway?.deleteSystemTableRow;
 }
 
+function needsInProgressRecoveryTargetPublication(
+  handler, leaderService, record, allRecoveries, voterPeerIds,
+) {
+  if (!isNonEmptyString(record.targetReplicaId)) return false;
+  if (isRecoveryTargetExpectedAbsent(leaderService, record, allRecoveries, voterPeerIds)) {
+    return false;
+  }
+  const cache = handler?.systemTableCache;
+  if (cache?.get) {
+    const targetRow = cachedServiceRow(cache, record.targetReplicaId);
+    return targetRow === null || targetRow[COLUMN.STATUS] !== SERVICE_STATUS.ACTIVE;
+  }
+  const published = leaderService?.publishedInProgressRecoveryTargetDecisionIds;
+  return !(published instanceof Set && published.has(record.decisionId));
+}
+
+async function reconcileInProgressPromotedTargetRecord(
+  handler, leaderService, record, allRecoveries, gateway, voterPeerIds,
+) {
+  if (!needsInProgressRecoveryTargetPublication(
+    handler, leaderService, record, allRecoveries, voterPeerIds,
+  )) {
+    return false;
+  }
+  const targetAddress = `${record.targetNodeId}/partition/${record.targetReplicaId}`;
+  const published = await persistRecoveredServicesRowsAsync(
+    handler, record, targetAddress, leaderService);
+  if (published) {
+    leaderService.publishedInProgressRecoveryTargetDecisionIds ??= new Set();
+    leaderService.publishedInProgressRecoveryTargetDecisionIds.add(record.decisionId);
+  }
+  return publicationStillOwed(published, gateway);
+}
+
 async function reconcileCompletedRecoveryRecord(
   handler, leaderService, record, allRecoveries, gateway, voterPeerIds = null,
 ) {
+  if (voterPeerIds !== null && voterPeerIds.has(String(record.sourcePeerId))) {
+    return reconcileInProgressPromotedTargetRecord(
+      handler, leaderService, record, allRecoveries, gateway, voterPeerIds);
+  }
   let pending = false;
   // Publish recovered SERVICES rows first so an unreachable evicted source
   // node timeout can never stall control-plane metadata convergence.
@@ -517,11 +555,19 @@ async function reconcileCompletedRecoveryRecord(
   return pending;
 }
 
+function isPromotedTargetWithActiveSource(record, allRecoveries, voterPeerIds) {
+  return voterPeerIds.has(String(record.sourcePeerId)) &&
+    isNonEmptyString(record.targetPeerId) &&
+    voterPeerIds.has(String(record.targetPeerId)) &&
+    !isTargetSourceOfLaterRecovery(allRecoveries, record);
+}
+
 function collectCompletedRecoveriesForPublication(leaderService, allRecoveries, voterPeerIds) {
   const latestBySource = buildLatestRecoveryBySource(allRecoveries);
   const completed = allRecoveries.filter((record) =>
-    !voterPeerIds.has(String(record.sourcePeerId)) &&
-    !isSupersededRecoveryRecord(latestBySource, allRecoveries, record));
+    !isSupersededRecoveryRecord(latestBySource, allRecoveries, record) &&
+    (!voterPeerIds.has(String(record.sourcePeerId)) ||
+      isPromotedTargetWithActiveSource(record, allRecoveries, voterPeerIds)));
   const last = leaderService.lastCompletedMembershipRecovery;
   if (last?.directSourceRetirement === true &&
       !voterPeerIds.has(String(last.sourcePeerId)) &&

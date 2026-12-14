@@ -49,12 +49,14 @@ import {
   isExcludedRecoveryServiceReplica,
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
+  isRecoverySourceAbsentFromVoters,
   markLocalReplicaExcludedFence,
   noteExcludedRecoveryServiceReplica,
   noteMembershipRecoveryOrFenceRowWritten,
   readCommittedMembershipRecoveriesIn,
   readCommittedMembershipRecoveryByEntryIn,
   readCommittedMembershipRecoveryByIdIn,
+  readCommittedSourceRecoveryForReplicaIn,
   readPartitionMemberBinding,
   recordPartitionMemberBinding,
   recoveryRowMatchesCommand,
@@ -305,6 +307,28 @@ function recordedMembershipRecoveryAnswerOf(service, command, settled) {
   return null;
 }
 
+function maybeFenceAppliedExcludedSource(service, command) {
+  if (service.replicaId !== command.sourceReplicaId ||
+      !isRecoverySourceAbsentFromVoters(service.db, service, {
+        partition_id: command.partitionId,
+        source_peer_id: command.sourcePeerId,
+      })) {
+    return false;
+  }
+  markLocalReplicaExcludedFence(service, {
+    decisionId: command.decisionId,
+    partitionId: command.partitionId,
+    sourceReplicaId: command.sourceReplicaId,
+    sourcePeerId: command.sourcePeerId,
+    sourceNodeId: command.sourceNodeId,
+    sourceNodeBootIncarnation: command.sourceNodeBootIncarnation,
+    sourceReplicaCreatedAt: command.sourceReplicaCreatedAt,
+    configurationKey: command.configurationKey,
+    membershipGenerationIndex: command.membershipGenerationIndex,
+  });
+  return true;
+}
+
 function scheduleLocalExcludedFenceTeardown(service, record, afterCommit) {
   afterCommit(() => {
     void Promise.resolve(service.onExcludedMemberFenced?.(service, record))
@@ -397,20 +421,7 @@ function applyPartitionMembershipRecoveryCommand(service, committed) {
         replicaCreatedAt: command.targetReplicaCreatedAt,
       });
       reservePartitionRaftPeerIdentity(service, command.targetReplicaId);
-      if (service.replicaId === command.sourceReplicaId) {
-        markLocalReplicaExcludedFence(service, {
-          decisionId: command.decisionId,
-          partitionId: command.partitionId,
-          sourceReplicaId: command.sourceReplicaId,
-          sourcePeerId: command.sourcePeerId,
-          sourceNodeId: command.sourceNodeId,
-          sourceNodeBootIncarnation: command.sourceNodeBootIncarnation,
-          sourceReplicaCreatedAt: command.sourceReplicaCreatedAt,
-          configurationKey: command.configurationKey,
-          membershipGenerationIndex: command.membershipGenerationIndex,
-        });
-        locallyExcludedFenced = true;
-      }
+      locallyExcludedFenced = maybeFenceAppliedExcludedSource(service, command);
       record = readCommittedMembershipRecoveryByIdIn(
         service.db, command.decisionId);
       outcome = OUTCOME.COMMITTED;
@@ -505,6 +516,39 @@ function isPreviouslyReservedOrRecoveredReplica(leaderService, replicaId) {
     record.sourceReplicaId === replicaId || record.targetReplicaId === replicaId);
 }
 
+function isSourcePeerAbsentFromObservedOrDurableVoters(service, recovery, confState) {
+  const observedVoters = new Set([
+    ...(confState?.voters || []).map(String),
+    ...(confState?.votersOutgoing || []).map(String),
+  ]);
+  if (observedVoters.size > 0) {
+    return !observedVoters.has(String(recovery.sourcePeerId));
+  }
+  return isRecoverySourceAbsentFromVoters(service.db, service, {
+    partition_id: recovery.partitionId,
+    source_peer_id: recovery.sourcePeerId,
+  });
+}
+
+function reconcileLocalExcludedFenceAfterMembershipChange(service, confState = null) {
+  if (!service || service.isShutdown || service.excludedMemberGenerationFenced === true) {
+    return false;
+  }
+  const recovery = readCommittedSourceRecoveryForReplicaIn(service.db, service.replicaId);
+  if (!recovery || !isSourcePeerAbsentFromObservedOrDurableVoters(service, recovery, confState)) {
+    return false;
+  }
+  markLocalReplicaExcludedFence(service, recovery);
+  void Promise.resolve(service.onExcludedMemberFenced?.(service, recovery))
+    .catch((error) => {
+      service.logger?.debug?.(ERROR.RETIRED_MEMBER_FENCED, {
+        partitionId: service.partitionId,
+        error: error?.message ?? String(error),
+      });
+    });
+  return true;
+}
+
 export {
   applyPartitionMembershipRecoveryCommand,
   checkExcludedMemberEnvelopeFence,
@@ -520,6 +564,7 @@ export {
   readCommittedMembershipRecoveriesIn,
   readCommittedMembershipRecoveryByIdIn,
   readPartitionMemberBinding,
+  reconcileLocalExcludedFenceAfterMembershipChange,
   recordPartitionMemberBinding,
   registerRecoveryPublicationPartitionService,
   resolveAuthoritativeMemberBinding,

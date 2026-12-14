@@ -16,6 +16,8 @@ import {discardParticipantSessions} from
   './partition-participant-transaction-session.js';
 import {runLeaderDeterminismSelfCheck} from
   './partition-participant-transaction-self-check.js';
+import {reconcileLocalExcludedFenceAfterMembershipChange} from
+  './partition-membership-recovery.js';
 
 const {
   INITIAL_PARTITION_IDS,
@@ -269,6 +271,29 @@ function isPromotedLearnerVoterObservation(service, observation) {
   return voterSetContainsServiceReplica(voterSet, service);
 }
 
+function promoteObservedLearnerToFollower(service, observation) {
+  if (!isPromotedLearnerVoterObservation(service, observation)) {
+    return;
+  }
+  service.role = RaftRole.FOLLOWER;
+  service.isJoiningExistingGroup = false;
+  service.learnerBootstrapped = true;
+  service.cancelLearnerPromotionMonitor?.();
+  service.queueRoleUpdate?.(RaftRole.FOLLOWER);
+  if (service.isLeader === true) {
+    service.updateRebalancerLeadership?.();
+  }
+}
+
+function handlePartitionMembershipChangedObservation(service, observation, emit) {
+  syncPartitionDeferredSchedulingFlag(service);
+  reconcileLocalExcludedFenceAfterMembershipChange(service, observation?.confState ?? null);
+  promoteObservedLearnerToFollower(service, observation);
+  emit({confState: observation?.confState ?? null,
+    commitIndex: observation?.commitIndex ?? null,
+    appliedIndex: observation?.appliedIndex ?? null});
+}
+
 function relayPartitionConsensusObservations(service) {
   attachPartitionClockObligationBridge(service);
   const emit = (fields) => service.emit(
@@ -276,22 +301,8 @@ function relayPartitionConsensusObservations(service) {
     {partitionId: service.partitionId, replicaId: service.replicaId,
       ...fields},
   );
-  service.raft.subscribe(RAFT_EVENT.MEMBERSHIP_CHANGED, (observation) => {
-    syncPartitionDeferredSchedulingFlag(service);
-    if (isPromotedLearnerVoterObservation(service, observation)) {
-      service.role = RaftRole.FOLLOWER;
-      service.isJoiningExistingGroup = false;
-      service.learnerBootstrapped = true;
-      service.cancelLearnerPromotionMonitor?.();
-      service.queueRoleUpdate?.(RaftRole.FOLLOWER);
-      if (service.isLeader === true) {
-        service.updateRebalancerLeadership?.();
-      }
-    }
-    emit({confState: observation?.confState ?? null,
-      commitIndex: observation?.commitIndex ?? null,
-      appliedIndex: observation?.appliedIndex ?? null});
-  });
+  service.raft.subscribe(RAFT_EVENT.MEMBERSHIP_CHANGED, (observation) =>
+    handlePartitionMembershipChangedObservation(service, observation, emit));
   service.raft.subscribe(RAFT_EVENT.CONF_CHANGE_APPLIED, (settlement) => {
     syncPartitionDeferredSchedulingFlag(service);
     if ((settlement?.confChangeEntries ?? 0) > 0) {

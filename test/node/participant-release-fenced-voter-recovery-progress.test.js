@@ -59,6 +59,7 @@ import {
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
   markLocalReplicaExcludedFence,
+  reconcileLocalExcludedFenceAfterMembershipChange,
   recordPartitionMemberBinding,
   stagePartitionMembershipRecoveryIntent,
 } from '../../src/partition/partition-membership-recovery.js';
@@ -781,8 +782,9 @@ async (t) => {
   assert.equal(stepDownAns.status, ReplicaOperationResponseStatus.NOT_FOUND,
     'STEP_DOWN_REPLICA on fenced replica must answer NOT_FOUND');
 
-  // D1: applyPartitionMembershipRecoveryCommand on the excluded source itself schedules
-  // onExcludedMemberFenced via afterCommit.
+  // D1: applyPartitionMembershipRecoveryCommand on the excluded source while it is
+  // STILL in confState.voters MUST NOT prematurely self-fence; once RemoveNode commits
+  // (removing targetForApply from confState.voters), local fence + teardown fire immediately.
   const targetForApply = ctx.peer4;
   const targetHandler = ctx.handlers[3];
   const membership = await readPartitionCommittedMembership(
@@ -813,13 +815,27 @@ async (t) => {
     afterRollback: () => assert.fail('unexpected rollback'),
   });
   for (const cb of afterCommit) cb();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(teardownCalls.length, 0,
+    'intent apply while still in confState.voters must NOT prematurely tear down voter');
+  assert.equal(isLocalReplicaExcludedFenced(targetForApply), false,
+    'source still in confState.voters must NOT be prematurely fenced on intent apply');
+  assert.equal(targetForApply.isShutdown, false);
+
+  const remainingVoters = membership.voters
+    .map(String)
+    .filter((id) => id !== deriveCanonicalPeerIdString(targetForApply.replicaId));
+  reconcileLocalExcludedFenceAfterMembershipChange(targetForApply, {
+    voters: remainingVoters,
+    votersOutgoing: [],
+  });
   await waitForCondition(() => teardownCalls.length > 0 && targetForApply.isShutdown, BUDGET_MS);
   assert.equal(teardownCalls.length, 1,
-    'applyPartitionMembershipRecoveryCommand must schedule onExcludedMemberFenced in afterCommit');
+    'removing source from confState.voters must trigger onExcludedMemberFenced teardown');
   assert.equal(teardownCalls[0].replicaId, targetForApply.replicaId);
   assert.equal(targetHandler.localServices.has(targetForApply.replicaId), false,
-    'fenced replica detached from localServices on Raft apply');
-  assert.equal(targetForApply.isShutdown, true, 'fenced replica shut down on Raft apply');
+    'fenced replica detached from localServices after RemoveNode commit');
+  assert.equal(targetForApply.isShutdown, true, 'fenced replica shut down after RemoveNode commit');
 });
 
 test('Defect E: QueryExecutor quarantines RETIRED_MEMBER_FENCED addresses on delivery reply ' +
