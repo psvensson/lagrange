@@ -20,6 +20,10 @@ import {
   hasSubqueryCteOrCompound,
 } from './distributed/distributed-select-fanout-soundness.js';
 import {
+  evaluateTablePartitionMapCompleteness,
+  hasCompleteTablePartitions,
+} from '../partition/partition-routing-completeness.js';
+import {
   createTimeoutBudget,
   resolveControlPlaneAuthoritativeQueryTimeoutMs,
 } from '../control-plane/timeout-budget.js';
@@ -44,6 +48,8 @@ const LOCAL_STR_NUMBER = 'number';
 const TIMEOUT_MESSAGE_REGEX = /\b(?:timed?\s*out|timeout|deadline)\b/iu;
 const CANCELLED_MESSAGE_REGEX = /\b(?:cancel(?:led|ed)?|aborted)\b/iu;
 const REQUIRED_CATALOG_RESULT_COUNT = 3;
+const MAX_STRADDLE_REFRESH_ATTEMPTS = 3;
+const STRADDLE_REFRESH_BACKOFF_MS = 25;
 
 const METADATA_AUTHORITY_REFRESH_OUTCOME = Object.freeze({
   FOUND: 'FOUND',
@@ -84,34 +90,25 @@ function isCancellationRequested(cancellationToken) {
 }
 
 function readTimeoutBudgetRemainingMs(timeoutBudget, nowFn) {
-  if (!timeoutBudget || typeof timeoutBudget !== LOCAL_STR_OBJECT) {
-    return null;
-  }
+  if (!timeoutBudget || typeof timeoutBudget !== LOCAL_STR_OBJECT) return null;
   const remaining = getRemainingBudgetMs(timeoutBudget, {now: nowFn});
-  return Number.isFinite(remaining) ?
-    Math.max(0, Math.floor(remaining)) :
-    null;
+  return Number.isFinite(remaining) ? Math.max(0, Math.floor(remaining)) : null;
 }
 
 function readDeadlineRemainingMs(queryOptions, nowFn) {
   const deadline = queryOptions?.deadlineAtMs ?? queryOptions?.deadlineMs;
-  if (typeof deadline !== LOCAL_STR_NUMBER || !Number.isFinite(deadline)) {
-    return null;
-  }
+  if (typeof deadline !== LOCAL_STR_NUMBER || !Number.isFinite(deadline)) return null;
   return Math.max(0, Math.floor(deadline - nowFn()));
 }
 
 function readExplicitTimeoutMs(queryOptions) {
   const timeout = queryOptions?.timeoutMs ?? queryOptions?.queryTimeoutMs;
-  if (typeof timeout !== LOCAL_STR_NUMBER || !Number.isFinite(timeout)) {
-    return null;
-  }
+  if (typeof timeout !== LOCAL_STR_NUMBER || !Number.isFinite(timeout)) return null;
   return Math.max(0, Math.floor(timeout));
 }
 
 function resolveRemainingLookupBudgetMs(engine, queryOptions = {}) {
-  const nowFn =
-    typeof engine?.nowFn === LOCAL_STR_FUNCTION ? engine.nowFn : Date.now;
+  const nowFn = typeof engine?.nowFn === LOCAL_STR_FUNCTION ? engine.nowFn : Date.now;
   const candidates = [
     readTimeoutBudgetRemainingMs(queryOptions?.timeoutBudget, nowFn),
     readDeadlineRemainingMs(queryOptions, nowFn),
@@ -155,14 +152,14 @@ function buildUnavailableFailureResult(tableName, reason, detailError = '') {
     reason,
     error,
     errorCode,
+    ...(errorCode === METADATA_AUTHORITY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE ?
+      {deferRetry: true} :
+      {}),
   };
 }
 
 function buildFoundRefreshResult(applied) {
-  return {
-    outcome: METADATA_AUTHORITY_REFRESH_OUTCOME.FOUND,
-    applied: Boolean(applied),
-  };
+  return {outcome: METADATA_AUTHORITY_REFRESH_OUTCOME.FOUND, applied: Boolean(applied)};
 }
 
 function buildAbsentRefreshResult(tableName) {
@@ -175,12 +172,8 @@ function buildAbsentRefreshResult(tableName) {
   };
 }
 
-function buildUnavailableRefreshResult(tableName, reason, detailMessage = '') {
-  const errorResponse = buildUnavailableFailureResult(
-    tableName,
-    reason,
-    detailMessage,
-  );
+function buildUnavailableRefreshResult(tableName, reason, detailMessage = '', extra = {}) {
+  const errorResponse = buildUnavailableFailureResult(tableName, reason, detailMessage);
   return {
     outcome: METADATA_AUTHORITY_REFRESH_OUTCOME.UNAVAILABLE,
     applied: false,
@@ -189,6 +182,7 @@ function buildUnavailableRefreshResult(tableName, reason, detailMessage = '') {
     errorCode: errorResponse.errorCode,
     errorResponse,
     failure: errorResponse,
+    ...extra,
   };
 }
 
@@ -211,46 +205,32 @@ function classifyFailureReason(errorMessage, errorCode = '') {
 }
 
 function hasDirectControlPlaneAuthority(engine, gateway) {
-  const cdcService =
-    typeof gateway.resolveCdcIntegrationService === LOCAL_STR_FUNCTION ?
-      gateway.resolveCdcIntegrationService() :
-      engine?.cdcIntegrationService;
-  if (
-    typeof cdcService?.executeAuthoritativeSystemTableRead ===
-    LOCAL_STR_FUNCTION
-  ) {
+  const cdcService = typeof gateway.resolveCdcIntegrationService === LOCAL_STR_FUNCTION ?
+    gateway.resolveCdcIntegrationService() :
+    engine?.cdcIntegrationService;
+  if (typeof cdcService?.executeAuthoritativeSystemTableRead === LOCAL_STR_FUNCTION) {
     return true;
   }
   return Boolean(engine?.getAuthoritativeControlPlaneView?.());
 }
 
 function hasRoutableSystemCatalogPartitions(engine, tableName) {
-  if (SELF_ROUTED_AUTHORITY_TABLES.has(tableName)) {
-    return false;
-  }
+  if (SELF_ROUTED_AUTHORITY_TABLES.has(tableName)) return false;
   return [TABLES.TABLES, TABLES.PARTITIONS, TABLES.SERVICES].every(
-    (catalogTable) =>
-      (engine?.getTablePartitions?.(catalogTable)?.length || 0) > 0,
+    (catalogTable) => (engine?.getTablePartitions?.(catalogTable)?.length || 0) > 0,
   );
 }
 
 function isGatewayConfigured(gateway) {
-  return Boolean(
-    gateway && typeof gateway.readAuthoritativeRows === LOCAL_STR_FUNCTION,
-  );
+  return Boolean(gateway && typeof gateway.readAuthoritativeRows === LOCAL_STR_FUNCTION);
 }
 
 function canReadGatewayForTableMetadata(engine, gateway, tableName) {
-  if (!isGatewayConfigured(gateway)) {
-    return false;
-  }
-  const boundEngine =
-    typeof gateway.resolveSqlQueryEngine === LOCAL_STR_FUNCTION ?
-      gateway.resolveSqlQueryEngine() :
-      null;
-  if (boundEngine !== engine) {
-    return true;
-  }
+  if (!isGatewayConfigured(gateway)) return false;
+  const boundEngine = typeof gateway.resolveSqlQueryEngine === LOCAL_STR_FUNCTION ?
+    gateway.resolveSqlQueryEngine() :
+    null;
+  if (boundEngine !== engine) return true;
   return hasDirectControlPlaneAuthority(engine, gateway) ||
     hasRoutableSystemCatalogPartitions(engine, tableName);
 }
@@ -492,8 +472,7 @@ function findCachedRowByField(store, tableName, keyField, key) {
     return store.find(tableName, (c) => c?.[keyField] === key) || null;
   }
   if (typeof store.getAll === LOCAL_STR_FUNCTION) {
-    const rows = store.getAll(tableName) || [];
-    return rows.find((c) => c?.[keyField] === key) || null;
+    return (store.getAll(tableName) || []).find((c) => c?.[keyField] === key) || null;
   }
   return null;
 }
@@ -501,16 +480,12 @@ function findCachedRowByField(store, tableName, keyField, key) {
 function findExistingCachedRow(store, tableName, row) {
   if (!store || !row || typeof row !== LOCAL_STR_OBJECT) return null;
   const key = resolveSystemCacheRowKey(tableName, row);
-  if (
-    typeof key === LOCAL_STR_STRING &&
-    key.length > 0 &&
-    typeof store.get === LOCAL_STR_FUNCTION
-  ) {
+  if (typeof key === LOCAL_STR_STRING && key.length > 0 &&
+      typeof store.get === LOCAL_STR_FUNCTION) {
     const direct = store.get(tableName, key);
     if (direct) return direct;
   }
-  const keyField = getSystemCachePrimaryKeyField(tableName);
-  return findCachedRowByField(store, tableName, keyField, key);
+  return findCachedRowByField(store, tableName, getSystemCachePrimaryKeyField(tableName), key);
 }
 
 function filterChangedRows(store, tableName, rows) {
@@ -523,9 +498,7 @@ function filterChangedRows(store, tableName, rows) {
 }
 
 function resolveBatchObservedAtMs(results) {
-  if (!Array.isArray(results)) {
-    return null;
-  }
+  if (!Array.isArray(results)) return null;
   const timestamps = results
     .map((r) => r?.readAuthorityWitness?.observedAtMs)
     .filter((t) => Number.isFinite(t) && t >= 0);
@@ -535,13 +508,7 @@ function resolveBatchObservedAtMs(results) {
 function applyTableResultToStore(store, gateway, tableName, result, options = {}) {
   const changedRows = filterChangedRows(store, tableName, result?.rows);
   if (changedRows.length === 0) return false;
-  return applyAuthoritativeSystemTableRowsToCache(
-    gateway,
-    store,
-    tableName,
-    changedRows,
-    options,
-  );
+  return applyAuthoritativeSystemTableRowsToCache(gateway, store, tableName, changedRows, options);
 }
 
 function authorityOptionsFor(batchObservedAtMs, result) {
@@ -559,32 +526,22 @@ function applyAuthoritativeRowsToStore(store, gateway, results, tableName = null
     isInvalidCatalogReadResult, authorityOptionsFor,
   });
   const [tableResult, partitionResult, serviceResult] = results;
-  const tableApplied = applyTableResultToStore(
-    store, gateway, TABLES.TABLES, tableResult,
-    authorityOptionsFor(observedAtMs, tableResult));
+  // Apply PARTITIONS and SERVICES before TABLES so concurrent readers never observe an
+  // advanced active_partition_version before its partition rows and replica endpoints exist.
   const partitionApplied = applyTableResultToStore(
     store, gateway, TABLES.PARTITIONS, partitionResult,
     authorityOptionsFor(observedAtMs, partitionResult));
   const serviceApplied = applyTableResultToStore(
     store, gateway, TABLES.SERVICES, serviceResult,
     authorityOptionsFor(observedAtMs, serviceResult));
-  return evicted || tableApplied || partitionApplied || serviceApplied;
+  const tableApplied = applyTableResultToStore(
+    store, gateway, TABLES.TABLES, tableResult,
+    authorityOptionsFor(observedAtMs, tableResult));
+  return evicted || partitionApplied || serviceApplied || tableApplied;
 }
 
 function hasAnyRowInResult(result) {
   return Array.isArray(result?.rows) && result.rows.length > 0;
-}
-
-function resolveMetadataPresence(engine, tableName, results = null) {
-  if (Array.isArray(results)) {
-    return {
-      hasTableMetadata: hasAnyRowInResult(results[0]),
-      hasPartitions: hasAnyRowInResult(results[1]),
-    };
-  }
-  const hasTableMetadata = Boolean(engine?.getTableInfo?.(tableName));
-  const hasPartitions = (engine?.getTablePartitions?.(tableName)?.length || 0) > 0;
-  return {hasTableMetadata, hasPartitions};
 }
 
 function resolveStoreAndGateway(engine) {
@@ -596,9 +553,11 @@ function resolveStoreAndGateway(engine) {
 }
 
 function settleUnreadableGatewayOutcome(engine, gateway, tableName) {
-  const presence = resolveMetadataPresence(engine, tableName);
-  if (presence.hasTableMetadata && presence.hasPartitions) return buildFoundRefreshResult(false);
-  if (isGatewayConfigured(gateway) || presence.hasTableMetadata) {
+  const tableInfo = engine?.getTableInfo?.(tableName) || null;
+  if (hasCompleteTablePartitions(engine, tableName, tableInfo)) {
+    return buildFoundRefreshResult(false);
+  }
+  if (isGatewayConfigured(gateway) || Boolean(tableInfo)) {
     return buildUnavailableRefreshResult(
       tableName, METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED);
   }
@@ -618,12 +577,49 @@ function settleFetchedMetadataOutcome(engine, store, gateway, context) {
   const applied = applyAuthoritativeRowsToStore(store, gateway, fetchOutcome.results, tableName);
   const tableInfo = engine?.getTableInfo?.(tableName);
   const partitions = engine?.getTablePartitions?.(tableName) || [];
-  if (!tableInfo || partitions.length === 0) {
+  const completeness = evaluateTablePartitionMapCompleteness(tableInfo, partitions);
+  if (!tableInfo || !completeness.complete) {
     return buildUnavailableRefreshResult(
       tableName, METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED, '',
+      {incompletePartitionMap: true, completeness},
     );
   }
   return buildFoundRefreshResult(applied);
+}
+
+function waitStraddleRetryDelay(delayMs, cancellationToken) {
+  if (isCancellationRequested(cancellationToken) || delayMs <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let off = null;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      off?.();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(true), delayMs);
+    const cancel = () => {
+      clearTimeout(timer);
+      done(false);
+    };
+    const unsubscribe = cancellationToken?.onCancel?.(cancel);
+    off = unsubscribe ? () => unsubscribe() : () => cancellationToken?.offCancel?.(cancel);
+  });
+}
+
+async function fetchAndSettleWithStraddleBound(
+  engine, store, gateway, tableName, lookupOptions, attempt = 1,
+) {
+  const fetchOutcome = await fetchAuthoritativeTableRows(engine, gateway, tableName, lookupOptions);
+  const settled = settleFetchedMetadataOutcome(engine, store, gateway, {tableName, fetchOutcome});
+  if (!settled.incompletePartitionMap || attempt >= MAX_STRADDLE_REFRESH_ATTEMPTS) return settled;
+  const remainingMs = resolveRemainingLookupBudgetMs(engine, lookupOptions);
+  const delayMs = Math.min(STRADDLE_REFRESH_BACKOFF_MS, Math.max(0, remainingMs));
+  const waited = await waitStraddleRetryDelay(delayMs, lookupOptions?.cancellationToken || null);
+  if (!waited) return settled;
+  return fetchAndSettleWithStraddleBound(
+    engine, store, gateway, tableName, lookupOptions, attempt + 1);
 }
 
 async function refreshTableRoutingMetadataFromAuthority(
@@ -636,10 +632,7 @@ async function refreshTableRoutingMetadataFromAuthority(
   if (!store || !canReadGatewayForTableMetadata(engine, gateway, tableName)) {
     return settleUnreadableGatewayOutcome(engine, gateway, tableName);
   }
-  const fetchOutcome = await fetchAuthoritativeTableRows(
-    engine, gateway, tableName, lookupOptions,
-  );
-  return settleFetchedMetadataOutcome(engine, store, gateway, {tableName, fetchOutcome});
+  return fetchAndSettleWithStraddleBound(engine, store, gateway, tableName, lookupOptions, 1);
 }
 
 function hasRoutableTablePlan(tablePlan) {
@@ -659,7 +652,9 @@ function collectColdSelectTables(engine, ast, distributedPlan) {
     }
     const plan = distributedPlan.tablePlans.get(alias || tableName) ||
       distributedPlan.tablePlans.get(tableName) || null;
-    if (!engine.getTableInfo(tableName) || !hasRoutableTablePlan(plan)) {
+    const tableInfo = engine.getTableInfo(tableName);
+    if (!tableInfo || !hasRoutableTablePlan(plan) ||
+        !hasCompleteTablePartitions(engine, tableName, tableInfo)) {
       seen.add(tableName);
       coldTables.push(tableName);
     }
@@ -694,7 +689,7 @@ function validatePlannedSelectTable(engine, tableName, alias, distributedPlan) {
   if (!tableInfo) return {errorResponse: buildTableNotFoundFailureResult(tableName)};
   const plan = distributedPlan.tablePlans.get(alias || tableName) ||
     distributedPlan.tablePlans.get(tableName) || null;
-  if (!hasRoutableTablePlan(plan)) {
+  if (!hasRoutableTablePlan(plan) || !hasCompleteTablePartitions(engine, tableName, tableInfo)) {
     return {
       errorResponse: buildUnavailableFailureResult(
         tableName, METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED),
@@ -748,8 +743,10 @@ async function resolveSelectExecutionPlanWithAuthorityRefresh(
   };
 }
 
-function isWriteTableMetadataCold(tableInfo, tablePlan) {
-  return !tableInfo || !hasRoutableTablePlan(tablePlan);
+function isWriteTableMetadataCold(engine, tableName, tableInfo, tablePlan) {
+  return !tableInfo ||
+    !hasRoutableTablePlan(tablePlan) ||
+    !hasCompleteTablePartitions(engine, tableName, tableInfo);
 }
 
 async function resolveWriteExecutionPlanWithAuthorityRefresh(
@@ -758,11 +755,10 @@ async function resolveWriteExecutionPlanWithAuthorityRefresh(
   const {sessionId, queryOptions = {}, planStatement} = context;
   const tableName = ast.table;
   const planningStartTimeMs = Date.now();
-  let distributedPlan = planStatement(
-    engine.distributedQueryPlanner, ast, params, {sessionId});
+  let distributedPlan = planStatement(engine.distributedQueryPlanner, ast, params, {sessionId});
   let tableInfo = engine.getTableInfo(tableName);
   let tablePlan = distributedPlan.tablePlans.get(tableName) || null;
-  if (isWriteTableMetadataCold(tableInfo, tablePlan)) {
+  if (isWriteTableMetadataCold(engine, tableName, tableInfo, tablePlan)) {
     const refreshResult = await engine.refreshTableRoutingMetadataFromAuthority(
       tableName, queryOptions);
     if (refreshResult.outcome !== METADATA_AUTHORITY_REFRESH_OUTCOME.FOUND) {
@@ -773,7 +769,7 @@ async function resolveWriteExecutionPlanWithAuthorityRefresh(
     tablePlan = distributedPlan.tablePlans.get(tableName) || null;
   }
   const planningDurationMs = Date.now() - planningStartTimeMs;
-  if (isWriteTableMetadataCold(tableInfo, tablePlan)) {
+  if (isWriteTableMetadataCold(engine, tableName, tableInfo, tablePlan)) {
     const response = tableInfo ?
       buildUnavailableFailureResult(
         tableName, METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED) :
@@ -782,8 +778,7 @@ async function resolveWriteExecutionPlanWithAuthorityRefresh(
   }
   const dualWriteMigration = engine.getActiveDualWriteMigration(tableInfo);
   return {
-    settled: false, distributedPlan, tablePlan, tableInfo,
-    dualWriteMigration, planningDurationMs,
+    settled: false, distributedPlan, tablePlan, tableInfo, dualWriteMigration, planningDurationMs,
   };
 }
 

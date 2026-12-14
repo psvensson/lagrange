@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 336,
-    "query-sql": 263,
+    "query-sql": 264,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 196,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3119,
-  "digest": "fnv1a32-158adde2",
+  "censusSize": 3120,
+  "digest": "fnv1a32-7654d879",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-bd3cd8e1",
+  "observationDigest": "fnv1a32-d78fe269",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1978,6 +1978,7 @@
     "test/query/strategy-selector.test.js": "query-sql",
     "test/query/system-table-ingress-boundary-adversarial.test.js": "query-sql",
     "test/query/table-creation-service.test.js": "query-sql",
+    "test/query/torn-partition-map-routing-completeness.test.js": "query-sql",
     "test/query/transaction-begin-collision-production.test.js": "query-sql",
     "test/query/transaction-coordinator-participant-protocol.test.js": "query-sql",
     "test/query/transaction-coordinator-settlement.test.js": "query-sql",
@@ -23826,6 +23827,17 @@
         "src/runtime/sql-query-loop-runtime-module.js",
         "src/transport/transport-semantic-outcome.js",
         "test/helpers/pgwire-auth-handler.js",
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/query/torn-partition-map-routing-completeness.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/query/distributed/distributed-transaction-commit-point.js",
+        "src/query/distributed/distributed-write-coordinator.js",
         "test/test-helpers/participant-protocol-double.js",
         "test/test-helpers/transaction-persistence-gateway.js"
       ]

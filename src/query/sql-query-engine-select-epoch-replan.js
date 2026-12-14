@@ -40,6 +40,7 @@ import {
   normalizeQueryOptions,
   readSharedDeadlineBudget,
   refreshAllAuthoritativeTables,
+  refreshAllAuthoritativeTablesOutcome,
   sleepWithCancellation,
   tablesEpochOrPartitionsSignatureOf,
   tablesRoutingSignatureOf,
@@ -164,6 +165,13 @@ async function waitBackoffAndRefreshTables(state, attempt) {
   return refreshAllAuthoritativeTables(engine, affectedTables, nextOpts);
 }
 
+function isUnusableSelectRefreshSummary(refreshSummary, classification) {
+  if (refreshSummary.anyAbsent) return true;
+  const routingUnavailableOnly = classification.routingMetadataUnavailable &&
+    !classification.explicitEpochCode;
+  return routingUnavailableOnly && !refreshSummary.allFound;
+}
+
 async function handleExplicitTxFailure(
   state, attempt, outcome, classification, plannedSig, plannedEpochSig,
 ) {
@@ -173,8 +181,10 @@ async function handleExplicitTxFailure(
   } = state;
   await transactionRead?.releaseAttemptReadOnlyParticipants?.(beforeReadOnlyKeys);
   const refreshOpts = buildAttemptQueryOptions(opts, sharedBudget, nowFn);
-  const exists = await refreshAllAuthoritativeTables(engine, affectedTables, refreshOpts);
-  if (!exists) {
+  const refreshSummary = await refreshAllAuthoritativeTablesOutcome(
+    engine, affectedTables, refreshOpts,
+  );
+  if (isUnusableSelectRefreshSummary(refreshSummary, classification)) {
     return {action: SELECT_REPLAN_ACTION.RETURN, value: settleOutcome(outcome)};
   }
   const afterSig = tablesRoutingSignatureOf(engine, affectedTables);
@@ -210,8 +220,12 @@ async function handleAutocommitFailure(state, attempt, outcome, classification, 
     return {action: SELECT_REPLAN_ACTION.RETURN, value: settleOutcome(outcome)};
   }
   const refreshOpts = buildAttemptQueryOptions(opts, sharedBudget, nowFn);
-  const exists = await refreshAllAuthoritativeTables(engine, affectedTables, refreshOpts);
-  if (!exists) {
+  const routingUnavailableOnly = classification.routingMetadataUnavailable &&
+    !classification.explicitEpochCode;
+  const refreshSummary = await refreshAllAuthoritativeTablesOutcome(
+    engine, affectedTables, refreshOpts,
+  );
+  if (refreshSummary.anyAbsent || (routingUnavailableOnly && !refreshSummary.allFound)) {
     return {action: SELECT_REPLAN_ACTION.RETURN, value: settleOutcome(outcome)};
   }
   const afterSig = tablesRoutingSignatureOf(engine, affectedTables);
@@ -219,7 +233,7 @@ async function handleAutocommitFailure(state, attempt, outcome, classification, 
     return {action: SELECT_REPLAN_ACTION.RETRY};
   }
   const transitionActive = hasAnyActiveTopologyTransition(engine, affectedTables);
-  if (classification.preSubmissionRouteOnly && !transitionActive) {
+  if ((classification.preSubmissionRouteOnly || routingUnavailableOnly) && !transitionActive) {
     return {action: SELECT_REPLAN_ACTION.RETURN, value: settleOutcome(outcome)};
   }
   const ready = await waitBackoffAndRefreshTables(state, attempt);

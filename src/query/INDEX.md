@@ -122,7 +122,7 @@ documentClass: generated
 - [sql-query-engine-request-dispatch.js](sql-query-engine-request-dispatch.js) - Canonical SqlRequest execution-mode dispatch. (importers: few)
 - [sql-query-engine-routing-metadata-methods.js](sql-query-engine-routing-metadata-methods.js) - Check whether one partition service row is available in local cache. (importers: few)
 - [sql-query-engine-select-epoch-replan.js](sql-query-engine-select-epoch-replan.js) - Canonical stale-epoch and split-retirement SELECT replanning owner. (importers: one)
-- [sql-query-engine-select-execution.js](sql-query-engine-select-execution.js) - Create one control-plane timeout budget. (importers: few)
+- [sql-query-engine-select-execution.js](sql-query-engine-select-execution.js) - Allocate one nested timeout budget from the remaining deadline. (importers: few)
 - [sql-query-engine-service-lifecycle-execution.js](sql-query-engine-service-lifecycle-execution.js) - SQL-engine dispatch for the first-class service lifecycle statement family. (importers: few)
 - [sql-query-engine-shared.js](sql-query-engine-shared.js) - SQL Query Engine - Main entry point for SQL query processing. (importers: hub)
 - [sql-query-engine-statement-admission.js](sql-query-engine-statement-admission.js) - Statement admission refusals the engine answers before it executes: a statement sent for an explicit transaction the... (importers: many)

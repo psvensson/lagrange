@@ -12,6 +12,7 @@ import {
   resolveDeclaredPrimaryKeyColumns,
   resolveDeclaredTableSchema,
 } from '../partition/partition-boundary-representation.js';
+import {assertCompleteTablePartitionMap} from '../partition/partition-routing-completeness.js';
 import {
   QUERY_AST_NODE,
   QUERY_OPERATOR,
@@ -336,12 +337,27 @@ function collectServiceDirectoryPartitions(indexService, targetSet) {
   return matching.length > 0 ? [matching] : [];
 }
 
+function validateDiscoveredTargetPartitions(indexService, targetSet, merged) {
+  if (merged.length === 0) return merged;
+  for (const target of targetSet) {
+    const targetPartitions = targetSet.size === 1 ?
+      merged :
+      merged.filter((p) => matchesAnyTarget(p, new Set([target])));
+    if (targetPartitions.length === 0) continue;
+    const tableInfo = indexService?.sqlQueryEngine?.getTableInfo?.(target) ?? null;
+    assertCompleteTablePartitionMap(target, tableInfo, targetPartitions);
+  }
+  return merged;
+}
+
 function discoverPartitionsForTargets(indexService, runtimeState, targetNames) {
   const targetSet = new Set(targetNames.filter(Boolean));
   if (targetSet.size === 0) return [];
   const enginePartitions = collectEnginePartitions(indexService, targetSet);
   if (enginePartitions.length > 0) {
-    return mergePartitionsById(enginePartitions);
+    return validateDiscoveredTargetPartitions(
+      indexService, targetSet, mergePartitionsById(enginePartitions),
+    );
   }
   const collected = [
     ...collectCachePartitions(indexService, targetSet),
@@ -349,7 +365,9 @@ function discoverPartitionsForTargets(indexService, runtimeState, targetNames) {
   ];
   const fromGateway = runtimeState.partitionRows.filter((p) => matchesAnyTarget(p, targetSet));
   if (fromGateway.length > 0) collected.push(fromGateway);
-  return mergePartitionsById(collected);
+  return validateDiscoveredTargetPartitions(
+    indexService, targetSet, mergePartitionsById(collected),
+  );
 }
 
 function buildPkEqualityWhereAst(pkCols) {

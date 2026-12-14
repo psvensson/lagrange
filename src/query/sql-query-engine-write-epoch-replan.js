@@ -13,35 +13,67 @@
  * the current partition epoch, sharing one caller deadline across all attempts.
  */
 import {carriesSplitDescriptorIntent} from '../partition/partition-split-descriptor-command.js';
+import {hasCompleteTablePartitions} from '../partition/partition-routing-completeness.js';
+import {METADATA_AUTHORITY_REFRESH_OUTCOME} from
+  './sql-query-engine-metadata-authority-refresh.js';
 import {
   buildAttemptQueryOptions,
   canReplanAttempt,
   classifyEpochReplanFailure,
   computeReplanBackoffDelayMs,
+  hasAnyActiveTopologyTransition,
   isCancellationRequested,
   normalizeQueryOptions,
   readSharedDeadlineBudget,
   refreshAuthoritativeTableMetadata,
+  refreshAuthoritativeTableMetadataOutcome,
   sleepWithCancellation,
   tableRoutingSignatureOf,
 } from './sql-query-engine-epoch-replan-shared.js';
 
-function isPreExecutionStaleWriteResult(result) {
-  return Boolean(result && result.success === false &&
-    classifyEpochReplanFailure(result).eligible);
+function classifyPreExecutionStaleWrite(outcome, isResult) {
+  if (isResult && (!outcome || outcome.success !== false)) {
+    return null;
+  }
+  const classification = classifyEpochReplanFailure(outcome);
+  return classification.eligible ? classification : null;
 }
 
-function isPreExecutionStaleWriteError(error) {
-  return classifyEpochReplanFailure(error).eligible;
+function isRoutingUnavailableOnly(classification) {
+  return Boolean(classification?.routingMetadataUnavailable && !classification.explicitEpochCode);
 }
 
-async function prepareMetadataForNextReplan(state, attempt) {
+function shouldStopRoutingUnavailableReplan(engine, tableName, classification, beforeSig) {
+  if (!isRoutingUnavailableOnly(classification)) return false;
+  if (tableRoutingSignatureOf(engine, tableName) !== beforeSig) return false;
+  if (hasAnyActiveTopologyTransition(engine, [tableName])) return false;
+  return hasCompleteTablePartitions(engine, tableName);
+}
+
+function shouldContinueAfterBackoffRefresh(
+  engine, tableName, beforeSig, nextOutcome, classification,
+) {
+  if (nextOutcome === METADATA_AUTHORITY_REFRESH_OUTCOME.ABSENT) return false;
+  if (!isRoutingUnavailableOnly(classification)) return true;
+  return nextOutcome === METADATA_AUTHORITY_REFRESH_OUTCOME.FOUND &&
+    (tableRoutingSignatureOf(engine, tableName) !== beforeSig ||
+      hasAnyActiveTopologyTransition(engine, [tableName]));
+}
+
+async function prepareMetadataForNextReplan(state, attempt, classification) {
   const {engine, tableName, opts, sharedBudget, nowFn} = state;
   const beforeSig = tableRoutingSignatureOf(engine, tableName);
   const attemptOpts = buildAttemptQueryOptions(opts, sharedBudget, nowFn);
-  const existsBefore = await refreshAuthoritativeTableMetadata(engine, tableName, attemptOpts);
-  if (!existsBefore) return false;
+  const outcome = await refreshAuthoritativeTableMetadataOutcome(engine, tableName, attemptOpts);
+  if (outcome === METADATA_AUTHORITY_REFRESH_OUTCOME.ABSENT) return false;
+  if (isRoutingUnavailableOnly(classification) &&
+      outcome === METADATA_AUTHORITY_REFRESH_OUTCOME.UNAVAILABLE) {
+    return false;
+  }
   if (tableRoutingSignatureOf(engine, tableName) !== beforeSig) return true;
+  if (shouldStopRoutingUnavailableReplan(engine, tableName, classification, beforeSig)) {
+    return false;
+  }
   const delayMs = computeReplanBackoffDelayMs(attempt, sharedBudget, nowFn);
   if (delayMs <= 0) return false;
   const waited = await sleepWithCancellation(
@@ -49,7 +81,10 @@ async function prepareMetadataForNextReplan(state, attempt) {
   );
   if (!waited || isCancellationRequested(opts.cancellationToken)) return false;
   const nextOpts = buildAttemptQueryOptions(opts, sharedBudget, nowFn);
-  return refreshAuthoritativeTableMetadata(engine, tableName, nextOpts);
+  const nextOutcome = await refreshAuthoritativeTableMetadataOutcome(engine, tableName, nextOpts);
+  return shouldContinueAfterBackoffRefresh(
+    engine, tableName, beforeSig, nextOutcome, classification,
+  );
 }
 
 async function shouldRetryStaleRoutingKeyCandidate(state, attempt, attemptOpts, error) {
@@ -72,19 +107,19 @@ async function executeReplanAttempt(state, attempt) {
     if (await shouldRetryStaleRoutingKeyCandidate(state, attempt, attemptOpts, error)) {
       return executeReplanAttempt(state, attempt + 1);
     }
-    if (!isPreExecutionStaleWriteError(error) ||
-        !canReplanAttempt(attempt, opts, sharedBudget, nowFn)) {
+    const classification = classifyPreExecutionStaleWrite(error, false);
+    if (!classification || !canReplanAttempt(attempt, opts, sharedBudget, nowFn)) {
       throw error;
     }
-    const ready = await prepareMetadataForNextReplan(state, attempt);
+    const ready = await prepareMetadataForNextReplan(state, attempt, classification);
     if (!ready) throw error;
     return executeReplanAttempt(state, attempt + 1);
   }
-  if (!isPreExecutionStaleWriteResult(result) ||
-      !canReplanAttempt(attempt, opts, sharedBudget, nowFn)) {
+  const classification = classifyPreExecutionStaleWrite(result, true);
+  if (!classification || !canReplanAttempt(attempt, opts, sharedBudget, nowFn)) {
     return result;
   }
-  const ready = await prepareMetadataForNextReplan(state, attempt);
+  const ready = await prepareMetadataForNextReplan(state, attempt, classification);
   if (!ready) return result;
   return executeReplanAttempt(state, attempt + 1);
 }

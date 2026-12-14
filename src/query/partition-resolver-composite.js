@@ -261,7 +261,6 @@ function pruneCompositePartitionsByPrefix(partitions, keyColumns, columnConditio
   return {
     partitionIds: matched,
     predicateShape: PREDICATE_SHAPE.RANGE,
-    ...(matched.length === ZERO ? {prunedEmpty: true} : {}),
   };
 }
 
@@ -390,7 +389,7 @@ function resolveCompositeKeyPartitions(
         return formatCompositeResolutionResult(isDirectCall, {
           partitionIds,
           predicateShape: keysetPruned.predicateShape,
-          ...(partitionIds.length === ZERO ? {prunedEmpty: true} : {}),
+          ...(keysetPruned.contradiction === true ? {prunedEmpty: true} : {}),
         });
       }
     }

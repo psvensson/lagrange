@@ -382,6 +382,27 @@ function evaluatePartitionEntryAgainstBounds(entry, bounds, totalColumns) {
  * @param {Object} options.resolver - PartitionResolver instance.
  * @return {{matchedBounds: Array, predicateShape: string}|null}
  */
+function hasContradictoryKeysetBounds(bounds) {
+  const lowerBounds = bounds.filter((b) => b.direction === KEYSET_DIRECTION.GT);
+  const upperBounds = bounds.filter((b) => b.direction === KEYSET_DIRECTION.LT);
+  for (const lower of lowerBounds) {
+    for (const upper of upperBounds) {
+      const len = Math.min(lower.cursor.length, upper.cursor.length);
+      const compared = compareTupleAgainstPrefix(
+        lower.cursor.slice(ZERO, len), upper.cursor.slice(ZERO, len),
+      );
+      if (compared.status !== COMPARE_STATUS.COMPARABLE) continue;
+      if (compared.cmp > ZERO) return true;
+      if (compared.cmp === ZERO &&
+          lower.cursor.length === upper.cursor.length &&
+          (!lower.inclusive || !upper.inclusive)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function pruneCompositePartitionsByKeysetDisjunction({
   whereClause,
   keyColumns,
@@ -403,6 +424,13 @@ function pruneCompositePartitionsByKeysetDisjunction({
   if (bounds.length === ZERO) {
     return null;
   }
+  if (hasContradictoryKeysetBounds(bounds)) {
+    return {
+      matchedBounds: [],
+      predicateShape: PREDICATE_SHAPE.RANGE,
+      contradiction: true,
+    };
+  }
   const totalColumns = keyColumns.length;
   const matchedBounds = [];
   for (const entry of decodedBounds) {
@@ -417,6 +445,7 @@ function pruneCompositePartitionsByKeysetDisjunction({
   return {
     matchedBounds,
     predicateShape: PREDICATE_SHAPE.RANGE,
+    contradiction: false,
   };
 }
 

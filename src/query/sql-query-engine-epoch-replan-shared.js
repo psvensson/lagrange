@@ -97,6 +97,12 @@ function isTransitionActiveEntry(entry) {
       entry.failureCode === PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_TRANSITION_ACTIVE);
 }
 
+function isRoutingMetadataUnavailableEntry(entry) {
+  return isObjectRecord(entry) &&
+    (entry.errorCode === QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE ||
+      entry.code === QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE);
+}
+
 function hasUnknownOrCommittedOutcome(failure, entries) {
   if (isStatementWriteOutcomeUnknown(failure) || isWriteOutcomeUnknown(failure) ||
       hasAnyCommittedParticipantEvidence(failure)) {
@@ -114,6 +120,7 @@ function classifyEpochReplanFailure(failure) {
       eligible: false,
       explicitEpochCode: false,
       preSubmissionRouteOnly: false,
+      routingMetadataUnavailable: false,
       evidenceDeferred: false,
       transitionActive: false,
     };
@@ -124,6 +131,7 @@ function classifyEpochReplanFailure(failure) {
       eligible: false,
       explicitEpochCode: false,
       preSubmissionRouteOnly: false,
+      routingMetadataUnavailable: false,
       evidenceDeferred: false,
       transitionActive: false,
     };
@@ -131,10 +139,12 @@ function classifyEpochReplanFailure(failure) {
   const all = [failure, ...entries];
   const explicitEpochCode = all.some(hasExplicitTopologyEpochRefusalCode);
   const preSubmissionRoute = all.some(hasPreSubmissionRouteUnavailableDisposition);
+  const routingMetadataUnavailable = all.some(isRoutingMetadataUnavailableEntry);
   return {
-    eligible: explicitEpochCode || preSubmissionRoute,
+    eligible: explicitEpochCode || preSubmissionRoute || routingMetadataUnavailable,
     explicitEpochCode,
-    preSubmissionRouteOnly: !explicitEpochCode && preSubmissionRoute,
+    preSubmissionRouteOnly: !explicitEpochCode && !routingMetadataUnavailable && preSubmissionRoute,
+    routingMetadataUnavailable,
     evidenceDeferred: all.some(isEvidenceDeferredEntry),
     transitionActive: all.some(isTransitionActiveEntry),
   };
@@ -272,18 +282,31 @@ function sleepWithCancellation(delayMs, timeSource, cancellationToken) {
   });
 }
 
-async function refreshAuthoritativeTableMetadata(engine, tableName, attemptOpts) {
+async function refreshAuthoritativeTableMetadataOutcome(engine, tableName, attemptOpts) {
   const result = await engine.refreshTableRoutingMetadataFromAuthority(tableName, attemptOpts);
-  return result?.outcome !== METADATA_AUTHORITY_REFRESH_OUTCOME.ABSENT;
+  return result?.outcome ? result.outcome : METADATA_AUTHORITY_REFRESH_OUTCOME.FOUND;
+}
+
+async function refreshAuthoritativeTableMetadata(engine, tableName, attemptOpts) {
+  const outcome = await refreshAuthoritativeTableMetadataOutcome(engine, tableName, attemptOpts);
+  return outcome !== METADATA_AUTHORITY_REFRESH_OUTCOME.ABSENT;
+}
+
+async function refreshAllAuthoritativeTablesOutcome(engine, tableNames, attemptOpts) {
+  const outcomes = await Promise.all(
+    tableNames.map((tableName) =>
+      refreshAuthoritativeTableMetadataOutcome(engine, tableName, attemptOpts),
+    ),
+  );
+  return {
+    allFound: outcomes.every((outcome) => outcome === METADATA_AUTHORITY_REFRESH_OUTCOME.FOUND),
+    anyAbsent: outcomes.some((outcome) => outcome === METADATA_AUTHORITY_REFRESH_OUTCOME.ABSENT),
+  };
 }
 
 async function refreshAllAuthoritativeTables(engine, tableNames, attemptOpts) {
-  const results = await Promise.all(
-    tableNames.map((tableName) =>
-      refreshAuthoritativeTableMetadata(engine, tableName, attemptOpts),
-    ),
-  );
-  return results.every((exists) => exists === true);
+  const summary = await refreshAllAuthoritativeTablesOutcome(engine, tableNames, attemptOpts);
+  return !summary.anyAbsent;
 }
 
 export {
@@ -296,7 +319,9 @@ export {
   normalizeQueryOptions,
   readSharedDeadlineBudget,
   refreshAllAuthoritativeTables,
+  refreshAllAuthoritativeTablesOutcome,
   refreshAuthoritativeTableMetadata,
+  refreshAuthoritativeTableMetadataOutcome,
   sleepWithCancellation,
   tableRoutingSignatureOf,
   tablesEpochOrPartitionsSignatureOf,
