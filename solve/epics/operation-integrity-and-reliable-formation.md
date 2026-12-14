@@ -127,15 +127,17 @@ invalid evidence before integration.
 **Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators (merged via PR #261 at `b15710d98`). It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize roadmap reallocation without owner approval.
 
 **Last reconciled:** 14 December 2026, against published baseline
-`864ece5a620211fa191326d0c7b09c7d4f6e840c` (`origin/main`: `v0.4.4` `dee0bcb70`
+`8896276db0a9ce1aaea30254699052763f977132` (`origin/main`: `v0.4.4` `dee0bcb70`
 plus PR #261 `b15710d98`, PR #262 `ab57d5f3c`, Release Apparatus v0.4.5
 `4c4cf65d4`, Core v0.4.5 composed stack `06fd7ab91`, Track A durable-rejoin /
 retiring continuation repair `6e7cb4fcf`, Multi-Raft Inc 1a-1d `6ddb30b93`,
 Track 1 participant-release `b8596f623`, Native Raft Inc 2a `e877f2b10` +
 Inc 2b F2 `7f0e68cdf`/`8dd0db9e1`, `TransactionCustodyBarrier` W1-W6 model
 `ee43e575e`, lab pacing `77b9f520f`, Track 2 Restart #6 & post-restart
-convergence stack through `14c006015`, and committed-voter learner-to-follower
-transition `864ece5a6`), under rule-set revision 6.
+convergence stack through `14c006015`, committed-voter learner-to-follower
+transition `864ece5a6`, CI duplication/navigability/wake/learner-monitor repairs
+`0b82f5d5e`, and the composed blocker-closure stack `43cba36ed..8896276db`),
+under rule-set revision 6.
 This section indexes current observations and next actions. Linked contracts,
 Quest records and original evidence retain their authority. Note: `v0.4.5`
 apparatus and Core changes on `main` are not equivalent to declaring `v0.4.5`
@@ -591,6 +593,132 @@ separate and gated on remaining product blockers and explicit authorization.
        in-flight `running.has(partitionId)` wake to `+1000ms`
        `BOUND.RECOVERY_RETRY_MS`, leaving a stale boot timer that re-opened
        `services-p1` when CI contention pushed `controlWindowMs > 1000ms`).
+     - **Hosted `422878147` / `0b82f5d5e` / `8896276db` CI dispositions &
+       ratchets:**
+       - Predecessor `49307529183` (`422878147`): `gate` `success` with 2
+         first-attempt `ordinary` failures (`519/521`;
+         `single-path-partition-cutover.test.js:376` and
+         `participant-release-protocol.test.js:937`, both passed standalone
+         retry); `analysis` failed `test:metrics:from-report` (`32/1027` vs
+         `32/1025`).
+       - `49310173275` (`0b82f5d5e`): `gate` (`151725278268`) `success` (`0`
+         first-attempt failures, `0` retries; `ordinary` 66/66, `bootstrap`
+         2/2); `analysis` (`151752518021`) `success` (39/39 audits, tightened
+         duplication ratchets `src+scripts` 31/1003 and `test` 573/20341);
+         `lagrange-scenario-a-live-admission` (`49310173299`) `success`.
+       - `49343569382` (`8896276db`): `gate` (`151845163883`) `success`
+         (**792/792** test files / 34,158 assertions, **0** first-attempt
+         failures, **0** retries); `analysis` (`151868709265`) `success`
+         (39/39 audits, complexity ratchet tightened `1534 -> 1533`);
+         `lagrange-scenario-a-live-admission` (`49343570183`) `success`.
+     - **GCP spend ledger reconciliation (0 further GCP expenditure):**
+       Audited all five `045` ledgers preserved in
+       `track-restart6-20261213/test-output/gcp-spend/lagrange-bench-045{,b,c,d,e}-ledger.json`:
+       5/5 `torn-down` with `cleanupVerified: true`, backed by 5 separate
+       `operator:peter` approvals in `/tmp/gcp-spend-045{,b,c,d,e}/` (3
+       pre-run aborts `045`/`045b`/`045c` plus live runs `045d`/`045e`;
+       combined `3,379s` / `56.3m`, `7.5089` VM-hrs, `~$1.11` compute /
+       `~$1.47` compute+SSD prorated non-billed estimate, `isBilledCost:
+       false`). Two earlier Dec 3-4 v0.4.3 ledgers also verified `torn-down` /
+       `cleanupVerified: true`. Zero further GCP expenditure was initiated
+       during blocker closure and qualification; all reproduction and
+       qualification ran exclusively on the home lab.
+     - **Composed blocker-closure stack landed on `main` (`0b82f5d5e..8896276db`,
+       independently `APPROVE`d by `subagent:0bb7cd5a`):**
+       (1) `43cba36ed`: abort unreleasable partial genesis founding cohorts on
+       sibling founder failure (closing the `0b82f5d5e` live `rolling-restart`
+       300s deadlock);
+       (2) `ba090cba4`: fail-closed complete contiguous table partition-map
+       enforcement (`ROUTING_METADATA_UNAVAILABLE` on torn CDC visibility
+       between `tables-p1` and `partitions-p1`, closing Blocker #3
+       `No partition found for key`), INT4 `probe_value` readback alignment
+       (closing Blocker #1a `readback_row_mismatch:public-pg-wire`, zero row
+       loss), and `REMOVAL_FENCED` failure-detail preservation;
+       (3) `78e2565a1`: scope priority cutover wakes to priority partitions
+       with pending release or recovery work (closing the repeat
+       `participant-release-protocol.test.js:937` CI flake);
+       (4) `9bd4178d7`: reconcile historical startup priority-spread snapshots
+       against final active voters (closing Blocker #1b torn-time
+       `priority_recovery_rebalancer_handoff_stalled` false report);
+       (5) `693a39404` + `00dd813cf` + `92faec1ab` + `a003365a9`: eliminate
+       the three Blocker #2 Seed Node 1 ELU amplification drivers (busy-only
+       service placement pass & idle adaptive-budget wake suppression,
+       reservation gate on PENDING reconcile + stale PENDING dispatch refresh
+       + bootstrap-enriched `stepsHistory[0]`, raw planning projection miss
+       deduplication + async diagnostics memo + non-priority candidate base
+       memo; `SEALED_RIG_HEAVY_BUILDS` tightened `60 -> 50` and complexity
+       ratchet tightened `1534 -> 1533`);
+       (6) `0021cca04` + `8896276db`: close all 4 blocking and 3 secondary
+       adversarial review findings (load-readiness and service-predicate
+       completeness in planning base memo, early-return `lastPassHadUnmetDemand`
+       + direct-sensor wake lift + failed-pass service scope retention,
+       isolated async diagnostics memo, durable unpublished recovery priority
+       cutover wake witness, active-version partition filtering in global-index
+       reconciliation, partial-reconciliation startup-snapshot pruning, active
+       sibling abort guard, T7 carrier-set placement of
+       `BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS`, and test-fixture partition-map
+       alignment).
+     - **Local home-lab physical qualification on exact published `8896276db`
+       (`srcFingerprint: 0cb34b1d88a6d751`, zero GCP spend; historical
+       `0a39d4f50` rolling-restart and `864ece5a6` Scenario A/B attributions
+       above remain preserved separately):**
+       - **3-host `fresh-formation-user-table-routability`** (`tv-dator`,
+         `adams-gamla`, `adam-laptop`, image `0da6d257154a`, archived at
+         `test-output/qual-8896276db/fresh-formation-report.json`): **1/1
+         PASS** (`141.4s`, `formationSatisfied: true`, `firstUnmet: null`).
+       - **7-on-3 `rolling-restart`** (`tv-dator`, `adams-gamla`,
+         `lenovo-laptop`, 3+2+2, archived at
+         `test-output/qual-8896276db/rolling-restart-report.json`): **1/1
+         PASS** (`773.4s`, **6/6** sequential restarts closed, `816/818` ops =
+         `99.75%`, `p50=355ms`, `p95=2,722ms`, `p99=5,451ms`,
+         `acknowledgedWriteVisibility`: `400/400` `visible_everywhere` across
+         all 7 nodes, `lossDetected: false`, `0` invariant breaches, `0`
+         unexpected node exits).
+       - **3-host Scenario A (`qual-8896276db-scenario-a-r001`)**
+         (`adams-gamla`, `lenovo-laptop`, `tv-dator`; client `adam-laptop`;
+         persistent bind storage; OCI image `lagrange:0.4.4-8896276db`
+         `contentIdentity: sha256:be8305d8...`, summary at
+         `test-output/qual-8896276db/scenario-a-summary.json`): **PASS**
+         (`exitCode: 0`, `formationReadyMs=124.3s`, **33/33**
+         `scenario-a-semantic-v2` proof IDs passed including container-restart
+         durability `storageContinuity: "preserved"`, `100` offered / `99`
+         committed / `1` conflictExhausted / `0` unresolved / `0`
+         transportFailures, exec `p50=819ms` / `p95=2,976ms` / `p99=4,052ms`,
+         exact final-state deltas `orders +51`, `history +35`, `new_order +43`,
+         `order_line +548`, `finalStateStatus: "reconciled"`).
+       - **3-host Scenario B v3 matched workload (`b0-lab-partitioned-v3`,
+         `w4@10x200`, 200 decisions, 77,824 rows across 18 RF=3 partitions,
+         same 3 wired hosts & OCI image):**
+         - Attempt 1 (`qual-8896276db-scenario-b-v3-r001`, preserved at
+           `test-output/qual-8896276db/scenario-b-v3-summary.json`): confirmed
+           Blocker #3 gone (`formationReadyMs=133.2s`,
+           `dataset_loaded_and_verified` `seedVerified: true` with `0`
+           `No partition found for key` errors, `partition_layout_settled`
+           18/18 RF=3), then failed `service_definitions_deployed` when
+           periodic leader-spread handoff transferred `service_packages-p1`
+           1.9s before `related-account-risk` package insert during ~7.6 MB
+           single-TCP-socket WASM chunk HoL backpressure (`service_packages-p1`
+           completed `cut_over` 9s past the 30s write retry budget).
+         - Attempt 2 (`qual-8896276db-scenario-b-v3-r2-r001`, archived at
+           `test-output/qual-8896276db/scenario-b-v3-r2-summary.json`): **PASS**
+           (`exitCode: 0`, `formationReadyMs=133.9s`, all 7/7 setup phases
+           completed, **200/200 committed (`100%`)**, `0` conflicts/errors /
+           `0` transportFailures, **`7.996` committed decisions/sec**, exec
+           `p50=400.7ms` / `p95=754.8ms` / `p99=980.9ms`, end-to-end
+           `p50=1,015.9ms` / `p95=4,017.3ms` / `p99=5,193.5ms`,
+           `finalStateStatus: "reconciled"`, `corruptedRowCount: 0`, exact
+           SHA-256 digests verified across all 8 partitioned tables).
+     - **Non-mutating release preparation on `8896276db` (`v0.4.5` on hold):**
+       `release-preflight.js status` confirmed clean release content at
+       `origin/main` (`8896276db`, version `0.4.4`, no `v0.4.5` bump or tag).
+       Non-mutating `release-preflight.js prepare --stage-dir
+       test-output/qual-8896276db/release-candidate` (`proofObjectSha: null`,
+       zero Git/tag/registry mutations) returned `ok: true, outcome:
+       "PREPARED"` (`bundleSha256: sha256:65c1ad12...`; verified npm tarball,
+       SEA binaries, Helm chart, OCI Docker archive + Docker smoke test,
+       `SHA256SUMS`, release notes). `v0.4.5` stays on hold pending explicit
+       publication authorization (version bump, exact-SHA `release-full-v1` +
+       `release-artifact-v1` proofs, and tag/release publication).
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d, Native Raft Increment 2a/2b & Adversarial Metadata
    Consensus Study (Increment 1a-1d landed on `main` through `6ddb30b93`, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
