@@ -52,6 +52,6 @@ Every comparative result published before 2026-11-01 was withdrawn; the records 
 
 ## Sources
 
-- `data/tidb-comparison/raw-observations.ndjson` sha256:157d8d27d490f2184a1c47df3dcceecbee50d47fa4686f8b302b75b476e2c4f3
+- `data/tidb-comparison/raw-observations.ndjson` sha256:6b3dbdd88970db11c00e24a635d1373046d00b1bf8d9d6e52cc1c780197d299b
 - `data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson` sha256:79698d1b6cd709d227c9712e75c3471243ee99f473212c495ad15c6c1e96f32e
 - `data/tidb-comparison/invalidations.ndjson` sha256:7d77a1afee6b81cf6eebac7feb52584f3bb6cff0a06f91482bd839eb65d4de9e

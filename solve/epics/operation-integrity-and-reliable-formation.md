@@ -708,17 +708,59 @@ separate and gated on remaining product blockers and explicit authorization.
            `p50=1,015.9ms` / `p95=4,017.3ms` / `p99=5,193.5ms`,
            `finalStateStatus: "reconciled"`, `corruptedRowCount: 0`, exact
            SHA-256 digests verified across all 8 partitioned tables).
-     - **Non-mutating release preparation on `8896276db` (`v0.4.5` on hold):**
-       `release-preflight.js status` confirmed clean release content at
-       `origin/main` (`8896276db`, version `0.4.4`, no `v0.4.5` bump or tag).
+     - **Authorized GCP benchmark measurements on `bc31330a0` (`src/` byte-identical
+       to `8896276db`, OCI image
+       `europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:f3d077f6ae6bc74655fe92e2792da822c1999206040ce0e9991550c229c66b6a`,
+       `contentIdentity: sha256:be8305d8...`, Lagrange-only matched against
+       banked TiDB comparators, both allocations torn down and independently
+       verified `0` remaining VMs/disks/firewalls):**
+       - **`lagrange-bench-045f` (3 data + 1 client, `e2-standard-4`,
+         `50GB pd-ssd`, `europe-north1-a`, ledger reconciled
+         `cleanupVerified: true`):**
+         - **Scenario A (`gcp-045f-lagrange-sa-r001`):** **PASS**
+           (`state: completed`, `closureComplete: true`, **33/33**
+           `scenario-a-semantic-v2` proofs including restart durability,
+           `96/100` committed, `4` `conflictExhausted`, `0` errors/unresolved,
+           `finalState: reconciled`; total `475.54s` vs `485.87s` on `0.4.4`,
+           9-part semantic gate `144.88s` vs TiDB `152.03s`, 100-txn workload
+           `60.80s` vs `64.70s` on `0.4.4`). Recorded in
+           `data/tidb-comparison/raw-observations.ndjson`.
+         - **3-node Scenario B (`gcp-045f-lagrange-sbv3-r001`,
+           `b0-lab-partitioned-v3` on `50GB pd-ssd`):** hit `240.001s`
+           formation cap with `46/46` ready (`readyAttempts: 1/3` `stablePolls`
+           needed). Preserved append-only in `raw-observations.ndjson`.
+       - **`lagrange-bench-045g` (7 data + 1 client, `e2-standard-4`,
+         `100GB pd-ssd`, RF=3, `europe-north1-a`, strictly matching banked
+         7-VM TiDB comparator `gcp-xover7-tidb-v858-20261207`, ledger
+         reconciled `cleanupVerified: true`):**
+         - **7-node Scenario B v3 (`gcp-045g-sbv3-7node`, `b1-primary-v3`
+           1.0059 GiB / 1,245,184 rows):** 7-node formation **PASS**
+           (`261.152s`). `r001` (`w8@10x64`, fresh load): **PASS** (`776.34s`
+           load + `64.58s` streaming SHA-256 verify, **63 balanced partitions**
+           across all 7 nodes, **64/64 committed (`100%`)**, `64/64` oracle
+           verified, `finalState: reconciled`, **`3.552` dec/s**, exec
+           `p50/p95/p99 = 948/2,630/8,288 ms`, e2e
+           `2,979/11,737/11,892 ms`). `r002` (`w16@25x128`, retained dataset):
+           **126/128 committed (`98.4%`)**, `126/126` oracle verified,
+           `finalState: reconciled`, **`9.156` dec/s** (+2.58x vs `r001`),
+           exec `1,227/2,169/2,778 ms`, e2e `3,810/7,663/8,425 ms`. Two
+           requests at `+364ms/+366ms` into `r002` hit stale HTTP keep-alive
+           `ECONNRESET` on healthy `node-2` across the `64.35s`
+           warmup-to-measurement checksum gap vs Fastify's `72s`
+           `keepAliveTimeout` (`benchmark-oltp-attempt-capture.js:621`),
+           halting before `r003` (`w32@50x256`). Recorded in
+           `data/tidb-comparison/gcp-warm-session-measurements.json` and
+           regenerated `docs/benchmarks/`. Follow-up item: evict idle client
+           HTTP keep-alive sockets between warmup and measurement.
+     - **`v0.4.5` release authorization (14 December 2026):**
        Non-mutating `release-preflight.js prepare --stage-dir
-       test-output/qual-8896276db/release-candidate` (`proofObjectSha: null`,
-       zero Git/tag/registry mutations) returned `ok: true, outcome:
-       "PREPARED"` (`bundleSha256: sha256:65c1ad12...`; verified npm tarball,
-       SEA binaries, Helm chart, OCI Docker archive + Docker smoke test,
-       `SHA256SUMS`, release notes). `v0.4.5` stays on hold pending explicit
-       publication authorization (version bump, exact-SHA `release-full-v1` +
-       `release-artifact-v1` proofs, and tag/release publication).
+       test-output/qual-8896276db/release-candidate` (`proofObjectSha: null`)
+       returned `ok: true, outcome: "PREPARED"` (`bundleSha256:
+       sha256:65c1ad12...`). Following the GCP Scenario A PASS and 7-node
+       Scenario B `r001`/`r002` evidence above, the user authorized recording
+       these results and proceeding directly with the `v0.4.5` version bump,
+       exact-SHA `release-full-v1` + `release-artifact-v1` proofs, and `v0.4.5`
+       tag/release publication.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d, Native Raft Increment 2a/2b & Adversarial Metadata
    Consensus Study (Increment 1a-1d landed on `main` through `6ddb30b93`, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
