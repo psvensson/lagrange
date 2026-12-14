@@ -255,9 +255,6 @@ function voterSetContainsServiceReplica(voterSet, service) {
 }
 
 function isGrowthPromoteOwnedService(service) {
-  if (service?.replicaAdmissionRequest?.state === PENDING_ADMISSION_STATE) {
-    return false;
-  }
   return (
     service?.learnerFirstAdmission === true ||
     service?.openedAsCommittedRaftLearner === true ||
@@ -291,7 +288,9 @@ function promoteObservedLearnerToFollower(service, observation) {
   service.role = RaftRole.FOLLOWER;
   service.isJoiningExistingGroup = false;
   service.learnerBootstrapped = true;
-  service.cancelLearnerPromotionMonitor?.();
+  if (service.replicaAdmissionRequest?.state !== PENDING_ADMISSION_STATE) {
+    service.cancelLearnerPromotionMonitor?.();
+  }
   service.queueRoleUpdate?.(RaftRole.FOLLOWER);
   if (service.isLeader === true) {
     service.updateRebalancerLeadership?.();

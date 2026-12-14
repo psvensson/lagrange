@@ -438,6 +438,20 @@ class PartitionServiceLearnerPromotionMethods {
       this.drainLearnerPromotionWake();
     }
   }
+  async settlePendingReplicaAdmissionAfterPromotion() {
+    if (this.replicaAdmissionRequest?.state !== LOCAL_STR_PENDING) {
+      return;
+    }
+    await drivePendingReplicaAdmission(this);
+    if (
+      this.replicaAdmissionRequest?.state === LOCAL_STR_PENDING &&
+      this.isShutdown !== true
+    ) {
+      this.scheduleLearnerPromotion(
+        PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.DEFERRED_RECHECK,
+      );
+    }
+  }
   /**
    * The check body (gates in order); every deferral reschedules.
    * @return {Promise<void>}
@@ -445,6 +459,7 @@ class PartitionServiceLearnerPromotionMethods {
    */
   async runLearnerPromotionCheck() {
     if (!isCatchupLearnerRaftRole(this.role)) {
+      await this.settlePendingReplicaAdmissionAfterPromotion();
       return;
     }
     // A pending admission request rides this existing cadence: the
@@ -493,7 +508,7 @@ class PartitionServiceLearnerPromotionMethods {
           this.buildLearnerPromotionCountCheckPayload(observation, decision),
       });
       const hasPendingAdmission =
-        this.pendingReplicaAdmission?.state === LOCAL_STR_PENDING;
+        this.replicaAdmissionRequest?.state === LOCAL_STR_PENDING;
       if (decision.refused || hasPendingAdmission) {
         this.scheduleLearnerPromotion(
           PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.DEFERRED_RECHECK,
