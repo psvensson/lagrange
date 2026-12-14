@@ -1,3 +1,5 @@
+import {AddressManager} from '../address/address-manager.js';
+import {ENTITY_TYPE} from '../constants/index.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {resolvePartitionRetryDelayMs} from './query-execution-budget.js';
 import {
@@ -12,6 +14,24 @@ const {
   QUERY_ROUTING_REPAIR_REASON,
   isRemovalFencedWriteFailure,
 } = QUERY_EXECUTOR_SHARED;
+
+function parsePartitionRedirectAddress(address) {
+  const manager = AddressManager.getInstance();
+  if (!manager.validate(address).valid) return null;
+  const parsed = manager.parse(address);
+  if (parsed.serviceType !== ENTITY_TYPE.PARTITION) return null;
+  return {nodeId: parsed.nodeId, replicaId: parsed.serviceId};
+}
+
+function isKnownServiceAddress(serviceRows, address) {
+  return Array.isArray(serviceRows) &&
+    serviceRows.some((entry) => entry?.address === address);
+}
+
+function isNodeDeniedInSnapshot(routingSnapshot, nodeId) {
+  const denied = routingSnapshot?.deniedByNodeId;
+  return Boolean(denied && typeof denied === 'object' && Object.hasOwn(denied, nodeId));
+}
 
 function createPartitionCandidateEligibility(executor, partitionId, executionOptions) {
   // Straggler-hedge attempts must land on a different replica from their primary.
@@ -54,7 +74,16 @@ function createPartitionCandidateEligibility(executor, partitionId, executionOpt
     const candidate = {address, nodeId: row.node_id, replicaId: row.service_id || row.replica_id};
     return accepts(candidate, address, routingSnapshot) ? candidate : null;
   }
-  return {accepts, prioritize, resolve, redirectCandidate};
+  function unseenRedirectCandidate(address, originAddress, {routingSnapshot} = {}) {
+    if (!routingSnapshot || address === originAddress || !allowsAddress(address)) return null;
+    const parsed = parsePartitionRedirectAddress(address);
+    if (!parsed) return null;
+    if (isKnownServiceAddress(routingSnapshot.serviceRows, address)) return null;
+    if (isNodeDeniedInSnapshot(routingSnapshot, parsed.nodeId)) return null;
+    const candidate = {address, nodeId: parsed.nodeId, replicaId: parsed.replicaId};
+    return accepts(candidate, address, routingSnapshot) ? candidate : null;
+  }
+  return {accepts, prioritize, resolve, redirectCandidate, unseenRedirectCandidate};
 }
 
 function createPartitionCandidateDeliveryState({

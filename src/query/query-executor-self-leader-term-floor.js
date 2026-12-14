@@ -286,19 +286,30 @@ function buildTypedAuthorityError(message, code) {
   return Object.assign(new Error(message), {code});
 }
 
-function isRedirectRouteCurrent(router, ticket, routes, redirectCandidate, strictCanonical) {
-  const eligibleTarget = redirectCandidate ?
-    redirectCandidate(ticket.address, routes) :
-    null;
+function isAbsentRedirectTargetCurrent(
+  router, ticket, routes, candidateEligibility, strictCanonical, allowUnseenRedirect,
+) {
+  if (ticket.hadRoutableTarget) return false;
+  if (!strictCanonical) return true;
+  const origin = ticket.originTicket;
+  if (!allowUnseenRedirect || !origin || !isCurrentPeer(router, ticket)) return false;
+  if (!currentInCandidates(router, origin, routes?.candidates)) return false;
+  return Boolean(
+    candidateEligibility?.unseenRedirectCandidate?.(ticket.address, origin.address, routes),
+  );
+}
+
+function isRedirectRouteCurrent(
+  router, ticket, routes, candidateEligibility, strictCanonical, allowUnseenRedirect,
+) {
+  const eligibleTarget = candidateEligibility?.redirectCandidate?.(ticket.address, routes) ?? null;
   if (!eligibleTarget) {
-    return !strictCanonical && !ticket.hadRoutableTarget;
+    return isAbsentRedirectTargetCurrent(
+      router, ticket, routes, candidateEligibility, strictCanonical, allowUnseenRedirect,
+    );
   }
-  if (!matchesRoute(ticket, eligibleTarget) || !isCurrentPeer(router, ticket)) {
-    return false;
-  }
-  if (!strictCanonical) {
-    return true;
-  }
+  if (!matchesRoute(ticket, eligibleTarget) || !isCurrentPeer(router, ticket)) return false;
+  if (!strictCanonical) return true;
   return currentInCandidates(router, ticket, routes?.candidates) ||
     (Boolean(ticket.originTicket) &&
       currentInCandidates(router, ticket.originTicket, routes?.candidates));
@@ -324,11 +335,7 @@ function isRedirectReading(reading) {
 }
 
 function resolveStrictRouteCurrencyOption(
-  options,
-  executionOptions,
-  forRead,
-  readDelivery,
-  requireCanonicalLeader,
+  options, executionOptions, forRead, readDelivery, requireCanonicalLeader,
 ) {
   if (typeof options.strictRouteCurrency === 'boolean') {
     return forRead && options.strictRouteCurrency;
@@ -358,6 +365,8 @@ function normalizeInvocationTrackerOptions(options = {}) {
   const preserveCommittedWritePastDeadline = shouldPreserveCommittedWritePastDeadline(
     options, executionOptions, forRead,
   );
+  const explicitStrictRouteCurrency = options.strictRouteCurrency === true ||
+    executionOptions?.strictRouteCurrency === true;
   const strictRouteCurrency = resolveStrictRouteCurrencyOption(
     options, executionOptions, forRead, readDelivery, requireCanonicalLeader,
   );
@@ -366,6 +375,7 @@ function normalizeInvocationTrackerOptions(options = {}) {
     cancellationToken: options.cancellationToken || null,
     candidateEligibility: options.candidateEligibility || null,
     executionOptions,
+    explicitStrictRouteCurrency,
     forRead,
     getRemainingExecutionBudgetMs: options.getRemainingExecutionBudgetMs || null,
     isSuccessfulResponse: options.isSuccessfulResponse || defaultIsSuccessfulResponse,
@@ -379,17 +389,9 @@ function normalizeInvocationTrackerOptions(options = {}) {
 
 function createInvocationTermFloorTracker(executor, partitionId, rawOptions = {}) {
   const {
-    buildSuccessResult,
-    cancellationToken,
-    candidateEligibility,
-    executionOptions,
-    forRead,
-    getRemainingExecutionBudgetMs,
-    isSuccessfulResponse,
-    preserveCommittedWritePastDeadline,
-    readDelivery,
-    resolveCandidates,
-    strictRouteCurrency,
+    buildSuccessResult, cancellationToken, candidateEligibility, executionOptions,
+    explicitStrictRouteCurrency, forRead, getRemainingExecutionBudgetMs, isSuccessfulResponse,
+    preserveCommittedWritePastDeadline, readDelivery, resolveCandidates, strictRouteCurrency,
   } = normalizeInvocationTrackerOptions(rawOptions);
   const router = executor?.messageRouter ?? null;
   const explicitDeadlineMs = resolveExplicitDeadlineMs(executionOptions);
@@ -477,11 +479,8 @@ function createInvocationTermFloorTracker(executor, partitionId, rawOptions = {}
     }
     if (ticket.isRedirect) {
       return isRedirectRouteCurrent(
-        router,
-        ticket,
-        routes,
-        candidateEligibility?.redirectCandidate,
-        requireStrictCurrency,
+        router, ticket, routes, candidateEligibility, requireStrictCurrency,
+        !explicitStrictRouteCurrency,
       );
     }
     return currentInCandidates(router, ticket, routes.candidates);
@@ -777,6 +776,7 @@ function createInvocationTermFloorTracker(executor, partitionId, rawOptions = {}
       return termFloor;
     },
     observe,
+    allowsUnseenRedirectTarget: () => !explicitStrictRouteCurrency,
     requiresCanonicalRouteCurrency: () => strictRouteCurrency,
     resolveRoutes,
     shouldRefreshRoutesOnCompletion: () => strictRouteCurrency,

@@ -175,9 +175,20 @@ function createRecoveryReadDelivery(executor, options = {}) {
       isCurrentPeer(router, ticket);
   }
 
+  function isPendingTicketCurrent(ticket, candidates) {
+    if (ticket.isRedirect && ticket.hadRoutableTarget === false) {
+      return Boolean(ticket.originTicket) &&
+        isCurrentPeer(router, ticket) &&
+        currentIn(ticket.originTicket, candidates);
+    }
+    return currentIn(ticket, candidates);
+  }
+
   function reconcile(candidates) {
     for (const [address, record] of pending) {
-      if (!currentIn(record.ticket, candidates)) cancelSupersededRoute(address, record);
+      if (!isPendingTicketCurrent(record.ticket, candidates)) {
+        cancelSupersededRoute(address, record);
+      }
     }
   }
 
@@ -241,13 +252,18 @@ function createRecoveryReadDelivery(executor, options = {}) {
       !pending.has(candidate.address) && canSelect(candidate, mayRetry)),
     throwIfAborted: () => signal.throwIfAborted(),
     async redirect({origin, address, request, admission, submit,
-      resolveRoutes, redirectCandidate}) {
+      resolveRoutes, redirectCandidate, unseenRedirectCandidate, allowUnseenRedirect}) {
+      if (address === origin?.address) return RECOVERY_REDIRECT_REFUSED;
       const initial = resolveRoutes();
-      const target = redirectCandidate(address, initial);
-      if (!target || !currentIn(origin, initial.candidates)) return RECOVERY_REDIRECT_REFUSED;
+      if (!currentIn(origin, initial.candidates)) return RECOVERY_REDIRECT_REFUSED;
+      const routableTarget = redirectCandidate(address, initial);
+      const target = routableTarget ||
+        (allowUnseenRedirect === true && unseenRedirectCandidate ?
+          unseenRedirectCandidate(address, origin.address, initial) : null);
+      if (!target) return RECOVERY_REDIRECT_REFUSED;
       const result = await start({
         address,
-        hadRoutableTarget: true,
+        hadRoutableTarget: Boolean(routableTarget),
         isRedirect: true,
         originTicket: origin,
         request,
@@ -304,6 +320,7 @@ async function deliverLeaderRedirect({
   admission,
   submit,
   redirectCandidate,
+  unseenRedirectCandidate = null,
 }) {
   if (readDelivery) {
     return readDelivery.redirect({
@@ -314,6 +331,8 @@ async function deliverLeaderRedirect({
       submit,
       resolveRoutes: () => invocation.resolveRoutes(),
       redirectCandidate,
+      unseenRedirectCandidate,
+      allowUnseenRedirect: invocation.allowsUnseenRedirectTarget?.() === true,
     });
   }
   const resolvedTarget = resolveDirectRedirectTarget({
@@ -467,7 +486,9 @@ async function executePartitionLeaderRedirectAttempt(context) {
   const redirectOutcome = await deliverLeaderRedirect({
     address: redirectAddress, invocation,
     origin: activeTicket, participantNodeId: redirectParticipantNodeId, readDelivery,
-    redirectCandidate: candidateEligibility.redirectCandidate, request: redirectRequest,
+    redirectCandidate: candidateEligibility.redirectCandidate,
+    unseenRedirectCandidate: candidateEligibility.unseenRedirectCandidate,
+    request: redirectRequest,
     admission, submit: markRecoverySubmission,
   });
   if (redirectOutcome === RECOVERY_REDIRECT_REFUSED) {

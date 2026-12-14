@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2724,
+    "unit": 2725,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3112,
-  "digest": "fnv1a32-fe3bbb7b",
+  "censusSize": 3113,
+  "digest": "fnv1a32-d9973ede",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1879,6 +1879,7 @@
     "test/query/queryable-core-j2-sql-key-read-journey.test.js": "unit",
     "test/query/read-completion-authority-and-storage-term.test.js": "unit",
     "test/query/readiness-routing-denial-observability.test.js": "unit",
+    "test/query/recovery-read-unseen-leader-redirect.test.js": "unit",
     "test/query/redirected-write-target-cooldown.test.js": "unit",
     "test/query/reduce-by-key.test.js": "unit",
     "test/query/reduce-continuation.test.js": "unit",

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3085,
+    "ordinary": 3086,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3112,
-  "digest": "fnv1a32-f57d89f1",
+  "censusSize": 3113,
+  "digest": "fnv1a32-d2f55256",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1878,6 +1878,7 @@
     "test/query/queryable-core-j2-sql-key-read-journey.test.js": "ordinary",
     "test/query/read-completion-authority-and-storage-term.test.js": "ordinary",
     "test/query/readiness-routing-denial-observability.test.js": "ordinary",
+    "test/query/recovery-read-unseen-leader-redirect.test.js": "ordinary",
     "test/query/redirected-write-target-cooldown.test.js": "ordinary",
     "test/query/reduce-by-key.test.js": "ordinary",
     "test/query/reduce-continuation.test.js": "ordinary",
