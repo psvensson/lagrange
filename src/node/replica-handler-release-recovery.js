@@ -159,27 +159,50 @@ function createParticipantReleaseRecovery(handler) {
       service.partitionId === partitionId && !service.isShutdown);
   }
 
+  function nextRunnableDue() {
+    let next = Infinity;
+    for (const [partitionId, due] of pending.entries()) {
+      if (running.has(partitionId)) continue;
+      if (due < next) next = due;
+    }
+    return next;
+  }
+
+  function clearTimer() {
+    if (timer !== null) {
+      timer.source.clearTimeout(timer.handle);
+      timer = null;
+    }
+  }
+
+  function failPendingTimer(error) {
+    timer = null;
+    const stranded = [...pending.keys()];
+    pending.clear();
+    for (const partitionId of stranded) {
+      report(partitionId, {outcome: OUTCOME.UNAVAILABLE,
+        missingFact: RELEASE_RECOVERY_FACT.TIMER,
+        reason: String(error?.message ?? error)});
+    }
+  }
+
   function arm() {
-    if (stopped || timer !== null || pending.size === 0 ||
+    if (stopped || pending.size === 0 ||
         running.size >= MAX_CONCURRENT_ATTEMPTS) return;
-    const next = Math.min(...pending.values());
+    const next = nextRunnableDue();
+    if (!Number.isFinite(next)) return;
+    if (timer !== null && timer.due <= next) return;
+    clearTimer();
     try {
       // Keep the original scheduler with this timer. A later handler clock
       // replacement may schedule new work, but must never clear a handle
       // owned by another clock's recovery lane.
       const source = handler.timeSource;
       const handle = source.setTimeout(dispatch, Math.max(0, next - now()));
-      timer = Object.freeze({source, handle});
+      timer = Object.freeze({source, handle, due: next});
       handle?.unref?.();
     } catch (error) {
-      timer = null;
-      const stranded = [...pending.keys()];
-      pending.clear();
-      for (const partitionId of stranded) {
-        report(partitionId, {outcome: OUTCOME.UNAVAILABLE,
-          missingFact: RELEASE_RECOVERY_FACT.TIMER,
-          reason: String(error?.message ?? error)});
-      }
+      failPendingTimer(error);
     }
   }
 
@@ -188,18 +211,14 @@ function createParticipantReleaseRecovery(handler) {
     const due = now() + delay;
     pending.set(partitionId, Math.min(pending.get(partitionId) ?? due, due));
     // A new owner event may need to wake sooner than an old recovery retry.
-    if (timer !== null) timer.source.clearTimeout(timer.handle);
-    timer = null;
+    clearTimer();
     arm();
   }
 
   function dischargePartition(partitionId) {
     pending.delete(partitionId);
     reported.delete(partitionId);
-    if (pending.size === 0 && timer !== null) {
-      timer.source.clearTimeout(timer.handle);
-      timer = null;
-    }
+    if (pending.size === 0) clearTimer();
   }
 
   function report(partitionId, answer) {
@@ -219,10 +238,19 @@ function createParticipantReleaseRecovery(handler) {
       {partitionId, ...fields, ...captureParticipantReleaseRecoveryDetail(answer)});
   }
 
+  function scheduleHeldCadence(partitionId) {
+    if (stopped || !partitionId || hosted(partitionId).length === 0) return;
+    // A synchronous wake emitted while observing a held status coalesces into
+    // this held turn so the fixed owner cadence is preserved.
+    pending.set(partitionId, now() + BOUND.RECOVERY_RETRY_MS);
+    clearTimer();
+    arm();
+  }
+
   function settleNoLeader(partitionId, services, observed) {
     if (observed.held !== null) {
       report(partitionId, statusReportOf(observed.held));
-      enqueue(partitionId, BOUND.RECOVERY_RETRY_MS);
+      scheduleHeldCadence(partitionId);
     } else if (observed.unavailable !== null) {
       report(partitionId, statusReportOf(observed.unavailable));
     } else if (services.length === 0) {
@@ -467,7 +495,7 @@ function createParticipantReleaseRecovery(handler) {
     if (stopped || handler.shuttingDown) return;
     const currentNow = now();
     const readyEntries = [...pending.entries()]
-      .filter(([, due]) => due <= currentNow)
+      .filter(([partitionId, due]) => !running.has(partitionId) && due <= currentNow)
       .sort(([leftId, leftDue], [rightId, rightDue]) => {
         const rankDiff = releasePartitionPriorityRank(leftId) -
           releasePartitionPriorityRank(rightId);
@@ -475,10 +503,6 @@ function createParticipantReleaseRecovery(handler) {
       });
     for (const [partitionId] of readyEntries) {
       if (running.size >= MAX_CONCURRENT_ATTEMPTS) break;
-      if (running.has(partitionId)) {
-        pending.set(partitionId, currentNow + BOUND.RECOVERY_RETRY_MS);
-        continue;
-      }
       pending.delete(partitionId);
       const task = reconcile(partitionId).catch((error) => {
         report(partitionId, {outcome: OUTCOME.UNAVAILABLE,
@@ -556,8 +580,7 @@ function createParticipantReleaseRecovery(handler) {
       stopped = true;
       stopServices();
       stopConsensus();
-      if (timer !== null) timer.source.clearTimeout(timer.handle);
-      timer = null;
+      clearTimer();
       pending.clear();
       reported.clear();
       await Promise.allSettled([...running.values()]);

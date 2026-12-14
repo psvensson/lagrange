@@ -100,6 +100,47 @@ function makeRetainedRow(operationId, overrides = {}) {
   };
 }
 
+function createRetainedRecoveryOwner({
+  rowById,
+  getIncarnation = () => BOOT_INCARNATION,
+  isIncarnationAvailable = () => true,
+  onNodesRead = null,
+  onUpdateRow = null,
+}) {
+  const gateway = {
+    async readAuthoritativeRows(tableName, _sql, params) {
+      if (tableName === TABLES.NODES) {
+        onNodesRead?.();
+        if (!isIncarnationAvailable()) {
+          return {success: false, error: 'unavailable'};
+        }
+        return {
+          success: true,
+          rows: [{
+            [COLUMN.NODE_ID]: NODE_ID,
+            [COLUMN.BOOT_INCARNATION]: getIncarnation(),
+            [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+          }],
+        };
+      }
+      if (tableName === TABLES.REPLICA_OPERATIONS) {
+        const op = rowById.get(params?.[0]);
+        return {success: true, rows: op ? [op] : []};
+      }
+      return {success: true, rows: []};
+    },
+    async updateSystemTableRow() {
+      onUpdateRow?.();
+      return {success: true, affectedRows: 1};
+    },
+  };
+  return new ReplicaCreateAdmissionOwner({
+    nodeId: NODE_ID,
+    ownerIncarnation: BOOT_INCARNATION,
+    gateway,
+  });
+}
+
 test('Bug C1a: retainCreateReadinessWake tolerates null service, prevents duplicate ' +
   'listeners, suppresses non-readiness wakes, and wakes immediately on terminal updates', () => {
   const cache = createEventCache();
@@ -262,35 +303,13 @@ async () => {
   const currentAuthoritativeIncarnation = BOOT_INCARNATION;
   let incarnationAvailable = true;
 
-  const gateway = {
-    async readAuthoritativeRows(tableName, _sql, params) {
-      if (tableName === TABLES.NODES) {
-        nodeIncarnationReads += 1;
-        if (!incarnationAvailable) return {success: false, error: 'unavailable'};
-        return {
-          success: true,
-          rows: [{
-            [COLUMN.NODE_ID]: NODE_ID,
-            [COLUMN.BOOT_INCARNATION]: currentAuthoritativeIncarnation,
-            [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
-          }],
-        };
-      }
-      if (tableName === TABLES.REPLICA_OPERATIONS) {
-        const op = rowById.get(params?.[0]);
-        return {success: true, rows: op ? [op] : []};
-      }
-      return {success: true, rows: []};
+  const owner = createRetainedRecoveryOwner({
+    rowById,
+    getIncarnation: () => currentAuthoritativeIncarnation,
+    isIncarnationAvailable: () => incarnationAvailable,
+    onNodesRead: () => {
+      nodeIncarnationReads += 1;
     },
-    async updateSystemTableRow() {
-      return {success: true, affectedRows: 1};
-    },
-  };
-
-  const owner = new ReplicaCreateAdmissionOwner({
-    nodeId: NODE_ID,
-    ownerIncarnation: BOOT_INCARNATION,
-    gateway,
   });
 
   const processedOrder = [];
@@ -367,32 +386,9 @@ test('Adversarial Check 2A: incarnation supersession between Row 1 and Row 2 blo
   ];
   const rowById = new Map(rows.map((r) => [r.operation_id, r]));
   let authoritativeIncarnation = BOOT_INCARNATION;
-  const gateway = {
-    async readAuthoritativeRows(tableName, _sql, params) {
-      if (tableName === TABLES.NODES) {
-        return {
-          success: true,
-          rows: [{
-            [COLUMN.NODE_ID]: NODE_ID,
-            [COLUMN.BOOT_INCARNATION]: authoritativeIncarnation,
-            [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
-          }],
-        };
-      }
-      if (tableName === TABLES.REPLICA_OPERATIONS) {
-        const op = rowById.get(params?.[0]);
-        return {success: true, rows: op ? [op] : []};
-      }
-      return {success: true, rows: []};
-    },
-    async updateSystemTableRow() {
-      return {success: true, affectedRows: 1};
-    },
-  };
-  const owner = new ReplicaCreateAdmissionOwner({
-    nodeId: NODE_ID,
-    ownerIncarnation: BOOT_INCARNATION,
-    gateway,
+  const owner = createRetainedRecoveryOwner({
+    rowById,
+    getIncarnation: () => authoritativeIncarnation,
   });
   const activated = [];
   const row3Tracker = {
@@ -452,33 +448,12 @@ test('Adversarial Check 2B: incarnation supersession DURING awaited reconcileLif
   for (const scenario of ['activation', 'failed_cleanup']) {
     let authoritativeIncarnation = BOOT_INCARNATION;
     const effects = [];
-    const gateway = {
-      async readAuthoritativeRows(tableName, _sql, params) {
-        if (tableName === TABLES.NODES) {
-          return {
-            success: true,
-            rows: [{
-              [COLUMN.NODE_ID]: NODE_ID,
-              [COLUMN.BOOT_INCARNATION]: authoritativeIncarnation,
-              [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
-            }],
-          };
-        }
-        if (tableName === TABLES.REPLICA_OPERATIONS) {
-          const op = rowById.get(params?.[0]);
-          return {success: true, rows: op ? [op] : []};
-        }
-        return {success: true, rows: []};
-      },
-      async updateSystemTableRow() {
+    const owner = createRetainedRecoveryOwner({
+      rowById,
+      getIncarnation: () => authoritativeIncarnation,
+      onUpdateRow: () => {
         effects.push('update_op');
-        return {success: true, affectedRows: 1};
       },
-    };
-    const owner = new ReplicaCreateAdmissionOwner({
-      nodeId: NODE_ID,
-      ownerIncarnation: BOOT_INCARNATION,
-      gateway,
     });
     const handler = {
       nodeId: NODE_ID,

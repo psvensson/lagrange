@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3092,
+    "ordinary": 3093,
     "cpu-heavy": 0,
     "external-toolchain": 24,
-    "exclusive": 3
+    "exclusive": 4
   },
-  "censusSize": 3119,
-  "digest": "fnv1a32-b6a61bec",
+  "censusSize": 3121,
+  "digest": "fnv1a32-eeb64977",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1420,6 +1420,7 @@
     "test/node/node-service.test.js": "ordinary",
     "test/node/node-startup-natural-shutdown.test.js": "ordinary",
     "test/node/participant-cutover-readonly-control-stability.test.js": "ordinary",
+    "test/node/participant-release-concurrent-wake-no-zombie-timer.test.js": "ordinary",
     "test/node/participant-release-control-refusal-observation.test.js": "ordinary",
     "test/node/participant-release-fenced-voter-recovery-progress.test.js": "ordinary",
     "test/node/participant-release-fresh-create-completion.test.js": "ordinary",
@@ -1528,6 +1529,7 @@
     "test/partition/handler-identity-w-hid-1-retiring-partition-refuses-raft.test.js": "ordinary",
     "test/partition/key-range-manager.test.js": "ordinary",
     "test/partition/learner-host-committed-admission-production.integration.test.js": "ordinary",
+    "test/partition/learner-promoted-pending-admission-settlement.test.js": "ordinary",
     "test/partition/learner-promotion-count-check-budget-walk.test.js": "ordinary",
     "test/partition/learner-promotion-count-check-inputs.test.js": "ordinary",
     "test/partition/learner-promotion-proof-committed-admission.test.js": "ordinary",
@@ -2688,7 +2690,7 @@
     "test/scripts/check-unified-system-metadata-gateway.test.js": "ordinary",
     "test/scripts/closed-quest-shape.test.js": "ordinary",
     "test/scripts/closure-ledger-state.test.js": "ordinary",
-    "test/scripts/code-navigability-budget.test.js": "ordinary",
+    "test/scripts/code-navigability-budget.test.js": "exclusive",
     "test/scripts/code-navigability-detectors.test.js": "ordinary",
     "test/scripts/complexity-ratchet-closure.test.js": "ordinary",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "ordinary",

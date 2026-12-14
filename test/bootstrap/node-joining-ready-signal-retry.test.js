@@ -45,38 +45,101 @@ function initializeTestEnvironment() {
   NodeService.resetInstance();
 }
 
+async function runWithMockNodeStats(fn) {
+  const originalGetInstance = NodeService.getInstance;
+  NodeService.getInstance = () => ({
+    getNodeStats: async () => ({
+      cpu: {count: 4},
+      memory: {totalBytes: 1024, usagePercent: 20},
+      diskGb: 100,
+      diskUsagePercent: 30,
+    }),
+  });
+  try {
+    return await fn();
+  } finally {
+    NodeService.getInstance = originalGetInstance;
+  }
+}
+
+function createWarmingReadinessState(phase, reasons) {
+  return {
+    getSnapshot() {
+      return {
+        ready: false,
+        phase,
+        state: 'warming',
+        reasons,
+        retryAfterMs: 1,
+        stableWindowMs: 10000,
+        stableElapsedMs: 0,
+      };
+    },
+  };
+}
+
+function createReadySignalHarness({
+  nodeId,
+  nodeAddress,
+  seedNodeAddress,
+  includeRetryMaxDelay = true,
+  onSleep = null,
+  getQueryDataPlaneTransportReadiness = () => ({ready: true, state: 'ready'}),
+  bootstrapReadinessState = null,
+  sendHeartbeat = null,
+  startHeartbeat = () => {},
+}) {
+  initializeTestEnvironment();
+  let heartbeatSent = 0;
+  const sleepDelays = [];
+  const service = new NodeJoiningService({
+    hostId: LOCAL_MACHINE_HOST_ID,
+    bootIncarnation: 1,
+    nodeId,
+    nodeAddress,
+    seedNodeAddress,
+    config: {
+      readySignalMaxAttempts: 3,
+      readySignalRetryDelayMs: 1,
+      ...(includeRetryMaxDelay ? {readySignalRetryMaxDelayMs: 1} : {}),
+      readySignalRetryBackoffMultiplier: 1,
+    },
+    sleep: async (delayMs) => {
+      sleepDelays.push(delayMs);
+      if (onSleep) {
+        await onSleep(delayMs);
+      }
+    },
+  });
+  service.cdcSubscriptionsActive = true;
+  service.messageRouter = {getQueryDataPlaneTransportReadiness};
+  if (bootstrapReadinessState) {
+    service.bootstrapReadinessState = bootstrapReadinessState;
+  }
+  service.heartbeatService = {
+    sendHeartbeat: sendHeartbeat || (async () => {
+      heartbeatSent += 1;
+    }),
+    start: startHeartbeat,
+  };
+  return {
+    service,
+    sleepDelays,
+    getHeartbeatSent: () => heartbeatSent,
+  };
+}
+
 test('NodeJoiningService retries ready heartbeat before failing join readiness',
   async (t) => {
-    initializeTestEnvironment();
-
     let sendAttempts = 0;
     const sendOptions = [];
     let startCalls = 0;
-    const sleepDelays = [];
 
-    const service = new NodeJoiningService({
-      hostId: LOCAL_MACHINE_HOST_ID,
-      bootIncarnation: 1,
+    const {service, sleepDelays} = createReadySignalHarness({
       nodeId: 'node-ready-retry',
       nodeAddress: 'ws://localhost:19090',
       seedNodeAddress: 'http://localhost:18080',
-      config: {
-        readySignalMaxAttempts: 3,
-        readySignalRetryDelayMs: 1,
-        readySignalRetryBackoffMultiplier: 1,
-      },
-      sleep: async (delayMs) => {
-        sleepDelays.push(delayMs);
-      },
-    });
-    service.cdcSubscriptionsActive = true;
-    service.messageRouter = {
-      getQueryDataPlaneTransportReadiness() {
-        return {ready: true, state: 'ready'};
-      },
-    };
-
-    service.heartbeatService = {
+      includeRetryMaxDelay: false,
       sendHeartbeat: async (_stats, _capabilities, options) => {
         sendAttempts += 1;
         sendOptions.push(options);
@@ -84,26 +147,12 @@ test('NodeJoiningService retries ready heartbeat before failing join readiness',
           throw new Error('Query timeout after 30000ms');
         }
       },
-      start: () => {
+      startHeartbeat: () => {
         startCalls += 1;
       },
-    };
-
-    const originalGetInstance = NodeService.getInstance;
-    NodeService.getInstance = () => ({
-      getNodeStats: async () => ({
-        cpu: {count: 4},
-        memory: {totalBytes: 1024, usagePercent: 20},
-        diskGb: 100,
-        diskUsagePercent: 30,
-      }),
     });
 
-    try {
-      await service.signalReadyForReplicas();
-    } finally {
-      NodeService.getInstance = originalGetInstance;
-    }
+    await runWithMockNodeStats(() => service.signalReadyForReplicas());
 
     t.equal(sendAttempts, 3, 'ready signal should retry transient failures');
     t.same(
@@ -129,66 +178,28 @@ test('NodeJoiningService retries ready heartbeat before failing join readiness',
 
 test('NodeJoiningService waits for local query transport readiness before sending ready heartbeat',
   async (t) => {
-    initializeTestEnvironment();
-
     let transportReady = false;
-    let heartbeatSent = 0;
-    const sleepDelays = [];
 
-    const service = new NodeJoiningService({
-      hostId: LOCAL_MACHINE_HOST_ID,
-      bootIncarnation: 1,
+    const {service, sleepDelays, getHeartbeatSent} = createReadySignalHarness({
       nodeId: 'node-ready-transport-gate',
       nodeAddress: 'ws://localhost:19091',
       seedNodeAddress: 'http://localhost:18081',
-      config: {
-        readySignalMaxAttempts: 3,
-        readySignalRetryDelayMs: 1,
-        readySignalRetryMaxDelayMs: 1,
-        readySignalRetryBackoffMultiplier: 1,
-      },
-      sleep: async (delayMs) => {
-        sleepDelays.push(delayMs);
+      onSleep: () => {
         transportReady = true;
       },
-    });
-    service.cdcSubscriptionsActive = true;
-    service.messageRouter = {
-      getQueryDataPlaneTransportReadiness() {
-        return transportReady ?
-          {ready: true, state: 'ready'} :
-          {
-            ready: false,
-            state: 'deferred',
-            reason: 'Query/data-plane message-group transport is not configured',
-            retryAfterMs: 1,
-          };
-      },
-    };
-    service.heartbeatService = {
-      sendHeartbeat: async () => {
-        heartbeatSent += 1;
-      },
-      start: () => {},
-    };
-
-    const originalGetInstance = NodeService.getInstance;
-    NodeService.getInstance = () => ({
-      getNodeStats: async () => ({
-        cpu: {count: 4},
-        memory: {totalBytes: 1024, usagePercent: 20},
-        diskGb: 100,
-        diskUsagePercent: 30,
-      }),
+      getQueryDataPlaneTransportReadiness: () => (transportReady ?
+        {ready: true, state: 'ready'} :
+        {
+          ready: false,
+          state: 'deferred',
+          reason: 'Query/data-plane message-group transport is not configured',
+          retryAfterMs: 1,
+        }),
     });
 
-    try {
-      await service.signalReadyForReplicas();
-    } finally {
-      NodeService.getInstance = originalGetInstance;
-    }
+    await runWithMockNodeStats(() => service.signalReadyForReplicas());
 
-    t.equal(heartbeatSent, 1,
+    t.equal(getHeartbeatSent(), 1,
       'ready heartbeat should be sent once the local query transport becomes ready');
     t.same(sleepDelays, [1],
       'local query transport gating should back off before the first ready heartbeat');
@@ -196,70 +207,19 @@ test('NodeJoiningService waits for local query transport readiness before sendin
 
 test('NodeJoiningService opens the ready heartbeat for control-ready metadata publication',
   async (t) => {
-    initializeTestEnvironment();
-
-    let heartbeatSent = 0;
-    const sleepDelays = [];
-
-    const service = new NodeJoiningService({
-      hostId: LOCAL_MACHINE_HOST_ID,
-      bootIncarnation: 1,
+    const {service, sleepDelays, getHeartbeatSent} = createReadySignalHarness({
       nodeId: 'node-ready-traffic-gate',
       nodeAddress: 'ws://localhost:19093',
       seedNodeAddress: 'http://localhost:18082',
-      config: {
-        readySignalMaxAttempts: 3,
-        readySignalRetryDelayMs: 1,
-        readySignalRetryMaxDelayMs: 1,
-        readySignalRetryBackoffMultiplier: 1,
-      },
-      sleep: async (delayMs) => {
-        sleepDelays.push(delayMs);
-      },
-    });
-    service.cdcSubscriptionsActive = true;
-    service.messageRouter = {
-      getQueryDataPlaneTransportReadiness() {
-        return {ready: true, state: 'ready'};
-      },
-    };
-    service.bootstrapReadinessState = {
-      getSnapshot() {
-        return {
-          ready: false,
-          phase: 'CONTROL_READY',
-          state: 'warming',
-          reasons: ['LEADER_METADATA_INCOMPLETE'],
-          retryAfterMs: 1,
-          stableWindowMs: 10000,
-          stableElapsedMs: 0,
-        };
-      },
-    };
-    service.heartbeatService = {
-      sendHeartbeat: async () => {
-        heartbeatSent += 1;
-      },
-      start: () => {},
-    };
-
-    const originalGetInstance = NodeService.getInstance;
-    NodeService.getInstance = () => ({
-      getNodeStats: async () => ({
-        cpu: {count: 4},
-        memory: {totalBytes: 1024, usagePercent: 20},
-        diskGb: 100,
-        diskUsagePercent: 30,
-      }),
+      bootstrapReadinessState: createWarmingReadinessState(
+        'CONTROL_READY',
+        ['LEADER_METADATA_INCOMPLETE'],
+      ),
     });
 
-    try {
-      await service.signalReadyForReplicas();
-    } finally {
-      NodeService.getInstance = originalGetInstance;
-    }
+    await runWithMockNodeStats(() => service.signalReadyForReplicas());
 
-    t.equal(heartbeatSent, 1,
+    t.equal(getHeartbeatSent(), 1,
       'ready heartbeat should be sent while lifecycle is only blocked on leader metadata');
     t.same(sleepDelays, [],
       'metadata-publication readiness should not wait for full traffic readiness');
@@ -267,70 +227,19 @@ test('NodeJoiningService opens the ready heartbeat for control-ready metadata pu
 
 test('NodeJoiningService opens the ready heartbeat during the lifecycle stable window',
   async (t) => {
-    initializeTestEnvironment();
-
-    let heartbeatSent = 0;
-    const sleepDelays = [];
-
-    const service = new NodeJoiningService({
-      hostId: LOCAL_MACHINE_HOST_ID,
-      bootIncarnation: 1,
+    const {service, sleepDelays, getHeartbeatSent} = createReadySignalHarness({
       nodeId: 'node-ready-stable-window-gate',
       nodeAddress: 'ws://localhost:19094',
       seedNodeAddress: 'http://localhost:18083',
-      config: {
-        readySignalMaxAttempts: 3,
-        readySignalRetryDelayMs: 1,
-        readySignalRetryMaxDelayMs: 1,
-        readySignalRetryBackoffMultiplier: 1,
-      },
-      sleep: async (delayMs) => {
-        sleepDelays.push(delayMs);
-      },
-    });
-    service.cdcSubscriptionsActive = true;
-    service.messageRouter = {
-      getQueryDataPlaneTransportReadiness() {
-        return {ready: true, state: 'ready'};
-      },
-    };
-    service.bootstrapReadinessState = {
-      getSnapshot() {
-        return {
-          ready: false,
-          phase: 'JOIN_READY',
-          state: 'warming',
-          reasons: ['READINESS_STABLE_WINDOW_PENDING'],
-          retryAfterMs: 1,
-          stableWindowMs: 10000,
-          stableElapsedMs: 0,
-        };
-      },
-    };
-    service.heartbeatService = {
-      sendHeartbeat: async () => {
-        heartbeatSent += 1;
-      },
-      start: () => {},
-    };
-
-    const originalGetInstance = NodeService.getInstance;
-    NodeService.getInstance = () => ({
-      getNodeStats: async () => ({
-        cpu: {count: 4},
-        memory: {totalBytes: 1024, usagePercent: 20},
-        diskGb: 100,
-        diskUsagePercent: 30,
-      }),
+      bootstrapReadinessState: createWarmingReadinessState(
+        'JOIN_READY',
+        ['READINESS_STABLE_WINDOW_PENDING'],
+      ),
     });
 
-    try {
-      await service.signalReadyForReplicas();
-    } finally {
-      NodeService.getInstance = originalGetInstance;
-    }
+    await runWithMockNodeStats(() => service.signalReadyForReplicas());
 
-    t.equal(heartbeatSent, 1,
+    t.equal(getHeartbeatSent(), 1,
       'ready heartbeat should be sent while the lifecycle stable window is pending');
     t.same(sleepDelays, [],
       'metadata-publication readiness should not wait through the stable window');
@@ -338,75 +247,33 @@ test('NodeJoiningService opens the ready heartbeat during the lifecycle stable w
 
 test('NodeJoiningService opens the ready heartbeat for seed-authorized INIT diagnostics lag',
   async (t) => {
-    initializeTestEnvironment();
-
-    let heartbeatSent = 0;
-    const sleepDelays = [];
-
-    const service = new NodeJoiningService({
-      hostId: LOCAL_MACHINE_HOST_ID,
-      bootIncarnation: 1,
+    const {service, sleepDelays, getHeartbeatSent} = createReadySignalHarness({
       nodeId: 'node-ready-init-diagnostics-lag',
       nodeAddress: 'ws://localhost:19095',
       seedNodeAddress: 'http://localhost:18084',
-      config: {
-        readySignalMaxAttempts: 3,
-        readySignalRetryDelayMs: 1,
-        readySignalRetryMaxDelayMs: 1,
-        readySignalRetryBackoffMultiplier: 1,
-      },
-      sleep: async (delayMs) => {
-        sleepDelays.push(delayMs);
+      bootstrapReadinessState: {
+        evaluate() {
+          return {
+            ready: false,
+            phase: LIFECYCLE_PHASE.INIT,
+            state: 'bootstrapping',
+            reasons: BOOTSTRAP_INIT_DIAGNOSTICS_RECOVERY_REASONS,
+            retryAfterMs: 1,
+          };
+        },
       },
     });
-    service.cdcSubscriptionsActive = true;
     service.bootstrapResponse = {};
     service.rpcClient = {};
     service.cdcIntegrationService = {};
     service.seedContactStartupAuthority = SEED_CONTACT_STARTUP_AUTHORITY;
     service.hasOperationalMessageGroup = () => true;
-    service.messageRouter = {
-      getQueryDataPlaneTransportReadiness() {
-        return {ready: true, state: 'ready'};
-      },
-    };
-    service.bootstrapReadinessState = {
-      evaluate() {
-        return {
-          ready: false,
-          phase: LIFECYCLE_PHASE.INIT,
-          state: 'bootstrapping',
-          reasons: BOOTSTRAP_INIT_DIAGNOSTICS_RECOVERY_REASONS,
-          retryAfterMs: 1,
-        };
-      },
-    };
-    service.heartbeatService = {
-      sendHeartbeat: async () => {
-        heartbeatSent += 1;
-      },
-      start: () => {},
-    };
     establishJoinReplicaLifecycleOwner(service);
 
-    const originalGetInstance = NodeService.getInstance;
-    NodeService.getInstance = () => ({
-      getNodeStats: async () => ({
-        cpu: {count: 4},
-        memory: {totalBytes: 1024, usagePercent: 20},
-        diskGb: 100,
-        diskUsagePercent: 30,
-      }),
-    });
-
-    try {
-      await service.signalReadyForReplicas();
-    } finally {
-      NodeService.getInstance = originalGetInstance;
-    }
+    await runWithMockNodeStats(() => service.signalReadyForReplicas());
 
     t.equal(
-      heartbeatSent,
+      getHeartbeatSent(),
       1,
       'ready heartbeat should be sent when seed-authorized INIT is only diagnostics-lagged',
     );

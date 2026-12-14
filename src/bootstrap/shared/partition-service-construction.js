@@ -89,5 +89,28 @@ async function cleanupFailedPartitionConstruction(registry, service) {
   await service.shutdown();
 }
 
+async function resolveOperationalCdcSubscriptionService(host, {
+  tableName,
+  preferredService,
+  notReadyMessage,
+}) {
+  const subscriptionSelection =
+    await host.resolveOperationalMessageGroupSelectionAsync({
+      requiredTables: [tableName],
+      preferredService,
+      reuseCapturedIngress: true,
+    });
+  const subscriptionMessageGroupService = subscriptionSelection.service;
+  if (!subscriptionMessageGroupService) {
+    throw host.buildMessageGroupOwnerNotReadyError(
+      subscriptionSelection,
+      {message: notReadyMessage},
+    );
+  }
+  await subscriptionMessageGroupService.subscribeToCDC(tableName);
+  return subscriptionMessageGroupService;
+}
+
 export {cleanupFailedPartitionConstruction, createPartitionConstructionHandoff,
-  exposePartitionConstruction, supersededPartitionConstruction};
+  exposePartitionConstruction, resolveOperationalCdcSubscriptionService,
+  supersededPartitionConstruction};

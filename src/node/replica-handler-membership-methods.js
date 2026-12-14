@@ -264,7 +264,7 @@ function transitionLocalPromotedLearners(handler, promoteReplicaIds) {
       svc.role = RAFT_ROLE.FOLLOWER;
       svc.isJoiningExistingGroup = false;
       svc.learnerBootstrapped = true;
-      svc.cancelLearnerPromotionMonitor?.();
+      svc.reconcilePromotedLearnerMonitor?.();
       svc.queueRoleUpdate?.(RAFT_ROLE.FOLLOWER);
       if (svc.isLeader === true) {
         svc.updateRebalancerLeadership?.();

@@ -1,6 +1,9 @@
 import {STATE_ABSENT, readLowerStateField, readStateField} from '../utils/state-field-read.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
-import {drivePendingReplicaAdmission} from './partition-replica-admission.js';
+import {
+  REPLICA_ADMISSION_REQUEST_STATE,
+  drivePendingReplicaAdmission,
+} from './partition-replica-admission.js';
 import {isCatchupLearnerRaftRole} from '../raft/replica-voter-readiness.js';
 import {COMMITTED_REPLICA_ROLE} from
   '../raft/raft-rs-committed-membership-read.js';
@@ -44,7 +47,6 @@ const {
 const UNDECLARED_PROMOTION_TARGET_REPLICA_COUNT = 0;
 const LOCAL_STR_REPLACE = 'REPLACE';
 const LOCAL_STR_GROWTH_PROMOTE_OWNED = 'growth_promote_owned';
-const LOCAL_STR_PENDING = 'pending';
 const ODD_VOTER_PARITY_DIVISOR = 2;
 const ODD_VOTER_PARITY_REMAINDER = 1;
 
@@ -189,12 +191,43 @@ class PartitionServiceLearnerPromotionMethods {
             error: error.message,
           },
         );
-        this.scheduleLearnerPromotion(
-          PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON
-            .DEFERRED_RECHECK,
-        );
+        if (
+          isCatchupLearnerRaftRole(this.role) ||
+          this.replicaAdmissionRequest?.state === REPLICA_ADMISSION_REQUEST_STATE.PENDING
+        ) {
+          this.scheduleLearnerPromotion(
+            PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON
+              .DEFERRED_RECHECK,
+          );
+        }
       });
     }, delayMs);
+  }
+  cancelLearnerPromotionMonitor() {
+    if (this.learnerPromotionTimer) {
+      clearTimeout(this.learnerPromotionTimer);
+      this.learnerPromotionTimer = null;
+    }
+    if (this.learnerPromotionWake?.pendingReasons) {
+      this.learnerPromotionWake.pendingReasons.clear();
+    }
+  }
+  reconcilePromotedLearnerMonitor({ignoreCheckInFlight = false} = {}) {
+    if (
+      this.replicaAdmissionRequest?.state !==
+        REPLICA_ADMISSION_REQUEST_STATE.PENDING ||
+      this.isShutdown === true
+    ) {
+      this.cancelLearnerPromotionMonitor();
+      return;
+    }
+    const checkActive = !ignoreCheckInFlight &&
+      this.learnerPromotionWake?.checkInFlight === true;
+    if (!this.learnerPromotionTimer && !checkActive) {
+      this.scheduleLearnerPromotion(
+        PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.DEFERRED_RECHECK,
+      );
+    }
   }
   // The readiness service is passed in by the one caller that also reads the
   // origin off it, so the answer and its stated origin come from the SAME
@@ -406,6 +439,7 @@ class PartitionServiceLearnerPromotionMethods {
     this.role = RaftRole.FOLLOWER;
     this.isLeader = false;
     this.isJoiningExistingGroup = false;
+    this.reconcilePromotedLearnerMonitor({ignoreCheckInFlight: true});
     this.queueRoleUpdate(RaftRole.FOLLOWER);
     this.startElection();
   }
@@ -439,18 +473,24 @@ class PartitionServiceLearnerPromotionMethods {
     }
   }
   async settlePendingReplicaAdmissionAfterPromotion() {
-    if (this.replicaAdmissionRequest?.state !== LOCAL_STR_PENDING) {
+    if (
+      this.replicaAdmissionRequest?.state !== REPLICA_ADMISSION_REQUEST_STATE.PENDING ||
+      this.isShutdown === true
+    ) {
+      this.cancelLearnerPromotionMonitor();
       return;
     }
     await drivePendingReplicaAdmission(this);
     if (
-      this.replicaAdmissionRequest?.state === LOCAL_STR_PENDING &&
+      this.replicaAdmissionRequest?.state === REPLICA_ADMISSION_REQUEST_STATE.PENDING &&
       this.isShutdown !== true
     ) {
       this.scheduleLearnerPromotion(
         PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.DEFERRED_RECHECK,
       );
+      return;
     }
+    this.cancelLearnerPromotionMonitor();
   }
   /**
    * The check body (gates in order); every deferral reschedules.
@@ -508,7 +548,7 @@ class PartitionServiceLearnerPromotionMethods {
           this.buildLearnerPromotionCountCheckPayload(observation, decision),
       });
       const hasPendingAdmission =
-        this.replicaAdmissionRequest?.state === LOCAL_STR_PENDING;
+        this.replicaAdmissionRequest?.state === REPLICA_ADMISSION_REQUEST_STATE.PENDING;
       if (decision.refused || hasPendingAdmission) {
         this.scheduleLearnerPromotion(
           PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON.DEFERRED_RECHECK,

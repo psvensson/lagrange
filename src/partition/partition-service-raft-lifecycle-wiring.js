@@ -18,8 +18,6 @@ import {runLeaderDeterminismSelfCheck} from
   './partition-participant-transaction-self-check.js';
 import {reconcileLocalExcludedFenceAfterMembershipChange} from
   './partition-membership-recovery.js';
-
-const PENDING_ADMISSION_STATE = 'pending';
 const {
   INITIAL_PARTITION_IDS,
   PARTITION_SERVICE_EVENT,
@@ -288,9 +286,7 @@ function promoteObservedLearnerToFollower(service, observation) {
   service.role = RaftRole.FOLLOWER;
   service.isJoiningExistingGroup = false;
   service.learnerBootstrapped = true;
-  if (service.replicaAdmissionRequest?.state !== PENDING_ADMISSION_STATE) {
-    service.cancelLearnerPromotionMonitor?.();
-  }
+  service.reconcilePromotedLearnerMonitor?.();
   service.queueRoleUpdate?.(RaftRole.FOLLOWER);
   if (service.isLeader === true) {
     service.updateRebalancerLeadership?.();
