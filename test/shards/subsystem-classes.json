@@ -12,7 +12,7 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 337,
+    "placement-rebalance": 338,
     "query-sql": 264,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3123,
-  "digest": "fnv1a32-e6f47acb",
+  "censusSize": 3124,
+  "digest": "fnv1a32-a0dc068f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8724d067",
+  "observationDigest": "fnv1a32-3b5c893a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2380,6 +2380,7 @@
     "test/rebalancer/rebalancer-shutdown-idempotent.test.js": "placement-rebalance",
     "test/rebalancer/rebalancing-scheduling.property.test.js": "placement-rebalance",
     "test/rebalancer/recent-completed-replace-target-visibility.test.js": "placement-rebalance",
+    "test/rebalancer/reconcile-pending-reservation-gate-and-bootstrap-monotonic.test.js": "placement-rebalance",
     "test/rebalancer/recovery-handles-incomplete-operations.property.test.js": "placement-rebalance",
     "test/rebalancer/remove-active-dispatch-redrive.test.js": "placement-rebalance",
     "test/rebalancer/remove-safety-projection-input.test.js": "placement-rebalance",
@@ -28963,6 +28964,27 @@
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/rebalancer/reconcile-pending-reservation-gate-and-bootstrap-monotonic.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/index.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-placement-admission-decision.js",
+        "src/partition/partition-placement-retained-repair.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/partition/partition-service-core-base.js",
+        "src/partition/partition-service-remote-query-methods.js",
+        "src/partition/partition-service-row-owner.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/rebalancer/rebalance-coordinator.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
     },
     "test/rebalancer/recovery-handles-incomplete-operations.property.test.js": {

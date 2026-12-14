@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2735,
+    "unit": 2736,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3123,
-  "digest": "fnv1a32-6d2af0b4",
+  "censusSize": 3124,
+  "digest": "fnv1a32-f44ea86b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2361,6 +2361,7 @@
     "test/rebalancer/rebalancer-shutdown-idempotent.test.js": "unit",
     "test/rebalancer/rebalancing-scheduling.property.test.js": "unit",
     "test/rebalancer/recent-completed-replace-target-visibility.test.js": "unit",
+    "test/rebalancer/reconcile-pending-reservation-gate-and-bootstrap-monotonic.test.js": "unit",
     "test/rebalancer/recovery-handles-incomplete-operations.property.test.js": "unit",
     "test/rebalancer/remove-active-dispatch-redrive.test.js": "unit",
     "test/rebalancer/remove-safety-projection-input.test.js": "unit",

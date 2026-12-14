@@ -294,16 +294,15 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
     );
   },
   async executeOperationFromReconcilePath(operation) {
-    return this.runOperationOwnerAction(
-      OPERATION_OWNER_ACTION.EXECUTE,
-      operation,
-      {
-        boundary: OPERATION_WORKFLOW_OWNER_LITERAL.EXECUTE_RECONCILE,
-        workflowStep: readStateField(operation?.workflowStep),
-        partitionId: operation?.partitionId || null,
-        runInlineWhenOwnerLaneHeld: true,
-      },
-    );
+    const workflowStep = readStateField(operation?.workflowStep);
+    const action = workflowStep === WORKFLOW_STEP.PENDING ?
+      OPERATION_OWNER_ACTION.DISPATCH : OPERATION_OWNER_ACTION.EXECUTE;
+    return this.runOperationOwnerAction(action, operation, {
+      boundary: OPERATION_WORKFLOW_OWNER_LITERAL.EXECUTE_RECONCILE,
+      workflowStep,
+      partitionId: operation?.partitionId || null,
+      runInlineWhenOwnerLaneHeld: true,
+    });
   },
   shouldBoundReplicaOperationDispatch(operation) {
     const partitionId = operation?.partitionId || null;

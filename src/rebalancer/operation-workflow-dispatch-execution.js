@@ -13,7 +13,7 @@ import * as DISPATCH_WAKE_PREEMPTION
 import * as DISPATCH_RESPONSE_RECONCILE
   from './operation-workflow-dispatch-response-reconcile.js';
 import {ensureDispatchMembershipEpochOrSkip} from './operation-workflow-dispatch-epoch-gate.js';
-import {ensureDispatchReservationOrSkip} from './operation-workflow-dispatch-reservation-gate.js';
+import {ensureDispatchReservationOrSkip, refreshStalePendingDispatchOperation} from './operation-workflow-dispatch-reservation-gate.js';
 import {OPERATION_OWNER_TURN_POLICY} from './operation-owner-turn-policy.js';
 import * as LEDGER_SELF_MOVE_GATE from './operation-workflow-dispatch-ledger-self-move-gate.js';
 import {
@@ -520,21 +520,17 @@ class OperationWorkflowDispatchExecution extends OperationWorkflowTransitionPers
   }
 
   async executeDispatchOperationInternal(operationInput, options = {}) {
-    const operation = await this.resolveDispatchOperation(operationInput);
+    const operation = refreshStalePendingDispatchOperation(
+      this.systemTableCache, this.repository, operationInput,
+      await this.resolveDispatchOperation(operationInput));
     const operationId = this.getOperationIdFromInput(operationInput);
-
     if (!operation) {
       return this.buildSkippedOperationResult(
-        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_FOUND,
-        operationId,
-      );
+        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_FOUND, operationId);
     }
-
     if (!this.repository.isOperationLocallyOwned(operation)) {
       return this.buildSkippedOperationResult(
-        REBALANCER_SKIP_REASON.OPERATION_OWNED_BY_ANOTHER_NODE,
-        operation.operationId,
-      );
+        REBALANCER_SKIP_REASON.OPERATION_OWNED_BY_ANOTHER_NODE, operation.operationId);
     }
 
     const result = await this.advanceDispatchCandidateStep(operationInput, operation, options);

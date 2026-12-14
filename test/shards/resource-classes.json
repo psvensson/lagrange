@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3095,
+    "ordinary": 3096,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3123,
-  "digest": "fnv1a32-5b073e12",
+  "censusSize": 3124,
+  "digest": "fnv1a32-cde5b201",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2360,6 +2360,7 @@
     "test/rebalancer/rebalancer-shutdown-idempotent.test.js": "ordinary",
     "test/rebalancer/rebalancing-scheduling.property.test.js": "ordinary",
     "test/rebalancer/recent-completed-replace-target-visibility.test.js": "ordinary",
+    "test/rebalancer/reconcile-pending-reservation-gate-and-bootstrap-monotonic.test.js": "ordinary",
     "test/rebalancer/recovery-handles-incomplete-operations.property.test.js": "ordinary",
     "test/rebalancer/remove-active-dispatch-redrive.test.js": "ordinary",
     "test/rebalancer/remove-safety-projection-input.test.js": "ordinary",

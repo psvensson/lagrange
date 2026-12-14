@@ -6,6 +6,7 @@
 // res-${operationId} identity): an existing ACTIVE row is a no-op, a missing
 // row re-runs the deterministic insert, and only a FAILED outcome skips the
 // dispatch as OPERATION_NOT_DISPATCHABLE.
+import {TABLES, WORKFLOW_STEP} from '../constants/index.js';
 import {
   OPERATION_RESERVATION_ATTEMPT_OUTCOME,
   buildReservationAuthorityUnavailableError,
@@ -184,7 +185,43 @@ async function ensureDispatchReservationOrSkip(owner, operation, options = {}) {
   );
 }
 
+function isStalePendingUpgradeCandidate(operation, liveOperation) {
+  if (!liveOperation ||
+      liveOperation.operationId !== operation.operationId ||
+      liveOperation.workflowStep === WORKFLOW_STEP.PENDING) {
+    return false;
+  }
+  return !(
+    Number.isFinite(operation.updatedAt) &&
+    Number.isFinite(liveOperation.updatedAt) &&
+    liveOperation.updatedAt < operation.updatedAt
+  );
+}
+
+function refreshStalePendingDispatchOperation(
+  systemTableCache,
+  repository,
+  operationInput,
+  operation,
+) {
+  if (!operation || typeof operationInput !== 'object' ||
+      operation.workflowStep !== WORKFLOW_STEP.PENDING ||
+      !systemTableCache || !repository) {
+    return operation;
+  }
+  const cachedRow = systemTableCache.get(
+    TABLES.REPLICA_OPERATIONS,
+    operation.operationId,
+  );
+  if (!cachedRow) return operation;
+  const liveOperation = repository.rowToOperation(cachedRow);
+  return isStalePendingUpgradeCandidate(operation, liveOperation) ?
+    liveOperation :
+    operation;
+}
+
 export {
   ensureDispatchReservationOrSkip,
   isDispatchReservationGateEngaged,
+  refreshStalePendingDispatchOperation,
 };

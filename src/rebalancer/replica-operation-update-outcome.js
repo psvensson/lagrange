@@ -8,7 +8,7 @@ import {assertCanonicalRebalancerEntityIdentity} from './rebalancer-entity-ident
 import {isDeepStrictEqual} from 'node:util';
 import {WORKFLOW_STEP} from '../constants/index.js';
 import {
-  OperationType, ReplicaStatus, WORKFLOW_STEP_TO_STATUS,
+  OPERATION_METADATA_KEY, OperationType, ReplicaStatus, WORKFLOW_STEP_TO_STATUS,
   COORDINATOR_OWNED_OPERATION_TYPES, isMonotonicReplicaOperationStepProgression,
   isTerminalReplicaOperationRecord, isTerminalStep, isValidWorkflowStep,
 } from './replica-operation-progress.js';
@@ -332,6 +332,35 @@ function matchesOperationSubjectAndBindings(expected, observed) {
     matchesMembershipPublicationEpochBinding(expected, observed);
 }
 
+const BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS = Object.freeze(new Set([
+  OPERATION_METADATA_KEY.REPLICA_IDS,
+  OPERATION_METADATA_KEY.PEER_ADDRESSES,
+  OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP,
+]));
+
+function isPlainStepRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isBootstrapEnrichedFirstStepMatch(expectedStep, observedStep) {
+  if (!isPlainStepRecord(expectedStep) || !isPlainStepRecord(observedStep)) {
+    return false;
+  }
+  for (const key of Object.keys(expectedStep)) {
+    if (!Object.hasOwn(observedStep, key) ||
+        !isDeepStrictEqual(expectedStep[key], observedStep[key])) {
+      return false;
+    }
+  }
+  for (const key of Object.keys(observedStep)) {
+    if (!Object.hasOwn(expectedStep, key) &&
+        !BOOTSTRAP_ENRICHED_FIRST_STEP_KEYS.has(key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isStepsHistoryPrefix(expectedHistory, observedHistory) {
   if (!Array.isArray(expectedHistory)) {
     return true;
@@ -341,9 +370,14 @@ function isStepsHistoryPrefix(expectedHistory, observedHistory) {
     return false;
   }
   for (let index = 0; index < expectedHistory.length; index++) {
-    if (!isDeepStrictEqual(expectedHistory[index], observedHistory[index])) {
-      return false;
+    if (isDeepStrictEqual(expectedHistory[index], observedHistory[index])) {
+      continue;
     }
+    if (index === 0 &&
+        isBootstrapEnrichedFirstStepMatch(expectedHistory[0], observedHistory[0])) {
+      continue;
+    }
+    return false;
   }
   return true;
 }
