@@ -13,7 +13,15 @@ import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 // a role witness. A positive answer never outlives the node's committed ready
 // lease (CONTROL_PLANE_READY_LEASE), which bounds how long a deposed leader's
 // answer can grant.
-import {TABLES} from '../constants/index.js';
+import {
+  adoptCommittedNodeRows,
+  answerCommittedNodesFromOwner,
+  createCommittedNodesState,
+  markCommittedNodesSuperseded,
+  noteCommittedNodesSourceChange,
+  readCommittedNodesFromOwner,
+  shutdownCommittedNodes,
+} from './serve-eligibility-committed-nodes.js';
 import {PLACEMENT_FORMATION_STATE} from '../rebalancer/replica-placement-owner-constants.js';
 import {FORMATION_REFUSAL_REASON} from './membership-publication-formation-record.js';
 import {normalizeControlPlanePublicationRow} from './system-row-normalizers.js';
@@ -30,9 +38,15 @@ import {
   COMMITTED_READ_FAILED,
 } from './serve-eligibility-record-decision.js';
 
+import {TABLES} from '../constants/index.js';
 const SELECT_ALL_PREFIX = 'SELECT * FROM ';
 const ABORT_EVENT = 'abort';
 const DEFAULT_CANCELLED_MESSAGE = 'Query cancelled';
+const WAITER_HELPERS = Object.freeze({
+  throwIfCancelled: throwIfCallerCancelled,
+  resolveWaitBudgetMs: resolveCallerWaitBudgetMs,
+  bindCancellation: bindWaiterCancellation,
+});
 
 function createCancellationError(reason) {
   if (reason instanceof Error) {
@@ -174,6 +188,7 @@ class ServeEligibilityOwner {
     this.decisionSignature = null;
     this.lastReadFailure = null;
     this.stopped = false;
+    this.committedNodes = createCommittedNodesState();
   }
 
   get currentRecord() {
@@ -341,12 +356,18 @@ class ServeEligibilityOwner {
     });
   }
 
+  async readCommittedNodes(options = {}) {
+    return readCommittedNodesFromOwner(this, options, WAITER_HELPERS);
+  }
+
   async readCommittedRecord() {
     const readAtMs = this.now();
+    const startedNodesGeneration = this.committedNodes.triggerGeneration;
     let reads;
     try {
-      reads = await this.readCommittedTables();
+      reads = await this.readCommittedTables(readAtMs, startedNodesGeneration);
     } catch {
+      adoptCommittedNodeRows(this, null, readAtMs, startedNodesGeneration);
       return COMMITTED_READ_FAILED;
     }
     return buildCommittedReadResult(reads, readAtMs);
@@ -354,13 +375,17 @@ class ServeEligibilityOwner {
 
   // Both leader-required reads, or null when either answered unsuccessfully
   // (a read that throws rejects; readCommittedRecord names that outcome).
-  async readCommittedTables() {
+  async readCommittedTables(
+    readAtMs = this.now(),
+    startedNodesGeneration = this.committedNodes.triggerGeneration,
+  ) {
     const [nodesResult, publicationsResult] = await Promise.all([
       this.readCommittedRows(TABLES.NODES,
         SELECT_ALL_PREFIX + TABLES.NODES, []),
       this.readCommittedRows(TABLES.CONTROL_PLANE_PUBLICATIONS,
         SELECT_ALL_PREFIX + TABLES.CONTROL_PLANE_PUBLICATIONS, []),
     ]);
+    adoptCommittedNodeRows(this, nodesResult, readAtMs, startedNodesGeneration);
     return nodesResult?.success === true &&
       publicationsResult?.success === true ?
       {nodesResult, publicationsResult} :
@@ -524,69 +549,56 @@ class ServeEligibilityOwner {
     });
   }
 
-  markSuperseded() {
+  markServeEligibilitySuperseded() {
     this.triggerGeneration += 1;
     const wasCurrent = !this.superseded;
     this.superseded = true;
     if (wasCurrent && this.record) {
-      // Derived memos re-key after the triggering turn, never inside a cache
-      // apply.
       queueMicrotask(() => {
-        if (!this.stopped) {
-          this.notifyListeners();
-        }
+        if (!this.stopped) this.notifyListeners();
       });
     }
     this.scheduleRefresh();
   }
 
+  markSuperseded() {
+    markCommittedNodesSuperseded(this);
+    this.markServeEligibilitySuperseded();
+  }
+
   notePublicationSourceChange(row) {
     if (isFormationPublicationRow(row)) {
       if (this.answerFormation().status !== row?.status) {
-        this.markSuperseded();
+        this.markServeEligibilitySuperseded();
       }
       return;
     }
     const pub = normalizeControlPlanePublicationRow(row);
     if (!isMembershipPublication(pub)) return;
-    // A membership publication row without a stated status is counted as
-    // published (the PR's decision, now explicit on STATE_ABSENT).
     const publicationStatus = readStateField(pub.status);
     const isPublished = publicationStatus === STATE_ABSENT ||
       publicationStatus === MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED;
     if (isPublished) this.recordObservedPublicationEpoch(pub.publicationEpoch);
     if (shouldSupersedeOnPublicationChange(this.record, pub, isPublished)) {
-      this.markSuperseded();
+      this.markServeEligibilitySuperseded();
     }
   }
 
   noteNodeSourceChange(row) {
+    noteCommittedNodesSourceChange(this, row);
     if (!this.record) {
-      // No committed record yet (never read, none published, or the last
-      // read failed): a node change is the trigger for the first or next read.
-      this.markSuperseded();
+      this.markServeEligibilitySuperseded();
       return;
     }
     const nodeId = readNodeId(row);
-    if (!nodeId) {
-      return;
-    }
+    if (!nodeId) return;
     const committedRow = this.record.nodeRowsById.get(nodeId) || null;
-    if (isOlderNodeHeartbeatProjection(committedRow, row)) {
+    if (isOlderNodeHeartbeatProjection(committedRow, row)) return;
+    if (isRevokingNodeChange(committedRow, row, this.isNodeLoadReady)) {
+      this.markServeEligibilitySuperseded();
       return;
     }
-    if (
-      isRevokingNodeChange(committedRow, row, this.isNodeLoadReady)
-    ) {
-      this.markSuperseded();
-      return;
-    }
-    if (!hasAdvancedNodeLeaseOrHeartbeat(committedRow, row)) {
-      return;
-    }
-    // A lease extension leaves the committed answer valid until its own
-    // expiry; it only triggers a background refresh (coalesced to one in
-    // flight) so the record's leases advance before they elapse.
+    if (!hasAdvancedNodeLeaseOrHeartbeat(committedRow, row)) return;
     this.scheduleRefresh();
   }
 
@@ -746,26 +758,7 @@ class ServeEligibilityOwner {
   }
 
   answerCommittedNodes() {
-    const unavail = checkOwnerUnavailability(this);
-    if (unavail) {
-      return Object.freeze({
-        state: SERVE_ELIGIBILITY_STATE.UNAVAILABLE,
-        reason: unavail.reason,
-        epoch: unavail.epoch,
-        retryAfterMs: unavail.retryAfterMs,
-        nodeRows: Object.freeze([]),
-        formation:
-          this.latchedFormation !== null ?
-            this.answerFormation() :
-            UNAVAILABLE_FORMATION,
-      });
-    }
-    return Object.freeze({
-      state: SERVE_ELIGIBILITY_STATE.READY,
-      epoch: this.record.epoch,
-      nodeRows: Object.freeze(Array.from(this.record.nodeRowsById.values())),
-      formation: this.answerFormation(),
-    });
+    return answerCommittedNodesFromOwner(this);
   }
 
   subscribe(listener) {
@@ -782,6 +775,7 @@ class ServeEligibilityOwner {
       this.leaseRefreshHandle = null;
     }
     this.settleWaiters(this.buildCurrentResult(OUTCOME.SHUTDOWN));
+    shutdownCommittedNodes(this);
     this.listeners.clear();
   }
 }

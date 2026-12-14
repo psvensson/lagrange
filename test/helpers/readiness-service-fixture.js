@@ -321,6 +321,7 @@ function readinessConsumerMembers(clock) {
     // The committed serve record: a refresh that settles with nothing, and a
     // subscription that never fires.
     readServeEligibility: answerNullAsync,
+    readCommittedNodes: answerNullAsync,
     subscribeServeEligibility: () => noop,
     now: ownerClockOrAmbient(clock),
   };

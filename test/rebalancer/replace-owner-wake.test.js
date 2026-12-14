@@ -161,6 +161,7 @@ function createReadinessFake(initialLevels) {
   return readinessServiceFake({
     listeners,
     readServeEligibility: () => committed.readServeEligibility(),
+    readCommittedNodes: () => committed.readCommittedNodes(),
     answerCommittedNodes: () => ({
       ...committed.answerCommittedNodes(),
       formation: COMMITTED_FORMATION,

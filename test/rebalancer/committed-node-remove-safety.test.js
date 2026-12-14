@@ -10,6 +10,7 @@ test('floor reference validation and credit cannot borrow a replaced Map lookup'
   const boundary = {resolveTimeoutCheckNowMs: () => 1000,
     controlPlaneReadinessService: {
       readServeEligibility: async () => {},
+      readCommittedNodes: async () => {},
       answerCommittedNodes: () => ({state: 'ready', nodeRows: [
         floorNodeRow('current-node'), floorNodeRow('expired-node', 999),
       ]}),
@@ -222,13 +223,13 @@ for (const useCapturedClock of [false, true]) {
       h.state.nodes[1] = floorNodeRow(FLOOR_NODE_IDS[1], 1500);
       const capturedNowMs = h.state.nowMs;
       if (useCapturedClock) h.owner.timeSource = {now: () => capturedNowMs};
-      const read = h.readiness.readServeEligibility.bind(h.readiness);
+      const read = h.readiness.readCommittedNodes.bind(h.readiness);
       let adopted = false;
       let release;
       const held = new Promise((resolve) => {
         release = resolve;
       });
-      h.readiness.readServeEligibility = async () => {
+      h.readiness.readCommittedNodes = async () => {
         await read();
         adopted = true;
         await held;

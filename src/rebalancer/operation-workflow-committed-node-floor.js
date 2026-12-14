@@ -78,7 +78,7 @@ function sampleCommittedNodeFloor(owner) {
 async function readCommittedNodeFloor(owner, replicaRows) {
   const service = owner.controlPlaneReadinessService;
   try {
-    await service.readServeEligibility();
+    await service.readCommittedNodes();
   } catch (error) {
     return objectFreeze({...unavailable(COMMITTED_NODE_FLOOR_REASON.READ_UNAVAILABLE),
       error});

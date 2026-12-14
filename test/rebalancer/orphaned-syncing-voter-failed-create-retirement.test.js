@@ -285,6 +285,7 @@ test('Positive 1 (4 -> 3 trim): orphaned syncing follower voter emits FAILED_OR_
       getCriticalReplicaRowsForSafety: async () => serviceRows,
       controlPlaneReadinessService: {
         readServeEligibility: async () => ({state: 'ready', nodeRows: nodes}),
+        readCommittedNodes: async () => ({state: 'ready', nodeRows: nodes}),
         answerCommittedNodes: () => ({state: 'ready', nodeRows: nodes}),
       },
       resolveOperationReadinessDecisionDimension: () => 'control_plane_recovery_eligible',

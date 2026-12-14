@@ -174,6 +174,7 @@ function openDispatchOwner({source, rows, removal, nodes, cluster, deliveries,
     },
     readinessFixture: {callbacks: {
       readServeEligibility: nodes.authority.readServeEligibility.bind(nodes.authority),
+      readCommittedNodes: nodes.authority.readCommittedNodes.bind(nodes.authority),
       answerCommittedNodes: nodes.authority.answerCommittedNodes.bind(nodes.authority),
       subscribeServeEligibility: nodes.authority.subscribe.bind(nodes.authority),
     }},

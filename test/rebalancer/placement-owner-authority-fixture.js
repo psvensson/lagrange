@@ -640,6 +640,7 @@ function recordRemoveSafetyReads(node) {
     };
   };
   record(workflowOwner.controlPlaneReadinessService, 'readServeEligibility');
+  record(workflowOwner.controlPlaneReadinessService, 'readCommittedNodes');
   record(workflowOwner, 'isVoterReadyFloorCountableReplica');
   record(workflowOwner, 'getCriticalMinReplicaCount');
   return reads;

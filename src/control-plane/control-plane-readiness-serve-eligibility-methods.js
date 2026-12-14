@@ -66,6 +66,10 @@ function readServeEligibility(service, options = {}) {
   return service.getServeEligibilityOwner().readServeEligibility(options);
 }
 
+function readCommittedNodes(service, options = {}) {
+  return service.getServeEligibilityOwner().readCommittedNodes(options);
+}
+
 /**
  * The committed-epoch serve answer for one node: {state: ready, decision,
  * reasons, epoch, leaseExpiresAtMs} or {state: unavailable, reason, epoch,
@@ -113,6 +117,7 @@ export {
   getServeEligibilityOwner,
   readServeEligibilityCommittedRows,
   readServeEligibility,
+  readCommittedNodes,
   answerServeEligibility,
   answerServeCohort,
   answerCommittedNodes,

@@ -115,6 +115,7 @@ function createMockControlPlaneReadinessService(options = {}) {
       membershipPublicationPlanningSnapshot;
   const port = {
     async readServeEligibility() {},
+    async readCommittedNodes() {},
     answerCommittedNodes() {
       return {
         state: 'ready',

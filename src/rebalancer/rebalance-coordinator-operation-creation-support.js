@@ -180,7 +180,7 @@ async function readPartitionVoterRemovalScope(coordinator, partitionId, move) {
   const replica = rows.find((row) => isMatchingVoterReplicaRow(row, partitionId, move));
   const replicaCreatedAt = replica?.[COLUMN.CREATED_AT];
   if (!Number.isSafeInteger(replicaCreatedAt) || replicaCreatedAt <= 0) return null;
-  await readiness.readServeEligibility();
+  await readiness.readCommittedNodes();
   const nodeBootIncarnation = readCommittedTargetNodeBootIncarnation(readiness, move);
   return nodeBootIncarnation === null ? null : {nodeBootIncarnation, replicaCreatedAt};
 }

@@ -1314,6 +1314,7 @@ export async function runScopedRemovalPlacementAttachmentWitness({
       const workflowOwner = {
         controlPlaneReadinessService: {
           readServeEligibility: async () => {},
+          readCommittedNodes: async () => {},
           answerCommittedNodes: () => nodeAuthority.answerCommittedNodes(),
         },
         resolveTimeoutCheckNowMs: () => NOW_MS,

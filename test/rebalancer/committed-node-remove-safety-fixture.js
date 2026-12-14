@@ -253,6 +253,11 @@ async function createCommittedFloorHarness(options = {}) {
     state.refreshes++;
     return read();
   };
+  const readNodes = readiness.readCommittedNodes.bind(readiness);
+  readiness.readCommittedNodes = () => {
+    state.refreshes++;
+    return readNodes();
+  };
   const answer = readiness.answerCommittedNodes.bind(readiness);
   readiness.answerCommittedNodes = () => {
     state.answers++;

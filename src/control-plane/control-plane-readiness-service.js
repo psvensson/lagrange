@@ -739,6 +739,9 @@ class ControlPlaneReadinessService {
   readServeEligibility(options) {
     return serve.readServeEligibility(this, options);
   }
+  readCommittedNodes(options) {
+    return serve.readCommittedNodes(this, options);
+  }
   answerServeEligibility(nodeId) {
     return serve.answerServeEligibility(this, nodeId);
   }

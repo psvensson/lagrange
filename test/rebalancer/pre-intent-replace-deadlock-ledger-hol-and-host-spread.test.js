@@ -220,6 +220,7 @@ function makeReplaceRemoveSafetyContext(rawOpts) {
     config: {replicationFactor: minReplicaCount},
     controlPlaneReadinessService: {
       readServeEligibility: async () => ({state: 'ready', nodeRows: committedNodeRows}),
+      readCommittedNodes: async () => ({state: 'ready', nodeRows: committedNodeRows}),
       answerCommittedNodes: () => ({state: 'ready', nodeRows: committedNodeRows}),
     },
     messageRouter: {

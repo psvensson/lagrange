@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2725,
+    "unit": 2726,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3113,
-  "digest": "fnv1a32-d9973ede",
+  "censusSize": 3114,
+  "digest": "fnv1a32-30add30e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -568,6 +568,7 @@
     "test/control-plane/cl-034b-context-merge-memo.test.js": "unit",
     "test/control-plane/cl-035-voter-ready-row-seed.test.js": "unit",
     "test/control-plane/cl-036-local-leader-row-seed.test.js": "unit",
+    "test/control-plane/committed-nodes-independent-refresh.test.js": "unit",
     "test/control-plane/control-plane-amplification-defects.test.js": "unit",
     "test/control-plane/control-plane-error-classification.test.js": "unit",
     "test/control-plane/control-plane-gateway-owner-completion.test.js": "unit",

@@ -128,7 +128,7 @@ async function reconcileUnscopedPlacementRemoval(owner, operation) {
 
 async function currentNode(owner, targetNodeId) {
   const authority = owner.controlPlaneReadinessService;
-  await authority.readServeEligibility();
+  await authority.readCommittedNodes();
   const observation = authority.answerCommittedNodes();
   if (observation?.state !== SERVE_ELIGIBILITY_STATE.READY) return null;
   return indexCommittedNodeRows(observation.nodeRows)?.get(targetNodeId);

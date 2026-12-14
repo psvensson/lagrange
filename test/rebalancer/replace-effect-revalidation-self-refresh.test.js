@@ -55,11 +55,11 @@ test('Positive control 1b (ACTIVE -> STOPPING): committed node floor refresh ' +
   await withScenario({profiles: {}}, async (scenario) => {
     let floorReady = false;
     const baseAnswer = scenario.readiness.answerCommittedNodes.bind(scenario.readiness);
-    const baseRead = scenario.readiness.readServeEligibility.bind(scenario.readiness);
+    const baseRead = scenario.readiness.readCommittedNodes.bind(scenario.readiness);
     scenario.readiness.answerCommittedNodes = () => (floorReady ?
       baseAnswer() :
       Object.freeze({state: SERVE_ELIGIBILITY_STATE.UNAVAILABLE}));
-    scenario.readiness.readServeEligibility = async (...args) => {
+    scenario.readiness.readCommittedNodes = async (...args) => {
       floorReady = true;
       return baseRead(...args);
     };
@@ -93,11 +93,11 @@ test('Positive control 2 (STOPPING recovery path): runReplaceStoppingOwner -> ' 
 
     let floorReady = false;
     const baseAnswer = scenario.readiness.answerCommittedNodes.bind(scenario.readiness);
-    const baseRead = scenario.readiness.readServeEligibility.bind(scenario.readiness);
+    const baseRead = scenario.readiness.readCommittedNodes.bind(scenario.readiness);
     scenario.readiness.answerCommittedNodes = () => (floorReady ?
       baseAnswer() :
       Object.freeze({state: SERVE_ELIGIBILITY_STATE.UNAVAILABLE}));
-    scenario.readiness.readServeEligibility = async (...args) => {
+    scenario.readiness.readCommittedNodes = async (...args) => {
       floorReady = true;
       return baseRead(...args);
     };
@@ -156,11 +156,11 @@ test('Negative control 2 (genuine post-SAFE movement still fails closed): after 
   }, async (scenario) => {
     let floorReady = false;
     const baseAnswer = scenario.readiness.answerCommittedNodes.bind(scenario.readiness);
-    const baseRead = scenario.readiness.readServeEligibility.bind(scenario.readiness);
+    const baseRead = scenario.readiness.readCommittedNodes.bind(scenario.readiness);
     scenario.readiness.answerCommittedNodes = () => (floorReady ?
       baseAnswer() :
       Object.freeze({state: SERVE_ELIGIBILITY_STATE.UNAVAILABLE}));
-    scenario.readiness.readServeEligibility = async (...args) => {
+    scenario.readiness.readCommittedNodes = async (...args) => {
       floorReady = true;
       return baseRead(...args);
     };

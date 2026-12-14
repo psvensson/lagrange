@@ -140,6 +140,7 @@ async function createCoordinatorWithRemoveHandler(t, {
   coordinator.workflowOwner.controlPlaneReadinessService = {
     ...coordinator.workflowOwner.controlPlaneReadinessService,
     readServeEligibility: async () => {},
+    readCommittedNodes: async () => {},
     answerCommittedNodes: () => ({state: 'ready', nodeRows}),
   };
   for (const [id, nId, role] of peerSpecs) {

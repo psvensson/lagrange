@@ -216,6 +216,7 @@ export function buildPriorityDrainReadinessService(partitionId, options = {}) {
     buildPriorityDrainConvergedPlanningSnapshot(partitionId, readyNodeIds);
   return Object.freeze({
     async readServeEligibility() {},
+    async readCommittedNodes() {},
     // The committed record never changes in this fixture: no wake.
     subscribeServeEligibility() {
       return () => {};
@@ -273,6 +274,7 @@ export function buildPriorityDrainOwnerUnavailableReadinessService(
     buildPriorityDrainConvergedPlanningSnapshot(partitionId, readyNodeIds);
   return Object.freeze({
     async readServeEligibility() {},
+    async readCommittedNodes() {},
     // The committed record never changes in this fixture: no wake.
     subscribeServeEligibility() {
       return () => {};
@@ -330,6 +332,7 @@ export function buildPriorityDrainSupersededReadinessService(
     buildPriorityDrainSupersededPlanningSnapshot(partitionId, operationId);
   return Object.freeze({
     async readServeEligibility() {},
+    async readCommittedNodes() {},
     // The committed record never changes in this fixture: no wake.
     subscribeServeEligibility() {
       return () => {};
