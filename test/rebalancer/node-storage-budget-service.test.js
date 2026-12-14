@@ -63,11 +63,14 @@ function buildNodeRow(overrides = {}) {
 // (committed-write-answer.js).
 function createMockCdc(effect = {}) {
   return {
+    readAuthoritativeRows: async () => ({success: true, rows: []}),
     upsertSystemTableRow: async (...args) =>
       cdcCommittedWriteAnswer('upsertSystemTableRow', args, effect),
     insertSystemTableRow(...args) {
       return insertViaUpsert(this, args);
     },
+    updateSystemTableRow: async (...args) =>
+      cdcCommittedWriteAnswer('updateSystemTableRow', args, effect),
   };
 }
 
@@ -317,10 +320,12 @@ test('registerNodeBudget - persists valid budget', async (t) => {
   const service = new NodeStorageBudgetService({
     nodeId: TEST_NODE_ID,
     cdcIntegrationService: mockCdc,
+    controlPlaneSystemTableGateway: mockCdc,
   });
   service.initialize({
     nodeId: TEST_NODE_ID,
     cdcIntegrationService: mockCdc,
+    controlPlaneSystemTableGateway: mockCdc,
   });
 
   const {result, budgetRow, resolution} =
@@ -395,10 +400,12 @@ test('registerNodeBudget - throws on upsert failure', async (t) => {
   const service = new NodeStorageBudgetService({
     nodeId: TEST_NODE_ID,
     cdcIntegrationService: mockCdc,
+    controlPlaneSystemTableGateway: mockCdc,
   });
   service.initialize({
     nodeId: TEST_NODE_ID,
     cdcIntegrationService: mockCdc,
+    controlPlaneSystemTableGateway: mockCdc,
   });
 
   await assert.rejects(
@@ -415,10 +422,12 @@ test('registerNodeBudget - throws on missing nodeRow', async (t) => {
   const service = new NodeStorageBudgetService({
     nodeId: TEST_NODE_ID,
     cdcIntegrationService: mockCdc,
+    controlPlaneSystemTableGateway: mockCdc,
   });
   service.initialize({
     nodeId: TEST_NODE_ID,
     cdcIntegrationService: mockCdc,
+    controlPlaneSystemTableGateway: mockCdc,
   });
 
   await assert.rejects(() => service.registerNodeBudget({}));

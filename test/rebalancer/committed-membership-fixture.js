@@ -68,8 +68,8 @@ function fixtureCommittedMembershipAnswer(cache, partitionId) {
       }
     }
   }
-  if (Object.keys(identities).length === 0) {
-    // A fixture that holds no rows for the partition still stands for a live
+  if (voters.length === 0) {
+    // A fixture that holds no voter rows for the partition still stands for a live
     // group: one committed voter the fixture never names.
     const unnamed = `${FIXTURE_UNNAMED_VOTER_PREFIX}${partitionId}`;
     const peerId = String(deriveRaftRsPeerId(unnamed));

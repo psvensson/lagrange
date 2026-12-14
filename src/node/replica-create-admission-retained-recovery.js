@@ -576,9 +576,9 @@ async function retireSupersededEvidenceAndParkedWork(handler, evidence, error = 
   );
 }
 
-async function takeOverRetainedRowOrRetire(owner, row, retireRowAndWork) {
+async function takeOverRetainedRowOrRetire(owner, row, retireRowAndWork, scanContext = null) {
   try {
-    const evidence = await owner.takeoverRetained(row);
+    const evidence = await owner.takeoverRetained(row, scanContext);
     const sameNodeWithIncarnation = owner.ownerIncarnation !== null &&
       row.target_node_id === owner.nodeId;
     if (!evidence && (isClosedOrCompletedRow(row) || sameNodeWithIncarnation)) {
@@ -667,16 +667,14 @@ async function recoverRetainedCreateAdmissionRow(
   handler,
   owner,
   row,
-  {reconcileLifecycle},
+  {reconcileLifecycle, scanContext = null},
 ) {
   await owner.runExclusive(row.operation_id, async () => {
     handler.throwIfShuttingDown();
     const retireRowAndWork = (error = null) =>
       retireSupersededRowAndParkedWork(handler, row, error);
     const evidence = await takeOverRetainedRowOrRetire(
-      owner,
-      row,
-      retireRowAndWork,
+      owner, row, retireRowAndWork, scanContext,
     );
     if (!evidence) return;
     const retireEvidenceAndWork = (error = null) =>
@@ -732,6 +730,15 @@ function parkUnresolvedBootstrap(handler, row, error, onFailure) {
   onFailure?.(row, error);
 }
 
+function orderRetainedRows(handler, rows) {
+  const ops = handler.inProgressOperations;
+  if (!ops?.size) return rows;
+  const claimed = [];
+  const other = [];
+  for (const row of rows) (ops.has(row?.operation_id) ? claimed : other).push(row);
+  return claimed.length > 0 ? [...claimed, ...other] : rows;
+}
+
 async function recoverRetainedCreateAdmissionRows(
   handler,
   owner,
@@ -739,7 +746,8 @@ async function recoverRetainedCreateAdmissionRows(
   {reconcileLifecycle, onFailure},
 ) {
   const deferredOperationIds = [];
-  for (const row of rows) {
+  const scanContext = {verifiedBootIncarnation: null};
+  for (const row of orderRetainedRows(handler, rows)) {
     handler.throwIfShuttingDown();
     if (row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED) {
       disarmRetainedBootstrapWake(handler, row.operation_id);
@@ -750,6 +758,7 @@ async function recoverRetainedCreateAdmissionRows(
     try {
       await recoverRetainedCreateAdmissionRow(handler, owner, row, {
         reconcileLifecycle,
+        scanContext,
       });
       disarmRetainedBootstrapWake(handler, row.operation_id);
     } catch (error) {

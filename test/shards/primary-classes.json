@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2730,
+    "unit": 2731,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3118,
-  "digest": "fnv1a32-50af77d2",
+  "censusSize": 3119,
+  "digest": "fnv1a32-948f1404",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1429,6 +1429,7 @@
     "test/node/replica-create-abandoned-rotation-recovery.test.js": "unit",
     "test/node/replica-create-admission-owner.test.js": "unit",
     "test/node/replica-create-admission-recovery.test.js": "unit",
+    "test/node/replica-create-parked-wake-and-recovery-priority.test.js": "unit",
     "test/node/replica-create-timeout-replay-custody.test.js": "unit",
     "test/node/replica-executor-activation-handler-boundary.test.js": "unit",
     "test/node/replica-failed-create-cleanup-generation.test.js": "unit",

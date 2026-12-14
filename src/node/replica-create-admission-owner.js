@@ -477,19 +477,16 @@ class ReplicaCreateAdmissionOwner {
     return row;
   }
 
-  async takeoverRetained(row) {
+  async takeoverRetained(row, scanContext = null) {
     const request = requestFromAdmissionRow(row);
-    if (!isRetainedAdmissionRowEligible(row, request, this.nodeId)) {
-      return null;
-    }
-    const previousOwner = nullableSafeInteger(
-      row.create_admission_owner_incarnation,
-    );
-    if (!isRetainedOwnerEligible(previousOwner, this.ownerIncarnation)) {
-      return null;
-    }
+    if (!isRetainedAdmissionRowEligible(row, request, this.nodeId)) return null;
+    const previousOwner = nullableSafeInteger(row.create_admission_owner_incarnation);
+    if (!isRetainedOwnerEligible(previousOwner, this.ownerIncarnation)) return null;
     const retainedEvidence = admissionEvidenceFromRow(row, request);
-    await this.requireCurrentBootIncarnation();
+    if (scanContext?.verifiedBootIncarnation !== this.ownerIncarnation) {
+      await this.requireCurrentBootIncarnation();
+      if (scanContext) scanContext.verifiedBootIncarnation = this.ownerIncarnation;
+    }
     if (this.ownerIncarnation === previousOwner) {
       const current = await this.readOperation(row.operation_id);
       if (!currentRowMatchesRetainedAdmission(

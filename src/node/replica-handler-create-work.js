@@ -254,13 +254,15 @@ function hasCachedTerminalReadinessWakeState(cache, work) {
 }
 
 function retainCreateReadinessWake(handler, work) {
+  stopCreateReadinessWake(work);
   const {operationId, replicaId, service, voterReadinessRequired} = work;
   const cache = handler.systemTableCache;
   const hasCacheReader = hasSystemCacheChangeReader(cache);
   if (voterReadinessRequired && !hasCacheReader) return;
   const wake = () => {
-    if (!handler.shuttingDown && !service.isShutdown &&
-        work.retained && ownsReplicaCreateWork(handler, work) &&
+    if (!handler.shuttingDown && service && !service.isShutdown &&
+        work.retained && work.waitingForReadiness &&
+        ownsReplicaCreateWork(handler, work) &&
         hasDecidedCreateWorkReadiness(handler, work)) {
       armCreateAdmissionRecoveryRearm(handler);
     }
@@ -294,10 +296,11 @@ function retainCreateReadinessWake(handler, work) {
     if (event.operationId === operationId) wake();
   };
   const serviceWithdrawn = () => armCreateAdmissionRecoveryRearm(handler);
-  service.on?.(PARTITION_SERVICE_EVENT.REPLICA_ADMISSION_SETTLED, admissionSettled);
-  service.on?.(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, serviceWithdrawn);
+  service?.on?.(PARTITION_SERVICE_EVENT.REPLICA_ADMISSION_SETTLED, admissionSettled);
+  service?.on?.(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, serviceWithdrawn);
   const stopService = handler.localServices.subscribeServiceChanges((event) => {
-    if (event.replicaId !== replicaId || event.previous !== service || event.service === service) {
+    if (!service || event.replicaId !== replicaId ||
+        event.previous !== service || event.service === service) {
       return;
     }
     stopCreateReadinessWake(work);
@@ -307,14 +310,14 @@ function retainCreateReadinessWake(handler, work) {
     stopConsensus();
     stopService();
     if (hasCacheReader) cache.offCacheChange(cacheChanged);
-    service.off?.(PARTITION_SERVICE_EVENT.REPLICA_ADMISSION_SETTLED, admissionSettled);
-    service.off?.(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, serviceWithdrawn);
+    service?.off?.(PARTITION_SERVICE_EVENT.REPLICA_ADMISSION_SETTLED, admissionSettled);
+    service?.off?.(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, serviceWithdrawn);
   };
   if (hasCacheReader && hasCachedTerminalReadinessWakeState(cache, work)) {
     wakeIfParked();
     return;
   }
-  wake();
+  if (work.waitingForReadiness) wake();
 }
 
 async function waitForMaterializedCreateReadiness(

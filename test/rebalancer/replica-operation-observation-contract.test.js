@@ -214,6 +214,7 @@ test(
         },
         lifecyclePrecondition: {},
         previousState: null,
+        raftRole: RAFT_ROLE.FOLLOWER,
       },
       'syncing voter rows must not synthesize ACTIVE before durable activation',
     );
@@ -293,6 +294,7 @@ test(
         },
         lifecyclePrecondition: {},
         previousState: null,
+        raftRole: RAFT_ROLE.FOLLOWER,
       },
       'syncing rows without routable address should not be promoted in observation',
     );

@@ -100,7 +100,9 @@ const COMPLETE_OPERATION_CALLERS = Object.freeze({
   'priority-publication-safety-topology.js': 1,
   'operation-workflow-recovery-observation.js': 2,
   'rebalance-coordinator-owner-facade.js': 1,
-  'operation-workflow-replace-owner.js': 1,
+  // Includes both normal REPLACE completion and authoritative committed-membership
+  // reconciliation of absent REPLACE targets in ACTIVE/STOPPING.
+  'operation-workflow-replace-owner.js': 2,
   'operation-workflow-dispatch-response-reconcile.js': 2,
   // Only the scoped learner REMOVE can discharge against committed member
   // absence and a scoped cleanup receipt. Native custody cases exercise both

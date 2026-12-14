@@ -758,8 +758,9 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
               deadlineAtMs: activationDeadlineAtMs,
               release: () => releaseReplicaCreateWork(this, work),
             };
-            if (work.waitingForReadiness) retainCreateReadinessWake(this, work);
-            else if (work.admissionReady || !work.activationObservation) {
+            retainCreateReadinessWake(this, work);
+            if (!work.waitingForReadiness &&
+                (work.admissionReady || !work.activationObservation)) {
               armCreateAdmissionRecoveryRearm(this);
             }
           }
