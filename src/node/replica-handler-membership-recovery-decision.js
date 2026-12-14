@@ -31,7 +31,10 @@ import {RUNTIME_BUILD_STATE, runtimeBuildProvenance} from
   '../diagnostics/runtime-build-provenance.js';
 import {ReplicaOperationMessageType, ReplicaOperationResponseStatus} from '../rebalancer/replica-operation-constants.js';
 import {OperationType, ReplicaStatus, isTerminalReplicaOperationRecord} from '../rebalancer/replica-operation-progress.js';
-import {canRetireExcludedVoterDirectly} from './replica-handler-membership-recovery-publication.js';
+import {
+  canRetireExcludedVoterDirectly, collectSurvivingOccupiedHostIds,
+  compareRecoveryReplacementCandidates, isDistinctCandidateHost,
+} from './replica-handler-membership-recovery-publication.js';
 
 const DIGEST_ALGORITHM = 'sha256';
 const DIGEST_ENCODING = 'hex';
@@ -120,32 +123,30 @@ function candidateBootIncarnation(nodeId, nodeRow, targetBoots) {
 }
 
 // One NODES row as a replacement candidate, or null when it is not eligible.
-function eligibleReplacementCandidate(handler, nodeRow, targetBoots, excludedNodeIds, nowMs) {
+function eligibleReplacementCandidate(handler, nodeRow, targetBoots, excludedNodeIds,
+  occupiedHostIds, nowMs) {
   const nodeId = nodeRow?.[COLUMN.NODE_ID];
   const bootIncarnation = candidateBootIncarnation(nodeId, nodeRow, targetBoots);
   if (!isNonEmptyString(nodeId) || excludedNodeIds.has(nodeId) ||
-       !isPositiveSafeInteger(bootIncarnation) ||
-      observesCommittedNodeLossRow(nodeRow)) {
+       !isPositiveSafeInteger(bootIncarnation) || observesCommittedNodeLossRow(nodeRow)) {
     return null;
   }
   const transportLive = nodeId === handler.nodeId ||
     hasLiveTransportEvidence(nodeId, {messageRouter: handler.messageRouter});
   if (!transportLive) return null;
-  const readyNow = projectNodeLivenessSemantics({nodeRow, nowMs})
-    ?.projection?.readyNow === true;
-  return {nodeId, bootIncarnation, readyNow};
+  const readyNow = projectNodeLivenessSemantics({nodeRow, nowMs})?.projection?.readyNow === true;
+  return {nodeId, bootIncarnation, readyNow,
+    distinctHost: isDistinctCandidateHost(nodeRow, occupiedHostIds)};
 }
 
 function appendHintedReplacementCandidate(eligibleNodes, targetBoots, excludedNodeIds,
   hintedTargetNodeId) {
-  if (eligibleNodes.length === 0 && isNonEmptyString(hintedTargetNodeId) &&
-      !excludedNodeIds.has(hintedTargetNodeId)) {
-    const candidateBoot = targetBoots ? Number(targetBoots.get(hintedTargetNodeId)) : null;
-    if (isPositiveSafeInteger(candidateBoot)) {
-      eligibleNodes.push({
-        nodeId: hintedTargetNodeId, bootIncarnation: candidateBoot, readyNow: true,
-      });
-    }
+  if (eligibleNodes.length > 0 || !isNonEmptyString(hintedTargetNodeId) ||
+      excludedNodeIds.has(hintedTargetNodeId)) return;
+  const candidateBoot = targetBoots ? Number(targetBoots.get(hintedTargetNodeId)) : null;
+  if (isPositiveSafeInteger(candidateBoot)) {
+    eligibleNodes.push({nodeId: hintedTargetNodeId, bootIncarnation: candidateBoot,
+      readyNow: true, distinctHost: true});
   }
 }
 
@@ -154,24 +155,22 @@ function replacementSelectionOf(eligibleNodes, activeReplace) {
     const matched = eligibleNodes.find((item) => item.nodeId === activeReplace.target_node_id);
     if (matched) {
       return {
-        targetNodeId: matched.nodeId,
-        targetNodeBootIncarnation: matched.bootIncarnation,
+        targetNodeId: matched.nodeId, targetNodeBootIncarnation: matched.bootIncarnation,
         targetReplicaId: isNonEmptyString(activeReplace.replica_id) ?
           activeReplace.replica_id : null,
       };
     }
   }
   const first = eligibleNodes[0];
-  if (!first) return null;
-  return {
-    targetNodeId: first.nodeId,
-    targetNodeBootIncarnation: first.bootIncarnation,
+  return first ? {
+    targetNodeId: first.nodeId, targetNodeBootIncarnation: first.bootIncarnation,
     targetReplicaId: null,
-  };
+  } : null;
 }
 
 function selectEligibleReplacementTargetNode(
   handler, partitionId, excludedNodeIds, nowMs, leaderService = null, hintedTargetNodeId = null,
+  sourceNodeId,
 ) {
   const cache = handler?.systemTableCache;
   if (!cache || !cache.getAll) return null;
@@ -185,16 +184,16 @@ function selectEligibleReplacementTargetNode(
   const nodeRows = cache.getAll(TABLES.NODES) || [];
   const targetBoots = leaderService?.targetNodeBoots instanceof Map ?
     leaderService.targetNodeBoots : null;
+  const occupiedHostIds = collectSurvivingOccupiedHostIds(nodeRows, excludedNodeIds, sourceNodeId);
   const eligibleNodes = [];
   for (const nodeRow of nodeRows) {
     const candidate = eligibleReplacementCandidate(
-      handler, nodeRow, targetBoots, excludedNodeIds, nowMs);
+      handler, nodeRow, targetBoots, excludedNodeIds, occupiedHostIds, nowMs);
     if (candidate !== null) eligibleNodes.push(candidate);
   }
   appendHintedReplacementCandidate(eligibleNodes, targetBoots, excludedNodeIds,
     hintedTargetNodeId);
-  eligibleNodes.sort((left, right) => (left.readyNow !== right.readyNow ?
-    (left.readyNow ? -1 : 1) : left.nodeId.localeCompare(right.nodeId)));
+  eligibleNodes.sort(compareRecoveryReplacementCandidates);
   return replacementSelectionOf(eligibleNodes, activeReplace);
 }
 
@@ -463,7 +462,7 @@ function resolvePlannedSourceAndTarget(
     handler, leaderService, membership, status, voterPeerIds, sourcePeerId, sourceNodeId);
   const targetSelection = selectEligibleReplacementTargetNode(
     handler, leaderService.partitionId, occupiedNodeIds, nowMs, leaderService,
-    unfinished?.targetNodeId ?? null);
+    unfinished?.targetNodeId ?? null, sourceNodeId);
   if (!targetSelection) {
     return !unfinished && directRetire ?
       directSourceRetirementPlanFor(leaderService, membership, source, sourceBinding) :

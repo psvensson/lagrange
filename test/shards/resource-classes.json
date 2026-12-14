@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3082,
+    "ordinary": 3083,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3109,
-  "digest": "fnv1a32-a11bab6c",
+  "censusSize": 3110,
+  "digest": "fnv1a32-8a027bd8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2299,6 +2299,7 @@
     "test/rebalancer/planner-target-authority-divergence-probe.test.js": "ordinary",
     "test/rebalancer/planning-sweep-memoization.test.js": "ordinary",
     "test/rebalancer/post-restart-convergence-progress.test.js": "ordinary",
+    "test/rebalancer/pre-intent-replace-deadlock-ledger-hol-and-host-spread.test.js": "ordinary",
     "test/rebalancer/priority-dispatch-deferred-local-progress-outcome-coverage.test.js": "ordinary",
     "test/rebalancer/priority-follow-up-target-readiness.test.js": "ordinary",
     "test/rebalancer/priority-publication-per-leg-evidence-census.test.js": "ordinary",

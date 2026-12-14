@@ -48,6 +48,7 @@
  * Prohibited: no decision; never a row as membership; no second redirect.
  */
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
+import {replaceIntentEntryOf} from './operation-workflow-replace-owner-state.js';
 import {
   readReplaceWitnessMembership,
   replaceReplicaIdsOf,
@@ -56,8 +57,13 @@ import {
   PARTITION_REPLICA_MEMBERSHIP_STATE,
 } from '../partition/partition-replica-membership-constants.js';
 
-const {OPERATION_WORKFLOW_OWNER_LITERAL, ReplicaStatus} =
-  OPERATION_WORKFLOW_OWNER_SHARED;
+const {
+  OPERATION_WORKFLOW_OWNER_LITERAL,
+  OperationType,
+  ReplicaStatus,
+  SERVICE_TYPE,
+  WORKFLOW_STEP,
+} = OPERATION_WORKFLOW_OWNER_SHARED;
 
 // No target row can be observed (no identity, or no cache).
 const TARGET_STATUS_UNOBSERVED = 'target_status_unobserved';
@@ -374,6 +380,78 @@ function replaceRetirementRouteOf(owner, operation, observation) {
   return memberRouteOf(owner, operation, leaderReplicaId);
 }
 
+const PRE_INTENT_FLOOR_NOT_SUPERSEDED = Object.freeze({superseded: false});
+
+function isPartitionReplaceEntityType(entityType) {
+  return entityType === undefined ||
+    entityType === null ||
+    entityType === SERVICE_TYPE.PARTITION;
+}
+
+function isPreIntentActivePartitionReplace(operation, replacementReplicaRow, minReplicaCount) {
+  if (!operation || operation.type !== OperationType.REPLACE ||
+      !isPartitionReplaceEntityType(operation.entityType) ||
+      operation.workflowStep !== WORKFLOW_STEP.ACTIVE) {
+    return false;
+  }
+  return replaceIntentEntryOf(operation) === null &&
+    replacementReplicaRow?.status === ReplicaStatus.ACTIVE &&
+    Number.isFinite(minReplicaCount) &&
+    minReplicaCount >= 1;
+}
+
+function hasCommittedFloorSupersessionEvidence(observation, sourceReplicaId, targetReplicaId,
+  minReplicaCount) {
+  if (!observation || !isAnswered(observation) || observation.gateOpen !== true) {
+    return false;
+  }
+  const voters = observation.voterReplicaIds;
+  const outgoing = observation.votersOutgoingReplicaIds;
+  if (!hasResolvedReplicaIds(voters) || !hasResolvedReplicaIds(outgoing) || outgoing.length > 0) {
+    return false;
+  }
+  return voters.includes(targetReplicaId) &&
+    voters.includes(sourceReplicaId) &&
+    voters.length <= minReplicaCount;
+}
+
+/**
+ * Determine whether a pre-intent ACTIVE partition REPLACE that failed the
+ * voter-ready simple floor is permanently superseded because authoritative
+ * committed Raft membership already has total voters <= minReplicaCount with
+ * both source and target voting (e.g. a 3rd voter was retired externally).
+ * Fails closed ({superseded: false}) on unavailable/uncorroborated membership,
+ * closed gate, joint consensus, > minReplicaCount committed voters, or any
+ * post-intent STOPPING operation.
+ * @param {Object} owner
+ * @param {Object} operation
+ * @param {{minReplicaCount: number, replacementReplicaRow: Object|null}} input
+ * @return {Promise<{superseded: boolean, error?: string}>}
+ */
+async function resolvePreIntentReplaceCommittedFloorFailure(owner, operation,
+  {minReplicaCount, replacementReplicaRow}) {
+  if (!isPreIntentActivePartitionReplace(operation, replacementReplicaRow, minReplicaCount)) {
+    return PRE_INTENT_FLOOR_NOT_SUPERSEDED;
+  }
+  const {sourceReplicaId, targetReplicaId} = replaceReplicaIdsOf(owner, operation);
+  if (!sourceReplicaId || !targetReplicaId) {
+    return PRE_INTENT_FLOOR_NOT_SUPERSEDED;
+  }
+  const observation = await readReplaceCompletionAuthority(owner, operation);
+  if (!hasCommittedFloorSupersessionEvidence(
+    observation, sourceReplicaId, targetReplicaId, minReplicaCount,
+  )) {
+    return PRE_INTENT_FLOOR_NOT_SUPERSEDED;
+  }
+  return Object.freeze({
+    superseded: true,
+    error: `Pre-intent REPLACE ${operation.operationId} on ${operation.partitionId} ` +
+      `superseded: committed voters (${observation.voterReplicaIds.length}) already at or ` +
+      `below floor (${minReplicaCount}) with both target ${targetReplicaId} and ` +
+      `source ${sourceReplicaId} voting`,
+  });
+}
+
 export {
   isReplaceTargetAbsentInCommittedMembership,
   isReplaceTargetAuthoritativelyAbsent,
@@ -381,4 +459,5 @@ export {
   observedReplaceTargetStatus,
   readReplaceCompletionAuthority,
   replaceRetirementRouteOf,
+  resolvePreIntentReplaceCommittedFloorFailure,
 };

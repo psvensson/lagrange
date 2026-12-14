@@ -105,10 +105,10 @@ function shouldWakeOnServiceChange(seenServices, row, op) {
 const isBurstyCoalesceOnly = (retained, pending) => retained.size === 0 && pending.size > 0 &&
   [...pending].every((trigger) => BURSTY_COALESCE_TRIGGERS.has(trigger));
 
-function shouldStopPlacementPass(candidate, state) {
-  return state.ledgerIncomplete ||
-    (candidate.placementClass === PLACEMENT_CLASS.LEDGER && state.incompleteCount > 0);
-}
+const shouldDeferLedgerCandidate = (c, s) =>
+  c.placementClass === PLACEMENT_CLASS.LEDGER && s.incompleteCount > 0;
+const exhaustedStop = (deferred, examined) => (deferred && !examined ?
+  ADMISSION_STOP.LEDGER_EXCLUSION : ADMISSION_STOP.ORDERED_EXHAUSTED);
 const isRetiringPartition = (tableRow, partitionId) => Boolean(tableRow) &&
   retiringWorkflowOf(tableRow).retiringPartitionIds?.includes(partitionId) === true;
 
@@ -675,11 +675,15 @@ class ReplicaPlacementOwner {
     const {ordered, busyPartitions, occupancy, saturatedTargets, pass} = context;
     const state = {incompleteCount: context.incompleteCount, copyCount: context.copyCount,
       ledgerIncomplete: context.ledgerIncomplete};
+    let deferredLedger = false; let examinedNonLedger = false;
     for (const rawCandidate of ordered) {
-      if (!this.checkpoint(pass, CHECKPOINT.CANDIDATE) ||
-          shouldStopPlacementPass(rawCandidate, state)) {
-        return pass.stale ? ADMISSION_STOP.TENURE_ENDED : ADMISSION_STOP.LEDGER_EXCLUSION;
+      if (!this.checkpoint(pass, CHECKPOINT.CANDIDATE)) return ADMISSION_STOP.TENURE_ENDED;
+      if (state.ledgerIncomplete) return ADMISSION_STOP.LEDGER_EXCLUSION;
+      if (shouldDeferLedgerCandidate(rawCandidate, state)) {
+        deferredLedger = true;
+        continue;
       }
+      examinedNonLedger = true;
       if (diagnostics) diagnostics.admissionExamined++;
       const proposal = await this.proposeCandidateIsolated(rawCandidate, context);
       if (proposal === null || proposal === CANDIDATE_FAILED) continue;
@@ -694,7 +698,7 @@ class ReplicaPlacementOwner {
       }
       if (this.pendingTriggers.size > 0) return ADMISSION_STOP.PENDING_TRIGGER;
     }
-    return ADMISSION_STOP.ORDERED_EXHAUSTED;
+    return exhaustedStop(deferredLedger, examinedNonLedger);
   }
   async admitOrderedCandidates(context) {
     const diagnostics = context.pass.decisionDiagnostics?.snapshot;
@@ -702,7 +706,6 @@ class ReplicaPlacementOwner {
     const reason = await this.admitUntilStopped(context, diagnostics);
     if (diagnostics && reason !== ADMISSION_STOP.ORDERED_EXHAUSTED) diagnostics.stopReason = reason;
   }
-  // Census after leadership-start reconciliation and idle ledger hold release.
   async readPassCensus(pass) {
     let census = readPlacementCensus(this.ledgerPartitionService.db);
     if (!pass.custody.reconciled) {
@@ -712,7 +715,6 @@ class ReplicaPlacementOwner {
       this.blockedAttempts);
     return this.submitReleaseIfCopyIdle(census, pass);
   }
-  // Barrier before custody's first census: its own term start applied here.
   passTermStartBarrier(pass) {
     const custody = pass.custody;
     if (custody.termStart === PLACEMENT_TERM_START.APPLIED) return true;
@@ -776,7 +778,6 @@ class ReplicaPlacementOwner {
     await this.planAndAdmit(pass, census, nodeInput, nowMs);
     completePass(pass, SERVE_ELIGIBILITY_STATE.READY);
   }
-  // One pass under the custody current at its start (the drain's own).
   async runPass(triggers, repeatOnly = false) {
     const pass = beginPlacementPass(this.observation, this.custody, triggers);
     try {
@@ -809,7 +810,6 @@ class ReplicaPlacementOwner {
     return pass;
   }
 }
-
 const createReplicaPlacementOwner = (options) => new ReplicaPlacementOwner(options);
 // The ledger's leadership sink is the owner's slot (no other owner binds
 // replica_operations-p1): an occupied slot is a second scheduler, refused.

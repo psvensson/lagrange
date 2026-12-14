@@ -17,6 +17,10 @@ import {
   PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE_TYPE,
 } from '../partition/partition-membership-recovery-constants.js';
 import {
+  NODE_HOST_IDENTITY_STATE,
+  readNodeHostIdentity,
+} from '../topology/node-host-identity.js';
+import {
   TRANSPORT_DELIVERY_OUTCOME_REASON_CODE,
   classifyThrownDeliveryError,
   deliveryAnswerOf,
@@ -606,9 +610,43 @@ async function retireExcludedFencedService(handler, service, _recovery = null) {
   return true;
 }
 
+function collectSurvivingOccupiedHostIds(nodeRows, excludedNodeIds, sourceNodeId = null) {
+  const occupiedHostIds = new Set();
+  for (const row of nodeRows || []) {
+    const nodeId = row?.[COLUMN.NODE_ID];
+    if (!isNonEmptyString(nodeId) || !excludedNodeIds.has(nodeId) || nodeId === sourceNodeId) {
+      continue;
+    }
+    const hostIdentity = readNodeHostIdentity(row);
+    if (hostIdentity.state === NODE_HOST_IDENTITY_STATE.DECLARED) {
+      occupiedHostIds.add(hostIdentity.hostId);
+    }
+  }
+  return occupiedHostIds;
+}
+
+function isDistinctCandidateHost(nodeRow, occupiedHostIds) {
+  if (!occupiedHostIds || occupiedHostIds.size === 0) return true;
+  const hostIdentity = readNodeHostIdentity(nodeRow);
+  return hostIdentity.state === NODE_HOST_IDENTITY_STATE.DECLARED &&
+    !occupiedHostIds.has(hostIdentity.hostId);
+}
+
+function compareRecoveryReplacementCandidates(left, right) {
+  if (left.distinctHost !== right.distinctHost) {
+    return left.distinctHost ? -1 : 1;
+  }
+  if (left.readyNow !== right.readyNow) {
+    return left.readyNow ? -1 : 1;
+  }
+  return left.nodeId.localeCompare(right.nodeId);
+}
+
 export {
-  canRetireExcludedVoterDirectly, collectUnsettledSupersededRecoveries, committedVoterPeerIds,
-  hasUnpublishedCompletedMembershipRecovery, notifyExcludedSourceFence,
+  canRetireExcludedVoterDirectly, collectSurvivingOccupiedHostIds,
+  collectUnsettledSupersededRecoveries, committedVoterPeerIds,
+  compareRecoveryReplacementCandidates, hasUnpublishedCompletedMembershipRecovery,
+  isDistinctCandidateHost, notifyExcludedSourceFence,
   persistRecoveredServicesRowsAsync, reconcileCompletedMembershipRecoveryPublications,
   retireExcludedFencedService,
 };

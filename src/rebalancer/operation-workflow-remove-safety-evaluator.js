@@ -21,6 +21,9 @@ import {
   createRemoveSafetyPlanningSnapshotReader,
   resolveRemoveSafetyPlanningSnapshotReader,
 } from './priority-recovery-planning-read.js';
+import {
+  resolvePreIntentReplaceCommittedFloorFailure,
+} from './operation-workflow-replace-surviving-membership.js';
 
 const {
   OPERATION_WORKFLOW_OWNER_LITERAL,
@@ -413,13 +416,45 @@ async function resolveRemoveSafetySimpleFloor(context, operation,
     scope: QUORUM_PROJECTION_SCOPE.SIMPLE_FLOOR});
 }
 
+async function resolveBelowVoterReadyFloorEvaluation(
+  context,
+  operation,
+  simpleFloor,
+  replacementReplicaRow,
+  allowPreIntentCommittedFloorTermination,
+) {
+  if (allowPreIntentCommittedFloorTermination === true) {
+    const committedFloor = await resolvePreIntentReplaceCommittedFloorFailure(
+      context,
+      operation,
+      {minReplicaCount: simpleFloor.minReplicaCount, replacementReplicaRow},
+    );
+    if (committedFloor.superseded === true) {
+      return context.buildFailedRemoveSafetyEvaluation(committedFloor.error);
+    }
+  }
+  return context.buildDeferredRemoveSafetyEvaluationForOperation(
+    operation,
+    `Critical partition ${operation.partitionId}` +
+      OPERATION_WORKFLOW_OWNER_LITERAL.WOULD_DROP_VOTER_DASH_READY_REPLICAS_BELOW_MINIMUM +
+      ` (${simpleFloor.projectedVoterReadyCount}/${simpleFloor.minReplicaCount})`,
+  );
+}
+
 /**
  * Evaluate safety validation for REMOVE operations.
  * @param {Object} context - Segment/Class context instance.
  * @param {Object} operation
+ * @param {Function} readCompetitors
+ * @param {Object} [options]
  * @returns {Promise<Object>}
  */
-async function evaluateRemoveSafetyWithCompetitors(context, operation, readCompetitors) {
+async function evaluateRemoveSafetyWithCompetitors(
+  context,
+  operation,
+  readCompetitors,
+  allowPreIntentCommittedFloorTermination,
+) {
   if (!operation) {
     return context.buildSafeRemoveSafetyEvaluation();
   }
@@ -651,11 +686,12 @@ async function evaluateRemoveSafetyWithCompetitors(context, operation, readCompe
   const simpleFloor = await resolveRemoveSafetySimpleFloor(context, operation,
     projectedVoterReadyRows);
   const deferBelowVoterReadyFloor = () =>
-    context.buildDeferredRemoveSafetyEvaluationForOperation(
+    resolveBelowVoterReadyFloorEvaluation(
+      context,
       operation,
-      `Critical partition ${operation.partitionId}` +
-        OPERATION_WORKFLOW_OWNER_LITERAL.WOULD_DROP_VOTER_DASH_READY_REPLICAS_BELOW_MINIMUM +
-        ` (${simpleFloor.projectedVoterReadyCount}/${simpleFloor.minReplicaCount})`,
+      simpleFloor,
+      replacementReplicaRow,
+      allowPreIntentCommittedFloorTermination === true,
     );
   if (!priorityRecoveryCompletionSafe && !simpleFloor.floorSatisfied) {
     return deferBelowVoterReadyFloor();
@@ -713,14 +749,14 @@ async function evaluateRemoveSafetyWithCompetitors(context, operation, readCompe
 
 function evaluateRemoveSafety(context, operation) {
   return evaluateRemoveSafetyWithCompetitors(context, operation, () =>
-    context.repository.getRequiredRemoveArbitrationCompetitors(operation));
+    context.repository.getRequiredRemoveArbitrationCompetitors(operation), true);
 }
 
 // Prospective policy checks have no durable subject yet. The effect owner
 // always uses evaluateRemoveSafety and proves its own row before sending.
 function evaluateProspectiveRemoveSafety(context, operation) {
   return evaluateRemoveSafetyWithCompetitors(context, operation, (entityType, entityId) =>
-    context.repository.getRequiredOperationsByEntity(entityType, entityId));
+    context.repository.getRequiredOperationsByEntity(entityType, entityId), false);
 }
 
 export {

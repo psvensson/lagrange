@@ -12,7 +12,7 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 333,
+    "placement-rebalance": 334,
     "query-sql": 262,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3109,
-  "digest": "fnv1a32-80244041",
+  "censusSize": 3110,
+  "digest": "fnv1a32-a914dae6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e00fd3ef",
+  "observationDigest": "fnv1a32-d9b77360",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2319,6 +2319,7 @@
     "test/rebalancer/planner-target-authority-divergence-probe.test.js": "placement-rebalance",
     "test/rebalancer/planning-sweep-memoization.test.js": "placement-rebalance",
     "test/rebalancer/post-restart-convergence-progress.test.js": "placement-rebalance",
+    "test/rebalancer/pre-intent-replace-deadlock-ledger-hol-and-host-spread.test.js": "placement-rebalance",
     "test/rebalancer/priority-dispatch-deferred-local-progress-outcome-coverage.test.js": "placement-rebalance",
     "test/rebalancer/priority-follow-up-target-readiness.test.js": "placement-rebalance",
     "test/rebalancer/priority-publication-per-leg-evidence-census.test.js": "placement-rebalance",
@@ -28370,6 +28371,28 @@
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-repository-row-methods.js",
         "src/transport/transport-semantic-outcome.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/rebalancer/pre-intent-replace-deadlock-ledger-hol-and-host-spread.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-placement-admission-decision.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/replica-placement-owner-capacity.js",
+        "src/rebalancer/replica-placement-owner-pass-observation.js",
+        "src/rebalancer/replica-placement-owner.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
