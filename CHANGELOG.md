@@ -10,6 +10,37 @@ releases without a compatibility guarantee.
 
 ## [Unreleased]
 
+## [0.4.5] — 2026-12-14
+
+### Added
+- **Bounded build-once release apparatus (`scripts/release-preflight.js`, `scripts/release/`, `.github/workflows/release.yml`):**
+  introduces non-mutating pre-tag `prepare` (`release-artifact-v1` exact-SHA proof with verified npm tarball, SEA binaries, Helm chart, OCI Docker archive + smoke test, `SHA256SUMS`, and rendered release notes) plus zero-rebuild, resumable publication reconciliation across npm, Docker Hub, and GitHub Releases.
+- **Multi-Raft proposal batching and native fused Ready (`src/raft/`, `src/partition/`, `rust/lagrange-raft-wasm/`):**
+  adds zero-timer `queueMicrotask` proposal coalescing (`proposeBatch`), WASM-side `propose_batch` (Increment 2a), and fused per-group Ready processing (Increment 2b F2) to reduce leader fsyncs and SQLite transaction overhead under concurrent writes without penalizing single-writer latency.
+- **GCP Scenario A and 7-node Scenario B v3 (`b1-primary-v3`) comparative benchmark observations (`data/tidb-comparison/`, `docs/benchmarks/`):**
+  records matched GCP `e2-standard-4` observations for 3-node Scenario A (`33/33` semantic-gate proofs, `144.88s` semantic gate vs TiDB `152.03s`) and 7-node RF=3 Scenario B v3 (`1.0059 GiB` / `1,245,184` rows across `63` balanced partitions; `64/64` and `126/126` oracle-verified committed decisions).
+
+### Changed
+- **Priority-aware transport socket admission (`src/transport/`):**
+  enforces UTF-8 byte accounting, projected ceilings across every priority class, kernel-flushed byte progress tracking in `ServiceResponseWriter`, explicit buffered-byte admission semantics, and typed retryable refusal when socket-buffer observation is unavailable.
+- **Home-lab thermal pacing and distributed test placement (`scripts/lab/`, `scripts/test-dispatch-gate.js`):**
+  consolidates remote host placement with 68C hysteresis cooldown and typed paced-unmeasurable admission across the lab fleet.
+
+### Fixed
+- **Rolling-restart convergence, durable rejoin, and participant release (`src/node/`, `src/rebalancer/`, `src/partition/`, `src/bootstrap/`):**
+  repairs pre-takeover `REMOVING` stranding and `STOPPING` `REPLACE` replay; upgrades already-OPEN `sql_transactions-p1` read-only `EXISTING_ORIGIN` checks to live quorum settlement while protecting priority `/service/replica-handler` RPCs; resolves fenced-voter recovery stalls, pre-intent `REPLACE` committed-floor deadlocks, and `LEDGER` head-of-line freezes; and transitions committed Raft learners to follower while keeping pending admission retry cadence armed only until settled (stopping cleanly on settlement or retirement).
+- **Fresh formation, genesis founding, and priority cutover wake scoping (`src/node/`, `src/rebalancer/`, `src/control-plane/`):**
+  aborts unreleasable partial genesis founding cohorts on sibling founder failure; scopes priority cutover wakes to partitions with pending release work; removes redundant `reconcileReservations()` / planning-projection / async publication-diagnostic churn during 7-node formation; enforces reservation gating on `PENDING` reconcile and refreshes stale `PENDING` dispatches; and skips busy-only placement passes and idle budget wakes.
+- **Complete table partition map routing under bulk ingestion (`src/query/`, `src/partition/`):**
+  enforces complete partition maps during routing and split publication, eliminating `No partition found for key` failures during multi-partition composite-key bulk ingestion up to 1.245M rows across 63 partitions, and preserves `REMOVAL_FENCED` failure details and `INT4` wire types.
+- **Retained CREATE recovery authority and boot-incarnation fencing (`src/node/`):**
+  prioritizes locally claimed work, revalidates boot incarnation before admitting actionable work and after asynchronous reconciliation, and stops further recovery effects on supersession.
+
+### Known limitations
+- **Rolling-restart convergence is statistical, not bounded-time guaranteed.** Safety invariants remain a hard floor, while bounded-time convergence under rolling restarts is tracked statistically (`docs/convergence-donewhen-metric.md`).
+- **Benchmark harness HTTP keep-alive idle race across long pre-measurement checksum gaps:** on 1 GiB 7-node Scenario B v3 retained-dataset runs, idle pooled HTTP keep-alive sockets in `test/distributed/harness/benchmark-oltp-attempt-capture.js` can collide with Fastify's default `72s` `keepAliveTimeout` after the ~64s pre-measurement verification gap; evicting idle client sockets before measurement is queued as a follow-up patch.
+- **Alpha surface and comparative evidence scope:** SQL dialect, wire protocols, storage formats, and admin CLI behaviour may change between `0.x` releases without in-place migration guarantees; comparative capacity tables publish only admitted multi-host observations.
+
 ## [0.4.4] — 2026-12-12
 
 ### Added
