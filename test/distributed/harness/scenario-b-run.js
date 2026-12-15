@@ -1031,6 +1031,7 @@ async function executeScenarioBWarmupPhase({
     return {stoppedRun: null, warmupObservation: null};
   }
   const handle = phaseTracker.begin(SCENARIO_B_SETUP_PHASE.WARMUP_COMPLETED);
+  await outcomeAdapter.retireIdleHttpConnections();
   const warmupScheduledMs = (identity.warmupOperations.length * THOUSAND) / offeredRatePerSec;
   const warmupStep = await runOpenLoopOltpStep(
     outcomeAdapter,
@@ -1349,10 +1350,11 @@ async function executeScenarioBMeasurementWindow({
 }) {
   const beforeSnapshot = await adapter.observeDatasetSnapshot();
   const preTelemetry = await captureScenarioBPreWindow(resolvedTelemetryNodes, runtime);
+  const idleHttpRetirement = await outcomeAdapter.retireIdleHttpConnections();
   const measStartHandle = phaseTracker.begin(SCENARIO_B_SETUP_PHASE.MEASUREMENT_STARTED);
   phaseTracker.complete(measStartHandle, objectFreeze({
     plannedOffered: identity.measurementOperations.length,
-    offeredRatePerSec,
+    offeredRatePerSec, idleHttpRetirement,
   }));
   const measScheduledMs = (identity.measurementOperations.length * THOUSAND) / offeredRatePerSec;
   const measStep = await runOpenLoopOltpStep(

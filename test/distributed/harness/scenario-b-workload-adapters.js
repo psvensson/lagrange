@@ -1,6 +1,7 @@
 import {performance} from 'node:perf_hooks';
 import {inflateRawSync} from 'node:zlib';
 import {LIFECYCLE_STATE} from '../../../src/service/request-cell-fanout-contract.js';
+import {retireHttpClientsIdleSockets} from './benchmark-http-service-client.js';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {
   arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze, objectHasOwn, objectKeys,
@@ -1472,6 +1473,7 @@ async function createScenarioBTargetAdapter(opts) {
       }
       return executeTransactionalSqlDecision(cleanReq, workerId, adapterId, checkOracle);
     },
+    retireIdleHttpConnections: (options = {}) => retireHttpClientsIdleSockets(httpClients, options),
     async close() {
       const clientsToClose = [...httpClients, ...adminParallelClients];
       httpClients.length = 0;
@@ -1492,8 +1494,6 @@ async function createScenarioBTargetAdapter(opts) {
 }
 
 export {
-  TABLE_TO_DATASET_KEY,
-  buildLagrangeHttpServiceResponse, computeExpectedDatasetVerification,
-  createScenarioBTargetAdapter, hasGenuineOverlappingFanOutStageSpans,
-  readObservedDatasetSnapshot,
+  TABLE_TO_DATASET_KEY, buildLagrangeHttpServiceResponse, computeExpectedDatasetVerification,
+  createScenarioBTargetAdapter, hasGenuineOverlappingFanOutStageSpans, readObservedDatasetSnapshot,
 };
