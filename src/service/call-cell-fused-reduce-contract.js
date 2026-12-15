@@ -32,6 +32,7 @@ import {
   buildAdmittedContribution,
   encodeResolvedPartialsForReduce,
   entryAdmissionFailureReason,
+  isAuthenticAdmittedMetadata,
   normalizeEntryGroupKey,
   serializeCanonicalPartialEntries,
 } from '../runtime/call-cell-reduce-partial-admission.js';
@@ -234,10 +235,13 @@ function validateFusedReduceDeliveryOutcome(fusedReduce, pageMeta = null) {
 }
 
 function computeResolvedPartialsDigest(partials, admittedMetadata = null) {
-  const canonicalPayload = admittedMetadata ?
+  const trustedMeta = isAuthenticAdmittedMetadata(admittedMetadata, partials) ?
+    admittedMetadata :
+    null;
+  const canonicalPayload = trustedMeta ?
     serializeCanonicalPartialEntries(
-      admittedMetadata.orderedContributions,
-      admittedMetadata.canonicalValueJsons,
+      trustedMeta.orderedContributions,
+      trustedMeta.canonicalValueJsons,
     ).partialJson :
     encodeCanonicalPartialValue(
       partials.map(([groupKey, aggValue]) => ({aggValue, groupKey})),

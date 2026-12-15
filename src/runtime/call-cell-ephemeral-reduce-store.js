@@ -5,6 +5,8 @@
  * and fail-closed lease/conflict/capacity semantics with zero Raft SQL writes.
  */
 
+import {isAuthenticPreValidatedSlot} from './call-cell-reduce-partial-admission.js';
+
 const NESTED_CALL_INVOCATION_MARKER = '#call-';
 const EMPTY_PARTIAL_JSON = '[]';
 const SEED_SLOT_EMPTY_REPLICA = '';
@@ -264,7 +266,7 @@ function createEphemeralReduceStore({
         row.partial_json === partialJson) {
       row.partial_json = partialJson;
       row.computed_at = Math.trunc(computedAt);
-      if (preValidatedSlot && preValidatedSlot.partialJson === partialJson) {
+      if (isAuthenticPreValidatedSlot(preValidatedSlot, partialJson)) {
         entry.preValidatedBySlot.set(slotId, preValidatedSlot);
       } else {
         entry.preValidatedBySlot.delete(slotId);
@@ -276,7 +278,7 @@ function createEphemeralReduceStore({
 
   function readPreValidatedSlot(invocationId, slotId, partialJson) {
     const preValidated = entries.get(invocationId)?.preValidatedBySlot.get(slotId);
-    return preValidated && preValidated.partialJson === partialJson ?
+    return isAuthenticPreValidatedSlot(preValidated, partialJson) ?
       preValidated :
       null;
   }

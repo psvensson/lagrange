@@ -34,6 +34,84 @@ const PARTIAL_ENTRY_LIMIT_MESSAGE = Object.freeze({
 });
 const ADMITTED_PARTIALS_META_SYMBOL = Symbol('callCellAdmittedPartialsMeta');
 
+// Unforgeable private-field capabilities for pre-validated ephemeral partial
+// slots and admitted partial metadata: forged plain objects or mismatched
+// array references can never bypass canonical JSON validation or digest checks.
+class PreValidatedSlotRecord {
+  #byteLength;
+  #canonicalValueJsons;
+  #entries;
+  #partialJson;
+
+  constructor({byteLength, canonicalValueJsons, entries, partialJson}) {
+    this.#byteLength = byteLength;
+    this.#canonicalValueJsons = Object.freeze([...canonicalValueJsons]);
+    this.#entries = Object.freeze([...entries]);
+    this.#partialJson = partialJson;
+    Object.freeze(this);
+  }
+
+  get byteLength() {
+    return this.#byteLength;
+  }
+
+  get canonicalValueJsons() {
+    return this.#canonicalValueJsons;
+  }
+
+  get entries() {
+    return this.#entries;
+  }
+
+  get partialJson() {
+    return this.#partialJson;
+  }
+
+  static isAuthentic(candidate, expectedPartialJson) {
+    return Boolean(candidate) &&
+      typeof candidate === 'object' &&
+      #partialJson in candidate &&
+      typeof expectedPartialJson === 'string' &&
+      candidate.#partialJson === expectedPartialJson;
+  }
+}
+
+class AdmittedPartialsMetadata {
+  #canonicalValueJsons;
+  #orderedContributions;
+  #partials;
+
+  constructor({canonicalValueJsons, orderedContributions, partials}) {
+    this.#canonicalValueJsons = Object.freeze([...canonicalValueJsons]);
+    this.#orderedContributions = Object.freeze([...orderedContributions]);
+    this.#partials = partials;
+    Object.freeze(this);
+  }
+
+  get canonicalValueJsons() {
+    return this.#canonicalValueJsons;
+  }
+
+  get orderedContributions() {
+    return this.#orderedContributions;
+  }
+
+  static isAuthenticFor(candidate, partials) {
+    return Boolean(candidate) &&
+      typeof candidate === 'object' &&
+      #partials in candidate &&
+      candidate.#partials === partials;
+  }
+}
+
+function isAuthenticPreValidatedSlot(candidate, expectedPartialJson) {
+  return PreValidatedSlotRecord.isAuthentic(candidate, expectedPartialJson);
+}
+
+function isAuthenticAdmittedMetadata(candidate, partials) {
+  return AdmittedPartialsMetadata.isAuthenticFor(candidate, partials);
+}
+
 const isNonEmptyString = (value) => typeof value === 'string' && value.length > 0;
 
 function witnessSlotEntryValid(slot, expectedSlotId, replicaIds, limit) {
@@ -151,13 +229,12 @@ function admitAndOrderContributions(slotStates, limit, reasons) {
   const partials = Object.freeze(
     ordered.map((item) => Object.freeze([item.groupKey, item.aggValue])),
   );
-  const canonicalValueJsons = Object.freeze(
-    ordered.map((item) => item.canonicalValueJson),
-  );
+  const canonicalValueJsons = ordered.map((item) => item.canonicalValueJson);
   return {
-    admittedMetadata: Object.freeze({
+    admittedMetadata: new AdmittedPartialsMetadata({
       canonicalValueJsons,
-      orderedContributions: Object.freeze(ordered),
+      orderedContributions: ordered,
+      partials,
     }),
     orderedContributions: ordered,
     partials,
@@ -166,7 +243,9 @@ function admitAndOrderContributions(slotStates, limit, reasons) {
 }
 
 function attachAdmittedPartialsMetadata(target, metadata) {
-  if (!target || typeof target !== 'object' || !metadata) return target;
+  if (!target || typeof target !== 'object' || !(metadata instanceof AdmittedPartialsMetadata)) {
+    return target;
+  }
   Object.defineProperty(target, ADMITTED_PARTIALS_META_SYMBOL, {
     configurable: false,
     enumerable: false,
@@ -214,7 +293,17 @@ function serializeCanonicalPartialEntries(
     );
   }
   if (entries.length === 0) {
-    return {byteLength: EMPTY_JSON_ARRAY.length, partialJson: EMPTY_JSON_ARRAY};
+    const byteLength = EMPTY_JSON_ARRAY.length;
+    return {
+      byteLength,
+      partialJson: EMPTY_JSON_ARRAY,
+      preValidatedSlot: new PreValidatedSlotRecord({
+        byteLength,
+        canonicalValueJsons: [],
+        entries: [],
+        partialJson: EMPTY_JSON_ARRAY,
+      }),
+    };
   }
   const parts = new Array(entries.length);
   for (let index = 0; index < entries.length; index += 1) {
@@ -242,17 +331,27 @@ function serializeCanonicalPartialEntries(
       PARTIAL_ENTRY_LIMIT_MESSAGE.BYTE_OVERFLOW,
     );
   }
-  return {byteLength, partialJson};
+  return {
+    byteLength,
+    partialJson,
+    preValidatedSlot: new PreValidatedSlotRecord({
+      byteLength,
+      canonicalValueJsons,
+      entries,
+      partialJson,
+    }),
+  };
 }
 
 function getAdmittedPartialsMetadata(source) {
-  return source && typeof source === 'object' ?
+  const candidate = source && typeof source === 'object' ?
     source[ADMITTED_PARTIALS_META_SYMBOL] || null :
     null;
+  return candidate instanceof AdmittedPartialsMetadata ? candidate : null;
 }
 
 function encodeResolvedPartialsForReduce(partials, metadata = null) {
-  const resolvedMeta = metadata || getAdmittedPartialsMetadata(partials);
+  const resolvedMeta = isAuthenticAdmittedMetadata(metadata, partials) ? metadata : null;
   if (resolvedMeta) {
     const {canonicalValueJsons, orderedContributions} = resolvedMeta;
     return orderedContributions.map((item, index) => [
@@ -267,6 +366,9 @@ function encodeResolvedPartialsForReduce(partials, metadata = null) {
 }
 
 function admitPreValidatedSlotRows(row, byteLimit, preValidated, activeAttempt, reasons) {
+  if (!isAuthenticPreValidatedSlot(preValidated, row?.partial_json)) {
+    return invalidPartialResult(0, reasons.PARTIAL_INVALID);
+  }
   if (preValidated.byteLength > byteLimit) {
     return invalidPartialResult(preValidated.byteLength, reasons.PARTIAL_UNBOUNDED);
   }
@@ -306,6 +408,8 @@ export {
   entryAdmissionFailureReason,
   getAdmittedPartialsMetadata,
   invalidPartialResult,
+  isAuthenticAdmittedMetadata,
+  isAuthenticPreValidatedSlot,
   normalizeEntryGroupKey,
   parseWitnessSlotEntries,
   serializeCanonicalPartialEntries,

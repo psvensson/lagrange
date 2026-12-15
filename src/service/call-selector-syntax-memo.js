@@ -10,7 +10,8 @@ const SELECTOR_SYNTAX_MEMO_SYMBOL = Symbol('callSelectorSyntaxMemo');
 class SelectorSyntaxMemo {
   constructor(maxEntries = MAX_SELECTOR_SYNTAX_MEMO_ENTRIES) {
     this._maxEntries = maxEntries;
-    this._astEntries = new Map();
+    this._astEntriesByParser = new WeakMap();
+    this._dollarAstEntries = new Map();
     this._placeholderEntries = new Map();
     this._schemaMeta = new WeakMap();
   }
@@ -41,16 +42,37 @@ class SelectorSyntaxMemo {
     return value;
   }
 
+  _resolveParserAstStore(parser, createIfMissing) {
+    if (!parser || (typeof parser !== 'object' && typeof parser !== 'function')) {
+      return null;
+    }
+    let store = this._astEntriesByParser.get(parser);
+    if (!store && createIfMissing) {
+      store = new Map();
+      this._astEntriesByParser.set(parser, store);
+    }
+    return store || null;
+  }
+
   getOrComputePlaceholderInfo(statementText, compute) {
     const hit = this._readEntry(this._placeholderEntries, statementText);
     if (hit !== undefined) return hit;
     return this._writeEntry(this._placeholderEntries, statementText, compute());
   }
 
-  getOrComputeAst(statementText, compute) {
-    const hit = this._readEntry(this._astEntries, statementText);
-    if (hit !== undefined) return hit;
-    return this._writeEntry(this._astEntries, statementText, compute());
+  getOrComputeAst(parser, statementText, compute, isDollar = false) {
+    const existingStore = isDollar ?
+      this._dollarAstEntries :
+      this._resolveParserAstStore(parser, false);
+    if (existingStore) {
+      const hit = this._readEntry(existingStore, statementText);
+      if (hit !== undefined) return hit;
+    }
+    const computed = compute();
+    const targetStore = isDollar ?
+      this._dollarAstEntries :
+      this._resolveParserAstStore(parser, true);
+    return targetStore ? this._writeEntry(targetStore, statementText, computed) : computed;
   }
 }
 
@@ -73,9 +95,15 @@ function resolveOwnerSyntaxMemo(owner, explicitMemo) {
   return memo;
 }
 
-function resolveOrComputeSelectorAst(owner, explicitMemo, statementText, compute) {
+function resolveOrComputeSelectorAst(
+  owner,
+  explicitMemo,
+  statementText,
+  compute,
+  isDollar = false,
+) {
   const memo = resolveOwnerSyntaxMemo(owner, explicitMemo);
-  return memo ? memo.getOrComputeAst(statementText, compute) : compute();
+  return memo ? memo.getOrComputeAst(owner, statementText, compute, isDollar) : compute();
 }
 
 export {

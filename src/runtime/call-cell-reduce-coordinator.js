@@ -28,6 +28,7 @@ import {
   buildAdmittedContribution,
   entryAdmissionFailureReason,
   invalidPartialResult,
+  isAuthenticPreValidatedSlot,
   normalizeEntryGroupKey,
   parseWitnessSlotEntries,
 } from './call-cell-reduce-partial-admission.js';
@@ -598,7 +599,7 @@ function createCallCellReduceCoordinator(options) {
   }
 
   function parsePartialRows(row, limit, byteLimit, preValidated = null) {
-    if (preValidated && preValidated.partialJson === row.partial_json) {
+    if (isAuthenticPreValidatedSlot(preValidated, row.partial_json)) {
       return admitPreValidatedSlotRows(
         row, byteLimit, preValidated, config.activeAttempt, CALL_CELL_REDUCE_INCOMPLETE_REASON,
       );

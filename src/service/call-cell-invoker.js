@@ -414,14 +414,13 @@ class CallCellInvoker {
       slotId: request.slotId,
     });
     const replicaId = resolveDeliveryReplicaId(delivery, request.resolution);
-    const {byteLength, partialJson} = serializeCanonicalPartialEntries(
+    const {byteLength, partialJson, preValidatedSlot} = serializeCanonicalPartialEntries(
       normalized.entries, normalized.canonicalValueJsons,
     );
     if (telemetry) telemetry.bytesEmittedAsPartials += byteLength;
     const opts = request.coordinationOptions;
     const leaseArgs = opts ? [opts] : [];
-    const publishArgs = opts ?
-      [{...opts, preValidatedSlot: {...normalized, byteLength, partialJson}}] : [];
+    const publishArgs = opts ? [{...opts, preValidatedSlot}] : [];
     await this._reduceCoordinator.acquireReduceLease(
       request.invocationId, replicaId, request.slotId, ...leaseArgs);
     await this._reduceCoordinator.publishPartial(

@@ -230,6 +230,9 @@ class BindingRouteProjectionCache {
       return filterBindingsBySourceNameDirect(bucket.bindings, name);
     }
     const state = this._bindingsByCache.get(cache);
+    if (!state || state.version !== version) {
+      return filterBindingsBySourceNameDirect(bucket.bindings, name);
+    }
     const bucketKey = makeBucketKey(sourceKind, tenantId);
     let byName = state.byBucketName.get(bucketKey);
     if (!byName) {

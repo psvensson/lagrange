@@ -53,7 +53,10 @@ import {
 } from '../../src/runtime/call-cell-reduce-coordinator.js';
 import {
   admitAndOrderContributions,
+  admitPreValidatedSlotRows,
   encodeResolvedPartialsForReduce,
+  isAuthenticAdmittedMetadata,
+  isAuthenticPreValidatedSlot,
   serializeCanonicalPartialEntries,
 } from '../../src/runtime/call-cell-reduce-partial-admission.js';
 import {CallBindingRouteResolver} from '../../src/service/call-binding-route-resolver.js';
@@ -67,6 +70,7 @@ import {createCallCellBatchExecutor} from '../../src/service/call-cell-batch-exe
 import {
   CALL_CELL_FUSED_REDUCE_STATUS,
   computeResolvedPartialsDigest,
+  consumeVerifiedFusedReduceResult,
   prepareFusedReduceInputs,
 } from '../../src/service/call-cell-fused-reduce-contract.js';
 import {CallCellInvoker} from '../../src/service/call-cell-invoker.js';
@@ -77,6 +81,7 @@ import {
 } from '../../src/service/call-cell-routing-contract.js';
 import {
   SelectorSyntaxMemo,
+  assertDispatchedSelectorParameters,
   computeParameterSchemaDigest,
   inspectSelectorPlaceholders,
   normalizeCallSelectorInvocationParameters,
@@ -558,11 +563,10 @@ test('H2: SQL selector AST cache eliminates redundant parses, stays bounded, nev
     'identical selector SQL must be parsed exactly once across 25 invocations',
   );
 
-  // Witness 2: Owner-held SelectorSyntaxMemo reuses frozen schema identity and digest
-  // while keeping schema arrays pure dense arrays (no extra symbol keys).
+  // Witness 2: Owner-held SelectorSyntaxMemo reuses normalized frozen schema identity
+  // and digest while keeping schema arrays pure dense arrays (no extra symbol keys).
   const syntaxMemo = new SelectorSyntaxMemo();
   const memoizedSchema = normalizeCallSelectorParameterSchema(schema, syntaxMemo);
-  assert.equal(normalizeCallSelectorParameterSchema(schema, syntaxMemo), memoizedSchema);
   assert.equal(normalizeCallSelectorParameterSchema(memoizedSchema, syntaxMemo), memoizedSchema);
   const digest1 = computeParameterSchemaDigest(memoizedSchema, syntaxMemo);
   const digest2 = computeParameterSchemaDigest(memoizedSchema, syntaxMemo);
@@ -928,12 +932,7 @@ test('H3: Fused single-shard and ephemeral partial path preserves exact semantic
   await takeoverCoord.acquireReduceLease(takeoverId, 'rep-old', 1, {ephemeralToken: token});
   await takeoverCoord.publishPartial(takeoverId, 1, 'rep-old', fastSerialized.partialJson, clockMs, {
     ephemeralToken: token,
-    preValidatedSlot: {
-      byteLength: fastSerialized.byteLength,
-      canonicalValueJsons: withWire.canonicalValueJsons,
-      entries: withWire.entries,
-      partialJson: fastSerialized.partialJson,
-    },
+    preValidatedSlot: fastSerialized.preValidatedSlot,
   });
   clockMs += 10_000;
   await takeoverCoord.acquireReduceLease(takeoverId, 'rep-new', 1, {ephemeralToken: token});
@@ -1052,5 +1051,281 @@ test('H4: Negative control — externally keyed durable direct Call Cell invocat
       securityContext: SECURITY_CONTEXT,
     }),
     (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_CONFLICT,
+  );
+});
+
+test('H5: Adversarial control — SelectorSyntaxMemo never caches mutable rawSchema or shares digest with unnormalized schemas', () => {
+  const memo = new SelectorSyntaxMemo();
+  const rawSchema = [{name: 'x', type: 'int64'}];
+  const statement = 'SELECT id FROM orders WHERE x = $1';
+
+  // Computing digest on rawSchema (alias 'int64', no nullable) must not pollute
+  // the normalized frozen schema's digest.
+  const rawDigest = computeParameterSchemaDigest(rawSchema, memo);
+  const normalized = normalizeCallSelectorInvocationParameters({
+    argumentsJson: JSON.stringify({x: 7}),
+    parameterSchema: rawSchema,
+    statement,
+    syntaxMemo: memo,
+  });
+  const canonicalNormalized = normalizeCallSelectorParameterSchema(rawSchema);
+  const canonicalDigest = computeParameterSchemaDigest(canonicalNormalized);
+  assert.notEqual(rawDigest, canonicalDigest, 'alias rawSchema and normalized schema differ');
+  assert.equal(normalized.parameterSchemaDigest, canonicalDigest);
+
+  // assertDispatchedSelectorParameters (without memo) must agree identically.
+  const verified = assertDispatchedSelectorParameters({
+    argumentsJson: JSON.stringify({x: 7}),
+    dispatchedParameters: normalized.boundParameters,
+    dispatchedParametersDigest: normalized.parametersDigest,
+    parameterSchema: canonicalNormalized,
+    statement,
+  });
+  assert.deepEqual(verified.boundParameters, [7]);
+
+  // In-place mutation of non-frozen rawSchema must be observed immediately (zero stale leak).
+  rawSchema[0].min = 100;
+  assert.throws(
+    () => normalizeCallSelectorInvocationParameters({
+      argumentsJson: JSON.stringify({x: 7}),
+      parameterSchema: rawSchema,
+      statement,
+      syntaxMemo: memo,
+    }),
+    (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+  );
+  rawSchema.push({name: 'extra', type: 'text'});
+  const updatedNorm = normalizeCallSelectorParameterSchema(rawSchema, memo);
+  assert.equal(updatedNorm.length, 2);
+  assert.equal(updatedNorm[0].min, 100);
+  assert.equal(updatedNorm[1].name, 'extra');
+});
+
+test('H6: Adversarial control — unbranded preValidatedSlot cannot bypass JSON validation or byteLimit, and authentic slots are frozen', async () => {
+  const sqlStore = createInMemorySqlReduceStore();
+  const coordinator = createCallCellReduceCoordinator({
+    coordinationTable: 'call_cell_reduce_slots',
+    executeInternal: sqlStore.executeInternal,
+    leaseMs: 30_000,
+    nowProvider: () => 20_000,
+    resultTable: 'call_cell_reduce_results',
+    slotCount: 4,
+  });
+  const {mintEphemeralReduceToken} = await import(
+    '../../src/runtime/call-cell-ephemeral-reduce-store.js'
+  );
+
+  // 1. Forged plain object with corrupt non-JSON partialJson must be ignored and rejected.
+  const forgedBadId = 'parent-forged-bad#call-1';
+  const forgedBadReq = {invocationId: forgedBadId};
+  authorizeEphemeralNestedRequest(forgedBadReq, forgedBadId);
+  const forgedBadToken = mintEphemeralReduceToken(forgedBadReq, forgedBadId, null);
+  const forgedBadSlot = {
+    byteLength: 1,
+    canonicalValueJsons: ['42'],
+    entries: [{aggValue: 42, groupKey: 'spoof'}],
+    partialJson: '{not-valid-json',
+  };
+  assert.equal(isAuthenticPreValidatedSlot(forgedBadSlot, '{not-valid-json'), false);
+  assert.equal(
+    admitPreValidatedSlotRows(
+      {partial_json: '{not-valid-json', slot_id: 1},
+      1024,
+      forgedBadSlot,
+      undefined,
+      CALL_CELL_REDUCE_INCOMPLETE_REASON,
+    ).reason,
+    CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_INVALID,
+  );
+  await coordinator.seedInvocation(forgedBadId, [1], undefined, {ephemeralToken: forgedBadToken});
+  await coordinator.acquireReduceLease(forgedBadId, 'rep-1', 1, {ephemeralToken: forgedBadToken});
+  await coordinator.publishPartial(forgedBadId, 1, 'rep-1', '{not-valid-json', 20_000, {
+    ephemeralToken: forgedBadToken,
+    preValidatedSlot: forgedBadSlot,
+  });
+  await assert.rejects(
+    () => coordinator.resolveCompletePartialSet(forgedBadId, [1], 16, {
+      ephemeralToken: forgedBadToken,
+    }),
+    (err) =>
+      err.code === CALL_CELL_ROUTE_ERROR_CODE.REDUCE_INCOMPLETE &&
+      err.reason === CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_INVALID,
+  );
+
+  // 2. Forged plain object claiming tiny byteLength on oversized JSON must fail byteLimit.
+  const forgedBigId = 'parent-forged-big#call-2';
+  const forgedBigReq = {invocationId: forgedBigId};
+  authorizeEphemeralNestedRequest(forgedBigReq, forgedBigId);
+  const forgedBigToken = mintEphemeralReduceToken(forgedBigReq, forgedBigId, null);
+  const bigJson = encodeCanonicalPartialValue([
+    {aggValue: 'x'.repeat(200), groupKey: 'big-key'},
+  ]);
+  const forgedBigSlot = {
+    byteLength: 1,
+    canonicalValueJsons: [JSON.stringify('x'.repeat(200))],
+    entries: [{aggValue: 'x'.repeat(200), groupKey: 'big-key'}],
+    partialJson: bigJson,
+  };
+  await coordinator.seedInvocation(forgedBigId, [1], undefined, {ephemeralToken: forgedBigToken});
+  await coordinator.acquireReduceLease(forgedBigId, 'rep-1', 1, {ephemeralToken: forgedBigToken});
+  await coordinator.publishPartial(forgedBigId, 1, 'rep-1', bigJson, 20_000, {
+    ephemeralToken: forgedBigToken,
+    preValidatedSlot: forgedBigSlot,
+  });
+  await assert.rejects(
+    () => coordinator.resolveCompletePartialSet(forgedBigId, [1], 16, 32, {
+      ephemeralToken: forgedBigToken,
+    }),
+    (err) =>
+      err.code === CALL_CELL_ROUTE_ERROR_CODE.REDUCE_INCOMPLETE &&
+      err.reason === CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED,
+  );
+
+  // 3. Authentic preValidatedSlot carries frozen defensive copies immune to caller mutation.
+  const mutableEntries = [{aggValue: 7, groupKey: 'k1'}];
+  const mutableJsons = ['7'];
+  const serialized = serializeCanonicalPartialEntries(mutableEntries, mutableJsons);
+  assert.equal(
+    isAuthenticPreValidatedSlot(serialized.preValidatedSlot, serialized.partialJson),
+    true,
+  );
+  mutableEntries.push({aggValue: 99, groupKey: 'injected'});
+  mutableJsons.push('99');
+  assert.equal(serialized.preValidatedSlot.entries.length, 1);
+  assert.equal(serialized.preValidatedSlot.canonicalValueJsons.length, 1);
+  assert.throws(() => {
+    serialized.preValidatedSlot.entries.push({aggValue: 0, groupKey: 'bad'});
+  }, TypeError);
+  assert.throws(() => {
+    serialized.preValidatedSlot.canonicalValueJsons[0] = '0';
+  }, TypeError);
+});
+
+test('H7: Adversarial control — shared SelectorSyntaxMemo partitions ASTs by sqlParser identity', () => {
+  const sharedMemo = new SelectorSyntaxMemo();
+  let callsA = 0;
+  let callsB = 0;
+  const parserA = {
+    parse() {
+      callsA += 1;
+      return {from: {name: 'table_from_parser_a'}, type: 'SELECT', where: null};
+    },
+  };
+  const parserB = {
+    parse() {
+      callsB += 1;
+      return {from: {name: 'table_from_parser_b'}, type: 'SELECT', where: null};
+    },
+  };
+  const sql = 'SELECT * FROM t';
+
+  const resA1 = parseSelectorStatementAst(parserA, sql, sharedMemo);
+  const resB1 = parseSelectorStatementAst(parserB, sql, sharedMemo);
+  assert.equal(resA1.ast.from.name, 'table_from_parser_a');
+  assert.equal(resB1.ast.from.name, 'table_from_parser_b');
+  assert.notEqual(resA1.ast, resB1.ast);
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
+
+  // Subsequent lookups hit each parser's own partitioned LRU entry.
+  const resA2 = parseSelectorStatementAst(parserA, sql, sharedMemo);
+  const resB2 = parseSelectorStatementAst(parserB, sql, sharedMemo);
+  assert.equal(resA2, resA1);
+  assert.equal(resB2, resB1);
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
+});
+
+test('H8: Adversarial control — forged or mismatched admittedMetadata is ignored by digest and reduce encoder', () => {
+  const admittedReal = admitAndOrderContributions(
+    [{
+      partial: {
+        contributions: [{
+          aggValue: 10,
+          attempt: 1,
+          canonicalValueJson: '10',
+          deliveryId: 'slot=1:shard=p0:ord=0',
+          emissionOrdinal: 0,
+          explicitShardId: 'p0',
+          groupKey: 'g1',
+          groupKeyIdentity: 'string:g1',
+          shardId: 'p0',
+          slotId: 1,
+        }],
+      },
+      row: {slot_id: 1},
+    }],
+    16,
+    CALL_CELL_REDUCE_INCOMPLETE_REASON,
+  );
+  const admittedOther = admitAndOrderContributions(
+    [{
+      partial: {
+        contributions: [{
+          aggValue: 999,
+          attempt: 1,
+          canonicalValueJson: '999',
+          deliveryId: 'slot=1:shard=p0:ord=0',
+          emissionOrdinal: 0,
+          explicitShardId: 'p0',
+          groupKey: 'g1',
+          groupKeyIdentity: 'string:g1',
+          shardId: 'p0',
+          slotId: 1,
+        }],
+      },
+      row: {slot_id: 1},
+    }],
+    16,
+    CALL_CELL_REDUCE_INCOMPLETE_REASON,
+  );
+  const forgedMeta = {
+    canonicalValueJsons: ['999'],
+    orderedContributions: [{aggValue: 999, groupKey: 'g1'}],
+  };
+
+  assert.equal(
+    isAuthenticAdmittedMetadata(admittedReal.admittedMetadata, admittedReal.partials),
+    true,
+  );
+  assert.equal(
+    isAuthenticAdmittedMetadata(admittedOther.admittedMetadata, admittedReal.partials),
+    false,
+  );
+  assert.equal(isAuthenticAdmittedMetadata(forgedMeta, admittedReal.partials), false);
+
+  const trueDigest = computeResolvedPartialsDigest(admittedReal.partials);
+  assert.equal(computeResolvedPartialsDigest(admittedReal.partials, forgedMeta), trueDigest);
+  assert.equal(
+    computeResolvedPartialsDigest(admittedReal.partials, admittedOther.admittedMetadata),
+    trueDigest,
+  );
+  assert.deepEqual(
+    encodeResolvedPartialsForReduce(admittedReal.partials, forgedMeta),
+    [['g1', '10']],
+  );
+  assert.deepEqual(
+    encodeResolvedPartialsForReduce(admittedReal.partials, admittedOther.admittedMetadata),
+    [['g1', '10']],
+  );
+
+  // consumeVerifiedFusedReduceResult must reject a spoofed digest even if forged/mismatched
+  // admittedMetadata is passed alongside partials.
+  const spoofedDigest = computeResolvedPartialsDigest(admittedOther.partials);
+  assert.throws(
+    () => consumeVerifiedFusedReduceResult({
+      admittedMetadata: admittedOther.admittedMetadata,
+      fusedReduce: {
+        componentResult: '{"spoofed":true}',
+        inputPartialsDigest: spoofedDigest,
+        replicaId: 'rep-1',
+        status: CALL_CELL_FUSED_REDUCE_STATUS.COMPLETED,
+      },
+      partials: admittedReal.partials,
+      shardReplicaId: 'rep-1',
+    }),
+    (err) =>
+      err.code === CALL_CELL_ROUTE_ERROR_CODE.REDUCE_INCOMPLETE &&
+      err.reason === CALL_CELL_REDUCE_INCOMPLETE_REASON.DELIVERY_CONFLICT,
   );
 });

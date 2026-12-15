@@ -312,7 +312,7 @@ function normalizeCallSelectorParameterSchema(rawSchema, syntaxMemo = null) {
   }
   const memo = syntaxMemo instanceof SelectorSyntaxMemo ? syntaxMemo : null;
   const cached = memo?.getSchemaMeta(rawSchema);
-  if (cached) {
+  if (cached && cached.schema === rawSchema) {
     return cached.schema;
   }
   const rawEntries = rawSlotsListFromSchema(rawSchema);
@@ -328,9 +328,7 @@ function normalizeCallSelectorParameterSchema(rawSchema, syntaxMemo = null) {
   }
   const frozen = deepFreeze(normalizedSlots);
   if (memo) {
-    const meta = {declaredNames: seenNames, digest: null, schema: frozen};
-    memo.setSchemaMeta(rawSchema, meta);
-    memo.setSchemaMeta(frozen, meta);
+    memo.setSchemaMeta(frozen, {declaredNames: seenNames, digest: null, schema: frozen});
   }
   return frozen;
 }
@@ -424,15 +422,16 @@ function parseSelectorStatementAst(sqlParser, statementText, explicitMemo = null
       {cause: error},
     );
   }
+  const isDollar = placeholderInfo.mode === PLACEHOLDER_MODE.DOLLAR;
   const parseFresh = () => Object.freeze({
     ast: parseSelectorStatementAstDirect(
       sqlParser,
       statementText,
-      placeholderInfo.mode === PLACEHOLDER_MODE.DOLLAR,
+      isDollar,
     ),
     placeholderInfo,
   });
-  return resolveOrComputeSelectorAst(sqlParser, memo, statementText, parseFresh);
+  return resolveOrComputeSelectorAst(sqlParser, memo, statementText, parseFresh, isDollar);
 }
 
 function assertNoForbiddenAuthorityArguments(parsedArgs) {
@@ -588,7 +587,7 @@ function computeParameterSchemaDigest(parameterSchema, syntaxMemo = null) {
   const schemaMeta = syntaxMemo instanceof SelectorSyntaxMemo ?
     syntaxMemo.getSchemaMeta(parameterSchema) :
     null;
-  if (schemaMeta) {
+  if (schemaMeta && schemaMeta.schema === parameterSchema) {
     if (schemaMeta.digest === null) {
       schemaMeta.digest = sha256Hex(canonicalJson(parameterSchema));
     }
@@ -598,10 +597,11 @@ function computeParameterSchemaDigest(parameterSchema, syntaxMemo = null) {
 }
 
 function assertNoUnknownParameterKeys(parsedArgs, schema, syntaxMemo = null) {
+  const schemaMeta = syntaxMemo instanceof SelectorSyntaxMemo ?
+    syntaxMemo.getSchemaMeta(schema) :
+    null;
   const declaredNames =
-    (syntaxMemo instanceof SelectorSyntaxMemo ?
-      syntaxMemo.getSchemaMeta(schema)?.declaredNames :
-      null) ||
+    (schemaMeta && schemaMeta.schema === schema ? schemaMeta.declaredNames : null) ||
     new Set(schema.map((slot) => slot.name));
   for (const key of Object.keys(parsedArgs)) {
     if (key === CALL_SELECTOR_CALL_CONTEXT_KEY) continue;
