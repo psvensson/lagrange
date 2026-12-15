@@ -597,13 +597,12 @@ function validateCompositeElement(element, declaredColType, positionKinds, index
 function validateCompositeTuple(tuple, compositeState) {
   if (tuple === null) return {ok: true, value: null};
   const {expectedArity, columnTypes, positionKinds} = compositeState;
-  if (expectedArity !== null && tuple.length !== expectedArity) {
+  // Leading-column prefix boundaries (1 <= len <= expectedArity) are canonical
+  // outputs of resolveCompositeMedianKey (resolveLeadingKeyPrefixSplit) and
+  // totally ordered by compareTuples; empty or oversized tuples fail closed.
+  if (tuple.length < ONE || (expectedArity !== null && tuple.length > expectedArity)) {
     return buildInvalidEncoding(DETAIL_MSG.COMPOSITE_ARITY_MISMATCH);
   }
-  if (compositeState.observedArity !== null && tuple.length !== compositeState.observedArity) {
-    return buildInvalidEncoding(DETAIL_MSG.COMPOSITE_ARITY_MISMATCH);
-  }
-  compositeState.observedArity = tuple.length;
   const normalizedTuple = [];
   for (let i = ZERO; i < tuple.length; i += ONE) {
     const colType = columnTypes ? columnTypes[i] : null;
@@ -652,7 +651,6 @@ function decodeAllPartitionEntries(visiblePartitions, tableInfo) {
   const compositeState = {
     expectedArity: compositeSpec.expectedArity,
     columnTypes: compositeSpec.columnTypes,
-    observedArity: null,
     positionKinds: [],
   };
   const siblingState = {keyType: null};

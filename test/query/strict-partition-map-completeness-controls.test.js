@@ -961,7 +961,9 @@ test('negative controls (B1-B5): prototype keyRange, alias conflicts, symmetric 
     PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
   );
 
-  // B4: Composite boundary arity mismatch vs declared PK columns fails closed.
+  // B4: Leading-column prefix composite boundaries (1 <= len <= pkCols.length, emitted
+  // by resolveCompositeMedianKey / resolveLeadingKeyPrefixSplit) are admitted when contiguous
+  // and type-valid; oversized tuples (> pkCols.length) and prefix/full gaps fail closed.
   const compositeTableInfo = {
     table_name: 'events',
     primaryKey: ['account_id', 'seq'],
@@ -982,18 +984,42 @@ test('negative controls (B1-B5): prototype keyRange, alias conflicts, symmetric 
         {partition_id: 'p2', table_name: 'events', partition_key_start: JSON.stringify(['acc-1']), partition_key_end: null},
       ],
       {tableName: 'events'},
+    ).complete,
+    true,
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      compositeTableInfo,
+      [
+        {partition_id: 'p1', table_name: 'events', partition_key_start: null, partition_key_end: JSON.stringify(['acc-1'])},
+        {partition_id: 'p2', table_name: 'events', partition_key_start: JSON.stringify(['acc-1']), partition_key_end: JSON.stringify(['acc-1', 10])},
+        {partition_id: 'p3', table_name: 'events', partition_key_start: JSON.stringify(['acc-1', 10]), partition_key_end: null},
+      ],
+      {tableName: 'events'},
+    ).complete,
+    true,
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      compositeTableInfo,
+      [
+        {partition_id: 'p1', table_name: 'events', partition_key_start: null, partition_key_end: JSON.stringify(['acc-1', 10, 'extra'])},
+        {partition_id: 'p2', table_name: 'events', partition_key_start: JSON.stringify(['acc-1', 10, 'extra']), partition_key_end: null},
+      ],
+      {tableName: 'events'},
     ).reason,
     PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
   );
-
-  // B4: Composite inconsistent arity across sibling boundaries (no tableInfo) fails closed.
   assert.equal(
-    evaluateTablePartitionMapCompleteness(null, [
-      {partition_id: 'p1', partition_key_start: null, partition_key_end: ['a', 1], partition_key_type: 'COMPOSITE'},
-      {partition_id: 'p2', partition_key_start: ['a', 1], partition_key_end: ['b', 2, 3], partition_key_type: 'COMPOSITE'},
-      {partition_id: 'p3', partition_key_start: ['b', 2, 3], partition_key_end: null, partition_key_type: 'COMPOSITE'},
-    ]).reason,
-    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+    evaluateTablePartitionMapCompleteness(
+      compositeTableInfo,
+      [
+        {partition_id: 'p1', table_name: 'events', partition_key_start: null, partition_key_end: JSON.stringify(['acc-1'])},
+        {partition_id: 'p2', table_name: 'events', partition_key_start: JSON.stringify(['acc-1', 10]), partition_key_end: null},
+      ],
+      {tableName: 'events'},
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.RANGE_GAP,
   );
 
   // B4: Composite element type mismatch vs declared schema column type fails closed.
