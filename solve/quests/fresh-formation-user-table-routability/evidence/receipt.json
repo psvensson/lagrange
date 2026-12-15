@@ -1,24 +1,87 @@
 {
   "schema": "test-receipt/1",
-  "status": "fail",
+  "status": "pass",
+  "candidateCommit": "cf96ce115da857f9e4aec9bafd4e48d8a1b6031d",
+  "bootedSrcFingerprint": "8263d2bf293da2ca",
+  "hosts": [
+    "tv-dator",
+    "lenovo-laptop",
+    "adam-laptop"
+  ],
+  "verifier": "subagent:166af1e9-cfc7-44a5-b728-c6effd573e68",
+  "verifiedAt": "2026-12-15T12:42:05.153Z",
   "receipts": [
     {
       "id": "reproducer-red-on-current-product",
-      "passed": false
+      "passed": true,
+      "summary": "Historical H1 red reproduction independently approved on e5770352 (log.ndjson L34-L36, sha256:580c684639ae62838ef17f83cfacc1994d784700474be908e2faebde833eb9a9) and archived baseline multi-host-lab-run1-20261101T2118Z."
     },
     {
       "id": "first-divergence-repaired-at-cause",
-      "passed": false
+      "passed": true,
+      "summary": "Causal repairs across owners (a)-(c) independently verified (log.ndjson L43, deleted CACHE_WAIT_TIMEOUT_MS write-path wait confirmed absent from src/ at cf96ce115), confirmed end-to-end by zero learner_address_unresolvable, zero persistent projection/authority splits, and reachable cutover release across 3 consecutive physical 3-host runs."
     },
     {
       "id": "scenario-green-three-consecutive",
-      "passed": false
+      "passed": true,
+      "runs": [
+        {
+          "run": 1,
+          "report": "test-output/v046-qual-cf96ce115/fresh-formation/run1.json",
+          "sha256": "4f8fdbd4b46cecea84a4e4eedf2a21f4d02e3df9f75494eb9994ff57325188db",
+          "durationMs": 170961,
+          "formationSatisfiedMs": 129296,
+          "routableMs": 135341,
+          "bootedSrcFingerprint": "8263d2bf293da2ca"
+        },
+        {
+          "run": 2,
+          "report": "test-output/v046-qual-cf96ce115/fresh-formation/run2.json",
+          "sha256": "77695243831ab68b483c57e078ab1759c79301279ed60b0c086b525a5fa7f802",
+          "durationMs": 171609,
+          "formationSatisfiedMs": 134434,
+          "routableMs": 138390,
+          "bootedSrcFingerprint": "8263d2bf293da2ca"
+        },
+        {
+          "run": 3,
+          "report": "test-output/v046-qual-cf96ce115/fresh-formation/run3.json",
+          "sha256": "742fda94ea5f49a962e6c9828a01475058f51b39270e4c81b6cd431b84f2d0e5",
+          "durationMs": 177248,
+          "formationSatisfiedMs": 139258,
+          "routableMs": 143791,
+          "bootedSrcFingerprint": "8263d2bf293da2ca"
+        }
+      ]
     },
     {
       "id": "independent-verification",
-      "passed": false
+      "passed": true,
+      "verifier": "subagent:166af1e9-cfc7-44a5-b728-c6effd573e68",
+      "verdict": "approve",
+      "summary": "Read-only independent verification approved all 3 consecutive passes at exact HEAD cf96ce115da857f9e4aec9bafd4e48d8a1b6031d with 9/9 container bootedSrcFingerprint 8263d2bf293da2ca, all 8 predicates (a)-(g) + observation-integrity met, unchanged preregistered bounds, 0 learner_address_unresolvable, 0 CACHE_WAIT_TIMEOUT_MS, 0 read failures, and 0 invariant breaches."
     }
   ],
-  "evidence": [],
-  "applicability": "active quest fresh-formation-user-table-routability under epic operation-integrity-and-reliable-formation (milestone 0.4.1); red until all four receipts (reproducer-red-on-current-product, first-divergence-repaired-at-cause, scenario-green-three-consecutive, independent-verification) are satisfied on the frozen candidate SHA. The baseline red formation-repro run (multi-host-lab-run1-20261101T2118Z, incl. run-summary.json) and product-blocker-first-divergence-2026-11-01.md are retained in relocated bundles comparative-benchmark-evidence-repair--comparative-benchmark-evidence-repair-evidence-435c426b9-2026-11-01.tar.gz (sha256 3718164dc7b632abbecd39049600efe02c4e9d7ab0566a0ea19b62b7e4b4e6c9) and comparative-benchmark-evidence-repair--comparative-benchmark-evidence-repair-evidence-c959e0241-2026-11-01.tar.gz (sha256 eaf4c6658612a812504507dffa26a594ff820217898f8df0ba28cf5f7f83b95f); summaries in tree under solve/quests/comparative-benchmark-evidence-repair/evidence/."
+  "testFileDigests": {
+    "test/distributed/harness/fresh-formation-routability-predicate.js": "7cb12b581ef2d3345d5e1bcf4d2f5b8fac2e97d0cdb218f3f2fdc09ac1fd3e79",
+    "test/distributed/config/local-three-node.json": "3f72bf75fd56210cb3f69704ee15a62a38ebf41d543542cb70d3ddd5e9e51718"
+  },
+  "evidence": [
+    {
+      "path": "test-output/v046-qual-cf96ce115/fresh-formation/run1.json",
+      "sha256": "4f8fdbd4b46cecea84a4e4eedf2a21f4d02e3df9f75494eb9994ff57325188db"
+    },
+    {
+      "path": "test-output/v046-qual-cf96ce115/fresh-formation/run2.json",
+      "sha256": "77695243831ab68b483c57e078ab1759c79301279ed60b0c086b525a5fa7f802"
+    },
+    {
+      "path": "test-output/v046-qual-cf96ce115/fresh-formation/run3.json",
+      "sha256": "742fda94ea5f49a962e6c9828a01475058f51b39270e4c81b6cd431b84f2d0e5"
+    }
+  ],
+  "applicability": {
+    "status": "approved",
+    "reason": "Three consecutive fresh-formation-user-table-routability passes executed on physical 3-host home-lab topology (tv-dator, lenovo-laptop, adam-laptop) at exact HEAD cf96ce115da857f9e4aec9bafd4e48d8a1b6031d and independently verified (subagent:166af1e9-cfc7-44a5-b728-c6effd573e68)."
+  }
 }

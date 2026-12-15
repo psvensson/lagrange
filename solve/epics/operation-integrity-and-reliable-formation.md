@@ -786,58 +786,161 @@ rebuild, or republish `v0.4.5`.
          mutating the exact same `district`/`stock` PK rows; `0`
          product/transport/correctness errors, `33/33` semantic proofs PASS,
          `finalState: reconciled`.
-     - **Outstanding `v0.4.6` stabilization & product development obligations
-       (active parallel worktrees off `9e176795e`, zero GCP expenditure without
-       explicit authorization):**
-       1. **Strict partition-map completeness
-          (`work/v046-partition-completeness-20261215`):** remove permissive
-          admission of missing boundary fields in
-          `src/partition/partition-routing-completeness.js`, fix upstream
-          `undefined -> null` coercion in `global-index-partition-discovery.js`
-          and system-table bootstrap overlay omission in
-          `sql-query-engine-bootstrap-routing-overlay.js`, align reduced test
-          fixtures, and add full positive/negative controls across SELECT
-          pruning, writes, locking reads, global-index routing, and
-          cross-partition uniqueness.
-       2. **Proof-continuation repair
-          (`work/v046-proof-continuation-20261215`):** reproduce and repair
-          `complete: true` / `exitStatus: 75` runs with unexecuted planned
-          files (`tv-dator`/`adam-laptop` v0.4.5 placement logs), reconcile
-          `redFilesOf`/`outstandingOf`/`explainedFailure`/command-forgiveness
-          without equating exit 75 with thermal refusal (controller-reservation
-          refusal also uses exit 75), and verify through predecessor-authorized
-          proof machinery.
-       3. **HTTP benchmark connection lifecycle
-          (`work/v046-http-keepalive-retirement-20261215`):** expose bounded
-          idle HTTP socket retirement through `benchmark-oltp-attempt-capture.js`
-          requiring zero unsettled in-flight custody, invoke at the
+     - **Composed `v0.4.6` stabilization, testing-economics, economics-pivot &
+       physical/GCP qualification branch (`work/v046-integration-20261215`,
+       product candidate `cf96ce115da857f9e4aec9bafd4e48d8a1b6031d`, built off
+       immutable published `v0.4.5` `9e176795ea91807c12f60d754b3c494dcbb94485`;
+       do not mint/tag/publish `v0.4.6` without explicit authorization):**
+       1. **Baseline, Benchmark README & Authorized Roadmap Reordering
+          (`22524a0a5`):** updated epic `#current-work`, fixed stale GitHub
+          benchmark README prose, and reordered the roadmap so `0.4.6` includes
+          the pre-release economics pivot (`ReadIndex` + transaction/Call Cell
+          round-trip cleanup), basic backup/restore and rolling upgrades move
+          to `0.5`, WASM service lifecycle moves to `0.6` ahead of `1.0`, and
+          OCI (`1.3`), NATS (`1.4`), and Veilid (`1.5`) follow `1.0`.
+       2. **Strict partition-map completeness (`be190e5cb` + composite-prefix
+          split fix `c251229c2`, independently `APPROVE`d by
+          `subagent:acdf9704`):** removed permissive admission of missing
+          boundary fields in `src/partition/partition-routing-completeness.js`,
+          fixed upstream `undefined -> null` coercion and bootstrap overlay
+          omission, admitted canonical leading-column prefix split boundaries
+          (`1 <= len <= pkCols`) emitted by `resolveCompositeMedianKey` /
+          `resolveLeadingKeyPrefixSplit`, aligned reduced test fixtures, and
+          proved positive/negative controls across SELECT pruning, writes,
+          locking reads, global-index routing, and cross-partition uniqueness.
+       3. **Proof-continuation repair (`32568aaa6` + merged TE-1/2/6/7
+          `46a77179c`, independently `APPROVE`d by `subagent:1d91b73c` and
+          `subagent:884d4d9e`):** reproduced `complete: true` / `exitStatus: 75`
+          unexecuted planned files, reconciled `redFilesOf` / `outstandingOf` /
+          `explainedFailure` / command-forgiveness without equating exit 75
+          with thermal refusal, hardened malformed-section admission, and
+          verified through predecessor-authorized proof machinery against
+          `9e176795e`.
+       4. **HTTP benchmark connection lifecycle (`9d40d713e`, independently
+          `APPROVE`d by `subagent:5af68f98`):** exposed bounded idle HTTP
+          socket retirement in `benchmark-oltp-attempt-capture.js` requiring
+          zero unsettled in-flight custody, invoked at the
           warmup/verification-to-measurement boundary in `scenario-b-run.js`,
-          preserve keep-alive during measurement and historical `126/128`
-          evidence, and prove with a deterministic local idle-expiry witness
-          plus active-request and ambiguous-error negative controls.
-       4. **Package deployment congestion
-          (`work/v046-pkg-deploy-congestion-20261215`):** bounded local
-          reproduction of `qual-8896276db-scenario-b-v3-r001`
-          (`service_packages-p1` leader-handoff stall under ~7.6 MiB
-          `artifact_payload_chunks-p1` primary-WS `CONSENSUS_ENVELOPE`
-          congestion > 6 MiB `CRITICAL` `SERVICE_RESPONSE` cap), primary-socket
-          headroom/pacing repair and safe elective leader-movement scheduling
-          through existing owners (preserving mandatory failover, quorum
-          authority, transaction semantics, content identity, and deadlines).
-       5. **Physical qualification closure (`fresh-formation-user-table-routability`
-          & matched local product qualification):** complete the 3-consecutive-pass
-          home-lab obligation on composed repairs, run matched local product
-          qualification including a meaningful Scenario B workload, preserve all
-          original failed runs and successful retries, and keep research
-          observations segregated from admitted comparative capacity claims.
-       6. **Subsequent product development (consensus & execution economics):**
-          once stabilization obligations above close, prioritize (1) canonical
-          quorum-backed ReadIndex and read authority, (2) narrow
-          single-partition transaction paths, (3) independently scalable
-          key-addressed sharded logical transaction custody under
-          `TransactionCustodyBarrier`, and (4) lower fixed metadata consensus
-          costs (physical metadata migration, broad `MessageGroupService`
-          replacement, and multi-group `tick_batch` remain unapproved/deferred).
+          and preserved keep-alive during measurement and historical `126/128`
+          evidence. Proved live on 7-node GCP Scenario B v3 (`448/448`
+          decisions across `w8`/`w16`/`w32`, `0` transport failures, `0`
+          `destroyedAfterUnresolvedOrTransportFailure`).
+       5. **Package deployment congestion (`3314459d3` + `256 KiB` artifact
+          chunking & `1.75 MiB` background high-water pacing `d2231b74b` /
+          `cf96ce115`, independently `APPROVE`d by `subagent:d25d30cb` and
+          `subagent:80e0620f`, `1,191/1,191` tests across 26 files):**
+          reproduced `qual-8896276db-scenario-b-v3-r001` primary-WS congestion,
+          added safe elective leader-handoff deferral during voter-link/bulk
+          congestion, lowered `ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES` to `256 KiB`
+          (pre-GA 0.x single canonical layout; `~467 KiB` double-base64 wire
+          frame) with `CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES = 256 KiB`,
+          `CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES = 1.5 MiB`, and
+          `SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES = 1.75 MiB` (`< 8 MiB / 4`)
+          so even worst-case `raft-rs` `DEFAULT_MAX_SIZE_PER_MSG = 1 MiB`
+          catch-up `MsgAppend` frames (`~1.34 MiB` wire) leave `BACKGROUND`
+          writes (`service_revisions-p1`) and `CRITICAL` RPCs unbackpressured.
+          Follow-up tracked for Increment 2 ReadIndex migration: migrate
+          `service-install-catalog-owner.js` `readRow` (`leaderMode: PREFERRED`)
+          onto `readOwnerFact`.
+       6. **Testing-economics TE-1..TE-8 (`2fbe4f4ac` TE-4/5 `APPROVE`
+          `subagent:81aad207`; `226300af1` TE-1/2/6/7 `APPROVE`
+          `subagent:884d4d9e`):** restored 9/9 fixture recall via existing
+          `helperImportClosure` / impact registry, closed fresh-cone admission,
+          optimized top slow tests and empirical CPU-heavy/WASM classification,
+          narrowed live MovieLens E2E to its sealed executable closure
+          (including dynamic worker entrypoints), wired provenance-sealed
+          duplication report transfer, and verified honest TE-8 nightly status.
+       7. **Pre-0.4.6 Economics Pivot (`1741bcc75` ReadIndex Inc 1 `APPROVE`
+          `subagent:9e032a59`; `c1d9f7596` Piggybacked `PARTICIPANT_BEGIN`
+          `APPROVE` `subagent:c5b7e8d9`; `77de4fc4a` Call Cell hot-path
+          `APPROVE` `subagent:f0c81c8d`; `cc139f1b3` unused-export ratchet
+          cleanup `1281/1281`):** implemented canonical quorum-backed
+          `ReadIndex` + applied-index SQLite read authority (Increment 1),
+          piggybacked `PARTICIPANT_BEGIN` (`implicitBegin: true`, cutting TPC-C
+          `payment` separate `PARTICIPANT_BEGIN` RPCs `4 -> 0`), and cut Call
+          Cell hot-path overhead (warm binding scans `41 -> 1`, selector AST
+          parses `25 -> 1`, fused partial decode `0`, unforgeable ES private-
+          field capabilities, durable keyed `wasm_operations` replay preserved).
+       8. **Physical home-lab qualification gate on `cf96ce115` (PASSED prior
+          to GCP push/provisioning):**
+          - **`fresh-formation-user-table-routability` CLOSED (3/3 consecutive
+            passes on `tv-dator`, `lenovo-laptop`, `adam-laptop`):**
+            `run1.json` (`170,961 ms`, sha256 `4f8fdbd4...`), `run2.json`
+            (`171,609 ms`, sha256 `77695243...`), `run3.json` (`177,248 ms`,
+            sha256 `742fda94...`); `9/9` containers matched HEAD `src/`
+            fingerprint `8263d2bf293da2ca`, all 8 predicates `(a)-(g)` +
+            `observation-integrity` met under unchanged preregistered bounds,
+            `0` `learner_address_unresolvable`, `0` `CACHE_WAIT_TIMEOUT_MS`,
+            `0` invariant breaches. Independently verified (`APPROVE`,
+            `subagent:166af1e9-cfc7-44a5-b728-c6effd573e68`), recorded in
+            `solve/quests/fresh-formation-user-table-routability/{evidence/receipt.json,log.ndjson}`
+            (`measureTestReceipt` -> `done: true`).
+          - **Matched 3-host Lab Scenario B v3 (`qual-v046-cf96ce115-scenario-b-v3`,
+            `b0-lab-partitioned-v3`, `w4@10x200`):** PASS (`200/200` committed,
+            `200/200` oracle-verified, `7.937/s`, `service_definitions_deployed`
+            completed cleanly in `61.3 s` with `0` errors/backpressure).
+          - **Matched 3-host Lab Scenario A (`qual-v046-cf96ce115-scenario-a`,
+            `w2@5x100`):** PASS (`97/100` committed, `1.867/s`, `3` `40001`
+            conflict exhaustions, `0` product/transport/correctness/harness
+            errors).
+          - **Matched 7-on-3 Lab `rolling-restart` (`rolling-restart-7on3.json`):**
+            completed 6/7 node restarts with all 48 partitions led and `0`
+            routing/transport/protocol regressions; hit the pre-existing `4/3`
+            voter over-target trim timeout (`artifact_payloads-p1`,
+            `inter_group_latencies-p1`, `message_groups-p1`,
+            `sql_transactions-p1` with 5 stale `syncing` operations), preserved
+            honestly as an open milestone `0.5` rolling-upgrade blocker.
+       9. **Explicitly user-authorized GCP comparative measurements on
+          `cf96ce115` (image `europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:bfa986cff7bf142db629f3a04f2da294e3928b1aebf5d51443806f1f0c7f5472`,
+          `contentIdentity: sha256:624a4645e808d83f67e08a3c78fcc246409a92505b5976545f5ac608d45965c0`;
+          Lagrange-only, exact matching topologies to banked TiDB; all VMs and
+          firewall rules torn down cleanly, `0` VMs running; research
+          observations only, NOT admitted comparative capacity claims):**
+          - **GCP Scenario A (`3+1` `e2-standard-4`, `50GB pd-ssd`,
+            `europe-north1-a`, `w2@5x100`):**
+            - Initial `smoke` attempt `gcp-046a4-lagrange-sa` (240s default
+              formation limit) settled all 46 RF3 partitions at 239.2s and
+              timed out on the write-readback probe with 253ms left (preserved
+              in `test-output/v046-gcp-cf96ce115/scenario-a/`).
+            - Matched `gcp-046a5-lagrange-sa` (identical `w2@5x100` workload,
+              `--formation-wait-seconds 420`): **COMPLETED** (`97/100`
+              committed, `1.704/s`, `3` `40001` conflict exhaustions, `0`
+              product/transport/correctness/harness errors, `correctness:
+              passed`). Improved vs v0.4.5 `gcp-045f-lagrange-sa-r001`
+              (`96/100`, open-loop `p50 25,579 ms`, `p95 41,002 ms`, `p99
+              41,372 ms`) to open-loop **`p50 18,947 ms` (-26%), `p95 36,922
+              ms` (-10%), `p99 37,472 ms` (-9%)**; execution latency `p50 763.9
+              ms`, `p95 2,974.3 ms`, `p99 3,900.6 ms` (`payment p50 467.2 ms /
+              p95 1,017.2 ms`, `order_status p50 29.4 ms`, `stock_level p50
+              59.6 ms`).
+          - **GCP Scenario B v3 7-Node Crossover (`7+1` `e2-standard-4`,
+            `100GB pd-ssd`, `europe-north1-a`, `b1-primary-v3` 1.0059 GiB /
+            1,245,184 rows, 54 partitions across 7/7 nodes,
+            `gcp-046b-sbv3-7node`):** **ALL 3 SWEEP POINTS COMPLETED (`448/448`
+            committed, `448/448` oracle-verified, `0` transport/product/harness
+            errors, `0` `destroyedAfterUnresolvedOrTransportFailure`,
+            `callCellTelemetryComplete: true`):**
+            - `r001` (`w8@10x64`): `64/64` committed, `1.891/s`, e2e `p50 9,186
+              ms` / exec `p50 1,329 ms` (vs banked TiDB `gcp-xover7-tidb-v858`
+              `10.00/s`, e2e `p50 43.2 ms`).
+            - `r002` (`w16@25x128`): `128/128` committed (up from v0.4.5
+              `126/128` with 2 keep-alive transport errors), `8.886/s`, e2e
+              `p50 4,241 ms` / exec `p50 1,251 ms` (vs banked TiDB `24.92/s`,
+              e2e `p50 30.9 ms`).
+            - `r003` (`w32@50x256`): **`256/256` committed** (first complete
+              7-node `w32@50x256` GCP run; v0.4.5 `gcp-045g-sbv3-7node-r003`
+              was interrupted), **`11.236/s`**, e2e `p50 6,008 ms` / exec `p50
+              1,634 ms` (vs banked TiDB `49.60/s`, e2e `p50 37.2 ms`).
+       10. **Remaining subsequent product development priorities:** (1) wire
+           ReadIndex Increment 2 into follower-local read paths and
+           `service-install-catalog-owner.js`, (2) narrow single-partition
+           mutation paths, (3) independently scalable key-addressed sharded
+           logical transaction custody under `TransactionCustodyBarrier`, (4)
+           lower fixed metadata consensus costs (dormant system-table census),
+           and (5) `0.5` basic backup/restore and rolling-upgrade trim closure
+           (physical metadata migration, broad `MessageGroupService`
+           replacement, and multi-group `tick_batch` remain unapproved /
+           deferred).
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d, Native Raft Increment 2a/2b & Adversarial Metadata
    Consensus Study (Increment 1a-1d landed on `main` through `6ddb30b93`, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
