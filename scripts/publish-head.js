@@ -393,14 +393,14 @@ function retainGateDiagnostics(root, worktree, head) {
   return kept;
 }
 
-// Internal state from a previous hook invocation cannot authorize the
-// first gate on this candidate. Only its caller establishes these facts.
+// Internal hook/placement overrides cannot authorize or serialize the first gate.
 export function firstPublicationGateEnvironment() {
   const env = gitProcessEnvironment();
   delete env.LAGRANGE_PUSH_SKIP_TESTS;
   delete env[GATE_ALREADY_PROVED_SHA_ENV];
   delete env.LAGRANGE_PUSH_ON_RED;
   delete env.LAGRANGE_GATE_RED_MAIN_CHECKED;
+  delete env.LAGRANGE_PLACEMENT;
   return env;
 }
 

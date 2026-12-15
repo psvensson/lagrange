@@ -21,9 +21,9 @@ import {METADATA_AUTHORITY_REFRESH_OUTCOME} from '../../src/query/sql-query-engi
 
 const PARTITIONS = Object.freeze([
   {partition_id: 'users-p1', table_id: 'users', partition_key_start: null,
-    partition_key_end: 10, partition_key_type: 'INTEGER'},
+    partition_key_end: 10, partition_key_type: 'INTEGER', partition_version: 1},
   {partition_id: 'users-p2', table_id: 'users', partition_key_start: 10,
-    partition_key_end: null, partition_key_type: 'INTEGER'},
+    partition_key_end: null, partition_key_type: 'INTEGER', partition_version: 1},
 ]);
 
 const PRE_CUTOVER_TABLE_INFO = Object.freeze({
@@ -74,15 +74,21 @@ test('M18: positional INSERT without column list uses schema ordinal position of
       primaryKey: ['order_id'],
     }),
   };
+  const orderPartitions = [
+    {partition_id: 'orders-p1', table_id: 'orders', partition_key_start: null,
+      partition_key_end: 10, partition_key_type: 'INTEGER', partition_version: 1},
+    {partition_id: 'orders-p2', table_id: 'orders', partition_key_start: 10,
+      partition_key_end: null, partition_key_type: 'INTEGER', partition_version: 1},
+  ];
   const resolver = new PartitionResolver({});
   const writes = new DistributedWriteCoordinator({
     partitionResolver: resolver,
-    getTablePartitions: () => PARTITIONS.map((p) => ({...p})),
+    getTablePartitions: () => orderPartitions.map((p) => ({...p})),
     getTableInfo: () => tableInfo,
   });
   const ast = new SQLParser('INSERT INTO orders VALUES (\'x\', 15)').parse();
   const plan = writes.createWritePlan(ast, []);
-  assert.deepEqual([...plan.partitionStatements.keys()], ['users-p2']);
+  assert.deepEqual([...plan.partitionStatements.keys()], ['orders-p2']);
 });
 
 test('M18: autocommit write replan refreshes stale catalog once on staleRoutingKeyCandidate and re-routes to the true partition', async () => {

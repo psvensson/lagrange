@@ -71,6 +71,10 @@ import {
   workerAdmission, workerLaneStdio,
 } from './test-dispatch-gate.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
+import {
+  resolveControllerThermalCap,
+  withControllerThermalLaneCap,
+} from './lab/placement-policy.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
@@ -686,13 +690,20 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
   if (wide.length > 0) return reportRefusals(write, wide);
   const runLocal = (planned, localOptions) => {
     const refused = refusalsFor(prepared.refusals, planned);
-    return refused.length > 0 ? reportRefusals(write, refused) :
-      runClassifiedTestFiles(planned, {...options, ...localOptions});
+    if (refused.length > 0) return reportRefusals(write, refused);
+    const localEnv = withControllerThermalLaneCap(
+      localOptions?.env ?? options.env ?? process.env,
+    );
+    return runClassifiedTestFiles(planned, {...options, ...localOptions, env: localEnv});
   };
+  const controllerEnv = options.env ?? process.env;
+  const controllerCap = resolveControllerThermalCap({env: controllerEnv});
   try {
     return await runPlacedTestFiles(files, {...placementDeps({
       root,
       failFast,
+      env: controllerEnv,
+      controllerCap,
       controllerCapability: prepared.capability,
       planCosts: (planned) => withRequirements(estimateFileCosts(
         planClassifiedTestFiles(root, planned), lastResultsRoots(root)), prepared.requires),

@@ -47,11 +47,11 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
   baseCommit: '53c81321910aa69230f4de377776673dc63dd8e1',
   scenarios: Object.freeze({
     COMMIT_ONE_WRITE: scenario({
-      // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09)
-      // and quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
-      // deferred durable registration at first AUTHORITATIVE enlistment preserves
-      // identical gatewayMutations, deliveries, answers, decisionTrace, and
-      // submissionCountByPurpose; promiseCreations re-measured (+2 single-flight).
+      // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09),
+      // quest scenario-a-read-only-obligation-lifecycle (A2R, R09), and implicit-begin
+      // participant piggybacking (95b2cd7f9 / c1d9f7596): write statements defer
+      // PARTICIPANT_BEGIN into QUERY (removing TRANSACTION|BEGIN||p1 delivery) and
+      // re-measured promiseCreations across all 5 scenarios.
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
@@ -61,7 +61,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // type|operation|statement verb|partition of each router delivery, in order.
       deliveries: [
-        'TRANSACTION|BEGIN||p1',
         'QUERY||INSERT|p1',
         'TRANSACTION|PREPARE||p1',
         'TRANSACTION|COMMIT||p1',
@@ -73,7 +72,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 303,
+      promiseCreations: 296,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -101,7 +100,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // type|operation|statement verb|partition of each router delivery, in order.
       deliveries: [
-        'TRANSACTION|BEGIN||p1',
         'QUERY||INSERT|p1',
         'TRANSACTION|ROLLBACK||p1',
       ],
@@ -112,7 +110,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 252,
+      promiseCreations: 241,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -128,7 +126,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // type|operation|statement verb|partition of each router delivery, in order.
       deliveries: [
-        'TRANSACTION|BEGIN||p1',
         'QUERY||INSERT|p1',
         'TRANSACTION|PREPARE||p1',
         'TRANSACTION|ROLLBACK||p1',
@@ -140,7 +137,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 311,
+      promiseCreations: 304,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -156,7 +153,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // type|operation|statement verb|partition of each router delivery, in order.
       deliveries: [
-        'TRANSACTION|BEGIN||p1',
         'QUERY||INSERT|p1',
         'TRANSACTION|ROLLBACK||p1',
         'TRANSACTION|ROLLBACK||p1',
@@ -169,7 +165,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 331,
+      promiseCreations: 324,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -189,7 +185,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 125,
+      promiseCreations: 129,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,

@@ -22,8 +22,10 @@ import {
   PARTICIPATION_GATE,
 } from '../../../src/raft/raft-committed-membership-constants.js';
 import {
+  RAFT_LEADERSHIP_TRANSFER_REASON,
   RAFT_MEMBERSHIP_ADMISSION_OUTCOME,
   RAFT_OPERATION_OUTCOME,
+  RAFT_PEER_PROGRESS_PROBE_REASON,
 } from '../../../src/raft/raft-operation-port-constants.js';
 import {
   RAFT_RS_CONF_CHANGE_TYPE,
@@ -167,6 +169,12 @@ test('enumerations: the runtime reasons the gate and the record add sit ' +
   assert.equal(RUNTIME_REASON.DURABLE_RECORD_MISSING,
     COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING,
     'one value for the missing record, owned by the boundary');
+  assert.equal(RUNTIME_REASON.TRANSFER_IN_PROGRESS,
+    RAFT_LEADERSHIP_TRANSFER_REASON.TRANSFER_IN_PROGRESS,
+    'leadership-transfer TRANSFER_IN_PROGRESS must never be clobbered by another spread');
+  assert.equal(RUNTIME_REASON.NOT_LEADER,
+    RAFT_PEER_PROGRESS_PROBE_REASON.NOT_LEADER,
+    'NOT_LEADER must never be clobbered by another spread');
   // Round 2 (verifier V6): the phases a refusal names, the boundary's own
   // ones first - the stamp validator at the port (V1a), the record read
   // (O4 / O3), the admission of a conf-change proposal (V2).
@@ -176,7 +184,7 @@ test('enumerations: the runtime reasons the gate and the record add sit ' +
     confChangeAdmission: ['ADMISSION'],
     portRegistration: ['PORT_REGISTRATION'],
     participation: ['CAMPAIGN_ELIGIBILITY', 'LEADERSHIP_TRANSFER',
-      'PROGRESS_PROBE'],
+      'PROGRESS_PROBE', 'READ_INDEX'],
     hostAndLifecycle: ['RUNTIME_REPLACEMENT', 'GENERATION_CHANGED',
       'ADDRESS_RESOLUTION', 'SEND',
       'SEND_NO_HANDLER', 'APPLICATION', 'READY_DRAIN', 'READY_PERSISTENCE',

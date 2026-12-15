@@ -541,22 +541,31 @@ test('a placed commit is measured against its own lockfile and engines floor', a
     planCosts: HOUR_COSTS, runLocal: () => 0, commitAt: () => placed, discover: stop});
   assert.deepEqual(discovered, [placed, placed]);
 
-  // A placed run whose requirement cannot be read says so, and still runs
-  // here; an unreadable inventory is named as that, not as the requirement.
-  const placedRun = async (sha) => {
+  // A large placed run whose requirement or inventory cannot be read refuses
+  // single-host fallback unless LAGRANGE_ALLOW_SINGLE_HOST=1 is explicit.
+  const placedRun = async (sha, env = {}) => {
     const lines = [];
     const status = await runPlacedTestFiles(['a.test.js'], {...labProbe.placementDeps({
       root: repo, planCosts: HOUR_COSTS, runLocal: () => 7, lastGreen: () => false}),
-    env: {}, write: (line) => lines.push(line), commitAt: () => sha});
+    env, write: (line) => lines.push(line), commitAt: () => sha});
     return {status, lines};
   };
-  const noRequirement = await placedRun(UNREADABLE_SHA);
-  assert.equal(noRequirement.status, 7, 'the files run on the controller');
+  const refusedNoReq = await placedRun(UNREADABLE_SHA);
+  assert.equal(refusedNoReq.status, 1, 'large batch refuses single-host fallback on unreadable requirement');
+  assert.match(refusedNoReq.lines[0], new RegExp('^placement: refused single-host execution of large batch.*' +
+    `the placed commit's requirement could not be read: no requirement: cannot read package\\.json at ${
+      UNREADABLE_SHA}`, 'u'));
+  const noRequirement = await placedRun(UNREADABLE_SHA, {LAGRANGE_ALLOW_SINGLE_HOST: '1'});
+  assert.equal(noRequirement.status, 7, 'runs on controller only with explicit override');
   assert.match(noRequirement.lines[0], new RegExp('^placement: local - the placed commit\'s ' +
     `requirement could not be read: no requirement: cannot read package\\.json at ${
       UNREADABLE_SHA}$`, 'u'));
   fs.writeFileSync(path.join(home, 'inventory.json'), '{"version":');
-  const noInventory = await placedRun(placed);
+  const refusedNoInv = await placedRun(placed);
+  assert.equal(refusedNoInv.status, 1, 'large batch refuses single-host fallback on unreadable inventory');
+  assert.match(refusedNoInv.lines[0],
+    /^placement: refused single-host execution of large batch.*the lab inventory could not be read: /u);
+  const noInventory = await placedRun(placed, {LAGRANGE_ALLOW_SINGLE_HOST: '1'});
   assert.equal(noInventory.status, 7);
   assert.match(noInventory.lines[0],
     /^placement: local - the lab inventory could not be read: /u);

@@ -510,7 +510,7 @@ test('thermal refusal preserves prior outcomes and routes only unfinished files'
   const local = [];
   const lines = [];
   const status = await runPlacedTestFiles(files, {
-    env: {}, write: (line) => lines.push(line),
+    env: {LAGRANGE_ALLOW_SINGLE_HOST: '1'}, write: (line) => lines.push(line),
     planCosts: () => files.map((file) => ({file, ms: 120000, jobs: 1, lane: 'ordinary'})),
     commitAt: () => 'a'.repeat(40), checkBase: () => null, lastGreen: () => false,
     discover: async () => ({machines: [{name: 'cold', speed: 1}]}),

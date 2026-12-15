@@ -20,6 +20,9 @@ import {
 import {executionSections} from './test-execution-sections.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 import {
+  TEST_FILE_LINE, formatTestFilesSummary, relayedLine,
+} from './test-output-format.js';
+import {
   DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV,
   WORKER_STOP_PIPE_ENV, dispatchGateFromEnv, formatNotRunLine, runContinuousQueue,
   writeDispatchRefusal,
@@ -849,36 +852,11 @@ function retainFirstAttempt(result) {
   renameSync(result.stderrFile, `${retained}${STDERR_RESULT_SUFFIX}`);
 }
 
-/**
- * The one summary line a run of test files ends with. A lab run that merges
- * several machines' verdicts prints the same line, from this owner.
- * @param {{total: number, passed: number, failed: number, assertions: number}} summary
- * @return {string}
- */
-function formatTestFilesSummary(summary) {
-  return `# test-files total=${summary.total} pass=${summary.passed} ` +
-    `fail=${summary.failed} assertions=${summary.assertions}`;
-}
-
-// The runner's own stdout lines, as a reader of a finished run matches them -
-// verdict (printTestResult), retried-once outcome (retryFailedOnce), summary
-// (formatTestFilesSummary) - and the classified runner's plan and signalled
-// batch lines and a placed run's relay prefix, formatted below.
-const TEST_FILE_LINE = Object.freeze({
-  VERDICT: /^(ok|not ok) (\S+) \((\d+) assertions, \d+ms\)$/u,
-  VERDICT_HEAD: /^(?:ok|not ok) [^\s\d]/u,
-  RETRIED_PASS: /^# retried-once pass (\S+)$/u,
-  SUMMARY: /^# test-files total=(\d+) pass=\d+ fail=\d+ assertions=\d+$/u,
-  PLANNED: /^# test-files planned=(\d+)$/u,
-  BATCH_SIGNAL: /^# test-files batch ended by (\S+):/u,
-  RELAYED_PREFIX: /^\[[^\]]+\] /u,
-});
 const RED_VERDICT = 'not ok';
 const READER_SHAPES = Object.freeze(['VERDICT', 'SUMMARY', 'PLANNED', 'BATCH_SIGNAL']);
 const formatPlannedLine = (files) => `# test-files planned=${files}`;
 const formatBatchSignalLine = (signal, files) =>
   `# test-files batch ended by ${signal}: ${files} file(s) may have no verdict`;
-const relayedLine = (name, line) => `[${name}] ${line}`;
 
 /**
  * What a run's stdout says about its files, fed one line at a time, relayed

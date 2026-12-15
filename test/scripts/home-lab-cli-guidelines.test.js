@@ -118,8 +118,6 @@ test('a hand lab run refuses what it cannot run before it looks at anything', ()
       'lab: unknown lane no-such-lane: ordinary|cpu-heavy|external-toolchain|bootstrap|' +
         'exclusive|all'],
     [['test', 'all', '--on', 'somewhere'], 'lab: a lab test run names its lane with --lane'],
-    [['test', 'all', '--lane', 'exclusive', '--split'],
-      'lab: --split divides the whole corpus: it takes --lane all'],
     [['test', 'all', '--lane', 'all', '--split', '--on'], 'lab: --on needs a machine name'],
     [['test', 'changed', '--lane', 'all', '--base-sha'], 'lab: --base-sha needs a commit'],
     [['test', 'all', '--lane', 'all', '--base-sha', 'main'],

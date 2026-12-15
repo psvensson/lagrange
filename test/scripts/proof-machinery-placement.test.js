@@ -294,7 +294,7 @@ test('negative control 1: 1-byte leaf runner mutation refuses placement and exec
   });
   assert.equal(proved.status, 0, proved.output);
   assert.match(proved.output,
-    /predecessor execution closure changed; staying local \(closure-changed: scripts\/run-test-files\.js\)/u);
+    /predecessor staged placement active: distributing base machinery for [0-9a-f]+ \(closure-changed: scripts\/run-test-files\.js\)/u);
   assert.match(proved.output, /predecessor admitted the execution of 1 test\(s\)/u);
 
   // Hostile candidate leaf runner must never execute when staying local on base leaf.
@@ -355,7 +355,7 @@ test('negative control 2: 1-byte lab placement mutation, added scripts/lab file,
       sha,
     });
     assert.equal(proved.status, 0, `${label}: ${proved.output}`);
-    assert.match(proved.output, /predecessor execution closure changed; staying local/u, label);
+    assert.match(proved.output, /predecessor staged placement active: distributing base machinery/u, label);
     assert.match(proved.output, /predecessor admitted the execution of 1 test\(s\)/u, label);
   }
 });
@@ -390,7 +390,7 @@ async function assertClosureMutationRefusesPlacement(
     sha,
   });
   assert.equal(proved.status, 0, `${label}: ${proved.output}`);
-  assert.match(proved.output, /predecessor execution closure changed; staying local/u, label);
+  assert.match(proved.output, /predecessor staged placement active: distributing base machinery/u, label);
   if (assertAdmitted) {
     assert.match(proved.output, /predecessor admitted the execution of 1 test\(s\)/u, label);
   }
@@ -516,7 +516,7 @@ test('negative control 5: non-literal dynamic import, require, and directory esc
   });
   assert.equal(proved.status, 0, proved.output);
   assert.match(proved.output,
-    /predecessor execution closure changed; staying local \(dynamic-import: scripts\/checks\/proof-checkout-preparation\.js\)/u);
+    /predecessor staged placement active: distributing base machinery for [0-9a-f]+ \(dynamic-import: scripts\/checks\/proof-checkout-preparation\.js\)/u);
 
   // Relative escape outside directory, MemberExpression loaders, and non-resolve-only
   // createRequire all fail closed (NB1).

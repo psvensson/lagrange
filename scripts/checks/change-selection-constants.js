@@ -263,7 +263,7 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   // The runner's thermal gate decides whether and when each batch starts.
   // The execution report, continuation, retention, sections and delta owners
   // are written by the runner and read by the gate.
-  {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-dispatch-gate|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-(?:report|continuation|retention|sections|delta)|checks\/(wait-for-thermal-headroom|thermal-watchdog|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
+  {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-dispatch-gate|test-machine-factor|test-output-format|plan-test-lane|select-change-tests|check-subsystem|test-execution-(?:report(?:-constants)?|continuation|retention|sections|delta)|checks\/(wait-for-thermal-headroom|thermal-watchdog|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
   {id: 'selection-machinery', pattern: /^(?:src\/utils\/canonical-json-data|scripts\/checks\/(change-selection[a-z-]*|daily-change-selection|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|impact-contract-registry|push-gate-change-proof|proof-machinery[a-z-]*|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*))\.js$/u},
   // Owner policy (2026-12-04 14:55 CET): the proof machinery is the push-gate's
   // own import closure, gate manifests/workflows/hooks, and compiled Rust Raft
@@ -279,7 +279,7 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   // choose, send and run them execute the proof (test-placement). The load
   // headroom module, controller-reservation owner and its PID staleness owner
   // decide controller admission and headroom.
-  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|placement-execution-report-relay|controller-reservation)|checks\/wait-for-load-headroom|solve\/landing-lock)\.js$/u},
+  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|placement-(?:policy|bundle|predecessor-script|worker|execution-report-relay)|controller-reservation)|checks\/wait-for-load-headroom|solve\/landing-lock)\.js$/u},
   // The scheduler that launches the proof and hands it its environment.
   {id: 'gate-scheduler', pattern: /^scripts\/(run-project-hardening-acceptance|checks\/acceptance-proof-manifest-(?:runner|constants))\.js$/u},
   {id: 'push-gate', pattern: /^\.githooks\//u,

@@ -21,7 +21,7 @@ import {
 import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
   from '../checks/wait-for-thermal-headroom.js';
-import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../run-test-files.js';
+import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../test-output-format.js';
 import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
   executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
@@ -31,6 +31,31 @@ import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines
   classifiedWorkerLaunchLines, placementPreparationLines, remoteWorkerJobsCap, run,
   sshControlIsolationArgs, workerThermalModeFor} from './process.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
+import {
+  CONTROLLER_RESERVE_MIN_HOSTS,
+  PLACEMENT_CHILD_ENV,
+  PLACEMENT_CHILD_VALUE,
+  PLACEMENT_ENV_TEXT,
+  PLACEMENT_TEXT,
+  SINGLE_HOST_REFUSAL_EXIT,
+  acquirePeerHostSlot,
+  assertSingleHostLabTestAllowed,
+  effectiveControllerAloneMs,
+  formatLeftoverSingleHostRefusal,
+  formatSingleHostRefusal,
+  isLargeTestBatch,
+  isPlacementChild,
+  isSingleHostAllowed,
+  placeAcrossFleetWithReserve,
+  resolveControllerThermalCap,
+  withControllerThermalLaneCap,
+} from './placement-policy.js';
+import {bundleFor} from './placement-bundle.js';
+import {
+  predecessorPreparationLines,
+  predecessorStagingLines,
+  predecessorWorkerLaunchLines,
+} from './placement-predecessor-script.js';
 import {loadState, saveState} from './state.js';
 
 const OS = Object.freeze({LINUX: 'linux', MACOS: 'macos', WINDOWS: 'windows', UNKNOWN: 'unknown'});
@@ -1240,14 +1265,10 @@ const SSH_RUN_OPTIONS = Object.freeze([
 ]);
 const TEXT_UTF8 = 'utf8';
 const PLACEMENT_SHELL_COMMAND = '-c';
-const GIT_REF_HEAD = 'HEAD';
 const GIT_CMD_UPDATE_REF = 'update-ref';
-const PLACEMENT_GIT_HAS_COMMIT = Object.freeze(['cat-file', '-e']);
-const PLACEMENT_GIT_IS_ANCESTOR = Object.freeze(['merge-base', '--is-ancestor']);
 const PLACEMENT_GIT_HEAD = Object.freeze(['rev-parse', 'HEAD']);
 const PLACEMENT_GIT = Object.freeze({
-  SHOW: 'show', NOT_FLAG: '--not',
-  BUNDLE_CREATE: Object.freeze(['bundle', 'create']),
+  SHOW: 'show',
   UNSTAGED_NAMES: Object.freeze(['diff', '--name-only']),
   UNTRACKED_NAMES: Object.freeze(['ls-files', '--others', '--exclude-standard']),
   STAGED_NAMES: Object.freeze(['diff', '--cached', '--name-only']),
@@ -1287,28 +1308,6 @@ const PLACEMENT_KILL_SCRIPT = 'kill -s TERM -- "-$1" 2>/dev/null || kill -TERM "
 export function placementKillScript() {
   return PLACEMENT_KILL_SCRIPT;
 }
-const PLACEMENT_TEXT = Object.freeze({
-  PREFIX: 'placement: ',
-  LOCAL: 'placement: local - ',
-  NOT_A_COMMIT: 'the tree is not exactly a commit, and only a commit is sent',
-  NO_MACHINE: 'no lab machine is ready',
-  NO_GAIN: 'no lab machine would shorten this run',
-  NO_HISTORY: 'shares no history with this commit',
-  UNREPORTED: ' file(s) with no result from there run on the controller: ',
-  NO_INVENTORY: 'the lab inventory could not be read: ',
-  NO_REQUIREMENT: 'the placed commit\'s requirement could not be read: ',
-  NO_DISCOVERY: 'lab discovery failed: ',
-  NO_CHECK_BASE: 'the check base a lab machine would be handed is unresolved: ',
-  RED_THERE: ' file(s) red there are decided on the controller',
-  OVER_CAP: 'remote reds exceed the rerun cap: breakage, reported red without a rerun',
-  MISS: ' passed on the controller: routed away from ',
-  FAIL_FAST: 'fail-fast asks for the first red, which a placed run cannot give',
-  THERMAL_UNFIT: 'host-thermal-unfit ',
-  HOST_BUSY: 'host-busy ', HELD_BY: ' held-by ', SINCE: ' since ',
-  NO_HOLDER: ' held-by (no holder record)', MOVED_FROM: ' (from ', MOVED_CLOSE: ')',
-  REFUSED_BUSY: 'held by another agent', REFUSED_HOT: 'too hot to run',
-  NO_NEXT_HOST: ', and no ready lab host is left', DEADLINE: 'deadline', INTERRUPTED: 'interrupted',
-});
 
 /**
  * Split files over machines by measured cost. Longest first, each file goes to
@@ -1382,7 +1381,7 @@ function assignByCost(costs, machines, setupMs) {
 }
 
 function jobsOn(machine, cost) {
-  const cap = machine.controller ? null : remoteWorkerJobsCap(machine);
+  const cap = machine.controller ? (machine.laneJobsCap ?? null) : remoteWorkerJobsCap(machine);
   return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 
@@ -1572,17 +1571,6 @@ function startShard(shard, {deps, sha, forward, costs, executionReportFile}) {
     holder: {purpose: labTestPurpose(lanes), expectedMs: shard.loadMs}});
 }
 
-// The next ready host for files whose host refused them: the fastest this
-// run has not tried that takes every one, charged its setup and its speed.
-function nextHostFor(files, {machines, tried, costs}) {
-  const priced = costs.filter((cost) => files.includes(cost.file));
-  const machine = machines.filter((one) => !tried.has(one.name)).sort(bySpeed)
-    .find((one) => priced.every((cost) => fits(one, cost)));
-  if (!machine) return null;
-  return {machine, files, loadMs: PLACEMENT_REMOTE_SETUP_MS +
-    priced.reduce((sum, cost) => sum + cost.ms / cost.jobs, 0) * machine.speed};
-}
-
 // Whether a lab host refused its shard, as a typed placement outcome: held
 // by another agent for the whole wait (the lab shell's busy exit), or too
 // hot to run (its runner's thermal refusal). Reported once; null if it ran.
@@ -1597,84 +1585,94 @@ function hostRefusal(shard, outcome, write) {
   return PLACEMENT_TEXT.REFUSED_HOT;
 }
 
-// A started shard's settled outcomes: the one re-placement policy. The files
-// a host that refused never ran go on to the next ready host this run has
-// not tried - a host that refused is never tried again in it - and, with none
-// left, to the controller. What it did run is settled as it ran.
 async function followShard(shard, run, context) {
   const outcome = await run.done;
   const refusal = hostRefusal(shard, outcome, context.write);
   if (!refusal) return [{shard, outcome}];
+  context.unhealthy.add(shard.machine.name);
   const {unreported} = logVerdicts(shard.files, outcome.log);
   const ran = {shard: {...shard, files: shard.files.filter((file) => !unreported.includes(file))},
     outcome};
   if (unreported.length === 0) return [ran];
-  const next = nextHostFor(unreported, context);
-  if (!next) {
+  const acquired = await acquirePeerHostSlot(unreported, {machines: context.machines,
+    unhealthy: context.unhealthy, activeByHost: context.activeByHost, costs: context.costs,
+    fits, bySpeed, setupMs: PLACEMENT_REMOTE_SETUP_MS});
+  if (!acquired) {
     context.write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${unreported.length}` +
       `${PLACEMENT_TEXT.UNREPORTED}${refusal}${PLACEMENT_TEXT.NO_NEXT_HOST}`);
     context.leftover.push(...unreported);
     return [ran];
   }
-  context.tried.add(next.machine.name);
+  const {next, slot, releaseSlot} = acquired;
   context.write(`${PLACEMENT_TEXT.PREFIX}${next.machine.name}: ${next.files.length} files, ` +
     `~${minutes(next.loadMs)} min${PLACEMENT_TEXT.MOVED_FROM}${shard.machine.name}` +
     `${PLACEMENT_TEXT.MOVED_CLOSE}`);
-  const moved = await startShard(next, context);
+  let moved;
+  try {
+    moved = await startShard(next, context);
+  } catch (error) {
+    if (context.activeByHost?.get(next.machine.name) === slot) {
+      context.activeByHost.delete(next.machine.name);
+    }
+    releaseSlot();
+    throw error;
+  }
   context.runs.push(moved);
+  moved.done.finally(() => {
+    if (context.activeByHost?.get(next.machine.name) === slot) {
+      context.activeByHost.delete(next.machine.name);
+    }
+    releaseSlot();
+  });
   return [ran, ...await followShard(next, moved, context)];
 }
 
 /**
- * Run test files placed across the fleet when that can shorten the run, and
- * on the controller alone otherwise. Every choice is reported on one line.
+ * Run test files across the fleet; large batches refuse single-host fallback
+ * unless this process is a placement child, CI, or LAGRANGE_ALLOW_SINGLE_HOST=1.
  * @param {string[]} files
  * @param {Object} deps
- * @param {Function} deps.planCosts files -> [{file, ms, jobs}]
- * @param {Function} deps.runLocal (files, {failFast}) -> exit status
- * @param {Function} deps.lastGreen file -> whether its controller result is green
- * @param {Function} deps.commitAt () -> the sha the tree exactly is, or null
- * @param {Function} deps.discover async (sha) -> {machines, record(name, key, files)},
- *   measured against that commit's requirement
- * @param {Function} deps.runRemote (shard, {sha, deadlineMs, forward}) ->
- *   {done, stop, interrupt, abort}
- * @param {Function} [deps.runLocalChild] files -> {done, abort}: the controller's
- *   files while lab shards run, without blocking this process
- * @param {Object} [deps.signals] where SIGINT, SIGTERM and SIGHUP arrive (process)
- * @param {Function} [deps.exit] process.exit
- * @param {boolean} [deps.failFast] the explicit opt-in to stop at the first
- *   red batch; such a run is never placed
- * @param {Object} [deps.env]
- * @param {Function} [deps.write]
  * @return {Promise<number>} exit status
  */
 export async function runPlacedTestFiles(files, deps) {
   const {env = process.env, failFast = false,
     write = (line) => process.stdout.write(`${line}\n`)} = deps;
+  if (isPlacementChild(env)) return deps.runLocal(files, {failFast});
+  const costs = deps.planCosts(files);
+  const controllerCap = deps.controllerCap ?? null;
+  const aloneMs = effectiveControllerAloneMs(costs, controllerCap);
+  const large = isLargeTestBatch({fileCount: files.length, aloneMs,
+    minPlanMs: PLACEMENT_MIN_PLAN_MS});
   const local = (reason) => {
+    if (large && !isSingleHostAllowed(env)) {
+      write(formatSingleHostRefusal({fileCount: files.length, aloneMs,
+        reason: reason || PLACEMENT_ENV_TEXT.LOCAL_OVERRIDE}));
+      return SINGLE_HOST_REFUSAL_EXIT;
+    }
     if (reason) write(`${PLACEMENT_TEXT.LOCAL}${reason}`);
     return deps.runLocal(files, {failFast});
   };
-  if (env[PLACEMENT_ENV] === PLACEMENT_LOCAL) return local(null);
+  if (env[PLACEMENT_ENV] === PLACEMENT_LOCAL) {
+    return large && !isSingleHostAllowed(env) ? local(PLACEMENT_ENV_TEXT.LOCAL_OVERRIDE) :
+      deps.runLocal(files, {failFast});
+  }
   if (failFast) return local(PLACEMENT_TEXT.FAIL_FAST);
-  const costs = deps.planCosts(files);
-  const aloneMs = costs.reduce((sum, cost) => sum + cost.ms / cost.jobs, 0);
-  if (aloneMs < PLACEMENT_MIN_PLAN_MS) return local(null);
+  if (!large) return deps.runLocal(files, {failFast});
   const sha = deps.commitAt();
   if (!sha) return local(PLACEMENT_TEXT.NOT_A_COMMIT);
   let fleet;
   try {
     fleet = await deps.discover(sha);
   } catch (error) {
-    // Placement can only shorten a run: discovery that fails is no fleet,
-    // and the line names which part failed.
     return local(`${discoveryFailureText(error)}${error.message}`);
   }
-  if (fleet.machines.length === 0) return local(PLACEMENT_TEXT.NO_MACHINE);
-  // A controller without headroom takes only what no lab machine can.
+  const held = fleet.held ?? [];
+  if (fleet.machines.length + held.length === 0) return local(PLACEMENT_TEXT.NO_MACHINE);
   const headroom = deps.controllerHeadroom ? deps.controllerHeadroom() : CONTROLLER_FIT;
-  const shards = placeTestFiles(costs, [{...CONTROLLER_MACHINE, tier: headroom.fit ? 0 : TIER.HOT,
-    capability: deps.controllerCapability}, ...fleet.machines]);
+  const controller = {...CONTROLLER_MACHINE, capability: deps.controllerCapability,
+    laneJobsCap: controllerCap};
+  const shards = placeAcrossFleetWithReserve({costs, controller, machines: fleet.machines, held,
+    headroom, tier: TIER, maxWaitMs: LAB_LOCK_WAIT_MAX_MS, placeTestFiles});
   const remote = shards.filter((shard) => !shard.machine.controller);
   if (remote.length === 0) return local(PLACEMENT_TEXT.NO_GAIN);
   let checkBase;
@@ -1684,21 +1682,17 @@ export async function runPlacedTestFiles(files, deps) {
     return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`);
   }
   reportPlacement({files, shards, headroom, aloneMs, write});
-  // Every lab shard is on its way before the controller's own files start.
   const executionReportFile = executionReportFileOf(env);
   const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
-    executionReportFile, machines: fleet.machines,
-    tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
+    executionReportFile, machines: [...fleet.machines, ...held],
+    unhealthy: new Set(), activeByHost: new Map(), runs: [], leftover: []};
   const started = await Promise.all(remote.map((shard) => startShard(shard, context)));
   context.runs.push(...started);
+  remote.forEach((shard, index) => {
+    context.activeByHost.set(shard.machine.name, started[index].done);
+  });
   const followed = Promise.all(remote.map((shard, index) =>
     followShard(shard, started[index], context)));
-  // While lab shards run, the controller's own files run in a child process
-  // of their own group, never in this process's blocking lanes: a signal
-  // handler here could not run until those lanes finished, so a Ctrl-C or a
-  // SIGTERM would be held for the whole shard (verifier round 2). Interrupted,
-  // the local child is cut first and every lab shard is aborted together,
-  // synchronously.
   let here = null;
   const runHere = (planned) => {
     here = deps.runLocalChild ? deps.runLocalChild(planned) :
@@ -1713,7 +1707,8 @@ export async function runPlacedTestFiles(files, deps) {
     const controllerShard = shards.find((shard) => shard.machine.controller);
     const statuses = controllerShard ? [await runHere(controllerShard.files)] : [];
     return await settleRemoteShards((await followed).flat(),
-      {deps, fleet, statuses, write, runHere, leftover: context.leftover, executionReportFile});
+      {deps, fleet, statuses, write, runHere, leftover: context.leftover, executionReportFile,
+        env, costs, controllerCap});
   } finally {
     release();
   }
@@ -1775,14 +1770,12 @@ function abortOnSignals(deps, cutAll) {
 }
 
 async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHere, leftover,
-  executionReportFile = EMPTY}) {
+  executionReportFile = EMPTY, env = process.env, costs = [], controllerCap = null}) {
   const reruns = [];
   const fallback = [...leftover];
   settled.forEach(({shard, outcome}) => {
     relayShardLines(shard, outcome, write);
-    relayOutcomeExecutionReport(outcome, executionReportFile);
-    // Its files not proved there are placed once more, on the controller:
-    // never retried on the machine within this run.
+    relayOutcomeExecutionReport(outcome, executionReportFile, null, deps.appendExecutionSection);
     const {red, fallback: back} = shardVerdicts(shard, outcome);
     if (back.length > 0) {
       write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${back.length}` +
@@ -1807,7 +1800,18 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
       await fleet.record(shard.machine.name, shard.machine.gapsKey, misses);
     }
   }
-  if (fallback.length > 0) statuses.push(await runHere(fallback));
+  if (fallback.length > 0) {
+    const fallbackCosts = costs.filter((cost) => fallback.includes(cost.file));
+    const fallbackAloneMs = effectiveControllerAloneMs(fallbackCosts, controllerCap);
+    if (isLargeTestBatch({fileCount: fallback.length, aloneMs: fallbackAloneMs,
+      minPlanMs: PLACEMENT_MIN_PLAN_MS}) && !isSingleHostAllowed(env)) {
+      write(formatLeftoverSingleHostRefusal({fileCount: fallback.length,
+        aloneMs: fallbackAloneMs}));
+      statuses.push(SINGLE_HOST_REFUSAL_EXIT);
+    } else {
+      statuses.push(await runHere(fallback));
+    }
+  }
   return statuses.find((status) => status !== 0) ?? 0;
 }
 
@@ -1845,11 +1849,12 @@ const PLACEMENT_SCRIPT_HEAD = [
   `cd "$repo" || exit ${PLACEMENT_EXIT.SETUP}`,
   `parent="$repo/${PLACEMENT_PARENT}"`,
   'wt="$parent/$run"; list="$parent/$run.files"; ref="refs/lagrange-placement/$run"',
-  // Installed before anything that can fail or be interrupted, so every exit
-  // - busy, a failed fetch, a signal - removes what this run was given, and
-  // last the holder record, if this shell wrote one.
+  'pred=""; pred_driver=""; pred_tar=""',
   'cleanup() { if cd "$repo"; then git worktree remove --force "$wt" >/dev/null 2>&1; ' +
-    'rm -rf "$wt"; git worktree prune >/dev/null 2>&1; git update-ref -d "$ref" >/dev/null 2>&1; ' +
+    'rm -rf "$wt"; [ -n "$pred" ] && rm -rf "$pred" "$pred_driver" "$pred_tar"; ' +
+    'git worktree prune >/dev/null 2>&1; ' +
+    'for r in $(git for-each-ref --format="%(refname)" "$ref" "$ref-*"); do ' +
+    'git update-ref -d "$r" >/dev/null 2>&1; done; ' +
     'rm -f "$list"; if [ -n "$bundle" ]; then rm -f "$bundle"; fi; fi; ' +
     'if [ -n "$holding" ]; then rm -f "$lab_holder"; fi; }',
   'trap cleanup EXIT',
@@ -1891,9 +1896,10 @@ const PLACEMENT_SCRIPT_HEAD = [
   'for stale in $(git for-each-ref --format="%(refname)" refs/lagrange-placement/); do',
   '  [ "$stale" = "$ref" ] || git update-ref -d "$stale" >/dev/null 2>&1',
   'done',
-  'if [ -n "$bundle" ]; then ' +
-    'bundle_ref=$(git bundle list-heads "$bundle" 2>/dev/null | awk \'NR==1 {print $2}\'); ' +
-    `[ -n "$bundle_ref" ] && git fetch --quiet "$bundle" "$bundle_ref:$ref" >/dev/null 2>&1 || exit ${PLACEMENT_EXIT.SETUP}; fi`,
+  'if [ -n "$bundle" ]; then i=0; ' +
+    'for bundle_ref in $(git bundle list-heads "$bundle" 2>/dev/null | awk \'{print $2}\'); do ' +
+    'i=$((i + 1)); git fetch --quiet "$bundle" "$bundle_ref:$ref-$i" >/dev/null 2>&1 || ' +
+    `exit ${PLACEMENT_EXIT.SETUP}; done; [ "$i" -gt 0 ] || exit ${PLACEMENT_EXIT.SETUP}; fi`,
   `git worktree add --detach --quiet "$wt" "$sha" >/dev/null 2>&1 || exit ${PLACEMENT_EXIT.SETUP}`,
   `[ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] || exit ${PLACEMENT_EXIT.SETUP}`,
   // What the worktree actually is, for the controller's log.
@@ -1943,7 +1949,7 @@ const PLACEMENT_SCRIPT_ENV = [
   // Its own budgets scaled by its measured speed, the controller's retry and
   // timeout policy, and never placed again.
   `export ${PLACEMENT_MACHINE_FACTOR_ENV}="$factor" ${PLACEMENT_ENV}=${PLACEMENT_LOCAL} ` +
-    `${WORKSPACE_INJECTION_ENV}="$injected"`,
+    `${PLACEMENT_CHILD_ENV}=${PLACEMENT_CHILD_VALUE} ${WORKSPACE_INJECTION_ENV}="$injected"`,
   `if [ -n "$retry" ]; then export ${PLACEMENT_FORWARDED_ENV.RETRY}="$retry"; fi`,
   `if [ -n "$tap_timeout" ]; then export ${PLACEMENT_FORWARDED_ENV.TAP_TIMEOUT}="$tap_timeout"; fi`,
   // The controller's check base, or none: never this checkout's own.
@@ -1965,10 +1971,15 @@ const PLACEMENT_SCRIPT_TAIL = [
   'exit "$status"',
 ];
 
-export function placementScript(files, remote = true) {
-  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT,
-    ...placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP),
-    ...PLACEMENT_SCRIPT_ENV, ...classifiedWorkerLaunchLines(remote),
+export function placementScript(files, remote = true, predecessor = null) {
+  const staging = predecessor ? predecessorStagingLines(predecessor, PLACEMENT_EXIT.SETUP) : [];
+  const prep = predecessor ?
+    predecessorPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP) :
+    placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP);
+  const launch = predecessor ? predecessorWorkerLaunchLines(remote) :
+    classifiedWorkerLaunchLines(remote);
+  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT, ...staging,
+    ...prep, ...PLACEMENT_SCRIPT_ENV, ...launch,
     ...PLACEMENT_SCRIPT_TAIL].join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
 }
 
@@ -2032,41 +2043,8 @@ function gitAt(root, args) {
   return spawnGit(args, {cwd: root, env: gitProcessEnvironment(), encoding: TEXT_UTF8});
 }
 
-function gitSucceeds(root, args) {
-  return gitAt(root, args).status === 0;
-}
-
 function safeName(name) {
   return String(name).replace(/[^\w.-]/gu, PLACEMENT_SAFE_CHARACTER);
-}
-
-// The bundle of what lies between the commit the machine's checkout is at and
-// the one being placed, or nothing when the machine already holds it. A `git
-// push` would run this repository's pre-push gate against the lab machine; a
-// bundle runs nothing.
-function bundleFor(machine, {root, sha, local}) {
-  if (!gitSucceeds(root, [...PLACEMENT_GIT_HAS_COMMIT, `${machine.repoHead}^{commit}`])) {
-    throw new Error(PLACEMENT_TEXT.NO_HISTORY);
-  }
-  if (gitSucceeds(root, [...PLACEMENT_GIT_IS_ANCESTOR, sha, machine.repoHead])) return null;
-  const head = gitAt(root, PLACEMENT_GIT_HEAD);
-  const headSha = head.status === 0 ? head.stdout.trim() : null;
-  let refToBundle;
-  if (sha === headSha) {
-    refToBundle = GIT_REF_HEAD;
-  } else {
-    const candidateRef = `${PLACEMENT_CANDIDATE_REF_PREFIX}${sha.slice(0, PLACEMENT_RUN_SHA_CHARACTERS)}`;
-    const updated = gitAt(root, [GIT_CMD_UPDATE_REF, candidateRef, sha]);
-    if (updated.status !== 0) throw new Error(`git update-ref exited ${updated.status}`);
-    refToBundle = candidateRef;
-  }
-  const bundleFile = `${local}.bundle`;
-  const made = gitAt(root, [
-    ...PLACEMENT_GIT.BUNDLE_CREATE, bundleFile, refToBundle,
-    PLACEMENT_GIT.NOT_FLAG, machine.repoHead,
-  ]);
-  if (made.status !== 0) throw new Error(`git bundle create exited ${made.status}`);
-  return bundleFile;
 }
 
 // The local half of one shard, as one shell: upload the bundle (bounded, so a
@@ -2169,7 +2147,7 @@ function tailLines(file, stream, onLine) {
  */
 export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
   env = gitProcessEnvironment(), forward = {}, onLine = null, results = EMPTY,
-  executionReport = EMPTY, gitRoot = root,
+  executionReport = EMPTY, gitRoot = root, predecessor = null,
   runId = `${sha.slice(0, PLACEMENT_RUN_SHA_CHARACTERS)}-` +
     `${Date.now().toString(PLACEMENT_RUN_RADIX)}-${process.pid}`}) {
   const {machine} = shard;
@@ -2181,14 +2159,15 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
   const scriptFile = `${local}.sh`;
   let bundleFile;
   try {
-    bundleFile = bundleFor(machine, {root: gitRoot, sha, local});
+    bundleFile = bundleFor(machine, {root: gitRoot, sha, local, predecessor});
   } catch (error) {
     return {done: Promise.resolve({status: PLACEMENT_EXIT.SETUP, log: EMPTY,
       reason: error.message}), stop: () => {}, interrupt: () => null, abort: () => {}};
   }
   const remoteBundle = bundleFile ?
     `${machine.repoPath}/${PLACEMENT_PARENT}/${runId}.bundle` : EMPTY;
-  fs.writeFileSync(scriptFile, placementScript(shard.files, Boolean(machine.sshTarget)));
+  fs.writeFileSync(scriptFile, placementScript(shard.files, Boolean(machine.sshTarget),
+    predecessor));
   const wrapper = shardWrapper({
     upload: bundleFile ?
       commandLine(remoteCommand(machine, PLACEMENT_UPLOAD_SCRIPT, [remoteBundle])) : null,
@@ -2458,8 +2437,9 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
   try {
     child = spawn(process.execPath, [PLACEMENT_RUNNER, PLACEMENT_RUNNER_STDIN], {
       cwd: root,
-      env: {...env, [PLACEMENT_ENV]: PLACEMENT_LOCAL,
-        ...(checkBase ? {[PLACEMENT_FORWARDED_ENV.CHECK_BASE]: checkBase} : {})},
+      env: withControllerThermalLaneCap({...env, [PLACEMENT_ENV]: PLACEMENT_LOCAL,
+        [PLACEMENT_CHILD_ENV]: PLACEMENT_CHILD_VALUE,
+        ...(checkBase ? {[PLACEMENT_FORWARDED_ENV.CHECK_BASE]: checkBase} : {})}),
       stdio: [input, output, output],
       detached: true,
     });
@@ -2490,14 +2470,15 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
  * @return {Object}
  */
 export function placementDeps({root, failFast = false, env = process.env,
-  planCosts, runLocal, lastGreen, controllerCapability}) {
+  planCosts, runLocal, lastGreen, controllerCapability, controllerCap = null,
+  predecessor = null}) {
   return {
-    failFast, env, planCosts, runLocal, lastGreen, controllerCapability,
+    failFast, env, planCosts, runLocal, lastGreen, controllerCapability, controllerCap,
     runLocalChild: (files) => runClassifiedChild(root, files, env),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),
     discover: (sha) => discoverPlacement(root, env, sha),
-    runRemote: (shard, options) => startRemoteShard(shard, {...options, root}),
+    runRemote: (shard, options) => startRemoteShard(shard, {...options, root, predecessor}),
     controllerHeadroom: () => controllerHeadroom({env}),
   };
 }
@@ -2662,10 +2643,15 @@ function bySpeed(left, right) {
  */
 export function placeLabLanes(plan, machines, {on = null, split = false,
   controller = CONTROLLER_MACHINE, fleet = [], costs = [], held = [],
-  controllerHeadroom = CONTROLLER_FIT} = {}) {
+  controllerHeadroom = CONTROLLER_FIT, env = process.env} = {}) {
   if (split) {
     return planLabSplit(plan, machines, {controller, costs, held, controllerHeadroom}).assignments;
   }
+  const fileCount = plan.reduce((sum, lane) => sum + lane.files.length, 0);
+  const controllerCap = resolveControllerThermalCap({env});
+  assertSingleHostLabTestAllowed({fileCount,
+    aloneMs: effectiveControllerAloneMs(costs, controllerCap),
+    minPlanMs: PLACEMENT_MIN_PLAN_MS, on, env});
   if (machines.length === 0) throw new Error(PLACEMENT_TEXT.NO_MACHINE);
   const first = on === null ? [...machines].sort(bySpeed)[0] :
     machines.find((machine) => machine.name === on);
@@ -2677,12 +2663,6 @@ export function placeLabLanes(plan, machines, {on = null, split = false,
   return [{machine: first, lanes: plan}];
 }
 
-// The controller is a reserve while the lab can carry the run (owner,
-// 2026-10-05: test work is parallelized on the lab machines as much as
-// possible; the controller is the machine every agent works on, and it runs
-// hot). From this many free lab hosts - or this many held ones whose locks
-// free within the shares' own waits - it takes only what no lab host fits.
-const CONTROLLER_RESERVE_MIN_HOSTS = 2;
 const CONTROLLER_ROLE_TEXT = Object.freeze({
   LINE: 'controller: ',
   RESERVE: 'reserve - ',
@@ -2953,7 +2933,7 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
     const {fleet = [], machines, held = []} = await deps.discover(commit.sha);
     const placed = split ? planLabSplit(plan, machines, {held, costs,
       controller: controllerMachine(fleet), controllerHeadroom: splitHeadroom(deps, commit.sha)}) :
-      {assignments: placeLabLanes(plan, machines, {on, fleet})};
+      {assignments: placeLabLanes(plan, machines, {on, fleet, costs, env})};
     const {assignments} = placed;
     for (const line of [...formatLabDecision(assignments), ...(split ? [formatLabController(placed),
       ...formatLabSkipped(fleet, assignments, placed.controller)] : [])]) write(line);

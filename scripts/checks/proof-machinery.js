@@ -29,7 +29,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import {
   PROOF_MACHINERY_RULES,
@@ -41,6 +41,13 @@ import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   predecessorExecutionClosureIdentical,
 } from './proof-machinery-execution-closure.js';
+import {
+  effectiveControllerAloneMs,
+  isLargeTestBatch,
+  isSingleHostAllowed,
+  resolveControllerThermalCap,
+  withControllerThermalLaneCap,
+} from '../lab/placement-policy.js';
 
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const objectValues = Object.values;
@@ -86,6 +93,10 @@ const GIT_LIST_TREE = Object.freeze(['ls-tree', '-r', '-z', '--name-only']);
 const GIT_RENAMES = Object.freeze(['diff', '--name-status', '-M', '-z']);
 const GIT_SHOW = 'show';
 const GIT_REV_PARSE = 'rev-parse';
+const GIT_VERIFY_QUIET = Object.freeze(['--verify', '--quiet']);
+const STAGED_FLAG = Object.freeze({
+  BASE: '--base', PRED_DIR: '--pred-dir', ROOT: '--root', SHA: '--sha',
+});
 const STDIN_FLAG = '--stdin';
 const REPORT_EXPORTS = Object.freeze(['openExecutionSections', 'describeCheckout',
   'readExecutionRuns', 'buildExecutionReport', 'writeExecutionReport',
@@ -99,6 +110,12 @@ const MODULE = Object.freeze({
 // The classified runner launches this leaf by its repository-relative path; the
 // predecessor's leaf runs instead of the candidate's.
 const LEAF_RUNNER = 'scripts/run-test-files.js';
+const STAGED_PLACED_RUNNER_REL = 'scripts/checks/proof-machinery-placed.js';
+const STAGED_PLACED_RUNNER = fileURLToPath(
+  new URL('./proof-machinery-placed.js', import.meta.url),
+);
+const FULL_HEX_SHA = /^[0-9a-f]{40}$/u;
+const GIT_COMMIT_SUFFIX = '^{commit}';
 const REQUIRED_EXPORTS = Object.freeze([
   [MODULE.SELECTION, 'selectDailyProofPlan'],
   [MODULE.PLAN, 'planTestPaths'],
@@ -126,9 +143,13 @@ const TEXT = Object.freeze({
   RETAINED: 'retained from the base\'s curated obligations',
   ADMITTED: 'predecessor admitted the execution of',
   PLACED_ACTIVE: 'predecessor placement active: execution closure identical to',
+  PLACED_STAGED_ACTIVE: 'predecessor staged placement active: distributing base machinery for',
   PLACED_LOCAL_CLOSURE: 'predecessor execution closure changed; staying local',
   PLACED_LOCAL_CHECKOUT: 'predecessor placement refused; staying local',
+  PLACED_DIRTY_REFUSED: 'predecessor placement refused: checkout is not clean at candidate',
+  PLACED_UNAVAILABLE_REFUSED: 'predecessor placement refused: large batch cannot run single-host',
 });
+const PLACEMENT_MIN_PLAN_MS = 5 * 60000;
 
 export {proofMachineryChanges};
 
@@ -202,6 +223,18 @@ function runPlacedRunner(files, {root, env}) {
   return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
 }
 
+function runStagedPlacedRunner(files, {base, predDir, root, sha, env}) {
+  const predRunner = path.join(predDir, STAGED_PLACED_RUNNER_REL);
+  const runnerPath = fs.existsSync(predRunner) ? predRunner : STAGED_PLACED_RUNNER;
+  const result = spawnSync(process.execPath, [
+    runnerPath, STAGED_FLAG.BASE, base, STAGED_FLAG.PRED_DIR, predDir,
+    STAGED_FLAG.ROOT, root, STAGED_FLAG.SHA, sha,
+  ], {
+    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE, stdio: [...PLACED_RUNNER_STDIO],
+  });
+  return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
+}
+
 const isNonEmptyString = (value) => typeof value === 'string' && value.length > 0;
 
 /**
@@ -217,13 +250,30 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
     return {problem: `${PROBLEM.NO_EXPORT} ${arrayJoin(missing, LIST_SEPARATOR)} (${base})`};
   }
   const runFiles = (files, {env}) => modules[MODULE.RUNNER].runClassifiedTestFiles(files,
-    {root, env, spawn: predecessorLeaf(directory), write: writeRunner});
+    {root, env: withControllerThermalLaneCap(env), spawn: predecessorLeaf(directory),
+      write: writeRunner});
+  const estimateAloneMs = (files, env) => {
+    const mod = modules[MODULE.RUNNER];
+    if (typeof mod.planClassifiedTestFiles !== 'function' ||
+        typeof mod.estimateFileCosts !== 'function' ||
+        typeof mod.lastResultsRoots !== 'function') {
+      return 0;
+    }
+    try {
+      const costs = mod.estimateFileCosts(
+        mod.planClassifiedTestFiles(root, files), mod.lastResultsRoots(root));
+      return effectiveControllerAloneMs(costs, resolveControllerThermalCap({env}));
+    } catch {
+      return 0;
+    }
+  };
   const hasPlacedRunner =
     typeof modules[MODULE.RUNNER].runPlacedClassifiedTestFiles === 'function';
   return {predecessor: {
     base,
     directory,
     hasPlacedRunner,
+    estimateAloneMs,
     plan: () => modules[MODULE.SELECTION].selectDailyProofPlan(
       {root, changedPaths, vanishedPaths}),
     planTestPaths: modules[MODULE.PLAN].planTestPaths,
@@ -231,6 +281,8 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
     defaultRunFiles: runFiles,
     runPlacedFiles: (files, {root: checkoutRoot = root, env}) =>
       runPlacedRunner(files, {root: checkoutRoot, env}),
+    runStagedPlacedFiles: (files, {root: checkoutRoot = root, sha, env}) =>
+      runStagedPlacedRunner(files, {base, predDir: directory, root: checkoutRoot, sha, env}),
     report: modules[MODULE.REPORT],
   }};
 }
@@ -243,19 +295,27 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
  *   vanishedPaths: Object}} input
  * @return {Promise<{predecessor?: Object, problem?: string}>}
  */
+function resolveBaseCommit(root, base) {
+  if (!base || regExpTest(FULL_HEX_SHA, base)) return base;
+  const resolved = spawnGit([GIT_REV_PARSE, ...GIT_VERIFY_QUIET, `${base}${GIT_COMMIT_SUFFIX}`],
+    {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+  return resolved.status === EXIT_SUCCESS ? stringTrim(String(resolved.stdout)) : base;
+}
+
 export async function loadPredecessor({root, base, changedPaths, vanishedPaths}) {
   if (!base) return {problem: PROBLEM.NO_BASE};
+  const resolvedBase = resolveBaseCommit(root, base);
   const directory = predecessorDirectory(root);
   const remove = () => fs.rmSync(directory, {recursive: true, force: true});
-  const failure = extract(root, base, directory);
+  const failure = extract(root, resolvedBase, directory);
   const loaded = failure === null ?
-    await predecessorIn({directory, root, base, changedPaths, vanishedPaths}) :
-    {problem: `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(failure)}`};
+    await predecessorIn({directory, root, base: resolvedBase, changedPaths, vanishedPaths}) :
+    {problem: `${PROBLEM.NOT_EXTRACTED} ${resolvedBase}: ${stringTrim(failure)}`};
   let retained = null;
   try {
-    retained = loaded.problem ? null : retainedObligations({root, base});
+    retained = loaded.problem ? null : retainedObligations({root, base: resolvedBase});
   } catch (error) {
-    loaded.problem = `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(error.message)}`;
+    loaded.problem = `${PROBLEM.NOT_EXTRACTED} ${resolvedBase}: ${stringTrim(error.message)}`;
   }
   if (loaded.problem) {
     remove();
@@ -343,13 +403,37 @@ function canAttemptPlacedExecution(predecessor) {
     predecessor.runFiles === predecessor.defaultRunFiles;
 }
 
+function canAttemptStagedPlacement(predecessor) {
+  return isNonEmptyString(predecessor.directory) &&
+    isNonEmptyString(predecessor.base) &&
+    regExpTest(FULL_HEX_SHA, predecessor.base) &&
+    typeof predecessor.runStagedPlacedFiles === 'function' &&
+    predecessor.runFiles === predecessor.defaultRunFiles;
+}
+
+function isLargePredecessorBatch(predecessor, tests, env) {
+  const aloneMs = typeof predecessor.estimateAloneMs === 'function' ?
+    predecessor.estimateAloneMs(tests, env) : 0;
+  return isLargeTestBatch({fileCount: tests.length, aloneMs, minPlanMs: PLACEMENT_MIN_PLAN_MS});
+}
+
 function executePredecessorTests(predecessor, tests, {checkoutRoot, checkout, sha, tree,
   env, say}) {
   if (tests.length === 0) return EXIT_SUCCESS;
+  const isDefaultRunner = predecessor.runFiles === predecessor.defaultRunFiles;
+  const large = isDefaultRunner && isLargePredecessorBatch(predecessor, tests, env);
   if (!canAttemptPlacedExecution(predecessor)) {
+    if (large && !isSingleHostAllowed(env)) {
+      say(`${TEXT.PLACED_UNAVAILABLE_REFUSED} (${tests.length} test(s))`);
+      return EXIT_FAILURE;
+    }
     return predecessor.runFiles(tests, {env});
   }
   if (!hasCleanCandidateCheckout(checkout, sha, tree)) {
+    if (large && !isSingleHostAllowed(env)) {
+      say(`${TEXT.PLACED_DIRTY_REFUSED} ${sha} (${tests.length} test(s))`);
+      return EXIT_FAILURE;
+    }
     say(`${TEXT.PLACED_LOCAL_CHECKOUT} (checkout is not clean at candidate ${sha})`);
     return predecessor.runFiles(tests, {env});
   }
@@ -360,6 +444,14 @@ function executePredecessorTests(predecessor, tests, {checkoutRoot, checkout, sh
     sha,
   });
   if (!closure.identical) {
+    if (canAttemptStagedPlacement(predecessor)) {
+      say(`${TEXT.PLACED_STAGED_ACTIVE} ${predecessor.base} (${closure.reason})`);
+      return predecessor.runStagedPlacedFiles(tests, {root: checkoutRoot, sha, env});
+    }
+    if (large && !isSingleHostAllowed(env)) {
+      say(`${TEXT.PLACED_UNAVAILABLE_REFUSED} (${tests.length} test(s))`);
+      return EXIT_FAILURE;
+    }
     say(`${TEXT.PLACED_LOCAL_CLOSURE} (${closure.reason})`);
     return predecessor.runFiles(tests, {env});
   }

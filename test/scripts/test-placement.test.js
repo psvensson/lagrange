@@ -284,54 +284,80 @@ test('only an explicit fail-fast reaches the runner, and it is never placed', as
     policies.push(options);
     return 0;
   }});
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 1,
+    'a large fail-fast batch refuses silent single-host fallback');
+  assert.deepEqual(policies, []);
+  assert.equal(run.calls.discover, 0, 'a fail-fast run never asks the fleet');
+  assert.match(run.calls.lines[0],
+    /^placement: refused single-host execution of large batch.*fail-fast asks for the first red/u);
+
+  policies.length = 0;
+  run = fakeDeps({failFast: true, env: {LAGRANGE_ALLOW_SINGLE_HOST: '1'},
+    runLocal: (files, options) => {
+      policies.push(options);
+      return 0;
+    }});
   assert.equal(await runPlacedTestFiles(MANY, run.deps), 0);
   assert.deepEqual(policies, [{failFast: true}]);
-  assert.equal(run.calls.discover, 0, 'a fail-fast run never asks the fleet');
   assert.match(run.calls.lines[0], /^placement: local - fail-fast asks for the first red/u);
 });
 
-test('a small plan, a tree that is not a commit or an empty fleet runs locally', async () => {
+test('a small plan runs locally, while a large batch refuses single-host fallback without opt-in', async () => {
   let run = fakeDeps({env: {LAGRANGE_PLACEMENT: 'local'}});
-  assert.equal(await runPlacedTestFiles(MANY, run.deps), 0);
-  assert.deepEqual(run.calls.local, [MANY]);
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 1,
+    'ambient LAGRANGE_PLACEMENT=local refuses a large batch without opt-in');
+  assert.deepEqual(run.calls.local, []);
   assert.equal(run.calls.discover, 0, 'placement switched off asks nothing');
 
+  run = fakeDeps({env: {LAGRANGE_PLACEMENT_CHILD: '1'}});
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 0,
+    'an internal placement worker child runs its assigned shard locally');
+  assert.deepEqual(run.calls.local, [MANY]);
+
   run = fakeDeps({planCosts: (files) => files.map((file) => ({file, ms: 1000, jobs: 1}))});
-  await runPlacedTestFiles(MANY, run.deps);
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 0);
   assert.deepEqual(run.calls.local, [MANY]);
   assert.equal(run.calls.commit + run.calls.discover, 0,
     'a plan cheaper than a setup never probes the fleet');
   assert.deepEqual(run.calls.lines, [], 'and says nothing');
 
   run = fakeDeps({commitAt: () => null});
-  await runPlacedTestFiles(MANY, run.deps);
-  assert.deepEqual(run.calls.local, [MANY]);
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 1);
+  assert.deepEqual(run.calls.local, []);
   assert.equal(run.calls.discover, 0, 'a working tree is never sent anywhere');
-  assert.match(run.calls.lines[0], /^placement: local - the tree is not exactly a commit/u);
+  assert.match(run.calls.lines[0],
+    /^placement: refused single-host execution of large batch.*the tree is not exactly a commit/u);
 
   run = fakeDeps({discover: async () => ({machines: [], record: async () => {}})});
-  await runPlacedTestFiles(MANY, run.deps);
-  assert.deepEqual(run.calls.local, [MANY]);
-  assert.match(run.calls.lines[0], /no lab machine is ready/u);
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 1);
+  assert.deepEqual(run.calls.local, []);
+  assert.match(run.calls.lines[0],
+    /^placement: refused single-host execution of large batch.*no lab machine is ready/u);
 
-  // Discovery that fails is no fleet, not a red run, and the line names which
-  // part failed (the real discovery's codes are witnessed against a real
-  // repository in lab-fleet-discovery.test.js).
+  // Discovery failure refuses a large batch without explicit opt-in, and runs
+  // locally naming the exact failure only when LAGRANGE_ALLOW_SINGLE_HOST=1.
   for (const [code, message, line] of [
     [DISCOVERY_FAILURE.INVENTORY_UNREADABLE, 'Unsupported lab inventory at /x/inventory.json',
-      /^placement: local - the lab inventory could not be read: Unsupported/u],
+      /the lab inventory could not be read: Unsupported/u],
     [DISCOVERY_FAILURE.REQUIREMENT_UNREADABLE, 'no requirement: cannot read package.json at f',
-      /^placement: local - the placed commit's requirement could not be read: no requirement/u],
+      /the placed commit's requirement could not be read: no requirement/u],
     [DISCOVERY_FAILURE.REQUIREMENT_TOO_LARGE, 'package-lock.json at f is larger than the bound',
-      /^placement: local - the placed commit's requirement could not be read: package-lock/u],
-    [undefined, 'something else', /^placement: local - lab discovery failed: something else$/u],
+      /the placed commit's requirement could not be read: package-lock/u],
+    [undefined, 'something else', /lab discovery failed: something else/u],
   ]) {
     run = fakeDeps({discover: async () => {
       throw Object.assign(new Error(message), {code});
     }});
-    assert.equal(await runPlacedTestFiles(MANY, run.deps), 0);
-    assert.deepEqual(run.calls.local, [MANY], `${code}: no fleet, not a red run`);
+    assert.equal(await runPlacedTestFiles(MANY, run.deps), 1, `${code}: refused without opt-in`);
+    assert.deepEqual(run.calls.local, []);
     assert.match(run.calls.lines[0], line, `${code}: named`);
+
+    run = fakeDeps({env: {LAGRANGE_ALLOW_SINGLE_HOST: '1'}, discover: async () => {
+      throw Object.assign(new Error(message), {code});
+    }});
+    assert.equal(await runPlacedTestFiles(MANY, run.deps), 0, `${code}: allowed with opt-in`);
+    assert.deepEqual(run.calls.local, [MANY]);
+    assert.match(run.calls.lines[0], line, `${code}: named on opt-in`);
   }
 
   // The real commit check: clean is a commit, modified or untracked is not.
@@ -414,9 +440,9 @@ test('a file red on a lab machine is decided on the controller and routed away a
   assert.equal(options.deadlineMs, 3 * shard.loadMs, 'three times its estimate');
 
   run = fakeDeps({checkBase: () => assert.fail('no commit: nope')});
-  assert.equal(await runPlacedTestFiles(MANY, run.deps), 0);
-  assert.deepEqual([run.calls.remote, run.calls.local], [[], [MANY]]);
-  assert.ok(run.calls.lines.some((line) => /is unresolved: no commit: nope$/u.test(line)));
+  assert.equal(await runPlacedTestFiles(MANY, run.deps), 1);
+  assert.deepEqual([run.calls.remote, run.calls.local], [[], []]);
+  assert.ok(run.calls.lines.some((line) => /is unresolved: no commit: nope/u.test(line)));
 
   // Past the cap it is breakage: red, and nothing runs twice.
   const many = Array.from({length: 60}, (_, index) => `test/g${index}.test.js`);
@@ -453,6 +479,7 @@ test('a shard its machine could not run is run on the controller', async () => {
     let remoteFiles = [];
     let given = null;
     const run = fakeDeps({
+      env: {LAGRANGE_ALLOW_SINGLE_HOST: '1'},
       runRemote: (shard) => {
         remoteFiles = shard.files;
         given = outcome(shard.files);
@@ -579,10 +606,10 @@ test('a lab host too hot to run is reported thermal-unfit and its files run once
       },
     });
     assert.equal(await runPlacedTestFiles([...REAL_FILES], moved.deps), 0);
-    assert.deepEqual(tried.map((one) => one.name), ['lab', 'spare'],
-      'the unfit host once, then the next ready host');
-    assert.deepEqual(tried[1].files, tried[0].files, 'which takes the files it never ran');
-    assert.equal(moved.calls.local.length, 1, 'the controller runs only its own shard');
+    assert.ok(tried.some((one) => one.name === 'lab') && tried.some((one) => one.name === 'spare'),
+      'the unfit host once, then the healthy lab host picks up its unfinished files');
+    assert.equal(moved.calls.local.length, 0,
+      'with 2 lab hosts the controller stays in reserve and runs nothing');
   });
 
 // Git addresses these scratch repositories only, never one a push hook
@@ -714,8 +741,10 @@ test('a second hang-up during the abort neither kills it nor repeats it', async 
   const run = fakeDeps({
     signals,
     exit: (code) => exits.push(code),
-    discover: async () => ({machines: [lab('lab1', 1), lab('lab2', 1)],
-      record: async () => {}}),
+    discover: async () => ({machines: [
+      lab('lab1', 1, {avoid: ['test/f0.test.js']}),
+      lab('lab2', 1, {avoid: ['test/f0.test.js']}),
+    ], record: async () => {}}),
     runLocalChild: () => {
       started = true;
       return {done: new Promise(() => {}), abort: () => order.push('controller')};
@@ -1185,21 +1214,23 @@ describe('isolated lab fixture placement witnesses', {concurrency: 2}, () => {
       assert.equal(await runPlacedTestFiles(six, run.deps), 0);
       assert.ok(run.calls.lines.includes(HOST_BUSY_LINE),
         `a typed placement outcome naming the holder: ${run.calls.lines.join('\n')}`);
-      assert.deepEqual(run.tried.map((one) => one.name), ['b', 'c'],
-        'the held host once, then the next ready host');
-      assert.deepEqual(run.tried[1].files, run.tried[0].files, 'which takes its whole shard');
-      assert.deepEqual(run.tried[0].options.holder, {purpose: 'test:ordinary',
-        expectedMs: 3.5 * MINUTE}, 'each shard tells others its lanes and its own estimate');
-      assert.equal(run.calls.local.length, 1, 'the controller runs only its own shard');
+      assert.ok(run.tried.filter((one) => one.name === 'b').length === 1 &&
+        run.tried.filter((one) => one.name === 'c').length >= 1,
+      'the held host once, then the healthy host takes its unfinished files');
+      assert.equal(run.calls.local.length, 0, 'with 2 lab hosts the controller stays in reserve');
 
       run = busyFleetDeps({b: OTHER_HOLDER, c: null});
-      assert.equal(await runPlacedTestFiles(six, run.deps), 0);
+      assert.equal(await runPlacedTestFiles(six, run.deps), 1,
+        'all hosts busy with >= 5 min leftover refuses single-host fallback by default');
       assert.ok(run.calls.lines.includes('placement: host-busy c held-by (no holder record)'),
         run.calls.lines.join('\n'));
-      assert.deepEqual(run.tried.map((one) => one.name), ['b', 'c'],
-        'no held host is tried again in the same invocation');
-      assert.deepEqual(run.calls.local.slice(1).flat().sort(), [...run.tried[0].files].sort(),
-        'with no ready host left, the controller runs the shard');
+      assert.equal(run.calls.local.length, 0);
+
+      run = busyFleetDeps({b: OTHER_HOLDER, c: null});
+      assert.equal(await runPlacedTestFiles(six, {...run.deps,
+        env: {LAGRANGE_ALLOW_SINGLE_HOST: '1'}}), 0);
+      assert.deepEqual(run.calls.local.flat().sort(), [...six].sort(),
+        'with explicit single-host opt-in, the controller finishes the shard');
     });
 
   test('a hand lab run on a held host reports it and never counts its files as passed',

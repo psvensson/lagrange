@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
-    "test-infrastructure": 199,
+    "test-infrastructure": 200,
     "transactions": 20,
     "transport-messaging": 129,
     "wasm-toolchain": 75
   },
-  "censusSize": 3134,
-  "digest": "fnv1a32-b5211242",
+  "censusSize": 3135,
+  "digest": "fnv1a32-338f2ed8",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-a00fe04f",
+  "observationDigest": "fnv1a32-c5a165a2",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2837,6 +2837,7 @@
     "test/scripts/strict-operation-outcomes-evidence.test.js": "test-infrastructure",
     "test/scripts/summarize-distributed-failure-report.test.js": "test-infrastructure",
     "test/scripts/summarize-representative-evidence.test.js": "test-infrastructure",
+    "test/scripts/test-placement-distributed-only.test.js": "test-infrastructure",
     "test/scripts/test-placement-lab-split.test.js": "test-infrastructure",
     "test/scripts/test-placement.test.js": "test-infrastructure",
     "test/scripts/test-primary-classification.test.js": "test-infrastructure",
@@ -9871,7 +9872,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -9925,8 +9925,12 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "PATH",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -10042,7 +10046,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -10095,7 +10098,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -10308,7 +10315,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -10360,8 +10366,12 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "PATH",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -11519,7 +11529,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -11536,7 +11545,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -12357,7 +12370,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -12410,7 +12422,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -12794,6 +12810,7 @@
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/nightly-verifier-modules.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -12816,7 +12833,6 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -12933,7 +12949,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -12968,10 +12983,14 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_AUTHORIZE_CLOUD_PROJECT",
         "LAGRANGE_CAPTURE_LOGS",
         "LAGRANGE_DEBUG_LOGS",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -32696,6 +32715,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -32807,6 +32827,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -33277,7 +33298,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33309,7 +33334,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33355,7 +33384,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33975,6 +34008,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -34086,7 +34120,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34105,6 +34143,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -34153,7 +34192,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34389,6 +34432,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -34436,7 +34480,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "TAP_TIMEOUT",
         "XDG_CONFIG_HOME"
       ]
@@ -34457,7 +34505,11 @@
         "test"
       ],
       "env": [
-        "PATH"
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
+        "PATH",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/fallback-branch-census.test.js": {
@@ -34486,13 +34538,17 @@
         "src/test-helpers"
       ],
       "env": [
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_AFFINITY_DEMO_STOP_DEADLINE_MS",
         "LAGRANGE_CENSUS_COVERAGE_DIR",
         "LAGRANGE_PLACEMENT",
         "LAGRANGE_TEST_MAX_OLD_SPACE_MB",
+        "MAX_HOLD_ENV",
         "NODE_OPTIONS",
         "NODE_V8_COVERAGE",
-        "PATH"
+        "PATH",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/formation-health.test.js": {
@@ -34527,6 +34583,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -34572,7 +34629,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34658,7 +34719,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -34688,7 +34748,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34863,6 +34927,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -34913,8 +34978,12 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_PROOF_REMOTE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34965,7 +35034,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/index.js",
@@ -34986,7 +35054,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35054,9 +35126,13 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "NVM_DIR",
         "PATH",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35069,7 +35145,10 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-bundle.js",
         "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-policy.js",
+        "scripts/lab/placement-predecessor-script.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
         "scripts/lab/process.js",
@@ -35078,7 +35157,8 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-dispatch-gate.js",
-        "scripts/test-machine-factor.js",
+        "scripts/test-execution-report-constants.js",
+        "scripts/test-output-format.js",
         "test/address/address-round-trip.property.test.js"
       ],
       "directories": [
@@ -35086,7 +35166,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35117,7 +35201,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35134,16 +35222,19 @@
         "scripts/lab/process.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
-        "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js"
+        "scripts/solve/landing-lock.js"
       ],
       "directories": [
         "scripts"
       ],
       "env": [
         "APPDATA",
+        "CFG",
         "GIT_DIR",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35173,6 +35264,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -35364,6 +35456,7 @@
         "scripts/generate-priority-recovery-owner-inventory.js",
         "scripts/global-owner-debt-inventory/helpers.js",
         "scripts/inventory-ordinal-segments.js",
+        "scripts/metric-report-provenance.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/changes/priority-recovery-owner-inventory/inventory.json",
         "src/index.js",
@@ -35491,6 +35584,7 @@
         "scripts/checks/nightly-physical.js",
         "scripts/checks/nightly-verifier-modules.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -35865,6 +35959,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -35912,7 +36007,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35928,6 +36027,7 @@
         "scripts/checks/daily-change-selection.js",
         "scripts/checks/file-size-change-ratchet.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/test-resource-classification-constants.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
@@ -35949,6 +36049,12 @@
         "src",
         "test",
         "test/scripts"
+      ],
+      "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/proof-obligations-knip-coverage.test.js": {
@@ -36008,6 +36114,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -36063,6 +36170,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -36156,6 +36264,7 @@
         "scripts/checks/nightly-static-models.js",
         "scripts/checks/nightly-verifier-modules.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -36254,7 +36363,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36508,7 +36621,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "TAP_TIMEOUT",
         "TAP_TIMEOUT_FLOOR",
         "XDG_CONFIG_HOME"
@@ -36589,7 +36706,6 @@
         "scripts/run-distributed-matrix.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -36616,7 +36732,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36635,7 +36755,6 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/summarize-harness-runs.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -36666,7 +36785,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36704,7 +36827,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36724,6 +36851,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -36797,8 +36925,12 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_PLACEMENT",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36828,7 +36960,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -37009,6 +37145,80 @@
         "test/scripts/__fixtures__/topology-convergence/active-gate-snapshot-partial-residual.fixture.json"
       ]
     },
+    "test/scripts/test-placement-distributed-only.test.js": {
+      "files": [
+        ".githooks/pre-push",
+        ".gitignore",
+        ".taprc",
+        "README.md",
+        "dependency-cruiser.config.cjs",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/code-navigability-detectors.js",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/fallback-branch-census-constants.js",
+        "scripts/checks/fallback-branch-census-shell.js",
+        "scripts/checks/formation-health.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-bundle.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-policy.js",
+        "scripts/lab/placement-predecessor-script.js",
+        "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/prune-test-output.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report-constants.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-retention.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-output-format.js",
+        "src/index.js",
+        "test/address/address-round-trip.property.test.js",
+        "test/shards/impact-graph-seal.json"
+      ],
+      "directories": [
+        "data/storage-load",
+        "examples/service-data-affinity",
+        "scripts",
+        "scripts/checks",
+        "scripts/lab",
+        "src",
+        "src/test-helpers",
+        "test/scripts"
+      ],
+      "env": [
+        "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
+        "LAGRANGE_LAB_HOME",
+        "LAGRANGE_PLACEMENT",
+        "MAX_HOLD_ENV",
+        "PRODUCER_FAILS",
+        "PRODUCER_REWRITES",
+        "SYS_ROOT_ENV",
+        "XDG_CONFIG_HOME"
+      ]
+    },
     "test/scripts/test-placement-lab-split.test.js": {
       "files": [
         ".gitignore",
@@ -37024,7 +37234,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "test/shards/impact-graph-seal.json"
       ],
       "directories": [
@@ -37035,9 +37244,13 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "PRODUCER_FAILS",
         "PRODUCER_REWRITES",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -37073,10 +37286,14 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
         "GIT_DIR",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "PRODUCER_FAILS",
         "PRODUCER_REWRITES",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -37169,6 +37386,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -37271,8 +37489,12 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_DISPATCH_GATE_THERMAL",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -37978,7 +38200,6 @@
         "scripts/select-change-tests.js",
         "scripts/solve.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/INDEX.md",
         "src/admin/admin-authoritative-repair-policy.js",
@@ -38009,10 +38230,14 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_PROBE",
         "LAGRANGE_SKIP_PRECOMMIT",
         "LAGRANGE_SOLVER_LANDING",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -38103,6 +38328,7 @@
         "scripts/checks/local-corpus-execution.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery-placed.js",
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -38395,7 +38621,6 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -38440,7 +38665,11 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },

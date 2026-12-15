@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2746,
+    "unit": 2747,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3134,
-  "digest": "fnv1a32-329177d4",
+  "censusSize": 3135,
+  "digest": "fnv1a32-a6deb80e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2818,6 +2818,7 @@
     "test/scripts/strict-operation-outcomes-evidence.test.js": "unit",
     "test/scripts/summarize-distributed-failure-report.test.js": "unit",
     "test/scripts/summarize-representative-evidence.test.js": "unit",
+    "test/scripts/test-placement-distributed-only.test.js": "unit",
     "test/scripts/test-placement-lab-split.test.js": "unit",
     "test/scripts/test-placement.test.js": "unit",
     "test/scripts/test-primary-classification.test.js": "unit",

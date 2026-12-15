@@ -24,10 +24,11 @@ import {
   isPassingResult, isWellFormedRun, outstandingOf as outstandingOfRuns, runFileResults, spentBudget,
   upsertSettledResult,
 } from './test-execution-continuation.js';
+import {
+  EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH, SECTION_KIND, appendExecutionSectionRecord,
+} from './test-execution-report-constants.js';
 
 const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
-const EXECUTION_SECTIONS_ENV = 'LAGRANGE_EXECUTION_REPORT';
-const EXECUTION_SECTIONS_PATH = 'test-output/reports/execution-sections.ndjson';
 const EXECUTION_REPORT_PATH = 'test-output/reports/execution-report.json';
 const UTF8 = 'utf8';
 const NEWLINE = '\n';
@@ -44,7 +45,6 @@ const RECEIPT_OUTCOME = Object.freeze({
 const TAP_ASSERTIONS_FAILED = 'TAP assertions failed (observed test point)';
 // A gate section carries no run: the obligations a gate around a run executed
 // itself, typed apart from its command's status (readGateSections).
-const SECTION_KIND = Object.freeze({START: 'start', FILE: 'file', END: 'end', GATE: 'gate'});
 const GIT_REV_PARSE = 'rev-parse';
 // The fields a report cannot be read without, and how a problem names them.
 const REPORT_FIELD = Object.freeze({
@@ -166,8 +166,7 @@ function openExecutionSections(file) {
  * @param {Object} section
  */
 function appendExecutionSection(file, section) {
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.appendFileSync(file, `${JSON.stringify(section)}${NEWLINE}`, UTF8);
+  appendExecutionSectionRecord(file, section);
 }
 
 function attemptRecord(result, attempt) {

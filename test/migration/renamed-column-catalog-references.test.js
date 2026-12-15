@@ -473,9 +473,9 @@ async (t) => {
 
 const ROUTING_PARTITIONS = Object.freeze([
   {partition_id: USER_PARTITIONS[0], table_id: 'users', partition_key_start: null,
-    partition_key_end: 10, partition_key_type: 'INTEGER'},
+    partition_key_end: 10, partition_key_type: 'INTEGER', partition_version: 1},
   {partition_id: USER_PARTITIONS[1], table_id: 'users', partition_key_start: 10,
-    partition_key_end: null, partition_key_type: 'INTEGER'},
+    partition_key_end: null, partition_key_type: 'INTEGER', partition_version: 1},
 ]);
 
 // The partitions a statement is routed to, or the routing's refusal.
@@ -607,8 +607,15 @@ test('w-unique-after-rename: the cross-partition UNIQUE check refuses a duplicat
   assert.equal(run.status, MIGRATION_STATUS.COMPLETED);
   run.dbs.get(`${TABLE}-p1`).exec(`INSERT INTO ${TABLE} (id, tenant, mail) VALUES (1, 'a', 'a@x')`);
   const probes = [];
+  const splitKey = JSON.stringify([10, '']);
+  const uniquePartitions = [
+    {partition_id: `${TABLE}-p1`, table_id: TABLE, partition_key_start: null,
+      partition_key_end: splitKey, partition_key_type: 'COMPOSITE', partition_version: 1},
+    {partition_id: `${TABLE}-p2`, table_id: TABLE, partition_key_start: splitKey,
+      partition_key_end: null, partition_key_type: 'COMPOSITE', partition_version: 1},
+  ];
   const writes = new DistributedWriteCoordinator({
-    getTablePartitions: () => [...run.dbs.keys()].map((id) => ({partition_id: id})),
+    getTablePartitions: () => uniquePartitions.map((p) => ({...p})),
     getTableInfo: () => run.harness.state.tables[0],
     queryExecutor: {executeOnPartitions: async (ids, probeSql, params) => {
       probes.push(probeSql);

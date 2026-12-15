@@ -10,25 +10,22 @@
  *     [--sites FILE] [--out data/fallback-census/census.json]
  *   node scripts/checks/fallback-branch-census.js report --census FILE
  *
- * collect runs one lane locally under `NODE_V8_COVERAGE=DIR/v8` with
- * `fallback-branch-census-preload.js` in `NODE_OPTIONS` (`--import`), records
- * the expected lane process in the participant roster, and writes `DIR/run.json`
- * with preload sha256, coverage directory digest, witness accounting, problems,
- * and `src/` file sha256 digests.
+ * collect runs one lane under `NODE_V8_COVERAGE=DIR/v8` with preload in
+ * `NODE_OPTIONS`, records the lane process, and writes `DIR/run.json`.
  *
  * merge validates each run's metadata, preload sha256, non-empty `v8/`, and
  * coverage digest, folds valid V8 coverage intervals per `src/` file, records
  * any unreadable coverage or marker file in `unreadable`, and accounts all
  * expected and observed witnesses.
  *
- * join binds each fallback site to the verified runs whose `fileDigests` match
- * the current `src/` file bytes and whose source slice matches `site.hash`,
- * voids acquittals in any lost witness's closure to `unobserved`, and in CLI
- * mode refuses unreadable coverage, missing canonical lanes, incomplete runs,
- * or lost witnesses. Zero uncensused sites means every detected fallback site
- * was observed and accounted for, never zero fallback logic.
+ * join binds each fallback site to verified runs whose `fileDigests` match
+ * current `src/` bytes and `site.hash`, voids lost-witness closures to
+ * `unobserved`, and in CLI mode refuses unreadable coverage, missing canonical
+ * lanes, incomplete runs, or lost witnesses. Zero uncensused sites means every
+ * detected fallback site was observed and accounted for, never zero fallbacks.
  */
 
+import {assertShardedCensusAllowed} from '../lab/placement-policy.js';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -370,6 +367,7 @@ export function laneProblems(lane, witnesses, root, names = null) {
 
 export function collectRun({lane, out, root = ROOT, command = null, env = process.env,
   host = os.hostname(), commit = null, now = () => new Date()}) {
+  assertShardedCensusAllowed({lane, command, env});
   const {runDir, coverageDir} = freshRunDirectory(lane, out);
   const resolvedCommit = commit || gitHead(root);
   const startedAt = now().toISOString();

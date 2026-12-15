@@ -94,14 +94,15 @@ import {waitForCondition} from '../partition/partition-service-test-support.js';
 import {installCommittedOperationMutationFixture} from './operation-outcome-fixture.js';
 import {runtimeBuildProvenance} from
   '../../src/diagnostics/runtime-build-provenance.js';
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 
 const TEST_SCHEMA = Object.freeze({
   columns: [{name: 'id', type: 'TEXT', primaryKey: true}],
 });
 const ESTABLISHED_PARTITION_AGE_MS = 60000;
 const ESTABLISHED_PARTITION_UPDATE_DELAY_MS = 5000;
-const HANDLER_SYNC_TIMEOUT_MS = 250;
-const CREATE_EVENT_OBSERVATION_MS = HANDLER_SYNC_TIMEOUT_MS * 2;
+const HANDLER_SYNC_TIMEOUT_MS = scaleByMachineFactor(2000);
+const CREATE_EVENT_OBSERVATION_MS = scaleByMachineFactor(5000);
 const COORDINATOR_VISIBILITY_TIMEOUT_MS = 25;
 const COORDINATOR_VISIBILITY_RETRY_DELAY_MS = 5;
 

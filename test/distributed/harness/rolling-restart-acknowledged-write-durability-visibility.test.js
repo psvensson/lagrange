@@ -111,7 +111,11 @@ function createEndToEndCoordinator(partition) {
       resolvePartitionForKey: () => partitionId,
     },
     queryExecutor,
-    getTablePartitions: () => [{partition_id: partitionId}],
+    getTablePartitions: () => [{
+      partition_id: partitionId,
+      partition_key_start: null,
+      partition_key_end: null,
+    }],
     getTableInfo: () => ({
       primaryKey: partition.tableName === 'user_load_logs' ?
         'log_id' :

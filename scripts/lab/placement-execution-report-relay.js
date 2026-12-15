@@ -12,13 +12,13 @@
 
 import path from 'node:path';
 
-import {relayedLine} from '../run-test-files.js';
+import {relayedLine} from '../test-output-format.js';
 import {
   EXECUTION_SECTIONS_ENV,
   EXECUTION_SECTIONS_PATH,
   SECTION_KIND,
-  appendExecutionSection,
-} from '../test-execution-report.js';
+  appendExecutionSectionRecord,
+} from '../test-execution-report-constants.js';
 
 const EMPTY = '';
 const PLACEMENT_LINE = /\r?\n/u;
@@ -125,7 +125,8 @@ function sectionIdentityKey(section) {
  * @param {string} destinationFile
  * @return {{onLine: Function, flushLines: Function, count: Function}}
  */
-function createLiveExecutionReportRelay(destinationFile) {
+function createLiveExecutionReportRelay(destinationFile,
+  {appendSection = appendExecutionSectionRecord} = {}) {
   const seen = new Map();
   let appended = 0;
   const acceptLine = (line) => {
@@ -139,7 +140,7 @@ function createLiveExecutionReportRelay(destinationFile) {
       throw new Error(`${EXECUTION_REPORT_CONFLICT_ERROR}: ${section.kind} (${section.runId})`);
     }
     seen.set(key, canonical);
-    appendExecutionSection(destinationFile, section);
+    appendSection(destinationFile, section);
     appended += 1;
     return true;
   };
@@ -172,10 +173,13 @@ function relayExecutionReportLines(lines, destinationFile, relay = null) {
   return target.flushLines(lines);
 }
 
-function relayOutcomeExecutionReport(outcome, executionReportFile, relay = null) {
+function relayOutcomeExecutionReport(outcome, executionReportFile, relay = null,
+  appendSection = null) {
   if (executionReportFile) {
+    const target = relay ?? (appendSection ?
+      createLiveExecutionReportRelay(executionReportFile, {appendSection}) : null);
     relayExecutionReportLines(String(outcome.log || EMPTY).split(PLACEMENT_LINE),
-      executionReportFile, relay);
+      executionReportFile, target);
   }
 }
 

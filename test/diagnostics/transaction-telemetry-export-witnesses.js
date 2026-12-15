@@ -340,7 +340,9 @@ function assertCommittedSample(contract, sample, pg, node) {
   assert.deepEqual(sample.operations.map((operation) => operation.kind),
     [KIND.BEGIN, KIND.WRITE, KIND.COMMIT]);
   assert.equal(sample.operationsOmittedCount, 0);
-  for (const [operation, kind] of [[REQUEST.BEGIN, KIND.WRITE],
+  assert.equal(requestsOf(contract, sample, REQUEST.BEGIN).length, 0,
+    'deferred implicit begin piggybacks on QUERY_WRITE without a separate BEGIN RPC');
+  for (const [operation, kind] of [
     [REQUEST.QUERY_WRITE, KIND.WRITE], [REQUEST.PREPARE, KIND.COMMIT],
     [REQUEST.COMMIT, KIND.COMMIT]]) {
     const requests = requestsOf(contract, sample, operation);
@@ -660,6 +662,7 @@ function answerWaitCycle(message, partitionId) {
 // statement: the statement still counts.
 async function witnessStatementThatEndsItsTransaction(contract) {
   const KIND = contract.TRANSACTION_OPERATION_KIND;
+  const REQUEST = contract.PARTICIPANT_REQUEST_OPERATION;
   return withTelemetryNode({onDeliver: answerWaitCycle}, async (node) => {
     const begun = await engineStep(node, 'BEGIN');
     await node.engine.transactionCoordinator.enlistParticipantsOwned(
@@ -674,6 +677,11 @@ async function witnessStatementThatEndsItsTransaction(contract) {
     assert.equal(sample.outcome, TRANSACTION_STATUS.ROLLED_BACK);
     assert.deepEqual(sample.operations.map((operation) => operation.kind),
       [KIND.BEGIN, KIND.WRITE]);
+    const beginRequests = requestsOf(contract, sample, REQUEST.BEGIN);
+    assert.equal(beginRequests.length, 1,
+      'explicit durable enlistment without deferred begin sends one BEGIN request');
+    assert.equal(beginRequests[0].partitionId, PARTITION_ID);
+    assert.equal(beginRequests[0].outcome, contract.PARTICIPANT_REQUEST_OUTCOME.ACCEPTED);
     assert.equal(sample.writeStatementCount, 1, 'the write that ended it is counted');
     assert.ok(sample.writeStatementsMs > 0, 'and timed');
     assertSampleAccounting(contract, sample, 'wait-cycle victim');

@@ -751,13 +751,28 @@ test('TE-7: check-scoped-ratchets canonicalizes paths, rejects root escapes/none
   );
 
   // Incomplete scanCompleteness in a freshly-sealed report must not be reused.
+  // Re-seal via a clean child Node script (process.execArgv === []) so runner
+  // flags from run-test-files.js do not invalidate canonical runtime provenance.
   const reportFile = path.join(root, METRIC_REPORTS.complexity.reportPath);
-  const {provenance: _oldProvenance, ...reportBody} = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
-  const measurement = beginMetricMeasurement('complexity', {root});
-  finishMetricMeasurement(measurement, {
-    ...reportBody,
-    scanCompleteness: {...reportBody.scanCompleteness, complete: false, failedFiles: 1},
+  const resealDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-reseal-'));
+  t.after(() => fs.rmSync(resealDir, {recursive: true, force: true}));
+  const resealScript = path.join(resealDir, 'reseal.mjs');
+  const provenanceUrl = new URL('../../scripts/metric-report-provenance.js', import.meta.url).href;
+  fs.writeFileSync(resealScript, [
+    'import fs from \'node:fs\';',
+    `import {beginMetricMeasurement, finishMetricMeasurement} from ${JSON.stringify(provenanceUrl)};`,
+    'const [reportFile, targetRoot] = process.argv.slice(2);',
+    'const {provenance: _old, ...body} = JSON.parse(fs.readFileSync(reportFile, \'utf8\'));',
+    'const measurement = beginMetricMeasurement(\'complexity\', {root: targetRoot});',
+    'finishMetricMeasurement(measurement, {',
+    '  ...body,',
+    '  scanCompleteness: {...body.scanCompleteness, complete: false, failedFiles: 1},',
+    '});',
+  ].join('\n'));
+  const reseal = spawnSync(process.execPath, [resealScript, reportFile, root], {
+    cwd: process.cwd(), encoding: 'utf8', env: gitProcessEnvironment(),
   });
+  assert.equal(reseal.status, 0, `clean child re-seal failed: ${reseal.stderr}`);
   assert.notEqual(readCurrentMetricReport(root, 'complexity'), null,
     're-sealed incomplete report passes provenance verification so scanCompleteness gates reuse');
   assert.equal(

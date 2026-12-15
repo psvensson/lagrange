@@ -10,7 +10,6 @@ import {
   RAFT_EVENT,
   RAFT_LEADERSHIP_TRANSFER_REASON,
   RAFT_PEER_PROGRESS_PROBE_REASON,
-  RAFT_READ_INDEX_REFUSAL,
 } from './raft-operation-port-constants.js';
 import {
   RAFT_RS_PERSISTENCE_ADMISSION,
@@ -176,8 +175,6 @@ const RUNTIME_REASON = Object.freeze({
   ...RAFT_PEER_PROGRESS_PROBE_REASON,
   // The leadership transfer's outcomes, owned by the port's contract.
   ...RAFT_LEADERSHIP_TRANSFER_REASON,
-  // Quorum-backed ReadIndex outcomes, owned by the port's contract.
-  ...RAFT_READ_INDEX_REFUSAL,
   CLOSED_WITHOUT_CORE_ENTRY: 'closed-without-core-entry',
   // A replica that must restore holds no durable record (owner decision O4);
   // the value is the committed-membership boundary's own.

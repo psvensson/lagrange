@@ -557,10 +557,9 @@ function validatedLabTestLane(flags) {
   return lane;
 }
 
-function validatedLabTestSplit(flags, lane) {
+function validatedLabTestSplit(flags) {
   const split = flags[LAB_TEST_FLAG.SPLIT];
   if (split !== undefined && split !== true) throw new Error(ERROR_TEXT.SPLIT_TAKES_NO_VALUE);
-  if (split && lane !== LAB_TEST_LANE_ALL) throw new Error(ERROR_TEXT.SPLIT_NEEDS_ALL);
   return split === true;
 }
 
@@ -572,7 +571,7 @@ function labTestRequest(profile, flags) {
       `${Object.values(LAB_TEST_PROFILE).join(LAB_TEST_CHOICE)}`);
   }
   const lane = validatedLabTestLane(flags);
-  const split = validatedLabTestSplit(flags, lane);
+  const split = validatedLabTestSplit(flags);
   if (flags[LAB_TEST_FLAG.ON] === true) throw new Error(ERROR_TEXT.NO_MACHINE_NAME);
   if (flags[LAB_TEST_FLAG.SHA] === true) throw new Error(ERROR_TEXT.NO_COMMIT_NAME);
   if (split && flags[LAB_TEST_FLAG.ON] !== undefined) throw new Error(ERROR_TEXT.SPLIT_OR_ON);

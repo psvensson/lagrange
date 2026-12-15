@@ -77,6 +77,9 @@ function createRelayFixture(t) {
   const candidateFiles = [
     'scripts/lab/probe.js',
     'scripts/lab/process.js',
+    'scripts/lab/placement-bundle.js',
+    'scripts/lab/placement-policy.js',
+    'scripts/lab/placement-predecessor-script.js',
     'scripts/lab/placement-worker.js',
     'scripts/lab/placement-execution-report-relay.js',
     'scripts/lab/controller-reservation.js',
@@ -85,6 +88,8 @@ function createRelayFixture(t) {
     'scripts/checks/wait-for-load-headroom.js',
     'scripts/checks/wait-for-thermal-headroom.js',
     'scripts/test-dispatch-gate.js',
+    'scripts/test-output-format.js',
+    'scripts/test-execution-report-constants.js',
     'scripts/run-test-files.js',
     'scripts/run-classified-test-files.js',
   ];
