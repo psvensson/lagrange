@@ -190,52 +190,42 @@ function resolvePositiveBound(value, defaultValue) {
 
 function resolveLargeEnvelopeBounds(router) {
   return {
-    thresholdBytes: resolvePositiveBound(
-      router.consensusLargeEnvelopeThresholdBytes,
-      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES,
-    ),
-    highWaterBytes: resolvePositiveBound(
-      router.consensusLargeEnvelopeHighWaterBytes,
-      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES,
-    ),
-    maxPeerBufferedBytes: resolvePositiveBound(
-      router.consensusLargeEnvelopeMaxPeerBufferedBytes,
-      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES,
-    ),
-    maxTotalBufferedBytes: resolvePositiveBound(
-      router.consensusLargeEnvelopeMaxTotalBufferedBytes,
-      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_TOTAL_BUFFERED_BYTES,
-    ),
+    thresholdBytes: resolvePositiveBound(router.consensusLargeEnvelopeThresholdBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES),
+    highWaterBytes: resolvePositiveBound(router.consensusLargeEnvelopeHighWaterBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES),
+    maxPeerBufferedBytes: resolvePositiveBound(router.consensusLargeEnvelopeMaxPeerBufferedBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES),
+    maxTotalBufferedBytes: resolvePositiveBound(router.consensusLargeEnvelopeMaxTotalBufferedBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_TOTAL_BUFFERED_BYTES),
   };
 }
 
-function inspectBatchBufferBeforeFlush(router, batch, open) {
-  const openBuffered = socketBufferedBytes(open);
-  const peerBuffered = openBuffered + batch.byteLength;
-  const largeBounds = batch.hasLargeEnvelope === true ?
-    resolveLargeEnvelopeBounds(router) : null;
-  let aborted = null;
+function buildBufferRefusal(refusalTag, error) {
+  return {
+    refusalTag, error, errorCode: OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE, reasonCode: refusalTag,
+  };
+}
+
+function inspectStandardBufferBounds(router, targetNodeId, peerBuffered, totalBuffered) {
+  let exceeded = null;
   if (peerBuffered > router.consensusMaxPeerBufferedBytes) {
-    aborted = {
-      refusalTag: CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
-      error: ROUTER_ERROR_MSG.consensusPeerBufferExceeded(
-        batch.targetNodeId, peerBuffered, router.consensusMaxPeerBufferedBytes),
-      errorCode: OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE,
-      reasonCode: CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
-    };
-  } else if (
-    largeBounds !== null &&
-    (openBuffered >= largeBounds.highWaterBytes || peerBuffered > largeBounds.maxPeerBufferedBytes)
-  ) {
-    aborted = {
-      refusalTag: CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
-      error: ROUTER_ERROR_MSG.consensusPeerBufferExceeded(
-        batch.targetNodeId, peerBuffered, largeBounds.maxPeerBufferedBytes),
-      errorCode: OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE,
-      reasonCode: CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
-    };
+    exceeded = buildBufferRefusal(CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
+      ROUTER_ERROR_MSG.consensusPeerBufferExceeded(
+        targetNodeId, peerBuffered, router.consensusMaxPeerBufferedBytes));
+  } else if (totalBuffered > router.consensusMaxTotalBufferedBytes) {
+    exceeded = buildBufferRefusal(CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED,
+      ROUTER_ERROR_MSG.consensusTotalBufferExceeded(
+        targetNodeId, totalBuffered, router.consensusMaxTotalBufferedBytes));
   }
-  return aborted;
+  return exceeded;
+}
+
+function inspectBatchBufferBeforeFlush(router, batch, open) {
+  const peerBuffered = socketBufferedBytes(open) + batch.byteLength;
+  const totalBuffered = totalSocketBufferedBytes(router) +
+    router.consensusDelivery.pendingBatchBytes;
+  return inspectStandardBufferBounds(router, batch.targetNodeId, peerBuffered, totalBuffered);
 }
 
 function inspectBatchBeforeFlush(router, batch) {
@@ -269,6 +259,16 @@ function inspectBatchBeforeFlush(router, batch) {
   return aborted;
 }
 
+function trySendConsensusFrame(ws, frame) {
+  let sendError = null;
+  try {
+    ws.send(frame);
+  } catch (error) {
+    sendError = error;
+  }
+  return sendError;
+}
+
 function flushPendingConsensusBatch(router, batch) {
   if (batch.settled) {
     return;
@@ -282,12 +282,7 @@ function flushPendingConsensusBatch(router, batch) {
   const items = batch.items.splice(TRANSPORT_NUM.ZERO);
   const entries = items.map((item) => item.encodedEntry).join(CONSENSUS_FRAME_ENTRY_SEPARATOR);
   const frame = batch.framePrefix + entries + CONSENSUS_FRAME_END;
-  let sendError = null;
-  try {
-    batch.ws.send(frame);
-  } catch (error) {
-    sendError = error;
-  }
+  const sendError = trySendConsensusFrame(batch.ws, frame);
   if (sendError !== null) {
     const message = String(sendError?.message ?? sendError);
     recordSendRefusal(router, CONSENSUS_SEND_REFUSAL.CONNECTION_CLOSED,
@@ -298,11 +293,7 @@ function flushPendingConsensusBatch(router, batch) {
     }
     return;
   }
-  commitPendingHeartbeatSlots(
-    router.consensusDelivery,
-    batch.ws,
-    batch.pendingHeartbeatSlots,
-  );
+  commitPendingHeartbeatSlots(router.consensusDelivery, batch.ws, batch.pendingHeartbeatSlots);
   router.consensusDelivery.written += items.length;
   router.consensusDelivery.framesWritten += TRANSPORT_NUM.ONE;
   for (const item of items) {
@@ -328,57 +319,88 @@ function activeBatchForConnection(router, targetNodeId, connection) {
 }
 
 function inspectLargeEnvelopeBufferBounds(
-  router, targetNodeId, batch, existingPeerBytes, peerBufferedBytes, totalBufferedBytes,
+  router, targetNodeId, connection, batch, frameBytes, largeBounds,
 ) {
-  const largeBounds = resolveLargeEnvelopeBounds(router);
-  let exceeded = null;
-  if (
-    batch?.hasLargeEnvelope === true ||
-    existingPeerBytes >= largeBounds.highWaterBytes ||
-    peerBufferedBytes > largeBounds.maxPeerBufferedBytes
-  ) {
-    exceeded = {
-      refusalTag: CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
-      error: ROUTER_ERROR_MSG.consensusPeerBufferExceeded(
-        targetNodeId, peerBufferedBytes, largeBounds.maxPeerBufferedBytes),
-    };
-  } else if (totalBufferedBytes > largeBounds.maxTotalBufferedBytes) {
-    exceeded = {
-      refusalTag: CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED,
-      error: ROUTER_ERROR_MSG.consensusTotalBufferExceeded(
-        targetNodeId, totalBufferedBytes, largeBounds.maxTotalBufferedBytes),
-    };
+  const existingBatchBytes = batch === null ? TRANSPORT_NUM.ZERO : batch.byteLength;
+  const existingPeerBytes = socketBufferedBytes(connection) + existingBatchBytes;
+  const peerBufferedBytes = existingPeerBytes + frameBytes;
+  const existingTotalBytes = totalSocketBufferedBytes(router) +
+    router.consensusDelivery.pendingBatchBytes;
+  const totalBufferedBytes = existingTotalBytes + frameBytes;
+  let exceeded = inspectStandardBufferBounds(
+    router, targetNodeId, peerBufferedBytes, totalBufferedBytes);
+  if (exceeded === null) {
+    if (existingPeerBytes > TRANSPORT_NUM.ZERO &&
+      (existingPeerBytes >= largeBounds.highWaterBytes ||
+        peerBufferedBytes > largeBounds.maxPeerBufferedBytes)) {
+      exceeded = buildBufferRefusal(CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
+        ROUTER_ERROR_MSG.consensusPeerBufferExceeded(
+          targetNodeId, peerBufferedBytes, largeBounds.maxPeerBufferedBytes));
+    } else if (existingTotalBytes > TRANSPORT_NUM.ZERO &&
+      totalBufferedBytes > largeBounds.maxTotalBufferedBytes) {
+      exceeded = buildBufferRefusal(CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED,
+        ROUTER_ERROR_MSG.consensusTotalBufferExceeded(
+          targetNodeId, totalBufferedBytes, largeBounds.maxTotalBufferedBytes));
+    }
   }
   return exceeded;
 }
 
-function inspectBatchBufferBounds(
-  router, targetNodeId, connection, batch, addedBytes, largeEnvelope = false,
-) {
+function inspectBatchBufferBounds(router, targetNodeId, connection, batch, addedBytes) {
   const existingBatchBytes = batch === null ? TRANSPORT_NUM.ZERO : batch.byteLength;
-  const existingPeerBytes = socketBufferedBytes(connection) + existingBatchBytes;
-  const peerBufferedBytes = existingPeerBytes + addedBytes;
+  const peerBufferedBytes = socketBufferedBytes(connection) + existingBatchBytes + addedBytes;
   const totalBufferedBytes = totalSocketBufferedBytes(router) +
     router.consensusDelivery.pendingBatchBytes + addedBytes;
-  let exceeded = null;
-  if (peerBufferedBytes > router.consensusMaxPeerBufferedBytes) {
-    exceeded = {
-      refusalTag: CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
-      error: ROUTER_ERROR_MSG.consensusPeerBufferExceeded(
-        targetNodeId, peerBufferedBytes, router.consensusMaxPeerBufferedBytes),
-    };
-  } else if (totalBufferedBytes > router.consensusMaxTotalBufferedBytes) {
-    exceeded = {
-      refusalTag: CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED,
-      error: ROUTER_ERROR_MSG.consensusTotalBufferExceeded(
-        targetNodeId, totalBufferedBytes, router.consensusMaxTotalBufferedBytes),
-    };
-  } else if (largeEnvelope) {
-    exceeded = inspectLargeEnvelopeBufferBounds(
-      router, targetNodeId, batch, existingPeerBytes, peerBufferedBytes, totalBufferedBytes,
-    );
+  return inspectStandardBufferBounds(router, targetNodeId, peerBufferedBytes, totalBufferedBytes);
+}
+
+function refuseLargeConsensusEnvelope(router, targetNodeId, frameBytes, refusal) {
+  recordSendRefusal(router, refusal.refusalTag, TRANSPORT_NUM.ONE, {
+    targetNodeId, addedBytes: frameBytes, error: refusal.error,
+  });
+  return notWritten(refusal.error, refusal.errorCode, refusal.reasonCode);
+}
+
+function writeDedicatedLargeConsensusEnvelope(
+  router, targetNodeId, connection, batch, encodedEntry, frameBytes, largeBounds,
+) {
+  const preRefusal = inspectLargeEnvelopeBufferBounds(
+    router, targetNodeId, connection, batch, frameBytes, largeBounds,
+  );
+  if (preRefusal !== null) {
+    return refuseLargeConsensusEnvelope(router, targetNodeId, frameBytes, preRefusal);
   }
-  return exceeded;
+  if (batch !== null) {
+    flushPendingConsensusBatch(router, batch);
+  }
+  const open = openConnectionTo(router, targetNodeId);
+  if (open === null || open !== connection) {
+    return refuseLargeConsensusEnvelope(router, targetNodeId, frameBytes, {
+      refusalTag: CONSENSUS_SEND_REFUSAL.CONNECTION_CLOSED,
+      error: ROUTER_ERROR_MSG.connectionClosed(targetNodeId),
+      errorCode: ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+      reasonCode: COMPUTED_REASON_CODE,
+    });
+  }
+  const postRefusal = inspectLargeEnvelopeBufferBounds(
+    router, targetNodeId, connection, null, frameBytes, largeBounds,
+  );
+  if (postRefusal !== null) {
+    return refuseLargeConsensusEnvelope(router, targetNodeId, frameBytes, postRefusal);
+  }
+  const frame = router.consensusDelivery.frameEncoding.prefix + encodedEntry + CONSENSUS_FRAME_END;
+  const sendError = trySendConsensusFrame(connection.ws, frame);
+  if (sendError !== null) {
+    return refuseLargeConsensusEnvelope(router, targetNodeId, frameBytes, {
+      refusalTag: CONSENSUS_SEND_REFUSAL.CONNECTION_CLOSED,
+      error: String(sendError?.message ?? sendError),
+      errorCode: ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+      reasonCode: COMPUTED_REASON_CODE,
+    });
+  }
+  router.consensusDelivery.written += TRANSPORT_NUM.ONE;
+  router.consensusDelivery.framesWritten += TRANSPORT_NUM.ONE;
+  return CONSENSUS_ENVELOPE_WRITTEN;
 }
 
 // JsMessageOut omits context for an empty native buffer. Context-bearing
@@ -451,12 +473,19 @@ function enqueueRemoteConsensusEnvelope(router, targetNodeId, connection, entry)
   const encoded = encodeEntryForBatch(router, connection, batch, entry);
   const entryBytes = Buffer.byteLength(encoded.encodedEntry);
   const {frameEncoding} = router.consensusDelivery;
+  const largeBounds = resolveLargeEnvelopeBounds(router);
+  const standaloneFrameBytes = frameEncoding.emptyBytes + entryBytes;
+  if (!encoded.compact && standaloneFrameBytes >= largeBounds.thresholdBytes) {
+    return writeDedicatedLargeConsensusEnvelope(
+      router, targetNodeId, connection, batch, encoded.encodedEntry,
+      standaloneFrameBytes, largeBounds,
+    );
+  }
   const headerUpgrade = resolveBatchHeaderUpgrade(frameEncoding, batch, encoded);
   const addedBytes = entryBytes + headerUpgrade.extraHeaderBytes + (batch === null ?
     frameEncoding.emptyBytes : CONSENSUS_FRAME_ENTRY_SEPARATOR_BYTES);
-  const largeEnvelope = addedBytes >= resolveLargeEnvelopeBounds(router).thresholdBytes;
   const bufferRefusal = inspectBatchBufferBounds(
-    router, targetNodeId, connection, batch, addedBytes, largeEnvelope);
+    router, targetNodeId, connection, batch, addedBytes);
   if (bufferRefusal !== null) {
     recordSendRefusal(router, bufferRefusal.refusalTag, TRANSPORT_NUM.ONE, {
       targetNodeId,
@@ -477,7 +506,6 @@ function enqueueRemoteConsensusEnvelope(router, targetNodeId, connection, entry)
       ws: connection.ws,
       framePrefix: headerUpgrade.framePrefix,
       hbEpoch: headerUpgrade.hbEpoch,
-      hasLargeEnvelope: largeEnvelope,
       pendingHeartbeatSlots: new Map(),
       byteLength: TRANSPORT_NUM.ZERO,
       settled: false,
@@ -488,7 +516,6 @@ function enqueueRemoteConsensusEnvelope(router, targetNodeId, connection, entry)
   } else {
     batch.framePrefix = headerUpgrade.framePrefix;
     batch.hbEpoch = headerUpgrade.hbEpoch;
-    if (largeEnvelope) batch.hasLargeEnvelope = true;
   }
   if (encoded.newSlotKey !== null) {
     batch.pendingHeartbeatSlots.set(encoded.newSlotKey, encoded.newSlotId);
@@ -725,18 +752,10 @@ function freezeSortedCountMap(map) {
  */
 function consensusDeliveryStats(router) {
   const {
-    written,
-    notWritten: failed,
-    framesWritten,
-    pendingBatchBytes,
-    sendRefusals,
-    receiptRefusals,
+    written, notWritten: failed, framesWritten, pendingBatchBytes, sendRefusals, receiptRefusals,
   } = router.consensusDelivery;
   return Object.freeze({
-    written,
-    notWritten: failed,
-    framesWritten,
-    pendingBatchBytes,
+    written, notWritten: failed, framesWritten, pendingBatchBytes,
     sendRefusals: freezeSortedCountMap(sendRefusals),
     receiptRefusals: freezeSortedCountMap(receiptRefusals),
   });
@@ -747,30 +766,19 @@ function createConsensusDeliveryRecord(sourceNodeId) {
   const prefix = emptyFrame.slice(0, -CONSENSUS_FRAME_END.length);
   return {
     frameEncoding: Object.freeze({
-      prefix,
-      prefixBeforeEnvelopes: prefix.slice(0, -CONSENSUS_ENVELOPES_SUFFIX.length),
+      prefix, prefixBeforeEnvelopes: prefix.slice(0, -CONSENSUS_ENVELOPES_SUFFIX.length),
       emptyBytes: Buffer.byteLength(emptyFrame),
     }),
-    written: TRANSPORT_NUM.ZERO,
-    notWritten: TRANSPORT_NUM.ZERO,
-    framesWritten: TRANSPORT_NUM.ZERO,
-    pendingBatchBytes: TRANSPORT_NUM.ZERO,
-    pendingBatches: new Map(),
-    outboundHeartbeatTables: new WeakMap(),
-    nextHeartbeatEpochSeq: TRANSPORT_NUM.ZERO,
-    inboundHeartbeatTables: new Map(),
-    inboundHeartbeatTablesBySocket: new WeakMap(),
-    sendRefusals: new Map(),
-    receiptRefusals: new Map(),
+    written: TRANSPORT_NUM.ZERO, notWritten: TRANSPORT_NUM.ZERO, framesWritten: TRANSPORT_NUM.ZERO,
+    pendingBatchBytes: TRANSPORT_NUM.ZERO, pendingBatches: new Map(),
+    outboundHeartbeatTables: new WeakMap(), nextHeartbeatEpochSeq: TRANSPORT_NUM.ZERO,
+    inboundHeartbeatTables: new Map(), inboundHeartbeatTablesBySocket: new WeakMap(),
+    sendRefusals: new Map(), receiptRefusals: new Map(),
   };
 }
 
 export {
-  consensusDeliveryStats,
-  createConsensusDeliveryRecord,
-  deliverConsensusEnvelope,
-  dropAllPendingConsensusBatches,
-  dropPendingConsensusBatchForClosedNode,
-  dropPendingConsensusBatchForConnection,
-  receiveConsensusEnvelope,
+  consensusDeliveryStats, createConsensusDeliveryRecord, deliverConsensusEnvelope,
+  dropAllPendingConsensusBatches, dropPendingConsensusBatchForClosedNode,
+  dropPendingConsensusBatchForConnection, receiveConsensusEnvelope,
 };

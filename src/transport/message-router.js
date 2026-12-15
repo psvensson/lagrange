@@ -313,9 +313,12 @@ function resolveRouterConsensusLargeEnvelopeBounds(router, options) {
     writer.highWaterBytes,
     maxPeerBufferedBytes,
   );
-  const thresholdBytes = resolvePositiveWriterOption(
-    options.consensusLargeEnvelopeThresholdBytes,
-    TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES,
+  const thresholdBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.consensusLargeEnvelopeThresholdBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES,
+    ),
+    maxPeerBufferedBytes,
   );
   return {
     thresholdBytes,

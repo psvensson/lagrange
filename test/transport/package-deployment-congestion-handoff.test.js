@@ -707,26 +707,145 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
       'small Raft heartbeat still succeeds under 16 MiB large-envelope total cap',
     );
 
-    // 4. Pre-flush guard aborts a queued large batch if socket bufferedAmount grows
-    //    past highWater before the microtask flush runs.
+    // 4. Finding #1a: 3.5 MiB large + 4x 220 KiB small in the same turn on an idle socket.
+    //    Large writes in its own dedicated frame; small frames stay isolated in their own batch
+    //    and ALL 5 envelopes succeed in FIFO order without aborting each other.
     wsPeerA.bufferedAmount = 0;
-    wsPeerC.bufferedAmount = 0;
     wsPeerB.bufferedAmount = 0;
-    const preFlushLarge = router.deliver(
-      'peer-b/partition/artifact_payload_chunks-p1-r3',
-      buildArtifactChunkAppendEntries(5),
+    wsPeerC.bufferedAmount = 0;
+    wsPeerB.sentFrames.length = 0;
+    const large35Mib = {
+      ...buildArtifactChunkAppendEntries(5),
+      message: {
+        ...buildArtifactChunkAppendEntries(5).message,
+        entries: [{entryType: 0, term: '7', index: '105', data: 'L'.repeat(3_500_000)}],
+      },
+    };
+    const buildSmall220Kib = (seq) => ({
+      ...buildArtifactChunkAppendEntries(seq),
+      groupId: 'service_packages-p1',
+      message: {
+        ...buildArtifactChunkAppendEntries(seq).message,
+        index: String(200 + seq),
+        entries: [{entryType: 0, term: '7', index: String(200 + seq), data: 'S'.repeat(220_000)}],
+      },
+    });
+    const mixDeliveries = [
+      router.deliver('peer-b/partition/artifact_payload_chunks-p1-r3', large35Mib),
+      router.deliver('peer-b/partition/service_packages-p1-r3', buildSmall220Kib(1)),
+      router.deliver('peer-b/partition/service_packages-p1-r3', buildSmall220Kib(2)),
+      router.deliver('peer-b/partition/service_packages-p1-r3', buildSmall220Kib(3)),
+      router.deliver('peer-b/partition/service_packages-p1-r3', buildSmall220Kib(4)),
+    ];
+    const mixOutcomes = await Promise.all(mixDeliveries);
+    assert.equal(
+      mixOutcomes.every((o) => isDeliveredTransportDeliveryOutcome(deliveryTransportOf(o))),
+      true,
+      '3.5 MiB large + 4x 220 KiB small in same turn all succeed without mutual abort',
     );
+    assert.equal(wsPeerB.sentFrames.length, 2, 'large frame and small batch travel separately');
+    assert.equal(wsPeerB.sentFrames[0].parsed.envelopes.length, 1, 'dedicated large frame first');
+    assert.equal(wsPeerB.sentFrames[1].parsed.envelopes.length, 4, '4 small envelopes coalesced');
+
+    // 5. Finding #1b: small heartbeat + 1.89 MiB large in the same turn when socket fills
+    //    to 1 MiB — small heartbeat flushes FIRST in FIFO order and is NEVER aborted by
+    //    the large-envelope guard!
     wsPeerB.bufferedAmount = TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES;
-    const preFlushOutcome = await preFlushLarge;
+    wsPeerB.sentFrames.length = 0;
+    const hbBeforeLarge = router.deliver(
+      'peer-b/partition/service_packages-p1-r3',
+      buildSmallHeartbeat('service_packages-p1', 11),
+    );
+    const largeAfterHb = router.deliver(
+      'peer-b/partition/artifact_payload_chunks-p1-r3',
+      buildArtifactChunkAppendEntries(6),
+    );
+    const [hbOutcome, largeAfterHbOutcome] = await Promise.all([hbBeforeLarge, largeAfterHb]);
     assert.equal(
-      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(preFlushOutcome)),
-      false,
-      'pre-flush guard aborts large batch when socket fills before microtask flush',
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(hbOutcome)),
+      true,
+      'small heartbeat queued before large envelope flushes cleanly and is never dropped',
     );
     assert.equal(
-      deliveryTransportOf(preFlushOutcome).reasonCode,
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(largeAfterHbOutcome)),
+      false,
+      'large envelope refused cleanly at >= highWater without touching small heartbeat',
+    );
+    assert.equal(
+      deliveryTransportOf(largeAfterHbOutcome).reasonCode,
       CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
     );
+    assert.equal(wsPeerB.sentFrames.length, 1, 'only the flushed small heartbeat was written');
+
+    // 6. Finding #2: single 4.5 MiB envelope in (4 MiB, 8 MiB] succeeds on an empty peer
+    //    socket (no permanent wedge), while a 2nd large envelope is refused once buffered.
+    wsPeerA.bufferedAmount = 0;
+    wsPeerB.bufferedAmount = 0;
+    wsPeerC.bufferedAmount = 0;
+    const single45Mib = {
+      ...buildArtifactChunkAppendEntries(7),
+      message: {
+        ...buildArtifactChunkAppendEntries(7).message,
+        entries: [{entryType: 0, term: '7', index: '107', data: 'M'.repeat(4_500_000)}],
+      },
+    };
+    const out45Mib = await router.deliver(
+      'peer-b/partition/artifact_payload_chunks-p1-r3',
+      single45Mib,
+    );
+    assert.equal(
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(out45Mib)),
+      true,
+      'single 4.5 MiB envelope on empty socket succeeds (no permanent wedge in (4 MiB, 8 MiB])',
+    );
+    const secondAfter45Mib = await router.deliver(
+      'peer-b/partition/artifact_payload_chunks-p1-r3',
+      buildArtifactChunkAppendEntries(8),
+    );
+    assert.equal(
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(secondAfter45Mib)),
+      false,
+      'second large envelope refused while 4.5 MiB frame is buffered',
+    );
+    assert.equal(
+      deliveryTransportOf(secondAfter45Mib).reasonCode,
+      CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED,
+    );
+
+    // 7. Cleanup #3: pre-flush total cross-peer buffer bound catches drift before flush on
+    //    small batches too.
+    wsPeerB.bufferedAmount = 0;
+    const preFlushSmall = router.deliver(
+      'peer-b/partition/service_packages-p1-r3',
+      buildSmallHeartbeat('service_packages-p1', 12),
+    );
+    wsPeerA.bufferedAmount = TRANSPORT_DEFAULT.CONSENSUS_MAX_TOTAL_BUFFERED_BYTES;
+    const preFlushSmallOut = await preFlushSmall;
+    assert.equal(
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(preFlushSmallOut)),
+      false,
+      'pre-flush total buffer check aborts small batch when cross-peer total overflows',
+    );
+    assert.equal(
+      deliveryTransportOf(preFlushSmallOut).reasonCode,
+      CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED,
+    );
+
+    // 8. Custom small consensusMaxPeerBufferedBytes keeps thresholdBytes <= maxPeerBufferedBytes.
+    const smallCapRouter = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'small-cap',
+      consensusMaxPeerBufferedBytes: 400 * 1024,
+    });
+    try {
+      assert.ok(
+        smallCapRouter.consensusLargeEnvelopeThresholdBytes <=
+          smallCapRouter.consensusLargeEnvelopeMaxPeerBufferedBytes,
+        'thresholdBytes stays coherent (<= maxPeerBufferedBytes) on custom small peer buffer cap',
+      );
+    } finally {
+      await smallCapRouter.shutdown();
+    }
   } finally {
     await router.shutdown();
     resetRouterProcess();

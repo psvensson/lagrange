@@ -344,6 +344,7 @@ test('gap-actionable classification covers exactly the acting states', (t) => {
     S.DISPATCH_HANDOFF,
     S.NO_ELIGIBLE_TARGET,
     S.RETRY_SUPPRESSED,
+    S.TRANSPORT_CONGESTED,
   ]) {
     t.equal(isUserTableLeaderCureGapActionable({state}), true, state);
   }
