@@ -148,6 +148,25 @@ test('Scenario B v3 7-VM crossover sweep renders as a segregated research-only t
   assert.equal(crossoverTable.rows[1].values[1], '-');
   assert.equal(crossoverTable.rows[1].values[3], '-');
   assert.equal(crossoverTable.rows[1].values[6], '-');
+
+  matrix.gcpWarmSessions.scenarioBv3CrossoverSessions.push({
+    label: 'Lagrange 0.4.5-rc @ bc31330a0 (GCP Scenario B v3 research sweep, harness bc31330a0)',
+    topologyLabel: '7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3',
+    datasetLabel: 'b1-primary-v3 (1.0059 GiB, 1,245,184 rows)',
+    profileLabel: 'aggregate-mix w=8 @ 10 dec/s x 64 ops (fresh dataset load + verify)',
+    datasetLoadAndVerifySec: 840.925,
+    committedPerSec: 3.552,
+    e2eP50Ms: 2978.5,
+    e2eP95Ms: 11736.8,
+    e2eP99Ms: 11891.6,
+    oracleVerifiedCount: 64,
+    scheduledDecisions: 64,
+  });
+  const pairedTables = buildMeasurementBreakdownTable(matrix, OPTIONS);
+  const pairedCrossover = pairedTables[5];
+  assert.match(pairedCrossover.description, /not admitted/i);
+  assert.doesNotMatch(pairedCrossover.description, /pending/i);
+  assert.match(pairedCrossover.description, /Lagrange 7-node b1-primary-v3 observations recorded/i);
 });
 
 test('capacity cell rendering separates committed throughput, terminal completion rate, ' +

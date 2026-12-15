@@ -126,8 +126,8 @@ invalid evidence before integration.
 
 **Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators (merged via PR #261 at `b15710d98`). It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize roadmap reallocation without owner approval.
 
-**Last reconciled:** 14 December 2026, against published baseline
-`8896276db0a9ce1aaea30254699052763f977132` (`origin/main`: `v0.4.4` `dee0bcb70`
+**Last reconciled:** 15 December 2026, against published `v0.4.5` baseline
+`9e176795ea91807c12f60d754b3c494dcbb94485` (`origin/main`: `v0.4.4` `dee0bcb70`
 plus PR #261 `b15710d98`, PR #262 `ab57d5f3c`, Release Apparatus v0.4.5
 `4c4cf65d4`, Core v0.4.5 composed stack `06fd7ab91`, Track A durable-rejoin /
 retiring continuation repair `6e7cb4fcf`, Multi-Raft Inc 1a-1d `6ddb30b93`,
@@ -136,16 +136,22 @@ Inc 2b F2 `7f0e68cdf`/`8dd0db9e1`, `TransactionCustodyBarrier` W1-W6 model
 `ee43e575e`, lab pacing `77b9f520f`, Track 2 Restart #6 & post-restart
 convergence stack through `14c006015`, committed-voter learner-to-follower
 transition `864ece5a6`, CI duplication/navigability/wake/learner-monitor repairs
-`0b82f5d5e`, and the composed blocker-closure stack `43cba36ed..8896276db`),
-under rule-set revision 6.
+`0b82f5d5e`, composed blocker-closure stack `43cba36ed..8896276db`, GCP
+Scenario A + 7-node Scenario B v3 records `27c135c4a`, `v0.4.5` release bump
+`077c11b5a`, and unit-fixture alignment `9e176795e`), under rule-set revision 6.
 This section indexes current observations and next actions. Linked contracts,
-Quest records and original evidence retain their authority. Note: `v0.4.5`
-apparatus and Core changes on `main` are not equivalent to declaring `v0.4.5`
-released or fully qualified; an actual future release qualification remains
-separate and gated on remaining product blockers and explicit authorization.
+Quest records and original evidence retain their authority. Preserve the `v0.4.5`
+release tag, registry artifacts, and original proof receipts; do not retag,
+rebuild, or republish `v0.4.5`.
 
 **Completed December milestones on `main`:**
 
+- **`v0.4.5` published (`9e176795ea91807c12f60d754b3c494dcbb94485`):**
+  Authorized, qualified, and published via prepared-artifact workflow
+  `49406183940` and publication workflow `49439116680` (exact-SHA
+  `corpus-full-v1` `7f8614946d4959332619aad627c844cda8b2d371` +
+  `release-full-v1` + `release-artifact-v1`). Preserve the `v0.4.5` tag,
+  registry artifacts, and original receipts unchanged.
 - **`v0.4.4` published (`dee0bcb70`):** Full exact-SHA corpus (`corpus-full-v1`)
   and release (`release-full-v1`) proofs qualified and published; do not move
   its tag, re-qualify, or republish its artifacts.
@@ -752,15 +758,86 @@ separate and gated on remaining product blockers and explicit authorization.
            `data/tidb-comparison/gcp-warm-session-measurements.json` and
            regenerated `docs/benchmarks/`. Follow-up item: evict idle client
            HTTP keep-alive sockets between warmup and measurement.
-     - **`v0.4.5` release authorization (14 December 2026):**
-       Non-mutating `release-preflight.js prepare --stage-dir
-       test-output/qual-8896276db/release-candidate` (`proofObjectSha: null`)
-       returned `ok: true, outcome: "PREPARED"` (`bundleSha256:
-       sha256:65c1ad12...`). Following the GCP Scenario A PASS and 7-node
-       Scenario B `r001`/`r002` evidence above, the user authorized recording
-       these results and proceeding directly with the `v0.4.5` version bump,
-       exact-SHA `release-full-v1` + `release-artifact-v1` proofs, and `v0.4.5`
-       tag/release publication.
+     - **`v0.4.5` publication completed (15 December 2026) & recovered evidence
+       classifications:**
+       - Published exact source `9e176795ea91807c12f60d754b3c494dcbb94485`
+         (prepared-artifact workflow `49406183940`, publication workflow
+         `49439116680`; `release-preflight.js prepare` `bundleSha256:
+         sha256:65c1ad12...`). Do not retag, rebuild, or republish `v0.4.5`.
+       - **Classified `8896276db` `rolling-restart` 2 unsuccessful ops
+         (`816/818`):** expected transient client-side 10s timeouts
+         (`queryTimeoutMs: 10000`) on gateway `07869ed9` (`17:18:30.220Z` /
+         `17:18:31.221Z`) squarely during Restart #6 of `fcd3aee0`
+         (`17:18:04Z..17:19:07Z`), with `nonAdmissionAttemptErrors: 0`,
+         `nonAdmissionTimeoutWaits: 0`, `400/400` `acknowledgedWriteVisibility`,
+         and `0` invariant breaches (also noted minor harness fragment mismatch
+         `'query timeout after'` vs `'timed out ... after'` in
+         `load-generator-runtime-methods.js:664-670`).
+       - **Classified `8896276db` lab Scenario A `1` `conflictExhausted`
+         (`99/100`):** `measurement:2:13` (`new_order`, `district=(1,2)`,
+         `stock=(1,35)`) — legitimate 4-attempt `40001` write-write contention
+         under `scenario-a-retry-v2` (max 3 retries, `35ms` backoff) against
+         concurrently committing Worker 1 transactions `1:24..1:27`; `0`
+         product/transport/correctness errors, `finalState: reconciled`.
+       - **Classified `bc31330a0` GCP Scenario A `4` `conflictExhausted`
+         (`96/100`, `gcp-045f-lagrange-sa-r001`):** `measurement:2:26`,
+         `1:28`, `2:35`, `2:36` (all `new_order`) — all 16/16 failed attempts
+         mapped 1-to-1 to concurrently committing opposite-worker transactions
+         mutating the exact same `district`/`stock` PK rows; `0`
+         product/transport/correctness errors, `33/33` semantic proofs PASS,
+         `finalState: reconciled`.
+     - **Outstanding `v0.4.6` stabilization & product development obligations
+       (active parallel worktrees off `9e176795e`, zero GCP expenditure without
+       explicit authorization):**
+       1. **Strict partition-map completeness
+          (`work/v046-partition-completeness-20261215`):** remove permissive
+          admission of missing boundary fields in
+          `src/partition/partition-routing-completeness.js`, fix upstream
+          `undefined -> null` coercion in `global-index-partition-discovery.js`
+          and system-table bootstrap overlay omission in
+          `sql-query-engine-bootstrap-routing-overlay.js`, align reduced test
+          fixtures, and add full positive/negative controls across SELECT
+          pruning, writes, locking reads, global-index routing, and
+          cross-partition uniqueness.
+       2. **Proof-continuation repair
+          (`work/v046-proof-continuation-20261215`):** reproduce and repair
+          `complete: true` / `exitStatus: 75` runs with unexecuted planned
+          files (`tv-dator`/`adam-laptop` v0.4.5 placement logs), reconcile
+          `redFilesOf`/`outstandingOf`/`explainedFailure`/command-forgiveness
+          without equating exit 75 with thermal refusal (controller-reservation
+          refusal also uses exit 75), and verify through predecessor-authorized
+          proof machinery.
+       3. **HTTP benchmark connection lifecycle
+          (`work/v046-http-keepalive-retirement-20261215`):** expose bounded
+          idle HTTP socket retirement through `benchmark-oltp-attempt-capture.js`
+          requiring zero unsettled in-flight custody, invoke at the
+          warmup/verification-to-measurement boundary in `scenario-b-run.js`,
+          preserve keep-alive during measurement and historical `126/128`
+          evidence, and prove with a deterministic local idle-expiry witness
+          plus active-request and ambiguous-error negative controls.
+       4. **Package deployment congestion
+          (`work/v046-pkg-deploy-congestion-20261215`):** bounded local
+          reproduction of `qual-8896276db-scenario-b-v3-r001`
+          (`service_packages-p1` leader-handoff stall under ~7.6 MiB
+          `artifact_payload_chunks-p1` primary-WS `CONSENSUS_ENVELOPE`
+          congestion > 6 MiB `CRITICAL` `SERVICE_RESPONSE` cap), primary-socket
+          headroom/pacing repair and safe elective leader-movement scheduling
+          through existing owners (preserving mandatory failover, quorum
+          authority, transaction semantics, content identity, and deadlines).
+       5. **Physical qualification closure (`fresh-formation-user-table-routability`
+          & matched local product qualification):** complete the 3-consecutive-pass
+          home-lab obligation on composed repairs, run matched local product
+          qualification including a meaningful Scenario B workload, preserve all
+          original failed runs and successful retries, and keep research
+          observations segregated from admitted comparative capacity claims.
+       6. **Subsequent product development (consensus & execution economics):**
+          once stabilization obligations above close, prioritize (1) canonical
+          quorum-backed ReadIndex and read authority, (2) narrow
+          single-partition transaction paths, (3) independently scalable
+          key-addressed sharded logical transaction custody under
+          `TransactionCustodyBarrier`, and (4) lower fixed metadata consensus
+          costs (physical metadata migration, broad `MessageGroupService`
+          replacement, and multi-group `tick_batch` remain unapproved/deferred).
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d, Native Raft Increment 2a/2b & Adversarial Metadata
    Consensus Study (Increment 1a-1d landed on `main` through `6ddb30b93`, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

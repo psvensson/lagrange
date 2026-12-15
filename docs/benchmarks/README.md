@@ -149,7 +149,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 ## GCP research - Scenario B v3 7-VM Crossover Sweep (b1-primary-v3)
 
-Reported GCP research summaries; not admitted comparative evidence. Source: data/tidb-comparison/gcp-warm-session-measurements.json. These scalar summaries have not passed raw-run claim admission; configuration and revision labels are preserved from the source. Short research sweep on b1-primary-v3 (1.0059 GiB, 1,245,184 rows); not a sustainable-capacity or formal comparative claim. Lagrange 7-node b1-primary-v3 observations are pending and will be added alongside this banked comparator when available.
+Reported GCP research summaries; not admitted comparative evidence. Source: data/tidb-comparison/gcp-warm-session-measurements.json. These scalar summaries have not passed raw-run claim admission; configuration and revision labels are preserved from the source. Short research sweep on b1-primary-v3 (1.0059 GiB, 1,245,184 rows); not a sustainable-capacity or formal comparative claim. Includes banked 7-VM TiDB comparator and Lagrange 7-node b1-primary-v3 observations recorded on the matching 7 data + 1 client e2-standard-4 100GB pd-ssd RF=3 topology.
 
 | Configuration & Recorded Revision | Topology & Dataset | Workload Profile | Load + Verify (s) | Committed Decisions/s | E2E p50 / p95 / p99 (ms) | Oracle Verified |
 | --- | --- | --- | --- | --- | --- | --- |
