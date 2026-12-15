@@ -57,6 +57,7 @@ const DRIVER_SOURCES = Object.freeze([
   '../../../examples/scenario-b-risk-decision/lagrange.service.js',
   '../scenarios/tidb-scenario-b-decision-journey.js',
   './benchmark-operation-outcome.js',
+  './benchmark-http-service-client.js',
   './benchmark-oltp-attempt-capture.js',
   './benchmark-oltp-state-reconciliation.js',
   './oltp-open-loop-step-owner.js',

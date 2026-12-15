@@ -1,7 +1,9 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
-import http from 'node:http';
 import net from 'node:net';
 import {performance} from 'node:perf_hooks';
+import {
+  HTTP_CLIENT_LIFECYCLE_ERROR_CODE, createHttpServiceClient, createRetireInFlightFault,
+} from './benchmark-http-service-client.js';
 import {
   FAILURE_CLASS, OPERATION_OUTCOME,
   classifyBenchmarkAttemptFailure, createBenchmarkHarnessFault,
@@ -58,7 +60,7 @@ function catalogIndexOf(registry, sql) {
 }
 function createAttemptTrace() {
   return {
-    statements: [], timeline: [], connections: new Set(),
+    statements: [], timeline: [], connections: new Set(), requestDestructors: new Set(),
     commitSent: false, commitAcknowledged: false, productAnsweredError: false,
     endpoint: null, serverConnectionId: null, sessionId: null, transactionId: null,
   };
@@ -251,17 +253,67 @@ function endpointLabel(options) {
   return options?.host ? `${options.host}:${options.port}` : null;
 }
 
+function countTrackedConnectionInFlight(connection) {
+  const tracked = connection.inFlightCount || 0;
+  const innerCount = typeof connection.inner?.getInFlightCount === 'function' ?
+    connection.inner.getInFlightCount() : 0;
+  return Math.max(tracked, innerCount);
+}
+
+function assertNoUnsettledHttpRequests(registry, httpConnections) {
+  if (registry.inFlight.size > 0) {
+    throw createRetireInFlightFault(
+      `Cannot retire idle HTTP sockets while ${registry.inFlight.size} benchmark attempt(s) are in-flight`,
+      {inFlightAttempts: registry.inFlight.size},
+    );
+  }
+  for (const connection of httpConnections) {
+    const active = countTrackedConnectionInFlight(connection);
+    if (active > 0) {
+      throw createRetireInFlightFault(
+        `Cannot retire idle HTTP sockets for ${connection.endpoint || 'http-client'} ` +
+          `while ${active} request(s) are unsettled`,
+        {activeRequests: active, endpoint: connection.endpoint},
+      );
+    }
+  }
+}
+
+async function retireRegistryIdleHttpConnections(registry, options = {}) {
+  const httpConnections = [];
+  for (const connection of registry.connections) {
+    if (connection.family === WIRE_FAMILY.HTTP_SERVICE) {
+      arrayPush(httpConnections, connection);
+    }
+  }
+  assertNoUnsettledHttpRequests(registry, httpConnections);
+  let retiredClients = 0;
+  let retiredSockets = 0;
+  let timedOutSockets = 0;
+  for (const connection of httpConnections) {
+    if (!connection.inner || connection.destroyed) continue;
+    if (typeof connection.inner.retireIdleSockets !== 'function') continue;
+    const receipt = await connection.retireIdleSockets(options);
+    retiredClients += 1;
+    retiredSockets += receipt.retiredSockets;
+    timedOutSockets += receipt.timedOutSockets;
+  }
+  return Object.freeze({retiredClients, retiredSockets, timedOutSockets});
+}
+
 function createConnectionRegistry() {
-  return {
+  const registry = {
     connections: new Set(), inFlight: new Set(),
     statementCatalog: [], statementIndex: new Map(),
     destroyed: 0, destroyFailures: [], emulatedProduct: false, driverProvenance: null,
+    retireIdleHttpConnections: (options) => retireRegistryIdleHttpConnections(registry, options),
   };
+  return registry;
 }
 
 function createLifecycle(registry, family, open, closeInner, destroyInner) {
   const connection = {
-    family, registry, inner: null, destroyed: false, inTransaction: false,
+    family, registry, inner: null, destroyed: false, inTransaction: false, inFlightCount: 0,
     endpoint: null, serverConnectionId: null, serverSessionId: null,
     currentTransactionId: null, emulatedProduct: false, driverProvenance: null,
     async ensureOpen(word) {
@@ -278,6 +330,17 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
         connection.inTransaction = false;
         connection.currentTransactionId = null;
       }
+    },
+    getInFlightCount() {
+      return Math.max(registry.inFlight.size, countTrackedConnectionInFlight(connection));
+    },
+    async retireIdleSockets(options = {}) {
+      assertNoUnsettledHttpRequests(registry, [connection]);
+      if (!connection.inner || connection.destroyed ||
+          typeof connection.inner.retireIdleSockets !== 'function') {
+        return Object.freeze({retiredSockets: 0, timedOutSockets: 0});
+      }
+      return connection.inner.retireIdleSockets(options);
     },
     destroy() {
       if (connection.destroyed || !connection.inner) return;
@@ -610,62 +673,6 @@ function createTrackedValkeyClientFactory(baseFactory, registry) {
   };
 }
 
-function createHttpServiceClient(options = {}) {
-  const host = options.host || '127.0.0.1';
-  const port = Number.isInteger(options.port) ? options.port : 8080;
-  const user = options.user || 'bench';
-  const password = options.password ?? 'bench';
-  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ?
-    options.timeoutMs : 15000;
-  const basicAuth = `Basic ${Buffer.from(`${user}:${password}`, 'utf8').toString('base64')}`;
-  const agent = new http.Agent({keepAlive: true, maxSockets: 16});
-  const requestJson = (method, pathText, bodyObj = null, extraHeaders = {}) =>
-    new Promise((resolve, reject) => {
-      const payloadText = bodyObj !== null && bodyObj !== undefined ?
-        (typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj)) : null;
-      const headers = {
-        authorization: basicAuth, accept: 'application/json',
-        ...(payloadText !== null ? {
-          'content-type': 'application/json',
-          'content-length': Buffer.byteLength(payloadText, 'utf8'),
-        } : {}), ...extraHeaders,
-      };
-      const req = http.request({
-        agent, host, port, method, path: pathText, headers, timeout: timeoutMs,
-      }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          const bodyText = Buffer.concat(chunks).toString('utf8');
-          const statusCode = res.statusCode || 500;
-          if (statusCode < 200 || statusCode >= 300) {
-            const msg = `HTTP ${method} ${pathText} failed (${statusCode}): ${bodyText}`;
-            reject(Object.assign(new Error(msg), {statusCode}));
-            return;
-          }
-          try {
-            const json = bodyText ? JSON.parse(bodyText) : null;
-            resolve({statusCode, bodyText, headers: res.headers || {}, json});
-          } catch (parseErr) {
-            reject(parseErr);
-          }
-        });
-      });
-      req.on('timeout', () => req.destroy(Object.assign(
-        new Error(`HTTP timeout to ${host}:${port}${pathText}`), {code: 'ETIMEDOUT'},
-      )));
-      req.on('error', reject);
-      if (payloadText !== null) req.write(payloadText);
-      req.end();
-    });
-  return {
-    host, port, async connect() {}, requestJson,
-    getJson: (pathText, headers) => requestJson('GET', pathText, null, headers),
-    postJson: (pathText, body, headers) => requestJson('POST', pathText, body, headers),
-    end: async () => agent.destroy(), destroy: () => agent.destroy(),
-  };
-}
-
 // The HTTP node the request physically entered, beside the logical
 // deployment endpoint the attempt is bound to (an observation only).
 function noteHttpIngressEndpoint(options) {
@@ -673,6 +680,25 @@ function noteHttpIngressEndpoint(options) {
   if (trace && typeof options?.host === 'string' && options.host !== '') {
     trace.ingressEndpoint = `${options.host}:${options.port}`;
   }
+}
+
+function sendTrackedHttpRequest(connection, verb, pathText, bodyObj, headers) {
+  const trace = attemptStorage.getStore();
+  const inner = connection.inner;
+  if (!trace || inner?.supportsRequestScopedDestroy !== true) {
+    return inner.requestJson(verb, pathText, bodyObj, headers);
+  }
+  let entry = null;
+  const hooks = {
+    onRequestStart(destroyRequestSocket) {
+      entry = {connection, destroy: destroyRequestSocket, completed: false, destroyed: false};
+      trace.requestDestructors.add(entry);
+    },
+    onRequestComplete() {
+      if (entry) entry.completed = true;
+    },
+  };
+  return inner.requestJson(verb, pathText, bodyObj, headers, hooks);
 }
 
 function createTrackedHttpServiceClientFactory(baseFactory, registry) {
@@ -685,23 +711,37 @@ function createTrackedHttpServiceClientFactory(baseFactory, registry) {
     const traceHttp = async (method, pathText, bodyObj, headers) => {
       const verb = stringToUpperCase(String(method || 'POST'));
       noteHttpIngressEndpoint(options);
-      return (await traceStatement(connection, `HTTP ${verb} ${pathText}`, async () => {
-        await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
-        const res = await connection.inner.requestJson(verb, pathText, bodyObj, headers);
-        return {
-          raw: {
-            command: `${verb} ${pathText}`, statusCode: res.statusCode ?? 200,
-            rowCount: 1, rows: res.json ? [res.json] : [],
-          },
-          value: res,
-        };
-      })).value;
+      connection.inFlightCount += 1;
+      try {
+        return (await traceStatement(connection, `HTTP ${verb} ${pathText}`, async () => {
+          await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
+          const res = await sendTrackedHttpRequest(connection, verb, pathText, bodyObj, headers);
+          return {
+            raw: {
+              command: `${verb} ${pathText}`, statusCode: res.statusCode ?? 200,
+              rowCount: 1, rows: res.json ? [res.json] : [],
+            },
+            value: res,
+          };
+        })).value;
+      } finally {
+        connection.inFlightCount = Math.max(0, connection.inFlightCount - 1);
+      }
     };
     return {
-      connect: () => connection.ensureOpen(TRANSACTION_CONTROL.BEGIN),
+      async connect() {
+        connection.inFlightCount += 1;
+        try {
+          return await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
+        } finally {
+          connection.inFlightCount = Math.max(0, connection.inFlightCount - 1);
+        }
+      },
       requestJson: (method, pathText, body, headers) => traceHttp(method, pathText, body, headers),
       getJson: (pathText, headers) => traceHttp('GET', pathText, null, headers),
       postJson: (pathText, body, headers) => traceHttp('POST', pathText, body, headers),
+      getInFlightCount: () => connection.getInFlightCount(),
+      retireIdleSockets: (retireOptions) => connection.retireIdleSockets(retireOptions),
       end: () => connection.end(), destroy: () => connection.destroy(),
     };
   };
@@ -721,7 +761,19 @@ function attemptEvidenceOf(trace, registry = null) {
 }
 
 function destroyTraceConnections(trace) {
-  for (const connection of trace.connections) connection.destroy();
+  const handledConnections = new Set();
+  for (const entry of trace.requestDestructors) {
+    handledConnections.add(entry.connection);
+    if (entry.completed || entry.destroyed) continue;
+    entry.destroyed = true;
+    entry.connection.registry.destroyed += 1;
+    safeCallDestroy(entry.destroy, entry.connection.registry);
+  }
+  for (const connection of trace.connections) {
+    if (handledConnections.has(connection)) continue;
+    if (connection.inner?.supportsRequestScopedDestroy === true) continue;
+    connection.destroy();
+  }
 }
 
 function createBenchmarkOutcomeAdapter(adapter, registry) {
@@ -751,6 +803,9 @@ function createBenchmarkOutcomeAdapter(adapter, registry) {
         }
         registry.inFlight.delete(trace);
       }
+    },
+    retireIdleHttpConnections(options = {}) {
+      return retireRegistryIdleHttpConnections(registry, options);
     },
     abortInFlight() {
       const aborted = registry.inFlight.size;
@@ -830,6 +885,7 @@ function statementTraceOverhead(requests, meanCostMs) {
 }
 
 export {
+  HTTP_CLIENT_LIFECYCLE_ERROR_CODE,
   createBenchmarkOutcomeAdapter, createConnectionRegistry as createBenchmarkConnectionRegistry,
   createHttpServiceClient, createTrackedHttpServiceClientFactory,
   createTrackedMysqlConnectionFactory, createTrackedPgClientFactory,
