@@ -39,8 +39,8 @@ export function fakeInventory() {
 
 // The import-graph producer a fixture commit carries unless a witness asks
 // for the real one: it says where and how it ran, and writes the graph.
-export const IMPORT_GRAPH_PRODUCER = 'scripts/generate-global-owner-debt-inventory.js';
-export const PRODUCER_STUB = [
+const IMPORT_GRAPH_PRODUCER = 'scripts/generate-global-owner-debt-inventory.js';
+const PRODUCER_STUB = [
   'import {execSync} from \'node:child_process\';',
   'import fs from \'node:fs\';',
   'const head = execSync(\'git rev-parse HEAD\', {encoding: \'utf8\'}).trim();',
@@ -54,7 +54,7 @@ export const PRODUCER_STUB = [
 
 // The placed commit carries its regenerated seal, as every commit does
 // through the pre-commit hook: a stale one is refused on the lab machine.
-export function sealPlacedCommit(controller) {
+function sealPlacedCommit(controller) {
   const modules = path.join(controller, 'node_modules');
   fs.symlinkSync(path.join(process.cwd(), 'node_modules'), modules);
   const env = gitProcessEnvironment();

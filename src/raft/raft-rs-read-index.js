@@ -550,8 +550,6 @@ function executeReadIndexCommand({
 }
 
 export {
-  MAX_PENDING_READ_INDEX_WAITERS,
-  READ_INDEX_WAITER_STATE,
   createReadIndexState,
   executeReadIndexCommand,
   failAllReadIndexWaiters,

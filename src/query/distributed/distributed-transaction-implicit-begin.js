@@ -237,8 +237,6 @@ function resolveNextReadAttemptLimit(currentMaxAttempts, attempt, retryDecision)
 }
 
 export {
-  NOOP_IMPLICIT_BEGIN_LEASE,
-  acquireParticipantImplicitBegin,
   acquireParticipantImplicitBeginLease,
   isDeferredImplicitBeginCutoverPause,
   resolveDeliveryResponseRetryDecision,
