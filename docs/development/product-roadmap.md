@@ -38,14 +38,16 @@ No status in this roadmap substitutes for that evidence.
 | --- | --- | --- |
 | 0.4.0 | Published experimental-alpha implementation baseline | Community |
 | 0.4.1 | Bounded correctness, byte-bound, assertion and claim repairs | Community |
-| 0.5 | Standard HTTP/Hono authoring, remaining Queryable Core and practical-service journeys, measured comparisons and pilot-ready operation | Community |
-| 0.6 | Safe managed OCI activation and native Call Cells | Community |
-| 0.7 | Transport independence, NATS-only operation and effective static timing | Community |
-| 0.8 | Veilid-only cluster operation | Community |
-| 0.9 | Complete installable-service lifecycle, standard telemetry exports, diagnostics and support | Community core; Pro/Enterprise managed operations integrations |
-| 1.0 | Production guarantees, global uniqueness, open backup/restore/PITR and paid recovery assurance | Community mechanisms; Pro recurring verification |
+| 0.4.2 - 0.4.5 | Published packaging, Multi-Raft economics, rolling-restart stability and release-apparatus baselines (`v0.4.5`) | Community |
+| 0.4.6 | Bounded stabilization + pivot to canonical quorum-backed ReadIndex, Call Cell / transaction round-trip reduction and metadata simplification (before minting `v0.4.6`) | Community |
+| 0.5 | Standard HTTP/Hono authoring, remaining Queryable Core and practical-service journeys, measured comparisons, pilot transport security and smallest credible backup/restore & rolling-upgrade journey | Community |
+| 0.6 | Complete installable WASM service lifecycle, versioned activation/rollback, standard telemetry exports, diagnostics and support (moved ahead of 1.0) | Community core; Pro/Enterprise managed operations integrations |
+| 1.0 | Production guarantees, global uniqueness, full open backup/restore/PITR and paid recovery assurance (no longer blocked on OCI/NATS/Veilid) | Community mechanisms; Pro recurring verification |
 | 1.1 | Broader SQL and PostgreSQL compatibility | Community |
 | 1.2 | Qualified AGPL regional operation and enterprise governance | Community regional/tenancy contracts; Enterprise organizational services |
+| 1.3 | Safe managed OCI activation and native Call Cells (relocated after 1.0) | Community |
+| 1.4 | Transport independence, NATS-only operation and effective static timing (relocated after 1.0) | Community |
+| 1.5 | Veilid-only cluster operation (relocated after 1.0) | Community |
 | 2.0 | Deeper execution, optimizer, advanced artifact storage and full Scenario B | Community |
 | 2.1 | Specialized search and data-local processing services | Community search substrate; AI edition remains unclassified |
 
@@ -210,7 +212,8 @@ arbitrary WASI HTTP component or Node middleware support.
 | Recovery and log lifecycle | Community | Complete inherited retention obligations through the stabilization owner and qualify delivered bounded-log and message-group compaction mechanisms under the declared pilot topology, load, multi-machine soak, node-loss, replica-rebuild and recovery profiles |
 | Data adoption | Community | Resumable load, shadowing, parity, cutover, rollback and exit tooling |
 | Driver and SQL compatibility | Community | Named, tested PostgreSQL-driver/SQL matrix; unsupported authentication and SQL modes are explicit |
-| Upgrade and operating envelope | Community | Supported topology/capacity bounds and executable upgrade/downgrade rehearsals for named release pairs |
+| Upgrade and operating envelope | Community | Supported topology/capacity bounds and executable rolling upgrade/downgrade rehearsals for named release pairs |
+| Smallest credible backup and restore | Community | Brought forward ahead of OCI/NATS/Veilid: integrity-verified user backup export and restore into a fresh deployment under explicit consistency limits; full PITR remains 1.0 |
 | Operator view | Community | Correlated request, shard, partial, placement, retry and failure diagnostics; inspect index and live-query dependency/frontier state |
 | Working pilot latency groups | Community | Automatic group formation and membership changes, group-aware routing/placement, representative traffic propagation and explainable locality diagnostics under the declared pilot topology and failures; geographically qualified cross-region profiles remain AGPL 1.2 |
 
@@ -237,76 +240,24 @@ Query, standard HTTP/service, comparison and operating acceptance remain
 separate obligations within the same milestone; completing one does not waive
 the others.
 
-At 0.5, choose the first production workload and review whether OCI and all
-alternative transports must precede 1.0. Until an explicit coordinated version
-reallocation changes the scope map, 0.6-0.9 retain their current homes and remain
-chronological predecessors. This review alone does not accelerate 1.0.
+Secure recoverable operation and the WASM-first installable service lifecycle
+(`0.6`) precede `1.0`, while Native OCI (`1.3`), NATS-only (`1.4`) and
+Veilid-only (`1.5`) follow `1.0` per the 15 December 2026 roadmap reordering.
 
-## Phase 0.6 - Safe Managed OCI And Native Call Cells
+## Phase 0.6 - Installable Service Product Platform (Moved Ahead Of 1.0)
 
-This release establishes the minimum complete, safe runtime lifecycle consumed
-by native calls. Its package, compatibility, identity and health prerequisites
-are included here; 0.9 expands the customer product surface around that runtime.
-
-| Requirement | Edition | Release outcome |
-| --- | --- | --- |
-| Verified managed activation | Community | Signature/digest-verified acquisition of a pinned revision, runtime/media-type discrimination, compatibility/dependency and configuration preflight, pull/create/start/inspect/stop/remove and exact-instance replacement |
-| Identity and health | Community | Authenticated service/revision/Cell identity, activation leases, endpoint/log integration and readiness evidence through ordinary lifecycle owners |
-| Required request continuity | Community | Provider-neutral route recovery, receiver revalidation and idempotent managed-result visibility required by native invocation; no second OCI routing/retry owner |
-| Native invocation seam | Community | `ServiceRuntimeLifecycle.invoke()` dispatches to `OciContainerDriver.invoke()` through a node-local authenticated application-initiated broker stream |
-| Code-first native SDK | Community | Source-level operation handles generate immutable Artifact/Binding/export identity and outbound-call authority; no closure shipping |
-| Shared execution semantics | Community | Handler-originated and direct calls converge on `CallCellInvoker`, destination-local replica reads, emit/reduce, deadlines, budgets and typed outcomes |
-| Native workload qualification | Community | A genuine native dependency runs across partition hosts, survives named worker loss honestly and conforms from a second materially different language/runtime |
-| Fresh-clone acceptance | Community | Identity, authorization, locality, result visibility, failure negatives, teardown and documented replay/ambiguity semantics are exercised end to end |
-
-Native process globals and loaded models are disposable cache. Exactly-once
-managed-result visibility does not make arbitrary external side effects exactly
-once. The contract is [Native OCI Call Cells](../../architecture/native-oci-call-cells.md).
-
-## Phase 0.7 - Transport Independence And NATS
-
-Complete these steps in order on an accepted stable-core baseline:
-
-1. **N0:** finish the physical multi-host baseline, per-peer/message-class and
-   pressure attribution, and desired-versus-effective timing observations.
-2. **N1:** isolate the narrow peer-link interaction while preserving WebSocket
-   identity, delivery, ACK/correlation, cancellation, pressure and retry semantics.
-3. **NATS-only:** prove formation, SQL/services, replication, CDC, snapshot/bulk
-   transfer, split/merge, restart, broker loss and seed loss with direct inter-node
-   WebSocket paths disabled.
-4. **Effective static timing:** prove that declared Raft profiles control actual
-   behavior and remain correct within their measured latency/pressure envelopes.
-
-All four are Community scope. `MessageRouter` retains semantic authority; a
-transport adapter owns physical framing and link behavior. Component tests on
-two workers do not certify a three-host network. Dynamic timing adaptation and
-optional mixed-transport policy are assigned to 2.0.
-
-## Phase 0.8 - Veilid-Only Cluster Operation
-
-Community scope: the complete cluster workload operates over Veilid alone,
-including bounded frame/bulk transfer, private-route establishment and renewal,
-backpressure, effective timing, formation, recovery and snapshot catch-up.
-Acceptance disables alternate inter-node WebSocket and NATS paths. Mixed
-transports are not required for correctness or availability of this mode.
-
-This release consumes 0.7's transport and timing contracts and publishes its
-measured capacity and latency envelope. It does not claim general cross-region
-support; named regional profiles are assigned to AGPL qualification in 1.2.
-
-## Phase 0.9 - Installable Service Product Platform
-
-A separately released service must install, become ready, survive restart,
-expose useful diagnostics, upgrade, roll back and remove through the common
-lifecycle. This is one versioned product milestone, building on 0.6.
+A separately released WASM service must install, become ready, version-activate,
+drain, survive restart, expose useful diagnostics, upgrade, roll back and remove
+through the common lifecycle without waiting on OCI (`1.3`) or alternate
+transports (`1.4` / `1.5`).
 
 | Requirement | Edition / implementation | Release outcome |
 | --- | --- | --- |
 | Stable manifest and validation contract | Community / AGPL | Versioned identity/runtime/capability/configuration, dependency and compatibility declarations, including startup/readiness/liveness probes |
 | Catalog and reconciliation | Community / AGPL | Desired/actual state, immutable revisions, durable typed failures, installation reconciliation and inspectable progress |
-| Complete lifecycle and rollout API | Community / AGPL | Install/start/stop/upgrade/uninstall hooks, idempotent install/status/remove, health-gated rolling/canary/all-at-once rollout and rollback |
+| Complete lifecycle and rollout API | Community / AGPL | Install/start/stop/upgrade/uninstall hooks, idempotent install/status/remove, versioned activation, draining and health-gated rolling/canary/all-at-once rollout and rollback |
 | Stable service APIs | Community / AGPL | Replicated service state, supported CDC subscriptions, admin surface registration, capability enforcement, topology introspection and structured event emission |
-| Registry and acquisition UX | Community / AGPL | Complete OCI registry add/list/remove with priority/auth, digest/signature trust, mirrored and air-gapped operation, consuming the 0.5 development-install path and 0.6 verified acquisition |
+| Registry and acquisition UX | Community / AGPL | Complete registry add/list/remove with priority/auth, digest/signature trust, mirrored and air-gapped operation, consuming the 0.5 development-install path |
 | SQL and CLI operations | Community / AGPL | Service install/upgrade/remove/list/status, service revision/instance views and registry management through the normal public surfaces |
 | Diagnostics and support | Community / AGPL | Health/metrics contributions, bounded customer-inspectable support bundles and explicit secret/payload redaction |
 | Telemetry contributions | Community / AGPL | Customer-controlled export plumbing, separate from licensing and entitlement validity |
@@ -316,7 +267,7 @@ lifecycle. This is one versioned product milestone, building on 0.6.
 | Commercial provider integration contracts | Community seams; external commercial providers | Defined capability discovery and secret-reference/policy integration; unavailable paid providers fail explicitly rather than being presumed implemented |
 
 The complete enterprise identity/policy/secrets providers remain 1.2 work.
-0.9 mirroring and air-gapped use can consume ordinary registries; the advanced
+0.6 mirroring and air-gapped use can consume ordinary registries; the advanced
 in-cluster native artifact store is assigned to 2.0. A real separately released
 service is the acceptance consumer; Lagrange AI is a possible consumer only
 within its eventual edition classification.
@@ -367,6 +318,25 @@ is supported on the published alpha merely by being planned.
 | Fleet and release governance | Enterprise / External commercial | Supported multi-deployment upgrades, publisher/dependency policies, promotion approval and revision inventory over the ordinary 0.9 lifecycle |
 | Cost and regional policy administration | Enterprise / External commercial | Provider price/billing integration, attribution/chargeback, budget owner policy, approved changes and measured financial outcomes; core owns locality and placement |
 | Optional Images integration | External open development companion; public AGPL integration | Images/Object Environment may contribute app-specific recovery or Project metadata but cannot be required to install or operate Lagrange Enterprise |
+
+## Phase 1.3 - Safe Managed OCI And Native Call Cells (Relocated After 1.0)
+
+Establishes the minimum complete, safe OCI runtime lifecycle consumed by native
+calls without blocking `1.0`. Preserves the unified Artifact / Binding / Cell
+model, authenticated node-local broker invocation, and multi-language
+conformity. Contract: [Native OCI Call Cells](../../architecture/native-oci-call-cells.md).
+
+## Phase 1.4 - Transport Independence And NATS (Relocated After 1.0)
+
+Community scope: complete N0 physical baseline, N1 narrow peer-link boundary,
+complete NATS-only cluster transport, and effective static Raft timing profiles
+with direct inter-node WebSocket paths disabled.
+
+## Phase 1.5 - Veilid-Only Cluster Operation (Relocated After 1.0)
+
+Community scope: complete cluster workload operating over Veilid alone,
+consuming `1.4`'s transport and timing contracts with alternate transports
+disabled.
 
 ## Phase 2.0 - Deeper Distributed Execution
 

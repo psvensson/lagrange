@@ -24,11 +24,14 @@ consumed contracts are defined. One writer owns each changing interaction;
 dependent changes integrate in order and publication follows one release train.
 
 The latest published experimental alpha is
-[0.4.2](https://github.com/psvensson/lagrange/releases/tag/v0.4.2).
-The 0.4.1 release included bounded correctness repairs, and 0.4.2 repaired
-startup of the packaged single executable. The remaining Queryable Core,
-service, developer-journey, comparison and pilot qualifications belong to 0.5.
-For available behavior and exact release changes, see
+[0.4.5](https://github.com/psvensson/lagrange/releases/tag/v0.4.5).
+Releases 0.4.1 through 0.4.5 landed bounded correctness repairs, single-executable
+packaging fixes, Multi-Raft batching and fused-Ready improvements, durable-rejoin
+and rolling-restart stability closures, and matched physical-cluster measurements.
+The upcoming 0.4.6 release completes the bounded stabilization repairs and pivots
+into quorum-backed ReadIndex, Call Cell / transaction round-trip reduction, and
+metadata simplification before minting 0.4.6. For available behavior and exact
+release changes, see
 [Current capabilities](docs/current-capabilities-and-limitations.md) and
 the [changelog](CHANGELOG.md).
 
@@ -39,14 +42,16 @@ the [changelog](CHANGELOG.md).
 | 0.4.0 | Published implementation baseline | Released alpha implementation; outstanding feature and comparison acceptance remains explicit. |
 | 0.4.1 | Bounded correctness, operation integrity and claim repairs | Complete admitted generic results or refuse them explicitly, enforce byte bounds, preserve end-to-end operation contracts for reliable three-node formation and user-table routability, repair stale checks and align published claims with measured support. |
 | 0.4.2 | Released packaging repair | Fix worker path resolution when booting the single executable. |
-| 0.5 | Standard HTTP services and pilot-ready operation | Hono/Fetch authoring, remaining query and practical-service journeys, reproducible measured comparisons, working latency groups with topology-scoped locality diagnostics, and a secure, recoverable pilot envelope (not yet named cross-region qualification). |
-| 0.6 | Native OCI Call Cells | Real managed native services execute functions at the data through the same service model. |
-| 0.7 | Transport independence and NATS | Complete NATS-only cluster operation and effective Raft timing profiles follow a measured transport baseline. |
-| 0.8 | Veilid-only networking | The complete cluster workload works over Veilid alone within a measured envelope. |
-| 0.9 | Customer-installable service products | A separately released service completes installation, operation, upgrade, rollback and removal through one lifecycle. |
-| 1.0 | Production-supported release | Named profiles have supported correctness, durability, usable backup/restore/PITR, compatibility and capacity guarantees. |
+| 0.4.3 - 0.4.5 | Published stability, consensus economics and release apparatus | Land Multi-Raft batching and fused-Ready improvements, durable-rejoin and rolling-restart fixes, release apparatus consolidation, and matched GCP/lab measurements (`v0.4.5`). |
+| 0.4.6 | Stabilization, ReadIndex and execution economics | Close bounded v0.4.6 stabilization and testing-economics repairs, then land canonical quorum-backed ReadIndex and read authority, measured Call Cell / transaction round-trip elimination, dormant metadata cleanup and sharded logical transaction custody groundwork before minting `0.4.6`. |
+| 0.5 | Standard HTTP services, initial recovery and pilot-ready operation | Hono/Fetch authoring, remaining query and practical-service journeys, reproducible measured comparisons, working latency groups with topology-scoped locality diagnostics, authenticated/encrypted node transport, and the smallest credible user backup/restore and rolling-upgrade journey. |
+| 0.6 | Customer-installable WASM services and versioned activation | A separately released WASM service completes installation, versioned activation, draining, health-gated upgrade/rollback, diagnostics, redacted support bundles and removal through one lifecycle (moved ahead of 1.0). |
+| 1.0 | Production-supported release | Named profiles have supported correctness, durability, full backup/restore/PITR, compatibility and capacity guarantees without blocking on OCI or alternate transports. |
 | 1.1 | Broader SQL compatibility | Additional SQL and ordered-index features preserve the established distributed contracts. |
 | 1.2 | AGPL cross-region qualification and enterprise operations | Open regional durability/locality profiles are measured; separate enterprise identity, policy, fleet, billing and release-governance services have explicit contracts. |
+| 1.3 | Native OCI Call Cells | Real managed native services execute functions at the data through the same service model (relocated after 1.0). |
+| 1.4 | Transport independence and NATS | Complete NATS-only cluster operation and effective Raft timing profiles follow a measured transport baseline (relocated after 1.0). |
+| 1.5 | Veilid-only networking | The complete cluster workload works over Veilid alone within a measured envelope (relocated after 1.0). |
 | 2.0 | Deeper distributed execution and planning | Dynamic multi-stage execution, advanced planning and the complete Scenario B comparison are demonstrated. |
 | 2.1 | Specialized search services | Vector, full-text, spatial and related services have their own semantics, lifecycle and acceptance. |
 
@@ -142,7 +147,22 @@ here. This release does not close all Queryable Core axes, the full distributed
 service journey, standard HTTP authoring or the remaining stable-core acceptance.
 Those obligations remain visible in 0.5 with their original owners and evidence.
 
-## Planned - 0.5 Standard HTTP services and pilot-ready operation
+## Planned - 0.4.6 Stabilization, ReadIndex and execution economics
+
+Before minting 0.4.6, close the bounded stabilization and testing-economics
+repairs (strict partition-map completeness, proof-continuation repair, bounded
+HTTP keep-alive socket retirement, package-deployment congestion isolation and
+physical qualification closure) and pivot into the highest-leverage core
+simplification and execution-economics primitives:
+
+- canonical quorum-backed ReadIndex and read authority bound to the actual
+  SQLite snapshot boundary, enabling linearizable reads without writes and
+  eligible follower-local execution;
+- measured Call Cell and single-partition transaction round-trip elimination;
+- dormant metadata provisioning cleanup and lower fixed metadata consensus costs;
+- independently scalable sharded logical transaction custody groundwork.
+
+## Planned - 0.5 Standard HTTP services, initial recovery and pilot-ready operation
 
 Complete the remaining query and service promises through their existing owners
 and qualify them together within the pilot operating envelope. This allocation
@@ -304,87 +324,30 @@ before implementation; they supply no main integration or bounded-growth credit.
 - Provide one operational view of requests, shard runs, placement, retries and
   failures, plus index build/state and live-query dependency/frontier diagnostics.
 
-Completion includes a fresh-install journey and failure, recovery, upgrade and
-exit rehearsals. The supported AGPL backup/restore/PITR mechanisms are assigned to 1.0;
-commercial verification and operating services may consume them. Pilot
-recovery limitations and independent export/reload procedures must already
-be explicit here. See
+Completion includes a fresh-install journey, the smallest credible user
+backup/restore journey (integrity-verified export and restore into a fresh
+deployment under explicit consistency limits), and failure, recovery, rolling
+upgrade and exit rehearsals. Full point-in-time recovery (PITR) and production
+disaster-recovery guarantees remain assigned to 1.0; commercial verification and
+operating services may consume the same open recovery API. See
 [Operations Readiness](docs/operations-readiness.md),
 [Migration and Adoption](docs/migration.md), and [Security](docs/security.md).
 
-At this milestone, choose the first intended production workload and review
-whether OCI and every alternative transport must precede 1.0. The current
-0.6-0.9 allocations remain chronological predecessors. Accelerating 1.0 requires
-an explicit coordinated version reallocation; this review alone moves no work.
+Secure, recoverable operation and the installable WASM service lifecycle (0.6)
+now precede 1.0, while Native OCI Call Cells (1.3), NATS-only networking (1.4)
+and Veilid-only networking (1.5) follow 1.0 rather than blocking a secure,
+recoverable production release.
 
-## Planned - 0.6 Native OCI Call Cells
+## Planned - 0.6 Customer-installable WASM services and versioned activation
 
-Run code with genuine native dependencies at the selected data through the
-existing Artifact / Binding / Cell model. This release owns both minimum safe
-managed OCI activation and the native invocation path.
+A separately released WASM service can be installed, version-activated, drained,
+upgraded, rolled back and removed without a repository checkout or a second
+service manager (moved ahead of 1.0 without waiting on OCI or alternate
+transports):
 
-- Verify signed immutable package/revision identity, compatibility, dependencies
-  and required configuration before activation.
-- Pull, start, inspect, health-check, restart, replace, stop and remove the exact
-  revision through one lifecycle, with diagnostics and desired-state reconciliation.
-- Provide a code-first native SDK and authenticated application-initiated broker
-  channel; handler-originated and direct calls converge on the existing
-  distributed invocation owner.
-- Preserve bounded context, identity, deadlines, emit/reduce, nested calls and
-  typed failures across WASM and OCI, including necessary request continuity
-  and duplicate-effect protection.
-- Read each shard's local partition replica before native execution. Keep loaded
-  models, process globals and native heaps disposable warm cache.
-- Prove worker-loss/retry ambiguity honestly: managed result visibility does not
-  make arbitrary external side effects exactly-once.
-
-Completion requires a multi-node genuine-native-library workload and a second
-materially different language/runtime. The OCI host agent remains lifecycle-only;
-it does not own partition routing, scheduling or retries. 0.9 extends this
-working substrate into the complete customer service-product lifecycle. See
-[Native OCI Call Cells](architecture/native-oci-call-cells.md).
-
-## Planned - 0.7 Transport independence and NATS
-
-Complete the networking work in dependency order within this release:
-
-1. Finish N0's physical baseline, including traffic attribution, per-peer timing,
-   pressure and desired-versus-effective Raft timing observations.
-2. Establish N1's narrow peer-link boundary while preserving WebSocket semantics
-   and one routing/delivery owner.
-3. Prove NATS-only formation, SQL/service calls, replication, CDC, snapshot/bulk
-   transfer, split/merge, restart, broker loss and seed-loss recovery.
-4. Prove effective configurable static Raft timing profiles for the supported
-   workload and latency envelope.
-
-The selected transport carries the complete workload with no hidden inter-node
-fallback. Completion includes inherited security, bounded pressure/bulk behavior
-and physical failure/recovery evidence. Existing component measurements are
-inputs, not full baseline certification. The preserved
-[networking preparation](https://github.com/psvensson/lagrange/pull/145) must be
-reconciled with consumed owner contracts during integration and with the
-accepted predecessor baseline for milestone acceptance.
-
-## Planned - 0.8 Veilid-only networking
-
-Consume 0.7's transport and timing contracts to deliver standalone Veilid
-operation: bounded small-frame and bulk transfer, private-route lifecycle,
-identity, cancellation, pressure and complete cluster workload support.
-
-Completion requires formation, SQL/services, replication, CDC, snapshot catch-up,
-topology change, restart and route-loss recovery over Veilid alone, plus measured
-resource, latency and failure bounds. NATS or WebSocket is not a required
-inter-node fallback. Backend availability does not establish the cross-region
-support profiles assigned to 1.2.
-
-## Planned - 0.9 Customer-installable service products
-
-A signed separately released service can be installed and operated without a
-repository checkout or a second service manager. Consume the working lifecycle
-and native execution delivered in 0.6 and complete:
-
-- one idempotent install/status/remove/upgrade surface, with health-gated rollout
-  and rollback to a known-good immutable revision;
+- one idempotent install/status/remove/upgrade surface, with stable service
+  identity, versioned activation, draining and health-gated rollback to a
+  known-good immutable revision;
 - stable configuration, diagnostics and metrics contribution contracts;
 - customer-inspectable support bundles with bounded content and redaction;
 - customer-controlled telemetry/export plumbing, independent of licensing;
@@ -400,7 +363,8 @@ not silently classify Lagrange AI or another unclassified product.
 
 ## Planned - 1.0 Production-supported release
 
-Support named configurations with explicit, evidenced guarantees:
+Support named configurations with explicit, evidenced guarantees without
+blocking on OCI (1.3), NATS-only (1.4) or Veilid-only (1.5):
 
 - durability, availability, consistency, recovery, balance and capacity contracts;
 - stable service, SQL, upgrade and support policies;
@@ -453,6 +417,28 @@ consume the same public core operations; loss or expiry of a commercial
 controller cannot disable replication, safety, ordinary recovery or current
 policy enforcement. Lagrange Images remains an optional consumer, not a
 dependency. The [Edition Matrix](edition-matrix.md) governs ownership.
+
+## Planned - 1.3 Native OCI Call Cells
+
+Relocated after 1.0 so native container runtime expansion does not block a
+secure, recoverable production release. Run code with genuine native
+dependencies at the selected data through the existing Artifact / Binding / Cell
+model, with minimum safe managed OCI activation, authenticated local broker
+invocation, and multi-language conformity. See
+[Native OCI Call Cells](architecture/native-oci-call-cells.md).
+
+## Planned - 1.4 Transport independence and NATS
+
+Relocated after 1.0. Complete N0 physical baseline, N1 narrow peer-link
+boundary, complete NATS-only cluster transport, and effective configurable
+static Raft timing profiles without hidden inter-node fallback.
+
+## Planned - 1.5 Veilid-only networking
+
+Relocated after 1.0. Consume 1.4's transport and timing contracts to deliver
+standalone Veilid operation across formation, SQL/services, replication, CDC,
+snapshot catch-up, topology change, restart and route-loss recovery over Veilid
+alone.
 
 ## Planned - 2.0 Deeper distributed execution and planning
 

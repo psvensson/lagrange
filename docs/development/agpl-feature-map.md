@@ -102,8 +102,9 @@ Two rules keep the ids durable:
 When a feature moves to another delivery milestone, its existing row ID is
 preserved. The containing milestone supplies the current version assignment;
 the version-shaped ID prefix records its original identity. In particular,
-`RM-2.0-minimal-deployment-surface` remains the historical ID for the substrate
-consumed by 0.6. New work must not infer delivery order from an ID prefix.
+`RM-2.0-minimal-deployment-surface` and `RM-0.6-*` retain their historical IDs
+under 1.3, `RM-0.7-*` under 1.4, `RM-0.8-*` under 1.5, and `RM-0.9-*` under
+0.6. New work must not infer delivery order from an ID prefix.
 
 This roadmap still does not certify proof; for an id'd row in flight, the live
 status is the linked Quest record and retained evidence, not the row's symbol.
@@ -339,16 +340,32 @@ while false performance claims are corrected here. This release
 does not discharge all of stabilization Q17. Versions are assigned through
 `RELEASE.md`; this scope map is not a release receipt.
 
+## Phase 0.4.6 — Stabilization, Read Authority And Execution Economics
+
+Published patch releases `0.4.2` through `0.4.5` (`9e176795e`) landed packaging
+fixes, release-apparatus consolidation, Multi-Raft batching/fused-Ready
+economics, durable-rejoin and rolling-restart blocker closures, and matched
+local/GCP measurements (recorded in `CHANGELOG.md`). Before minting `0.4.6`,
+complete the bounded `0.4.6` stabilization and testing-economics repairs and
+pivot directly into canonical read authority and coordination-cost reduction:
+
+| Id | Item | Roadmap state | Scope notes |
+|----|------|---------------|-------------|
+| RM-0.4-stabilization-046 | Bounded 0.4.6 stabilization, apparatus and physical qualification closure | 🔧 | Strict partition-map completeness, proof-continuation exit-75 repair, bounded HTTP benchmark keep-alive retirement, package-deployment congestion isolation, bounded testing-economics repairs, `fresh-formation-user-table-routability` three-consecutive-pass closure, and matched local product qualification. |
+| RM-0.4-read-authority-and-economics | Quorum-backed ReadIndex, Call Cell / transaction round-trip reduction, and metadata simplification | 🔧 | Required before minting `0.4.6`. Canonical quorum-backed `ReadIndex` bound to the actual SQLite snapshot boundary (enabling linearizable reads without writes and eligible follower-local execution), measured single-partition transaction and Call Cell round-trip reduction, dormant metadata provisioning audit (`live_queries`, `code`, `service_timers`, `package_registry_mappings`, `package_registry_overrides`), and sharded logical transaction custody (`TransactionCustodyBarrier`) / lower fixed metadata consensus costs. Specs: `solve/specs/consensus-and-execution-economics/read-authority.md`, `solve/specs/consensus-and-execution-economics/metadata-consensus.md`, `solve/specs/consensus-and-execution-economics/multi-raft-economics.md`. |
+
 ---
 
-## Phase 0.5 — Standard HTTP Services And Pilot-Ready Operation
+## Phase 0.5 — Standard HTTP Services, Initial Recovery And Pilot-Ready Operation
 
 Complete the remaining Queryable Core, practical-service, developer-journey and
-comparison obligations, together with Hono/Fetch authoring and the existing
-secure pilot operating envelope. This is the first pilot boundary; 0.9
-integrates the complete service product and 1.0 adds production support
-guarantees. Historical row prefixes are preserved identities, not separate
-current version assignments.
+comparison obligations, together with Hono/Fetch authoring, authenticated and
+encrypted transport, and the smallest credible user backup/restore and
+release-pair upgrade journey. Per the user-authorized roadmap reordering
+(15 December 2026), secure recoverable operation and installable WASM service
+lifecycle (`0.5` -> `0.6` -> `1.0`) precede alternate execution substrates and
+transports (`1.3` OCI, `1.4` NATS-only, `1.5` Veilid-only). Historical row
+prefixes are preserved identities, not separate current version assignments.
 This is an allocation of unfinished acceptance, not a new query-feature
 authorization or a claim that implemented index, locking-read or live-query
 components are absent. Preserve delivered implementations and accepted proof;
@@ -572,7 +589,8 @@ authority.
 | RM-0.5-pilot-pg-authentication | Pilot PostgreSQL authentication and TLS | 🔲 | Qualify the selected driver/authentication profile, including SCRAM where required; preserve explicit trust/password/TLS limits. Enterprise identity integration remains 1.2. Contract: `architecture/postgres-wire.md`. |
 | RM-0.5-pilot-latency-groups | Working latency groups in the pilot envelope | 🔲 | Qualify automatic group formation and membership changes, group-aware routing/placement, representative traffic propagation and public locality diagnostics under the declared pilot topology and failures. Reuse canonical topology owners; latency groups do not assert geography or sovereignty, and named physically qualified cross-region profiles remain 1.2 AGPL work. A bounded owner/spec and proof are required; contract: `docs/operations-readiness.md`. |
 | RM-0.5-pilot-recovery-envelope | Bounded logs and pilot recovery certification | 🔲 | Qualify message-group compaction and multi-machine soak/recovery using delivered mechanisms and the inherited retention obligations completed by the stabilization owner. Reconcile the preserved system-table-retention proposals; require owner-defined safe horizons, refusal of retired operation identities and recoverable outcomes across lost replies. Coordinate the pilot's bounded execution/cancellation proof without cancelling committed apply. Name supported topology, capacity and fault cases; do not defer initial pilot proof to 0.9. Contracts: `docs/operations-readiness.md` and `solve/specs/pilot-readiness-and-public-proof/requirements.md`. |
-| RM-0.5-pilot-migration-upgrades | Pilot migration, upgrade and exit procedures | 🔲 | Data load, shadowing, cutover, rollback/exit and supported release-pair upgrade/downgrade rehearsals. Full user backup/restore/PITR mechanisms remain later AGPL 1.0 work; pilot export/reload limits must be explicit. Contract: `docs/migration.md`. |
+| RM-0.5-pilot-migration-upgrades | Pilot migration, rolling upgrade and exit procedures | 🔲 | Data load, shadowing, cutover, rollback/exit and supported release-pair rolling upgrade/downgrade rehearsals brought forward ahead of OCI and alternate transports. Contract: `docs/migration.md`. |
+| RM-0.5-pilot-basic-backup-restore | Smallest credible user backup and restore journey | 🔲 | Brought forward ahead of OCI/NATS/Veilid (authorized 15 December 2026): cluster-level user backup export with integrity verification and verified restore into a fresh deployment under explicit consistency limits. Full point-in-time recovery (PITR) and production disaster-recovery guarantees remain in 1.0 (`RM-1.0-user-recovery-mechanisms`). |
 | RM-0.5-pilot-driver-certification | Named PostgreSQL-driver and SQL profiles | 🔲 | Certify the declared current subset and necessary metadata through actual drivers. Keep framing/catalog behavior within the existing adapter; qualify cancellation and any table-valued call alias with canonical authorization, stable prepared-result shape and named pooler configuration. Current admitted-description defects are 0.4.1 repairs. Broader catalogs, window functions, sequences and index syntax are assigned to 1.1. Contract: `architecture/postgres-wire.md`. |
 | RM-0.5-pilot-operational-view | One public operating and diagnostics view | 🔲 | Correlate requests, shard runs, partials, placement, retries and typed failures; expose index state/build failures and live-query dependencies/frontiers/maintenance mode. Standard metrics/traces and export remain Community; paid fleet reporting is separate. |
 
@@ -594,111 +612,33 @@ one does not close the others or waive this operating envelope.
 The 0.6 milestone consumes working `lagrange cluster init`, `lagrange node start`,
 `lagrange cluster join`, a local-cluster tutorial and aligned public package/CLI
 naming. Preserve these pilot operator prerequisites for release acceptance;
-independent bounded implementation follows the concurrency rule above. Phase
-0.6 remains the first versioned service-runtime expansion after these basics.
+independent bounded implementation follows the concurrency rule above.
 
-At 0.5, choose the first intended production workload and review whether OCI and
-every alternative transport must precede 1.0. Until an explicit coordinated
-version reallocation changes this map and the other planning surfaces, 0.6-0.9
-retain their existing scope and remain chronological predecessors. The review
-alone does not move a feature or relax a production guarantee.
-
----
-
-## Phase 0.6 — Native OCI Call Cells
-
-*"Keep the customer's runtime; move the selected function to the data."*
-
-Complete the minimum safe real OCI lifecycle, then invoke native functions
-through the existing Artifact / Binding / Cell and Call Cell owners. Package
-trust, compatibility/configuration admission, health, instance identity and
-cleanup are prerequisites here. Full customer rollout/support operation is
-0.9; advanced providers and cost-aware placement are 2.0.
-
-| Id | Item | Roadmap state | Scope notes |
-|----|------|---------------|-------------|
-| RM-2.0-minimal-deployment-surface | Existing unified artifact / binding / cell substrate | ✅ | Historical row ID retained. Schema-v3 Artifacts, immutable schema-v2 Bindings and reconciled Cells are existing material; provider execution still needs its own proof. Contract: `architecture/minimal-deployment-surface.md`. |
-| RM-0.6-verified-oci-package | Verified immutable OCI acquisition | 🔲 | Digest/signature verification, fetch/extraction and media-type dispatch for WASM versus container artifacts through one package path. Contracts: `architecture/lagrange-service-manifest.md`, `architecture/lagrange-service-registry.md`. |
-| RM-0.6-activation-preflight | Compatibility, dependency and configuration preflight | 🔲 | Complete manifest schema/validation, config schema, capability admission and required kernel/service dependencies before activation. A manifest declares requirements; it cannot grant itself authority. |
-| RM-0.6-install-reconciliation | Installation intent and runtime reconciliation | 🔲 | Desired/actual catalog state, installation reconciler, bounded health/probes, typed failures and idempotent basic install/status/remove. Catalog presence alone is not readiness. |
-| RM-0.6-managed-oci-activation | Real managed OCI activation | 🔧 | Pull/create/start/inspect/health-check/stop/remove/replace a pinned `oci_container` revision through `ServiceRuntimeLifecycle`, with bounded resources and restart cleanup. Spec: `solve/specs/service-portability-ladder/`; host contract: `architecture/oci-runtime-host-contract.md`. |
-| RM-0.6-call-continuity | Provider-neutral request continuity and failover | 🔲 | Ready-actual replacement, route continuity, receiver revalidation, durable effect deduplication and bounded stale-route recovery are prerequisites for OCI. Spec: `solve/specs/request-invocation-partitioning/`. |
-| RM-0.6-native-oci-call-cells | Native OCI Call Cells | 🔧 | Handler-originated SDK calls and direct `CALL BINDING` converge on `CallCellInvoker`. Local batch/fence/reduce ownership remains shared; `ServiceRuntimeLifecycle.invoke()` reaches `OciContainerDriver.invoke()` and an authenticated application-initiated broker stream. Architecture: `architecture/native-oci-call-cells.md`; sequence: `solve/specs/service-portability-ladder/tasks.md` Phase 5. |
-| RM-0.6-native-dev-observation | Native development and runtime observation | 🔲 | OCI dev logging plus exact instance/revision, health, endpoint and basic diagnostics through existing service owners. No separate container supervisor. |
-
-The existing unified lifecycle, built-in services, kernel-internal provider and
-`wasm_component` provider are reused. The kernel-internal provider remains
-unavailable to customer installations. Native process globals/models/heaps are
-disposable warm cache; arbitrary external effects require application
-idempotency under the documented retry/ambiguity contract.
-
-### Phase 0.6 Exit Criteria
-
-A real managed service is verified, admitted, started, observed, recovered and
-removed through the ordinary lifecycle. Its handler-originated and direct
-calls execute a genuine native dependency on multiple partition hosts, read
-locally before native invocation, preserve exact revision identity, and expose
-honest worker-loss/retry outcomes. A second materially different language
-conforms to the same broker/context contract without another execution owner.
+Per the user-authorized roadmap reordering (15 December 2026), secure
+recoverable operation and the WASM-first installable service lifecycle (`0.6`)
+now precede `1.0`, while Native OCI Call Cells (`1.3`), NATS-only (`1.4`) and
+Veilid-only (`1.5`) follow `1.0` rather than blocking a secure, recoverable
+production release.
 
 ---
 
-## Phase 0.7 — NATS Transport and Effective Timing
-
-*"Run the complete cluster through NATS with explicit operating timing."*
-
-Consume retained N0 measurements and complete N1's transport-independent
-foundation before NATS implementation. The published
-[N0/N1 planning proposal](https://github.com/psvensson/lagrange/pull/145) remains
-preparation evidence; version assignment does not certify its implementation.
-
-| Id | Item | Roadmap state | Scope notes |
-|----|------|---------------|-------------|
-| RM-0.7-transport-foundation | N0/N1 baseline and transport-independent contract | 🔲 | Reconcile measurements against the candidate and seal peer identity, delivery, cancellation, pressure and lifecycle behavior at existing transport owners. |
-| RM-0.7-nats-only | Complete NATS-only cluster transport | 🔲 | Formation, consensus, control, SQL/service and CDC traffic operate through NATS without a required second transport; reuse existing semantic owners. |
-| RM-0.7-effective-static-timing | Effective configurable static timing | 🔲 | Validated timing settings reach the actual Raft/transport owners and diagnostics. Prove the supported latency envelope; merely exposing configuration fields is insufficient. |
-
-### Phase 0.7 Exit Criteria
-
-The supported cluster workloads and failure/reconnect/restart cases succeed
-with NATS as the sole transport. Effective timing and security/pressure behavior
-are observable and measured against the declared profile. Adaptive tuning is
-not implied by the static configuration contract.
-
----
-
-## Phase 0.8 — Veilid Transport
-
-*"Run the complete cluster through Veilid alone."*
-
-| Id | Item | Roadmap state | Scope notes |
-|----|------|---------------|-------------|
-| RM-0.8-veilid-only | Complete Veilid-only cluster transport | 🔲 | Extend the 0.7 transport contract without another routing/consensus owner. Veilid may be the only configured transport; NATS/WebSocket assistance is not required. |
-| RM-0.8-veilid-operating-envelope | Veilid resource and recovery qualification | 🔲 | Measure bandwidth, latency, reconnect/routing recovery, pressure and security on the supported topology; report availability limits and effective timing through existing diagnostics. |
-
-### Phase 0.8 Exit Criteria
-
-A Veilid-only multi-machine cluster completes the supported application and
-failure workloads with bounded resources and an evidence-backed operating
-envelope. Transport mixing is not an acceptance prerequisite.
-
----
-
-## Phase 0.9 — Installable Service Product and Qualification
+## Phase 0.6 — Installable Service Product and Versioned Activation
 
 *"Install, operate, upgrade and support a separately released service."*
 
-This milestone completes the customer service product on 0.6's safe managed
-runtime and the supported transports. It has one common implementation path
-for Community and commercial consumers. Contract:
-`solve/specs/installable-service-product-platform/contract.md`.
+This milestone completes the customer WASM service product lifecycle (including
+stable service identity with versioned activation, draining and health-gated
+rollback) ahead of `1.0` without waiting on Native OCI (`1.3`) or alternate
+transports (`1.4` / `1.5`). Historical `RM-0.9-*` row IDs are preserved intact.
+It has one common implementation path for Community and commercial consumers.
+Contract: `solve/specs/installable-service-product-platform/contract.md`.
 
 | Id | Item | Roadmap state | Scope notes |
 |----|------|---------------|-------------|
 | RM-0.9-stable-service-api | Stable public service contract | 🔲 | Version manifest registration, lifecycle hooks, replicated service state, CDC subscription, admin registration and capability contracts. Reuse `solve/specs/service-portability-ladder/kernel-platform-api-v0.md`; do not add a second API owner. |
-| RM-0.9-service-upgrade-rollback | Health-gated upgrade and rollback | 🔲 | Immutable revision transitions, migration compatibility, declared rollout strategies, restart recovery and rollback to a prior known-good revision only while safe. |
+| RM-0.9-service-upgrade-rollback | Health-gated upgrade, versioned activation and rollback | 🔲 | Immutable revision transitions, draining, migration compatibility, declared rollout strategies, restart recovery and rollback to a prior known-good revision only while safe. |
 | RM-0.9-service-management-ux | Complete install/status/remove/upgrade surface | 🔲 | Idempotent SQL/CLI operations, revision/instance inspection, drain/cleanup and durable typed failure queryability. Complete the existing lifecycle SQL/catalog path rather than equating recorded installation with running service. |
-| RM-0.9-registry-offline-operation | Registry management and mirrored/air-gapped operation | 🔲 | Registry add/list/remove, priority/auth, verified local OCI layouts, offline trust and upgrades from customer-controlled artifacts. Native distributed artifact storage is assigned to 2.0. |
+| RM-0.9-registry-offline-operation | Registry management and mirrored/air-gapped operation | 🔲 | Registry add/list/remove, priority/auth, verified local artifact layouts, offline trust and upgrades from customer-controlled artifacts. Native distributed artifact storage is assigned to 2.0. |
 | RM-0.9-service-diagnostics-support | Diagnostics and customer-inspectable support bundles | 🔲 | Stable service health/metrics/failure contribution, versioned local bundles, bounded collection, redaction and contributor-failure isolation. Submission is a separate explicit action. |
 | RM-0.9-service-telemetry-contribution | Customer-controlled telemetry contribution | 🔲 | One local contribution/export boundary including standard Prometheus/OpenTelemetry-compatible output, explicit customer destination policy and telemetry/licensing separation. Managed retention, fleet analytics and reporting may be external services. |
 | RM-0.9-commercial-extension-seams | Entitlement and external-reference integration contracts | 🔲 | Community consumes typed external assertions and opaque references. Offline entitlement policy/verification and paid providers remain external; Enterprise secret/KMS and policy implementations are assigned to 1.2. |
@@ -718,7 +658,7 @@ acceptance candidate in the platform contract; its currently unclassified
 edition/implementation home must be resolved before implementation, without
 moving its workload into AGPL scope by implication.
 
-### Phase 0.9 Exit Criteria
+### Phase 0.6 Exit Criteria
 
 A real signed service passes the common lifecycle, recovery, health-gated
 upgrade/rollback, redacted support and offline-operation journey without a
@@ -732,10 +672,12 @@ runtime state. Earlier pilot and provider guarantees remain qualified.
 
 *"Companies can operate the declared product profile under explicit support guarantees."*
 
-Production support builds on the already qualified query, service, transport
-and installable-product capabilities. It does not reopen their initial
-implementation. Broader SQL syntax is 1.1; named AGPL regional support and separate
-enterprise administration outcomes are assigned explicitly to 1.2.
+Production support builds on the already qualified query, read-authority,
+secure pilot recovery (`0.5`), and installable WASM service (`0.6`)
+capabilities. It does not require Native OCI (`1.3`), NATS-only (`1.4`) or
+Veilid-only (`1.5`) as mandatory predecessors. Broader SQL syntax is 1.1; named
+AGPL regional support and separate enterprise administration outcomes are
+assigned explicitly to 1.2.
 
 ### 1. Production Guarantees
 
@@ -833,6 +775,81 @@ operating bounds and generic reference seams remain prerequisites.
 Commercial management cannot become another scheduler, service lifecycle,
 recovery engine or authorization authority; it cannot disable running cluster
 safety when absent or expired.
+
+---
+
+## Phase 1.3 — Native OCI Call Cells
+
+*"Keep the customer's runtime; move the selected function to the data."*
+
+Relocated after `1.0` per the 15 December 2026 roadmap reordering so OCI
+expansion never blocks a secure, recoverable production release (historical
+`RM-0.6-*` and `RM-2.0-minimal-deployment-surface` row IDs preserved intact).
+Complete the minimum safe real OCI lifecycle, then invoke native functions
+through the existing Artifact / Binding / Cell and Call Cell owners.
+
+| Id | Item | Roadmap state | Scope notes |
+|----|------|---------------|-------------|
+| RM-2.0-minimal-deployment-surface | Existing unified artifact / binding / cell substrate | ✅ | Historical row ID retained. Schema-v3 Artifacts, immutable schema-v2 Bindings and reconciled Cells are existing material; provider execution still needs its own proof. Contract: `architecture/minimal-deployment-surface.md`. |
+| RM-0.6-verified-oci-package | Verified immutable OCI acquisition | 🔲 | Digest/signature verification, fetch/extraction and media-type dispatch for WASM versus container artifacts through one package path. Contracts: `architecture/lagrange-service-manifest.md`, `architecture/lagrange-service-registry.md`. |
+| RM-0.6-activation-preflight | Compatibility, dependency and configuration preflight | 🔲 | Complete manifest schema/validation, config schema, capability admission and required kernel/service dependencies before activation. A manifest declares requirements; it cannot grant itself authority. |
+| RM-0.6-install-reconciliation | Installation intent and runtime reconciliation | 🔲 | Desired/actual catalog state, installation reconciler, bounded health/probes, typed failures and idempotent basic install/status/remove. Catalog presence alone is not readiness. |
+| RM-0.6-managed-oci-activation | Real managed OCI activation | 🔧 | Pull/create/start/inspect/health-check/stop/remove/replace a pinned `oci_container` revision through `ServiceRuntimeLifecycle`, with bounded resources and restart cleanup. Spec: `solve/specs/service-portability-ladder/`; host contract: `architecture/oci-runtime-host-contract.md`. |
+| RM-0.6-call-continuity | Provider-neutral request continuity and failover | 🔲 | Ready-actual replacement, route continuity, receiver revalidation, durable effect deduplication and bounded stale-route recovery are prerequisites for OCI. Spec: `solve/specs/request-invocation-partitioning/`. |
+| RM-0.6-native-oci-call-cells | Native OCI Call Cells | 🔧 | Handler-originated SDK calls and direct `CALL BINDING` converge on `CallCellInvoker`. Local batch/fence/reduce ownership remains shared; `ServiceRuntimeLifecycle.invoke()` reaches `OciContainerDriver.invoke()` and an authenticated application-initiated broker stream. Architecture: `architecture/native-oci-call-cells.md`; sequence: `solve/specs/service-portability-ladder/tasks.md` Phase 5. |
+| RM-0.6-native-dev-observation | Native development and runtime observation | 🔲 | OCI dev logging plus exact instance/revision, health, endpoint and basic diagnostics through existing service owners. No separate container supervisor. |
+
+### Phase 1.3 Exit Criteria
+
+A real managed OCI service is verified, admitted, started, observed, recovered
+and removed through the ordinary lifecycle. Its handler-originated and direct
+calls execute a genuine native dependency on multiple partition hosts, read
+locally before native invocation, preserve exact revision identity, and expose
+honest worker-loss/retry outcomes. A second materially different language
+conforms to the same broker/context contract without another execution owner.
+
+---
+
+## Phase 1.4 — NATS Transport and Effective Timing
+
+*"Run the complete cluster through NATS with explicit operating timing."*
+
+Relocated after `1.0` per the 15 December 2026 roadmap reordering (historical
+`RM-0.7-*` row IDs preserved intact). Consume retained N0 measurements and
+complete N1's transport-independent foundation before NATS implementation.
+
+| Id | Item | Roadmap state | Scope notes |
+|----|------|---------------|-------------|
+| RM-0.7-transport-foundation | N0/N1 baseline and transport-independent contract | 🔲 | Reconcile measurements against the candidate and seal peer identity, delivery, cancellation, pressure and lifecycle behavior at existing transport owners. |
+| RM-0.7-nats-only | Complete NATS-only cluster transport | 🔲 | Formation, consensus, control, SQL/service and CDC traffic operate through NATS without a required second transport; reuse existing semantic owners. |
+| RM-0.7-effective-static-timing | Effective configurable static timing | 🔲 | Validated timing settings reach the actual Raft/transport owners and diagnostics. Prove the supported latency envelope; merely exposing configuration fields is insufficient. |
+
+### Phase 1.4 Exit Criteria
+
+The supported cluster workloads and failure/reconnect/restart cases succeed
+with NATS as the sole transport. Effective timing and security/pressure behavior
+are observable and measured against the declared profile. Adaptive tuning is
+not implied by the static configuration contract.
+
+---
+
+## Phase 1.5 — Veilid Transport
+
+*"Run the complete cluster through Veilid alone."*
+
+Relocated after `1.0` per the 15 December 2026 roadmap reordering (historical
+`RM-0.8-*` row IDs preserved intact).
+
+| Id | Item | Roadmap state | Scope notes |
+|----|------|---------------|-------------|
+| RM-0.8-veilid-only | Complete Veilid-only cluster transport | 🔲 | Extend the 1.4 transport contract without another routing/consensus owner. Veilid may be the only configured transport; NATS/WebSocket assistance is not required. |
+| RM-0.8-veilid-operating-envelope | Veilid resource and recovery qualification | 🔲 | Measure bandwidth, latency, reconnect/routing recovery, pressure and security on the supported topology; report availability limits and effective timing through existing diagnostics. |
+
+### Phase 1.5 Exit Criteria
+
+A Veilid-only multi-machine cluster completes the supported application and
+failure workloads with bounded resources and an evidence-backed operating
+envelope. Transport mixing is not an acceptance prerequisite.
 
 ---
 
