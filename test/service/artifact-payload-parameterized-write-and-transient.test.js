@@ -580,7 +580,8 @@ test('writeChunkIdempotently checks owner-fact readback when affectedRows !== 1 
 
 test('multi-MB production chunk-size artifact payload upload round-trips with verified per-chunk and full SHA-256 digests',
   async (t) => {
-    const totalBytes = (3 * ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES) + (512 * 1024);
+    const totalBytes = (3 * 1024 * 1024) + (512 * 1024);
+    const expectedChunkCount = Math.ceil(totalBytes / ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES);
     const payloadBytes = Buffer.alloc(totalBytes);
     for (let i = 0; i < totalBytes; i += 4096) {
       payloadBytes.writeUInt32BE(i, i);
@@ -599,7 +600,8 @@ test('multi-MB production chunk-size artifact payload upload round-trips with ve
       mediaType: 'application/octet-stream',
       payloadDigest,
     });
-    t.equal(putResult.chunkCount, 4, '3.5 MiB splits into 4 production 1 MiB chunks');
+    t.equal(putResult.chunkCount, expectedChunkCount,
+      `3.5 MiB splits into ${expectedChunkCount} production 256 KiB chunks`);
     t.equal(putResult.totalSize, totalBytes, 'putPayload records exact total byte size');
     t.equal(putResult.payloadDigest, payloadDigest, 'putPayload returns payloadDigest');
 
@@ -607,8 +609,9 @@ test('multi-MB production chunk-size artifact payload upload round-trips with ve
       'SELECT chunk_number, chunk_digest, chunk_size FROM artifact_payload_chunks ' +
       'WHERE payload_digest = ? ORDER BY chunk_number',
     ).all(payloadDigest);
-    t.equal(storedChunks.length, 4, 'all 4 chunks persisted in SQLite');
-    for (let index = 0; index < 4; index += 1) {
+    t.equal(storedChunks.length, expectedChunkCount,
+      `all ${expectedChunkCount} chunks persisted in SQLite`);
+    for (let index = 0; index < expectedChunkCount; index += 1) {
       const start = index * ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES;
       const end = Math.min(start + ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES, totalBytes);
       const slice = payloadBytes.subarray(start, end);

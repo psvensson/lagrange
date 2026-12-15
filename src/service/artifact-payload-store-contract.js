@@ -11,8 +11,12 @@ import {
 } from '../partition/partition-write-kernel.js';
 
 const ARTIFACT_PAYLOAD_KIB = 1024;
+// 256 KiB raw chunks encode to ~360-420 KiB Raft AppendEntries frames, staying
+// strictly below the 1 MiB primary-socket background high-water mark so
+// concurrent control-plane writes (service_revisions, service_packages) and
+// user SQL RPCs are never backpressured by artifact replication.
 const ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES =
-  ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
+  256 * ARTIFACT_PAYLOAD_KIB;
 const ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES =
   256 * ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
 const ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS = 32;

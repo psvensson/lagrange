@@ -45,7 +45,6 @@ import {
 } from '../test-helpers/artifact-payload-store-fixture.js';
 
 const CONFLICTING_CHUNK_SIZE = 4;
-const ONE_MIB = 1024 * 1024;
 const MEDIA_TYPE = 'application/wasm';
 const OTHER_MEDIA_TYPE = 'application/octet-stream';
 // 37 bytes -> 5 chunks of 8, 8, 8, 8, 5 at TEST_CHUNK_SIZE.
@@ -178,8 +177,8 @@ test('putPayload chunks, seals, and getSealedPayload round-trips a ' +
   t.equal(read.mediaType, MEDIA_TYPE, 'the read carries the media type');
   t.equal(read.totalSize, bytes.length, 'the read carries the size');
 
-  t.equal(ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES, ONE_MIB,
-    'the production chunk policy constant is 1 MiB');
+  t.equal(ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES, 256 * 1024,
+    'the production chunk policy constant is 256 KiB (stays below 1 MiB transport high-water)');
   t.end();
 });
 

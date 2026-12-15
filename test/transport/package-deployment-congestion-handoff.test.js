@@ -57,9 +57,12 @@ const NODE_2 = 'node-2';
 const NODE_3 = 'node-3';
 const NODES = [NODE_1, NODE_2, NODE_3];
 const ONE_MIB = 1024 * 1024;
-// 1 MiB raw WASM chunk -> ~1.33 MiB base64 -> ~1.89 MB serialized JSON
-// AppendEntries payload (exact size observed in qual-8896276db-scenario-b-v3-r001).
-const ARTIFACT_CHUNK_ENVELOPE_PAYLOAD_BYTES = 1_890_000;
+// 256 KiB raw WASM chunk -> ~349 KiB base64 -> ~380 KiB serialized JSON
+// AppendEntries payload (production ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES).
+const PRODUCTION_ARTIFACT_CHUNK_ENVELOPE_BYTES = 380_000;
+// Legacy 1 MiB raw WASM chunk -> ~1.89 MB serialized JSON AppendEntries payload
+// (used to verify oversized single-frame forward progress on idle sockets).
+const OVERSIZED_ARTIFACT_CHUNK_ENVELOPE_BYTES = 1_890_000;
 const LINK_RATE_BYTES_PER_SEC = 2 * ONE_MIB; // ~2 MiB/s constrained peer link
 const NOW_MS = 6_000_000;
 
@@ -78,7 +81,10 @@ function resetRouterProcess() {
   LoggingService.resetInstance();
 }
 
-function buildArtifactChunkAppendEntries(chunkIndex) {
+function buildArtifactChunkAppendEntries(
+  chunkIndex,
+  payloadBytes = PRODUCTION_ARTIFACT_CHUNK_ENVELOPE_BYTES,
+) {
   return {
     protocol: 'raft-rs',
     groupId: 'artifact_payload_chunks-p1',
@@ -97,7 +103,7 @@ function buildArtifactChunkAppendEntries(chunkIndex) {
           entryType: 0,
           term: '7',
           index: String(100 + chunkIndex),
-          data: 'A'.repeat(ARTIFACT_CHUNK_ENVELOPE_PAYLOAD_BYTES),
+          data: 'A'.repeat(payloadBytes),
         },
       ],
     },
@@ -357,8 +363,9 @@ function buildCoordinatorStub(state, nodeId, {messageRouter, onTransferAccepted 
   });
 }
 
-test('large artifact_payload_chunks consensus frames stay below CRITICAL headroom while ' +
-  'PARTICIPANT_RELEASE RPCs and small Raft heartbeats succeed cleanly', async () => {
+test('large artifact_payload_chunks consensus frames stay below BACKGROUND & CRITICAL headroom ' +
+  'while service_revisions writes, PARTICIPANT_RELEASE RPCs, and Raft heartbeats succeed cleanly',
+async () => {
   configureRouterProcess(NODE_3);
   const clock = new VirtualTimeSource({startMs: NOW_MS});
   const router = new MessageRouter({
@@ -380,10 +387,10 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
     });
     const conn = attachPeer(router, NODE_2, wsN3ToN2);
 
-    // 1. Replicate a burst of 4x ~1.89 MB artifact_payload_chunks AppendEntries
-    //    (matching N3 pipelining committed chunks from N3+N1 quorum toward slower N2).
+    // 1. Replicate a burst of 6x ~380 KiB production 256-KiB-chunk artifact_payload_chunks
+    //    AppendEntries frames toward slower N2.
     const burstOutcomes = [];
-    for (let chunkIndex = 0; chunkIndex < 4; chunkIndex += 1) {
+    for (let chunkIndex = 0; chunkIndex < 6; chunkIndex += 1) {
       const outcome = await router.deliver(
         `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
         buildArtifactChunkAppendEntries(chunkIndex),
@@ -396,11 +403,11 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
     const refusedInBurst = burstOutcomes.filter((o) =>
       !isDeliveredTransportDeliveryOutcome(deliveryTransportOf(o)));
 
-    // Under v0.4.5, all 4x 1.89 MB frames fit inside 8 MiB -> ws.bufferedAmount = ~7.56 MB > 6 MiB!
-    // After Fix 1, only 1 large frame occupies the primary socket at a time (< 4 MiB << 6 MiB).
+    // Only 1 large ~380 KiB frame occupies the primary socket at a time (> 256 KiB high-water,
+    // strictly < 1 MiB SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES)!
     assert.equal(admittedInBurst.length, 1,
-      `at most 1 large ~1.89 MB consensus frame admitted at once (actual=${admittedInBurst.length})`);
-    assert.equal(refusedInBurst.length, 3,
+      `at most 1 large ~380 KiB consensus frame admitted at once (actual=${admittedInBurst.length})`);
+    assert.equal(refusedInBurst.length, 5,
       'excess large consensus frames refused cleanly for Raft retry');
     for (const refused of refusedInBurst) {
       const facts = deliveryTransportOf(refused);
@@ -408,13 +415,50 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
       assert.equal(facts.errorCode, OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE);
     }
     assert.ok(
-      wsN3ToN2.peakBufferedAmount < TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES,
-      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) must stay strictly below 6 MiB ` +
-      `SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES (${TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES})`,
+      wsN3ToN2.peakBufferedAmount < TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
+      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) must stay strictly below 1 MiB ` +
+      `BACKGROUND high-water (${TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES})`,
     );
 
-    // 2. While chunk 0 (~1.89 MB) is still draining on N3 -> N2:
-    //    (a) CRITICAL SERVICE_MESSAGE (e.g. PARTICIPANT_RELEASE / control-plane write)
+    // 2. While chunk 0 (~380 KiB) is still draining on N3 -> N2:
+    //    (a) BACKGROUND SERVICE_MESSAGE (e.g. service_revisions-p1 catalog write during
+    //        service installation) MUST NOT hit ROUTER_OUTBOUND_QUEUE_BACKPRESSURED!
+    const backgroundMsgPromise = router.sendMessage(
+      conn,
+      `${NODE_2}/partition/service_revisions-p1-r2`,
+      'bg-service-revision-write-1',
+      {type: 'REMOTE_QUERY', partitionId: 'service_revisions-p1'},
+      NODE_2,
+      'corr-bg-1',
+      5000,
+      {deliveryPriority: 'background'},
+    );
+
+    //    (b) BACKGROUND SERVICE_RESPONSE MUST write immediately without queueing behind 1 MiB.
+    router.sendRaw(
+      wsN3ToN2,
+      buildParticipantReleaseResponse('bg-service-revision-resp-1'),
+      {deliveryPriority: 'background'},
+    );
+    assert.equal(
+      router.serviceResponseWriter.getQueueDepth(wsN3ToN2),
+      0,
+      'BACKGROUND service_revisions SERVICE_RESPONSE wrote immediately (bufferedAmount < 1 MiB)',
+    );
+    assert.equal(
+      wsN3ToN2.sentFrames.some(
+        (f) => f.parsed.type === ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE &&
+          f.parsed.messageId === 'bg-service-revision-resp-1',
+      ),
+      true,
+      'BACKGROUND service_revisions SERVICE_RESPONSE present on wire immediately',
+    );
+    // Let the post-write immediate monitor fire and return writer to IDLE (0ms elapsed, no drain).
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+
+    //    (c) CRITICAL SERVICE_MESSAGE (e.g. PARTICIPANT_RELEASE / control-plane write)
     //        MUST NOT fail with ROUTER_OUTBOUND_QUEUE_BACKPRESSURED.
     const criticalMsgPromise = router.sendMessage(
       conn,
@@ -427,7 +471,7 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
       {deliveryPriority: PARTICIPANT_RELEASE_PRIORITY},
     );
 
-    //    (b) CRITICAL SERVICE_RESPONSE (N3 replying to N2 PARTICIPANT_RELEASE)
+    //    (d) CRITICAL SERVICE_RESPONSE (N3 replying to N2 PARTICIPANT_RELEASE)
     //        MUST write immediately without queueing behind 6 MiB backpressure.
     router.sendRaw(
       wsN3ToN2,
@@ -448,7 +492,7 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
       'CRITICAL PARTICIPANT_RELEASE SERVICE_RESPONSE present on wire immediately',
     );
 
-    //    (c) Small Raft heartbeat for service_packages-p1 MUST still succeed cleanly.
+    //    (e) Small Raft heartbeat for service_packages-p1 MUST still succeed cleanly.
     const smallHbOutcome = await router.deliver(
       `${NODE_2}/partition/service_packages-p1-r2`,
       buildSmallHeartbeat('service_packages-p1', 1),
@@ -459,29 +503,30 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
       'small Raft heartbeat succeeds unimpeded alongside a large consensus frame',
     );
 
-    // 3. Drive link drain over virtual time (2 MiB/s) and retry remaining 3 chunks
-    //    (simulating Raft Probe/heartbeat retry every 100ms). Verify:
-    //    - CRITICAL PARTICIPANT_RELEASE completes within ~1s (well below 5s RPC / 30s retry budget)
-    //    - All 4 artifact chunks complete cleanly in order
-    //    - Peak ws.bufferedAmount NEVER reaches 6 MiB across the entire transfer!
+    // 3. Drive link drain over virtual time (2 MiB/s) and retry remaining 5 chunks.
     let nextChunkToSend = 1;
+    let backgroundMsgSettledAtMs = null;
     let criticalMsgSettledAtMs = null;
     let criticalRespDeliveredAtMs = null;
+    const backgroundMsgDone = backgroundMsgPromise.then((res) => {
+      backgroundMsgSettledAtMs = clock.now();
+      return res;
+    });
     const criticalMsgDone = criticalMsgPromise.then((res) => {
       criticalMsgSettledAtMs = clock.now();
       return res;
     });
 
     for (let step = 0; step < 80; step += 1) {
-      clock.advance(100);
-      wsN3ToN2.drain(100);
+      clock.advance(50);
+      wsN3ToN2.drain(50);
       if (criticalRespDeliveredAtMs === null) {
         const found = wsN3ToN2.deliveredFrames.find(
           (f) => f.parsed.messageId === 'crit-release-resp-1',
         );
         if (found) criticalRespDeliveredAtMs = found.deliveredAtMs;
       }
-      if (nextChunkToSend < 4) {
+      if (nextChunkToSend < 6) {
         const retryOutcome = await router.deliver(
           `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
           buildArtifactChunkAppendEntries(nextChunkToSend),
@@ -490,25 +535,30 @@ test('large artifact_payload_chunks consensus frames stay below CRITICAL headroo
           nextChunkToSend += 1;
         }
       }
-      if (nextChunkToSend === 4 && wsN3ToN2.bufferedAmount === 0) break;
+      if (nextChunkToSend === 6 && wsN3ToN2.bufferedAmount === 0) break;
     }
 
-    const ackResult = await criticalMsgDone;
+    const [bgAckResult, ackResult] = await Promise.all([backgroundMsgDone, criticalMsgDone]);
+    assert.equal(bgAckResult.acknowledged, true, 'BACKGROUND SERVICE_MESSAGE acknowledged');
     assert.equal(ackResult.acknowledged, true, 'CRITICAL SERVICE_MESSAGE acknowledged');
-    assert.deepEqual(ackedMessageIds, ['crit-release-msg-1']);
-    assert.equal(nextChunkToSend, 4, 'all 4 artifact chunks replicated after pacing');
+    assert.deepEqual(ackedMessageIds, ['bg-service-revision-write-1', 'crit-release-msg-1']);
+    assert.equal(nextChunkToSend, 6, 'all 6 artifact chunks replicated after pacing');
     assert.ok(
-      criticalMsgSettledAtMs !== null && (criticalMsgSettledAtMs - NOW_MS) < 2000,
-      `CRITICAL SERVICE_MESSAGE completed promptly (${criticalMsgSettledAtMs - NOW_MS}ms < 2000ms)`,
+      backgroundMsgSettledAtMs !== null && (backgroundMsgSettledAtMs - NOW_MS) < 1000,
+      `BACKGROUND service_revisions write completed promptly (${backgroundMsgSettledAtMs - NOW_MS}ms < 1000ms)`,
     );
     assert.ok(
-      criticalRespDeliveredAtMs !== null && (criticalRespDeliveredAtMs - NOW_MS) < 2000,
-      `CRITICAL PARTICIPANT_RELEASE response delivered promptly (${criticalRespDeliveredAtMs - NOW_MS}ms < 2000ms)`,
+      criticalMsgSettledAtMs !== null && (criticalMsgSettledAtMs - NOW_MS) < 1000,
+      `CRITICAL SERVICE_MESSAGE completed promptly (${criticalMsgSettledAtMs - NOW_MS}ms < 1000ms)`,
+    );
+    assert.ok(
+      criticalRespDeliveredAtMs !== null && (criticalRespDeliveredAtMs - NOW_MS) < 1000,
+      `CRITICAL PARTICIPANT_RELEASE response delivered promptly (${criticalRespDeliveredAtMs - NOW_MS}ms < 1000ms)`,
     );
     const largeMax = TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES;
     assert.ok(
       wsN3ToN2.peakBufferedAmount <= largeMax,
-      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) never exceeded large-envelope cap`,
+      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) never exceeded 1 MiB large-envelope cap (${largeMax})`,
     );
     assert.equal(router.getStats().serviceResponseWriter.socketResets, 0,
       'zero slow-peer socket resets during paced artifact upload');
@@ -678,13 +728,13 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
       'small Raft heartbeat retains dedicated 6 MiB -> 8 MiB consensus headroom',
     );
 
-    // 3. Cross-peer large-envelope total cap (16 MiB) refuses a large frame with
+    // 3. Cross-peer large-envelope total cap (8 MiB) refuses a large frame with
     //    TOTAL_BUFFER_EXCEEDED while small frames keep their 32 MiB total headroom.
-    wsPeerA.bufferedAmount = 7 * ONE_MIB;
+    wsPeerA.bufferedAmount = 4 * ONE_MIB;
     const wsPeerC = new RateLimitedPeerSocket(clock, LINK_RATE_BYTES_PER_SEC);
-    wsPeerC.bufferedAmount = 8 * ONE_MIB;
+    wsPeerC.bufferedAmount = 4 * ONE_MIB;
     attachPeer(router, 'peer-c', wsPeerC);
-    // Total across peers is 15 MiB; peer-b has 0 buffered, adding 1.89 MB -> ~16.8 MiB > 16 MiB.
+    // Total across peers is 8 MiB; peer-b has 0 buffered, adding ~380 KiB -> > 8 MiB.
     const largeTotalExceeded = await router.deliver(
       'peer-b/partition/artifact_payload_chunks-p1-r3',
       buildArtifactChunkAppendEntries(4),
@@ -697,14 +747,14 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
       deliveryTransportOf(largeTotalExceeded).reasonCode,
       CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED,
     );
-    const smallAt15MibTotal = await router.deliver(
+    const smallAt8MibTotal = await router.deliver(
       'peer-b/partition/service_packages-p1-r3',
       buildSmallHeartbeat('service_packages-p1', 10),
     );
     assert.equal(
-      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(smallAt15MibTotal)),
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(smallAt8MibTotal)),
       true,
-      'small Raft heartbeat still succeeds under 16 MiB large-envelope total cap',
+      'small Raft heartbeat still succeeds under 8 MiB large-envelope total cap',
     );
 
     // 4. Finding #1a: 3.5 MiB large + 4x 220 KiB small in the same turn on an idle socket.
@@ -777,11 +827,22 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
     );
     assert.equal(wsPeerB.sentFrames.length, 1, 'only the flushed small heartbeat was written');
 
-    // 6. Finding #2: single 4.5 MiB envelope in (4 MiB, 8 MiB] succeeds on an empty peer
-    //    socket (no permanent wedge), while a 2nd large envelope is refused once buffered.
+    // 6. Finding #2: single oversized 1.89 MiB and 4.5 MiB envelopes above the 1 MiB
+    //    large-envelope cap still succeed on an empty peer socket (no permanent wedge in
+    //    (1 MiB, 8 MiB]), while a 2nd large envelope is refused once buffered.
     wsPeerA.bufferedAmount = 0;
     wsPeerB.bufferedAmount = 0;
     wsPeerC.bufferedAmount = 0;
+    const single189Mib = await router.deliver(
+      'peer-b/partition/artifact_payload_chunks-p1-r3',
+      buildArtifactChunkAppendEntries(70, OVERSIZED_ARTIFACT_CHUNK_ENVELOPE_BYTES),
+    );
+    assert.equal(
+      isDeliveredTransportDeliveryOutcome(deliveryTransportOf(single189Mib)),
+      true,
+      'single 1.89 MiB legacy-sized envelope on empty socket succeeds without wedging',
+    );
+    wsPeerB.bufferedAmount = 0;
     const single45Mib = {
       ...buildArtifactChunkAppendEntries(7),
       message: {
@@ -796,7 +857,7 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
     assert.equal(
       isDeliveredTransportDeliveryOutcome(deliveryTransportOf(out45Mib)),
       true,
-      'single 4.5 MiB envelope on empty socket succeeds (no permanent wedge in (4 MiB, 8 MiB])',
+      'single 4.5 MiB envelope on empty socket succeeds (no permanent wedge in (1 MiB, 8 MiB])',
     );
     const secondAfter45Mib = await router.deliver(
       'peer-b/partition/artifact_payload_chunks-p1-r3',
