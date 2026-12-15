@@ -28,7 +28,7 @@
   "censusSize": 3125,
   "digest": "fnv1a32-9c5b671f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-453ed31f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -3168,8 +3168,7 @@
         "src/control-plane/control-plane-authoritative-read-witness.js",
         "src/control-plane/control-plane-system-table-gateway-read-dispatch.js",
         "src/control-plane/control-plane-system-table-gateway-read-strategies.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -8174,8 +8173,7 @@
         "test/convergence/dt6-publication-failback-network.test.js",
         "test/convergence/dt6-publication-failback-pct-search.test.js",
         "test/convergence/dt6-publication-quorum-failback-network.test.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -11044,8 +11042,7 @@
         "architecture/contracts/invariants.json",
         "test/distributed/harness/owner-interaction-model.js",
         "test/integration/membership-consistency-integration-test-helpers.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "architecture/contracts",
@@ -32612,8 +32609,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/gcp-vm-lifetime.js",
-        "test/shards/primary-classes.json"
+        "test/distributed/harness/gcp-vm-lifetime.js"
       ],
       "directories": [
         "examples/service-data-affinity",
@@ -32741,10 +32737,6 @@
         "test/scripts/agent-tooling-process.test.js",
         "test/scripts/publish-head.test.js",
         "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json",
         "test/solve/probes.test.js"
       ],
       "directories": [
@@ -32844,7 +32836,6 @@
         "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/proof-authority-falsifiers.receipt.json",
         "test/manifests/proof-obligations.json",
-        "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],
@@ -33118,8 +33109,7 @@
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
-        "src/constants/entrypoint.js",
-        "test/shards/primary-classes.json"
+        "src/constants/entrypoint.js"
       ],
       "directories": [
         "data",
@@ -33152,8 +33142,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -33185,8 +33174,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -33232,8 +33220,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -33290,8 +33277,7 @@
         ".gitignore",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/run-classified-test-files.js",
-        "src/rebalancer/move-planner-priority-spread-cure.js",
-        "test/shards/primary-classes.json"
+        "src/rebalancer/move-planner-priority-spread-cure.js"
       ],
       "directories": [
         "data",
@@ -33829,11 +33815,7 @@
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
         "test/query/transaction-coordinator-participant-protocol.test.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "scripts",
@@ -33887,8 +33869,7 @@
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
         "scripts/test-machine-factor.js",
-        "test/address/address-manager.test.js",
-        "test/shards/primary-classes.json"
+        "test/address/address-manager.test.js"
       ],
       "directories": [
         ".githooks",
@@ -33930,10 +33911,22 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "src/partition/partition-routing-completeness.js",
+        "test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js",
+        "test/distributed/harness/cluster.js",
+        "test/distributed/harness/scenario-host-topology.js",
+        "test/index-management/queryable-core-j3-local-compound-index-journey.test.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/migration/sql-query-engine-dual-write-mode.test.js",
+        "test/query/distributed-sql-baseline-gaps.test.js",
+        "test/query/sql-query-engine-distributed-transactions.test.js",
+        "test/query/sql-query-engine-transaction-owned-commit-mode.test.js",
+        "test/query/torn-partition-map-routing-completeness.test.js",
+        "test/query/tx-metadata-pgwire-and-result-representation.test.js",
         "test/release/project-hardening-contracts.test.js",
         "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/transaction/queryable-core-j4-locking-read-journey.test.js",
+        "test/transaction/transaction-support.test.js"
       ],
       "directories": [
         "data",
@@ -33997,8 +33990,7 @@
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/scripts/change-selection-taxonomy.test.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -34199,11 +34191,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "architecture",
@@ -34280,8 +34268,7 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -34407,8 +34394,7 @@
     "test/scripts/helper-import-closure.test.js": {
       "files": [
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-classified-test-files.js",
-        "test/shards/primary-classes.json"
+        "scripts/run-classified-test-files.js"
       ],
       "directories": [
         "data",
@@ -34691,7 +34677,6 @@
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/shards/convergence-probes.txt",
         "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],
@@ -34837,8 +34822,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/run.js",
-        "test/shards/primary-classes.json"
+        "test/distributed/run.js"
       ],
       "directories": [
         "data",
@@ -34903,8 +34887,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -34999,8 +34982,7 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         ".githooks",
@@ -35328,8 +35310,7 @@
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
         "test/distributed/run.js",
-        "test/distributed/scenarios/public-path-baseline-helpers.js",
-        "test/shards/primary-classes.json"
+        "test/distributed/scenarios/public-path-baseline-helpers.js"
       ],
       "directories": [
         "architecture",
@@ -35455,8 +35436,7 @@
         "package.json",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/run-classified-test-files.js",
-        "src/test-helpers/tap.js",
-        "test/shards/primary-classes.json"
+        "src/test-helpers/tap.js"
       ],
       "directories": [
         "data",
@@ -35560,8 +35540,7 @@
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "test/shards/primary-classes.json"
+        "scripts/select-change-tests.js"
       ],
       "directories": [
         "data",
@@ -35587,8 +35566,7 @@
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
-        "test/distributed/config/local.json",
-        "test/shards/primary-classes.json"
+        "test/distributed/config/local.json"
       ],
       "directories": [
         "architecture/contracts/evidence",
@@ -35635,8 +35613,7 @@
         "scripts/select-proof-cone.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/public-api.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "scripts",
@@ -35707,8 +35684,7 @@
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
-        "src/constants/entrypoint.js",
-        "test/shards/primary-classes.json"
+        "src/constants/entrypoint.js"
       ],
       "directories": [
         "data",
@@ -35760,8 +35736,7 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
-        "scripts/test-execution-sections.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-execution-sections.js"
       ],
       "directories": [
         "data",
@@ -35824,8 +35799,7 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         ".githooks",
@@ -36052,8 +36026,7 @@
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
-        "src/public-api.js",
-        "test/shards/primary-classes.json"
+        "src/public-api.js"
       ],
       "directories": [
         "data",
@@ -36074,8 +36047,7 @@
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
-        "src/constants/entrypoint.js",
-        "test/shards/primary-classes.json"
+        "src/constants/entrypoint.js"
       ],
       "directories": [
         "data",
@@ -36112,8 +36084,7 @@
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
-        "src/public-api.js",
-        "test/shards/primary-classes.json"
+        "src/public-api.js"
       ],
       "directories": [
         "data",
@@ -36192,8 +36163,7 @@
         "scripts/solve/landing-lock.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/partition/partition-service.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "architecture",
@@ -36229,8 +36199,7 @@
         "test/bootstrap/_min-test.test.js",
         "test/examples/service-compiler-account-summary-parity.test.js",
         "test/integration/admin-cdc-propagation.integration.test.js",
-        "test/scripts/exact-election-evidence-same-turn-model-contract.test.js",
-        "test/shards/primary-classes.json"
+        "test/scripts/exact-election-evidence-same-turn-model-contract.test.js"
       ],
       "directories": [
         "scripts",
@@ -36422,7 +36391,6 @@
         "src/query/sql-query-engine.js",
         "src/rebalancer/move-planner.js",
         "test/address/address-manager.test.js",
-        "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],
@@ -36504,7 +36472,6 @@
         "test/scripts/publish-head.test.js",
         "test/scripts/summarize-distributed-failure-report.test.js",
         "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json",
         "test/shards/resource-classes.json"
       ],
       "directories": [
@@ -36545,7 +36512,6 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json",
         "test/shards/selection-golden-corpus.json"
       ],
       "directories": [
@@ -36780,8 +36746,7 @@
         "scripts/test-machine-factor.js",
         "test/query/budget-limit-error.test.js",
         "test/query/distributed-merge-engine.test.js",
-        "test/scripts/check-operation-dispatch-completion-owner.test.js",
-        "test/shards/primary-classes.json"
+        "test/scripts/check-operation-dispatch-completion-owner.test.js"
       ],
       "directories": [
         "data/storage-load",
@@ -36800,8 +36765,7 @@
     "test/scripts/test-primary-classification.test.js": {
       "files": [
         "test/bootstrap/fresh-join-via-non-seed-node.integration.test.js",
-        "test/packaging/sea-bundle-smoke.test.js",
-        "test/shards/primary-classes.json"
+        "test/packaging/sea-bundle-smoke.test.js"
       ]
     },
     "test/scripts/test-resource-classification.test.js": {
@@ -36818,8 +36782,7 @@
         "test/service/q3-call-shard-paged-execution.test.js",
         "test/service/q4-call-bounded-structured-partials.test.js",
         "test/service/q5-service-cell-v2-default-multi-operation.test.js",
-        "test/shards/convergence-probes.txt",
-        "test/shards/primary-classes.json"
+        "test/shards/convergence-probes.txt"
       ],
       "directories": [
         "test/bootstrap",
@@ -36842,8 +36805,7 @@
     },
     "test/scripts/test-subsystem-repository-index.test.js": {
       "files": [
-        ".gitignore",
-        "test/shards/primary-classes.json"
+        ".gitignore"
       ],
       "directories": [
         "data",
@@ -36930,10 +36892,7 @@
         "test/distributed/harness/container-memory-working-set.js",
         "test/manifests/proof-obligations.json",
         "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-graph-seal.json"
       ],
       "directories": [
         ".githooks",
@@ -36986,8 +36945,7 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
-        "test/address/address-manager.test.js",
-        "test/shards/primary-classes.json"
+        "test/address/address-manager.test.js"
       ],
       "directories": [
         "scripts"
@@ -37703,11 +37661,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "docs",
@@ -37785,8 +37739,7 @@
         "scripts/solve/landing-lock.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "test/guidelines/release-gate.md",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "scripts",
@@ -37855,11 +37808,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         ".github/workflows",

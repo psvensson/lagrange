@@ -2,8 +2,10 @@
 //
 // Selects the bounded daily verification set for daytime pushes and PRs:
 //   1. Changed classified test files directly.
-//   2. Direct 1-hop same-subsystem test importers from the sealed import graph
-//      (plus 1-hop same-directory non-barrel parents when direct count is 0).
+//   2. Direct 1-hop classified test importers from the sealed import graph
+//      (plus 1-hop same-directory non-barrel parents within the owner
+//      subsystem when direct count is 0), and transitive test-support helper
+//      closures via helperImportClosure for test-support edits.
 //   3. Named-file and spawned-script observers from the subsystem census.
 //   4. The developer-smoke contract manifest (17 core contract tests).
 //   5. The safety spine (the one loader, select-change-tests.js) for every
@@ -35,7 +37,11 @@ import {
 } from './test-subsystem-classification-constants.js';
 import {isTestCensusPath, derivePrimaryClasses} from './test-primary-classification.js';
 import {PRIMARY_CLASS_CONVERGENCE_PROBE} from './test-primary-classification-constants.js';
-import {loadSealedImporters} from './helper-import-closure.js';
+import {
+  helperImportClosure,
+  isTestSupportPath,
+  loadSealedImporters,
+} from './helper-import-closure.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
 import {
   contractsForChangedPath,
@@ -64,6 +70,7 @@ import {
   OBSERVATION_DRIFT_LIMIT,
   REASON_CHANGED_TEST,
   REASON_COUPLED_WITNESS,
+  REASON_HELPER_IMPORTER,
   REASON_IMPACT_WITNESS,
   REASON_OBSERVER,
   REASON_SAFETY_SPINE,
@@ -143,14 +150,21 @@ function matchesOwnerSubsystem(testPath, classes, ownerSubsystem) {
   return ownerSubsystem === null || testSubsystem === ownerSubsystem;
 }
 
-function addDirectTestImporters(planMap, importers, targetPath, classes, ownerSubsystem, source) {
+function addDirectTestImporters(
+  planMap, importers, targetPath, classes, ownerSubsystem, source,
+  {requireOwnerSubsystem = false} = {},
+) {
   const direct = importers[targetPath];
   if (!Array.isArray(direct)) return 0;
   let added = 0;
   for (let index = 0; index < direct.length; index += 1) {
     const candidate = direct[index];
     if (!isTestCensusPath(candidate)) continue;
-    if (!matchesOwnerSubsystem(candidate, classes, ownerSubsystem)) continue;
+    if (requireOwnerSubsystem) {
+      if (!matchesOwnerSubsystem(candidate, classes, ownerSubsystem)) continue;
+    } else if (!objectHasOwn(classes, candidate)) {
+      continue;
+    }
     addReason(planMap, candidate, `${REASON_DIRECT_IMPORTER}${REASON_SEPARATOR}${source}`);
     added += 1;
   }
@@ -167,7 +181,16 @@ function addSameDirParentImporters(planMap, importers, changedPath, classes, own
     if (isTestCensusPath(parent)) continue;
     if (path.posix.dirname(parent) !== targetDir) continue;
     if (path.posix.basename(parent) === BARREL_BASENAME) continue;
-    addDirectTestImporters(planMap, importers, parent, classes, ownerSubsystem, changedPath);
+    addDirectTestImporters(planMap, importers, parent, classes, ownerSubsystem, changedPath,
+      {requireOwnerSubsystem: true});
+  }
+}
+
+function addHelperImporters(planMap, importers, changedPath, classes) {
+  const tests = helperImportClosure(importers, changedPath, classes);
+  for (let index = 0; index < tests.length; index += 1) {
+    addReason(planMap, tests[index],
+      `${REASON_HELPER_IMPORTER}${REASON_SEPARATOR}${changedPath}`);
   }
 }
 
@@ -212,7 +235,9 @@ function admitNonInertPath(state, changedPath) {
   if (ownerSubsystem) orderedStringSetAdd(subsystems, ownerSubsystem);
   const directHits = addDirectTestImporters(
     planMap, importers, changedPath, classes, ownerSubsystem, changedPath);
-  if (directHits === 0) {
+  if (isTestSupportPath(changedPath)) {
+    addHelperImporters(planMap, importers, changedPath, classes);
+  } else if (directHits === 0) {
     addSameDirParentImporters(planMap, importers, changedPath, classes, ownerSubsystem);
   }
 }

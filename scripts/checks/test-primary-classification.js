@@ -3,7 +3,7 @@
 //
 // Exactly one authority assigns every tracked `*.test.js` file one primary
 // class: unit, integration, bootstrap, convergence-probe, or packaging.
-// The committed manifest `test/shards/primary-classes.json` is generated from
+// The committed manifest test/shards/primary-classes.json is generated from
 // the deterministic rules below plus the curated shard files; shell globs in
 // package.json, shard generation, duration policy, and (later) the proof-cone
 // selector all consume it. Smoke stays an overlapping acceptance-manifest

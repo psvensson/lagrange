@@ -11,6 +11,7 @@ import {
 import {
   IMPACT_CONTRACTS_PATH,
   REASON_COUPLED_WITNESS,
+  REASON_HELPER_IMPORTER,
   REASON_IMPACT_WITNESS,
   REASON_SAFETY_SPINE,
   REFUSAL_UNKNOWN_SCOPE,
@@ -690,4 +691,89 @@ test('a witness that is a convergence probe is observed elsewhere and not counte
   const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
   assert.deepEqual(plan.observedElsewhere.map((entry) => entry.path), ['test/contract/alpha.test.js']);
   assert.equal(plan.witnessCount, 2);
+});
+
+test('selectDailyProofPlan invokes helperImportClosure transitively for changed test-support helpers without widening product imports', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/distributed/cluster-readiness.test.js': 'distributed-harness',
+      'test/query/uses-fixture.test.js': 'query-sql',
+      'test/raft/transitive-product.test.js': 'storage-raft',
+      'test/smoke/core.test.js': 'test-infrastructure',
+    },
+    importers: {
+      'test/distributed/harness/topology.js': ['test/distributed/harness/cluster.js'],
+      'test/distributed/harness/cluster.js': ['test/distributed/cluster-readiness.test.js'],
+      'src/test-helpers/shared-fixture.js': ['test/query/uses-fixture.test.js'],
+      'src/raft/core.js': ['src/raft/mid.js'],
+      'src/raft/mid.js': ['src/raft/top.js'],
+      'src/raft/top.js': ['test/raft/transitive-product.test.js'],
+    },
+  });
+  const helperPlan = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['test/distributed/harness/topology.js', 'src/test-helpers/shared-fixture.js'],
+  });
+  assert.equal(helperPlan.kind, SELECTION_PRECISE);
+  assert.deepEqual(reasonsOf(helperPlan, 'test/distributed/cluster-readiness.test.js'),
+    [`${REASON_HELPER_IMPORTER}: test/distributed/harness/topology.js`]);
+  assert.deepEqual(reasonsOf(helperPlan, 'test/query/uses-fixture.test.js'), [
+    'direct-importer: src/test-helpers/shared-fixture.js',
+    `${REASON_HELPER_IMPORTER}: src/test-helpers/shared-fixture.js`,
+  ]);
+  const productPlan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/core.js']});
+  assert.equal(
+    productPlan.tests.some((entry) => entry.path === 'test/raft/transitive-product.test.js'),
+    false,
+    'product imports stay bounded and do not transitively close like test-support helpers',
+  );
+});
+
+test('selectDailyProofPlan admits genuine 1-hop cross-subsystem direct test importers while keeping 2-hop parent fallback within owner subsystem', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/transaction/locking-read.test.js': 'transactions',
+      'test/query/local.test.js': 'query-sql',
+      'test/smoke/core.test.js': 'test-infrastructure',
+    },
+    importers: {
+      'src/query/locking-read.js': ['test/transaction/locking-read.test.js'],
+    },
+  });
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/query/locking-read.js']});
+  assert.equal(plan.kind, SELECTION_PRECISE);
+  assert.deepEqual(reasonsOf(plan, 'test/transaction/locking-read.test.js'),
+    ['direct-importer: src/query/locking-read.js']);
+});
+
+test('real repository Tier 1 selector catches all 9 witnesses from 9e176795e on their breaking ranges', () => {
+  const topologyPlan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/distributed/harness/scenario-host-topology.js'],
+  });
+  assert.equal(topologyPlan.kind, SELECTION_PRECISE);
+  assert.ok(
+    topologyPlan.tests.some((entry) =>
+      entry.path === 'test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js'),
+    'scenario-host-topology.js helper closure catches cluster-stop-load-config-readiness.test.js',
+  );
+  const routingPlan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['src/partition/partition-routing-completeness.js'],
+  });
+  assert.equal(routingPlan.kind, SELECTION_PRECISE);
+  const selected = new Set(routingPlan.tests.map((entry) => entry.path));
+  for (const witness of [
+    'test/query/torn-partition-map-routing-completeness.test.js',
+    'test/transaction/queryable-core-j4-locking-read-journey.test.js',
+    'test/index-management/queryable-core-j3-local-compound-index-journey.test.js',
+    'test/migration/sql-query-engine-dual-write-mode.test.js',
+    'test/query/distributed-sql-baseline-gaps.test.js',
+    'test/query/sql-query-engine-distributed-transactions.test.js',
+    'test/query/sql-query-engine-transaction-owned-commit-mode.test.js',
+    'test/query/tx-metadata-pgwire-and-result-representation.test.js',
+    'test/transaction/transaction-support.test.js',
+  ]) {
+    assert.ok(selected.has(witness), `partition-routing-completeness must select ${witness}`);
+  }
 });
