@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3097,
+    "ordinary": 3098,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-5810105a",
+  "censusSize": 3126,
+  "digest": "fnv1a32-2fc62e53",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -3006,6 +3006,7 @@
     "test/transport/node-registration-creates-endpoint.property.test.js": "ordinary",
     "test/transport/outbound-saturation-warn-rate-limit.test.js": "ordinary",
     "test/transport/owner-retry-budget.test.js": "ordinary",
+    "test/transport/package-deployment-congestion-handoff.test.js": "ordinary",
     "test/transport/q7-node-transport-authenticated-encryption.test.js": "ordinary",
     "test/transport/raft-frame-liveness-residual.integration.test.js": "ordinary",
     "test/transport/raft-frame-pair-coalescing.integration.test.js": "ordinary",

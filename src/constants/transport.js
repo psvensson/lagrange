@@ -80,6 +80,16 @@ const TRANSPORT_DEFAULT = Object.freeze({
   // (pending application batches + ws.bufferedAmount + new encoded batch).
   CONSENSUS_MAX_PEER_BUFFERED_BYTES: 8 * BULK_CHANNEL_MIB,
   CONSENSUS_MAX_TOTAL_BUFFERED_BYTES: 32 * BULK_CHANNEL_MIB,
+  // Large consensus envelope pacing and headroom bounds. Bulk AppendEntries
+  // (such as ~1.89 MB artifact_payload_chunks frames) stay strictly below
+  // SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES (6 MiB) and admit at most one
+  // large in-flight frame above the 1 MiB high-water mark so CRITICAL
+  // SERVICE_RESPONSE / SERVICE_MESSAGE RPCs (e.g. PARTICIPANT_RELEASE) and
+  // small Raft heartbeats/votes retain dedicated primary-socket headroom.
+  CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES: 256 * BULK_CHANNEL_KIB,
+  CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES: BULK_CHANNEL_MIB,
+  CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES: 4 * BULK_CHANNEL_MIB,
+  CONSENSUS_LARGE_ENVELOPE_MAX_TOTAL_BUFFERED_BYTES: 16 * BULK_CHANNEL_MIB,
   // High-water mark and hard bounds for outbound SERVICE_RESPONSE frames on a
   // peer socket. Keeping maxSocketBufferedBytes at 6 MiB leaves >= 2 MiB of
   // dedicated per-peer Raft headroom below CONSENSUS_MAX_PEER_BUFFERED_BYTES

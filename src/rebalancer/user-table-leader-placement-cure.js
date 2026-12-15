@@ -16,9 +16,9 @@ import {PARTITION_TRANSITION_STATE} from '../partition/partition-constants.js';
 import {
   SYSTEM_HANDOFF_DISPOSITION, computeSystemTargetMaxPerHost, countSystemLeadersByHost,
   createLeaderPlacementCureHistory, isNodePressureCongested, isNodeTransportDegraded,
-  isTargetInBounceCooldown, observeLeaderTenureBounce, readLastDispatchAtMs,
-  recordLeaderHandoffDispatch, recordObservedSystemPartitionLeaders,
-  selectSystemTableHandoffCandidate,
+  isPartitionElectiveHandoffTransportCongested, isTargetInBounceCooldown,
+  observeLeaderTenureBounce, readLastDispatchAtMs, recordLeaderHandoffDispatch,
+  recordObservedSystemPartitionLeaders, selectSystemTableHandoffCandidate,
 } from './leader-placement-cure-stability.js';
 
 const {
@@ -65,6 +65,7 @@ const USER_TABLE_LEADER_PLACEMENT_CURE_STATE = Object.freeze({
   ANCHOR_RETAINED: 'anchor_retained',
   CENSUS_UNSTABLE: 'census_unstable',
   RETRY_SUPPRESSED: 'retry_suppressed',
+  TRANSPORT_CONGESTED: 'transport_congested',
   NO_ELIGIBLE_TARGET: 'no_eligible_target',
   DISPATCH_HANDOFF: 'dispatch_handoff',
 });
@@ -74,6 +75,7 @@ const CURE_GAP_ACTIONABLE_STATES = Object.freeze(new Set([
   USER_TABLE_LEADER_PLACEMENT_CURE_STATE.DISPATCH_HANDOFF,
   USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET,
   USER_TABLE_LEADER_PLACEMENT_CURE_STATE.RETRY_SUPPRESSED,
+  USER_TABLE_LEADER_PLACEMENT_CURE_STATE.TRANSPORT_CONGESTED,
 ]));
 
 function isUserTableLeaderCureGapActionable(decision) {
@@ -136,6 +138,9 @@ function evaluateUserTableLeaderPlacementCure(evidence) {
   const shedIndex = coLocated.indexOf(evidence.partitionId) - CURE_LITERAL.ONE;
   if (shedIndex < CURE_LITERAL.ZERO) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.ANCHOR_RETAINED);
+  }
+  if (evidence.transportCongested === true) {
+    return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.TRANSPORT_CONGESTED);
   }
   if (fingerprint !== evidence.previousCensusFingerprint) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.CENSUS_UNSTABLE);
@@ -246,6 +251,9 @@ function resolveSystemSelectionState(selection, cohort) {
   }
   if (selection.disposition === SYSTEM_HANDOFF_DISPOSITION.COOLDOWN_SUPPRESSED) {
     return USER_TABLE_LEADER_PLACEMENT_CURE_STATE.RETRY_SUPPRESSED;
+  }
+  if (selection.disposition === SYSTEM_HANDOFF_DISPOSITION.TRANSPORT_CONGESTED) {
+    return USER_TABLE_LEADER_PLACEMENT_CURE_STATE.TRANSPORT_CONGESTED;
   }
   if (selection.disposition === SYSTEM_HANDOFF_DISPOSITION.NO_TARGET || !selection.target) {
     return USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET;
@@ -571,20 +579,12 @@ function resolveCureState(rebalancer) {
 }
 
 const HANDOFF_REVALIDATION_DEPS = Object.freeze({
-  buildSharedLeaderPlacementPassCensus,
-  buildSystemCohortCensus,
-  censusFingerprint,
-  collectEligibleHandoffFollowers,
-  collectEligibleVoterHosts,
-  collectOwnActiveVoterFollowers,
-  collectSettledTablePartitions,
-  isOrdinaryUserTablePartition,
-  isSettledPartitionState,
-  isSystemPartitionTargetIneligible,
-  isSystemTableCohortCurePartition,
-  resolveCachedPartitionRow,
-  resolveCureHistory,
-  resolveSettledSystemPartitionsFromCensus,
+  buildSharedLeaderPlacementPassCensus, buildSystemCohortCensus, censusFingerprint,
+  collectEligibleHandoffFollowers, collectEligibleVoterHosts, collectOwnActiveVoterFollowers,
+  collectSettledTablePartitions, isOrdinaryUserTablePartition,
+  isPartitionElectiveHandoffTransportCongested, isSettledPartitionState,
+  isSystemPartitionTargetIneligible, isSystemTableCohortCurePartition, resolveCachedPartitionRow,
+  resolveCureHistory, resolveSettledSystemPartitionsFromCensus,
 });
 
 function isValidHandoffSourceStatus(status, entityId, replicaId, targetReplicaId) {
@@ -670,6 +670,10 @@ function evaluateSystemCohortCureForRebalancer(
   const lastDispatchAtMs = readLastDispatchAtMs(
     history, rebalancer.entityId, cureState.lastDispatchAtMs,
   );
+  const ownVoterFollowers = collectOwnActiveVoterFollowers(rebalancer);
+  const transportCongested = isPartitionElectiveHandoffTransportCongested(
+    rebalancer.messageRouter, ownVoterFollowers.map((follower) => follower.nodeId),
+  );
   return evaluateSystemTableLeaderPlacementCure({
     eligibleHandoffFollowers: collectEligibleHandoffFollowers(rebalancer, nowMs),
     eligibleVoterHosts: passCensus.systemEligibleVoterHosts,
@@ -679,11 +683,12 @@ function evaluateSystemCohortCureForRebalancer(
     lastDispatchAtMs,
     nodeId: rebalancer.nodeId,
     nowMs,
-    ownVoterFollowers: collectOwnActiveVoterFollowers(rebalancer),
+    ownVoterFollowers,
     partitionId: rebalancer.entityId,
     previousCensusFingerprint: cureState.censusFingerprint,
     settledPartitions,
     targetReplicaCount: replicationFactor,
+    transportCongested,
   });
 }
 
@@ -692,6 +697,10 @@ function evaluateUserTableCureForRebalancer(rebalancer, tableId, cureState, nowM
   const history = resolveCureHistory(rebalancer);
   const lastDispatchAtMs = readLastDispatchAtMs(
     history, rebalancer.entityId, cureState.lastDispatchAtMs,
+  );
+  const ownVoterFollowers = collectOwnActiveVoterFollowers(rebalancer);
+  const transportCongested = isPartitionElectiveHandoffTransportCongested(
+    rebalancer.messageRouter, ownVoterFollowers.map((follower) => follower.nodeId),
   );
   return evaluateUserTableLeaderPlacementCure({
     eligibleVoterHosts: collectEligibleVoterHosts(rebalancer, settledPartitions),
@@ -702,6 +711,7 @@ function evaluateUserTableCureForRebalancer(rebalancer, tableId, cureState, nowM
     partitionId: rebalancer.entityId,
     previousCensusFingerprint: cureState.censusFingerprint,
     settledPartitions,
+    transportCongested,
   });
 }
 
@@ -755,26 +765,16 @@ function evaluateRebalancerLeaderPlacementCurePass(rebalancer, options = {}) {
 
 async function applyUserTableLeaderPlacementCure(rebalancer, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const decision = evaluateRebalancerLeaderPlacementCurePass(rebalancer, {
-    ...options,
-    nowMs,
-  });
-  if (
-    decision?.state ===
-      USER_TABLE_LEADER_PLACEMENT_CURE_STATE.DISPATCH_HANDOFF
-  ) {
+  const decision = evaluateRebalancerLeaderPlacementCurePass(rebalancer, {...options, nowMs});
+  if (decision?.state === USER_TABLE_LEADER_PLACEMENT_CURE_STATE.DISPATCH_HANDOFF) {
     await dispatchLeaderHandoff(rebalancer, decision, nowMs, options);
   }
   return decision;
 }
 
-async function evaluateLeaderPlacementCureBehindPrioritySpreadGate(
-  rebalancer,
-  blocker,
-) {
+async function evaluateLeaderPlacementCureBehindPrioritySpreadGate(rebalancer, blocker) {
   if (
-    blocker?.decision?.gate !==
-      REBALANCE_PLANNING_GATE.CONTROL_PLANE_PRIORITY_SPREAD ||
+    blocker?.decision?.gate !== REBALANCE_PLANNING_GATE.CONTROL_PLANE_PRIORITY_SPREAD ||
     rebalancer.resolveTransportBackpressurePlanningGateDecision()
   ) {
     return;
@@ -783,15 +783,9 @@ async function evaluateLeaderPlacementCureBehindPrioritySpreadGate(
 }
 
 export {
-  LEADER_HANDOFF_RETRY_AFTER_MS,
-  USER_TABLE_LEADER_PLACEMENT_CURE_STATE,
-  applyUserTableLeaderPlacementCure,
-  buildSharedLeaderPlacementPassCensus,
-  dispatchLeaderHandoff,
-  evaluateLeaderPlacementCureBehindPrioritySpreadGate,
-  evaluateRebalancerLeaderPlacementCurePass,
-  evaluateSystemTableLeaderPlacementCure,
-  evaluateUserTableLeaderPlacementCure,
-  isUserTableLeaderCureGapActionable,
-  readPartitionServiceRows,
+  LEADER_HANDOFF_RETRY_AFTER_MS, USER_TABLE_LEADER_PLACEMENT_CURE_STATE,
+  applyUserTableLeaderPlacementCure, buildSharedLeaderPlacementPassCensus, dispatchLeaderHandoff,
+  evaluateLeaderPlacementCureBehindPrioritySpreadGate, evaluateRebalancerLeaderPlacementCurePass,
+  evaluateSystemTableLeaderPlacementCure, evaluateUserTableLeaderPlacementCure,
+  isUserTableLeaderCureGapActionable, readPartitionServiceRows,
 };

@@ -138,6 +138,15 @@ function isTargetEligibleForHandoff(rebalancer, decision, nowMs, deps) {
   if (freshCensus.inFlightReplicaOperationPartitionIds.has(rebalancer.entityId)) {
     return false;
   }
+  const ownVoterFollowers = deps.collectOwnActiveVoterFollowers(rebalancer);
+  if (
+    deps.isPartitionElectiveHandoffTransportCongested?.(
+      rebalancer.messageRouter,
+      ownVoterFollowers.map((follower) => follower.nodeId),
+    )
+  ) {
+    return false;
+  }
   if (
     !hasMatchingActiveVoterFollower(
       deps.collectEligibleHandoffFollowers,

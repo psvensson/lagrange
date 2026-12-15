@@ -22,13 +22,13 @@
     "storage-raft": 185,
     "test-infrastructure": 197,
     "transactions": 19,
-    "transport-messaging": 128,
+    "transport-messaging": 129,
     "wasm-toolchain": 75
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-9c5b671f",
+  "censusSize": 3126,
+  "digest": "fnv1a32-30d41084",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-797e1647",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -3026,6 +3026,7 @@
     "test/transport/node-registration-creates-endpoint.property.test.js": "transport-messaging",
     "test/transport/outbound-saturation-warn-rate-limit.test.js": "transport-messaging",
     "test/transport/owner-retry-budget.test.js": "transport-messaging",
+    "test/transport/package-deployment-congestion-handoff.test.js": "transport-messaging",
     "test/transport/q7-node-transport-authenticated-encryption.test.js": "transport-messaging",
     "test/transport/raft-frame-liveness-residual.integration.test.js": "transport-messaging",
     "test/transport/raft-frame-pair-coalescing.integration.test.js": "transport-messaging",
@@ -38362,6 +38363,13 @@
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
+      ]
+    },
+    "test/transport/package-deployment-congestion-handoff.test.js": {
+      "files": [
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/rebalancer/rebalance-coordinator-recovery-helper.js",
+        "src/transport/transport-error-codes.js"
       ]
     },
     "test/transport/raft-frame-liveness-residual.integration.test.js": {

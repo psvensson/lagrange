@@ -916,3 +916,14 @@ test('tables in active split/merge transitions and un-cutover child epochs never
   t.equal(childStub.transfers.length, 1);
   t.end();
 });
+
+test('transport-congested elective user-table cure defers cleanly with TRANSPORT_CONGESTED and ' +
+  'remains actionable until congestion clears', (t) => {
+  const decision = evaluateUserTableLeaderPlacementCure(baseEvidence({transportCongested: true}));
+  t.equal(decision.state, S.TRANSPORT_CONGESTED);
+  t.equal(isUserTableLeaderCureGapActionable(decision), true);
+  const cleared = evaluateUserTableLeaderPlacementCure(baseEvidence({transportCongested: false}));
+  t.equal(cleared.state, S.DISPATCH_HANDOFF);
+  t.equal(cleared.target.nodeId, NODE_2);
+  t.end();
+});

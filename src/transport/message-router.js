@@ -275,6 +275,56 @@ function resolveRouterServiceResponseWriterBounds(router, options) {
   };
 }
 
+function resolveRouterConsensusLargeEnvelopeBounds(router, options) {
+  const writer = router.serviceResponseWriter;
+  const maxPeerCap = Math.min(
+    Math.max(
+      TRANSPORT_NUM.ONE,
+      Math.floor(router.consensusMaxPeerBufferedBytes / TRANSPORT_NUM.TWO),
+    ),
+    Math.max(TRANSPORT_NUM.ONE, writer.maxSocketBufferedBytes - TRANSPORT_NUM.ONE),
+  );
+  const maxPeerBufferedBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.consensusLargeEnvelopeMaxPeerBufferedBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES,
+    ),
+    maxPeerCap,
+  );
+  const maxTotalCap = Math.min(
+    Math.max(
+      TRANSPORT_NUM.ONE,
+      Math.floor(router.consensusMaxTotalBufferedBytes / TRANSPORT_NUM.TWO),
+    ),
+    Math.max(TRANSPORT_NUM.ONE, writer.maxTotalSocketBufferedBytes - TRANSPORT_NUM.ONE),
+  );
+  const maxTotalBufferedBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.consensusLargeEnvelopeMaxTotalBufferedBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_TOTAL_BUFFERED_BYTES,
+    ),
+    maxTotalCap,
+  );
+  const highWaterBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.consensusLargeEnvelopeHighWaterBytes,
+      TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES,
+    ),
+    writer.highWaterBytes,
+    maxPeerBufferedBytes,
+  );
+  const thresholdBytes = resolvePositiveWriterOption(
+    options.consensusLargeEnvelopeThresholdBytes,
+    TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES,
+  );
+  return {
+    thresholdBytes,
+    highWaterBytes,
+    maxPeerBufferedBytes,
+    maxTotalBufferedBytes,
+  };
+}
+
 function createRouterServiceResponseWriter(router, options) {
   return new ServiceResponseWriter({
     ...resolveRouterServiceResponseWriterBounds(router, options),
@@ -569,6 +619,11 @@ class MessageRouter extends EventEmitter {
       this,
     );
     this.serviceResponseWriter = createRouterServiceResponseWriter(this, options);
+    const largeConsensusBounds = resolveRouterConsensusLargeEnvelopeBounds(this, options);
+    this.consensusLargeEnvelopeThresholdBytes = largeConsensusBounds.thresholdBytes;
+    this.consensusLargeEnvelopeHighWaterBytes = largeConsensusBounds.highWaterBytes;
+    this.consensusLargeEnvelopeMaxPeerBufferedBytes = largeConsensusBounds.maxPeerBufferedBytes;
+    this.consensusLargeEnvelopeMaxTotalBufferedBytes = largeConsensusBounds.maxTotalBufferedBytes;
   }
 }
 
