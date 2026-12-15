@@ -41,9 +41,11 @@ import {
   CONTINUATION_OUTCOME, CONTINUATION_REFUSAL, CONTINUATION_REFUSED_CODE, CONTINUATION_SIDE,
   CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL, DELTA_NOT_RECEIPTABLE_CODE,
   RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, TEST_EXECUTION_OBLIGATION,
-  automaticRunIds, commandObligations, continuationOf as admittedContinuation,
-  deltaAutomaticRunIds, deltaContinuationPlan, deltaMergedEntries,
-  outstandingOf as outstandingOfRuns, settledResultsOf, spentBudget, upsertSettledResult,
+  allowedDeltaCommits, automaticRunIds, commandObligations,
+  continuationOf as admittedContinuation, deltaAutomaticRunIds, deltaContinuationPlan,
+  deltaMergedEntries, hasValidContinuationShape, isCleanPriorCheckout, isPassingAttempt,
+  isPassingResult, isWellFormedRun, outstandingOf as outstandingOfRuns, runFileResults, spentBudget,
+  upsertSettledResult,
 } from './test-execution-continuation.js';
 
 const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
@@ -348,8 +350,12 @@ function partialFields(report) {
       !report.commands.every((command) => isNonEmptyString(command?.label))) {
     missing.push(REPORT_FIELD.COMMANDS);
   }
-  if (!isList(report.planned)) missing.push(REPORT_FIELD.PLANNED);
-  if (!isList(report.runs)) missing.push(REPORT_FIELD.RUNS);
+  if (!isList(report.planned) || !report.planned.every(isNonEmptyString)) {
+    missing.push(REPORT_FIELD.PLANNED);
+  }
+  if (!isList(report.runs) || !report.runs.every(isWellFormedRun)) {
+    missing.push(REPORT_FIELD.RUNS);
+  }
   if (!isList(report.reusedProofs)) missing.push(REPORT_FIELD.REUSED_PROOFS);
   return missing;
 }
@@ -461,13 +467,13 @@ function sidedResults(runs, continuation, inSubject) {
     const subject = inSubject(run);
     const side = subject && continuation.active && continuation.runIds.has(run?.runId) ?
       CONTINUATION_SIDE.LATER : CONTINUATION_SIDE.EARLIER;
-    for (const result of settledResultsOf(run)) {
+    for (const [file, result] of runFileResults(run)) {
       // A run outside the subject checkout never credits a passing result; only
       // negative verdicts surface so dirty/foreign failures remain diagnosed.
-      if (!subject && result?.ok === true && Number(result?.assertions) > 0) continue;
-      const held = collected.get(result?.file) || {earlier: [], later: []};
+      if (!subject && isPassingResult(result)) continue;
+      const held = collected.get(file) || {earlier: [], later: []};
       held[side].push(result);
-      collected.set(result?.file, held);
+      collected.set(file, held);
     }
   }
   return collected;
@@ -490,6 +496,20 @@ function inSubjectCheckout(sha) {
   return (run) => runCheckoutProblem(run, sha).length === 0;
 }
 
+function deltaPriorSeen(report) {
+  const delta = report.deltaContinuation;
+  const invalidated = new Set(isList(delta.invalidatedFiles) ? delta.invalidatedFiles : []);
+  const allowed = allowedDeltaCommits(delta);
+  const seen = new Set();
+  for (const run of isList(report.runs) ? report.runs : []) {
+    if (!isCleanPriorCheckout(run, allowed)) continue;
+    for (const file of runFileResults(run).keys()) {
+      if (!invalidated.has(file)) seen.add(file);
+    }
+  }
+  return seen;
+}
+
 function outstandingObligations(report, {sha}) {
   if (report?.deltaContinuation && Array.isArray(report.deltaContinuation.executedFiles)) {
     const rounds = Array.isArray(report.deltaContinuation.rounds) ?
@@ -498,6 +518,7 @@ function outstandingObligations(report, {sha}) {
       planned: report.deltaContinuation.executedFiles, runs: report.runs,
       inSubject: inSubjectCheckout(sha),
       automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true}),
+      priorSeen: deltaPriorSeen(report),
     });
   }
   return outstandingOfRuns({
@@ -508,7 +529,9 @@ function outstandingObligations(report, {sha}) {
 
 function continuationPlan(report, {sha, tree, planned, allowDelta = false}) {
   const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
-  if (shapeProblems(report).length > 0) return refuse(CONTINUATION_REFUSAL.UNREADABLE);
+  if (shapeProblems(report).length > 0 || !hasValidContinuationShape(report, sha)) {
+    return refuse(CONTINUATION_REFUSAL.UNREADABLE);
+  }
   if (candidateProblems(report.candidate, {sha, tree}).length > 0 ||
       [...report.planned].sort().join(NEWLINE) !== [...planned].sort().join(NEWLINE)) {
     return refuse(CONTINUATION_REFUSAL.TREE_CHANGED);
@@ -542,7 +565,7 @@ function startedFiles(runs) {
 
 // Green, yet some attempt in some run was not: a pass that needed a retry.
 function retriedPass(result) {
-  return result.ok === true && result.attempts.some((attempt) => attempt?.ok !== true);
+  return result.ok === true && result.attempts.some((attempt) => !isPassingAttempt(attempt));
 }
 
 function qualificationOf(result) {
@@ -750,39 +773,13 @@ function receiptExecutionStructureProblems({execution, outcome, contract} = {}) 
 }
 
 export {
-  AUTOMATIC_RERUN_MAX_FILES,
-  CONTINUATION_COMMAND_LABEL,
-  CONTINUATION_OUTCOME,
-  CONTINUATION_REFUSAL,
-  CONTINUATION_TRIGGER,
-  DELTA_CONTINUATION_COMMAND_LABEL,
-  EXECUTION_PROBLEM,
-  EXECUTION_REPORT_PATH,
-  EXECUTION_REPORT_SCHEMA,
-  EXECUTION_SECTIONS_ENV,
-  EXECUTION_SECTIONS_PATH,
-  RETRY_FAILED_ONCE_ENABLED,
-  RETRY_FAILED_ONCE_ENV,
-  RETRY_POLICY,
-  SECTION_KIND,
-  TAP_ASSERTIONS_FAILED,
-  TEST_EXECUTION_OBLIGATION,
-  appendExecutionSection,
-  buildExecutionReport,
-  citesContractProof,
-  continuationPlan,
-  describeCheckout,
-  executionReportProblems,
-  fileResultRecord,
-  hasProducerIdentity,
-  isHexDigest,
-  isNonEmptyString,
-  openExecutionSections,
-  outstandingObligations,
-  readExecutionReport,
-  readExecutionRuns,
-  readGateSections,
-  receiptExecutionStructureProblems,
-  receiptIdentityProblems,
-  writeExecutionReport,
+  AUTOMATIC_RERUN_MAX_FILES, CONTINUATION_COMMAND_LABEL, CONTINUATION_OUTCOME, CONTINUATION_REFUSAL,
+  CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL, EXECUTION_PROBLEM, EXECUTION_REPORT_PATH,
+  EXECUTION_REPORT_SCHEMA, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
+  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, RETRY_POLICY, SECTION_KIND,
+  TAP_ASSERTIONS_FAILED, TEST_EXECUTION_OBLIGATION, appendExecutionSection, buildExecutionReport,
+  citesContractProof, continuationPlan, describeCheckout, executionReportProblems, fileResultRecord,
+  hasProducerIdentity, isHexDigest, isNonEmptyString, openExecutionSections, outstandingObligations,
+  readExecutionReport, readExecutionRuns, readGateSections, receiptExecutionStructureProblems,
+  receiptIdentityProblems, writeExecutionReport,
 };

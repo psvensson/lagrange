@@ -30,8 +30,8 @@ import {
 import {
   AUTOMATIC_RERUN_MAX_FILES, AUTOMATIC_RERUNS_PER_FILE, CONTINUATION_OUTCOME, CONTINUATION_REFUSAL,
   DELTA_CONTINUATION_COMMAND_LABEL, allowedDeltaCommits, automaticRunIds, commandObligations,
-  deltaAutomaticRunIds, isCleanPriorCheckout, priorAttemptCounts, priorAutomaticReruns,
-  settledResultsOf,
+  deltaAutomaticRunIds, isCleanPriorCheckout, isPassingResult, isWellFormedRun, priorAttemptCounts,
+  priorAutomaticReruns, runFileResults,
 } from './test-execution-continuation.js';
 import {loadSafetySpine} from './select-change-tests.js';
 import {describeCheckout} from './test-execution-report.js';
@@ -252,13 +252,6 @@ function collectInvalidatedTests({changedPaths, dailyPlan, importers, manifest})
   return invalidated;
 }
 
-function priorCreditedResult(result, automatic) {
-  const attempts = Array.isArray(result?.attempts) ? result.attempts : [];
-  const first = attempts[0];
-  return automatic && attempts.length > 1 ?
-    {...result, ok: first?.ok === true, assertions: Number(first?.assertions) || 0} : result;
-}
-
 const isCleanRunOf = (run, sha, tree) =>
   run?.checkout?.head === sha && run?.checkout?.tree === tree && run?.checkout?.clean === true;
 
@@ -275,21 +268,22 @@ function applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed})
       failed.add(file);
     }
   }
-  for (const result of settledResultsOf(run)) {
-    const credited = priorCreditedResult(result, automatic.has(run.runId));
-    if (credited?.ok === true && Number(credited.assertions) > 0) {
-      passed.set(result.file,
-        {file: result.file, fromSha: priorSha, fromTree: priorTree, runId: run.runId});
-      failed.delete(result.file);
-    } else if (result?.file) {
-      passed.delete(result.file);
-      failed.add(result.file);
+  for (const [file, credited] of runFileResults(run, automatic.has(run.runId))) {
+    if (isPassingResult(credited)) {
+      passed.set(file, {file, fromSha: priorSha, fromTree: priorTree, runId: run.runId});
+      failed.delete(file);
+    } else {
+      passed.delete(file);
+      failed.add(file);
     }
   }
 }
 
 function extractPriorOutcomes(priorReport, priorSha, priorTree) {
-  const runs = listOf(priorReport.runs);
+  if (!Array.isArray(priorReport?.runs) || !priorReport.runs.every(isWellFormedRun)) {
+    return {refusal: REFUSAL.UNREADABLE};
+  }
+  const runs = priorReport.runs;
   const priorDelta = priorReport.deltaContinuation ?? null;
   const allowedCommits = priorDelta ? allowedDeltaCommits(priorDelta) : new Map();
   allowedCommits.set(priorSha, priorTree);
@@ -325,10 +319,11 @@ function priorSpentFiles(runs, priorRoundIds, unchangedFailed, allowedCommits) {
   const counts = priorAttemptCounts(runs, inAllowed);
   const failedInRound = new Set(runs
     .filter((run) => priorRoundIds.has(run?.runId) && inAllowed(run))
-    .flatMap((run) => settledResultsOf(run)
-      .filter((result) => result?.ok !== true)
-      .map((result) => result?.file)));
-  return unchangedFailed.filter((file) => failedInRound.has(file) ||
+    .flatMap((run) => [...runFileResults(run).entries()]
+      .filter(([, result]) => !isPassingResult(result))
+      .map(([file]) => file)));
+  return unchangedFailed.filter((file) =>
+    ((counts.totalAttempts.get(file) ?? 0) > 1 && failedInRound.has(file)) ||
     priorAutomaticReruns(counts, file) >= AUTOMATIC_RERUNS_PER_FILE);
 }
 

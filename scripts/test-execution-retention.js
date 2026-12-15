@@ -602,11 +602,12 @@ function rerunDirectory(directory) {
   return path.join(directory, `${RETENTION_FILE.RERUN_OUTPUTS}-${round}`);
 }
 
-function sayFindings(log, files, status, {report, reportFile, sha}, directory) {
+function sayFindings(log, files, status, {report, reportFile, sha, priorFailed = files},
+  directory) {
   const again = status === EXIT_SUCCESS ? [] :
-    outstandingObligations(readExecutionReport(reportFile), {sha}).files;
+    outstandingObligations(readExecutionReport(reportFile), {sha}).failed;
   for (let index = 0; index < files.length; index += 1) {
-    if (status === EXIT_SUCCESS) {
+    if (status === EXIT_SUCCESS && arrayIncludes(priorFailed, files[index])) {
       log(`${RETENTION_TEXT.FINDING}${files[index]}: ` +
         `${firstFailureLine(report, files[index])}; outputs ${directory}${NEWLINE}`);
     } else if (arrayIncludes(again, files[index])) {
@@ -673,8 +674,8 @@ function continueRetained(ops, reportedRun, unit, directory, verdict, retained) 
   settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
     reportFile: ops.reportFile, state, status, continued: continued ?? deltaContinued, log,
     now: now()});
-  sayFindings(log, files, status, {report: verdict.report, reportFile: ops.reportFile, sha},
-    directory);
+  sayFindings(log, files, status, {report: verdict.report, reportFile: ops.reportFile, sha,
+    priorFailed: verdict.failed ?? []}, directory);
   return status;
 }
 
