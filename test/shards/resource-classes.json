@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3083,
+    "ordinary": 3085,
     "cpu-heavy": 6,
     "external-toolchain": 38,
     "exclusive": 4
   },
-  "censusSize": 3131,
-  "digest": "fnv1a32-750d5802",
+  "censusSize": 3133,
+  "digest": "fnv1a32-24c5db74",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2841,6 +2841,7 @@
     "test/service/call-binding-route-resolver.test.js": "ordinary",
     "test/service/call-cell-authority-custody-contracts.test.js": "ordinary",
     "test/service/call-cell-batch-executor.test.js": "ordinary",
+    "test/service/call-cell-hotpath-cleanup.test.js": "ordinary",
     "test/service/call-cell-invoker-parallel.test.js": "ordinary",
     "test/service/call-cell-invoker-total-duration.test.js": "ordinary",
     "test/service/call-cell-invoker.test.js": "ordinary",
@@ -2964,6 +2965,7 @@
     "test/topology/node-host-identity.test.js": "ordinary",
     "test/topology/topology-anti-entropy-reconciler.test.js": "ordinary",
     "test/transaction/cross-partition-rejection.property.test.js": "ordinary",
+    "test/transaction/piggybacked-participant-begin.test.js": "ordinary",
     "test/transaction/queryable-core-j4-locking-read-journey.test.js": "ordinary",
     "test/transaction/session-transaction-isolation.test.js": "ordinary",
     "test/transaction/transaction-support.test.js": "ordinary",

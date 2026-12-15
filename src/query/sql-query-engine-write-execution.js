@@ -13,6 +13,7 @@ import {LOCKING_READ_ERROR_CODE, LOCKING_READ_SQL_STATE} from './sql-locking-rea
 import {resolveWriteExecutionPlanWithAuthorityRefresh} from './sql-query-engine-metadata-authority-refresh.js';
 import {executeAutocommitWriteWithEpochReplan} from './sql-query-engine-write-epoch-replan.js';
 import {executeEngineWriteWithGlobalIndexes, hasActiveGlobalIndexes} from './sql-query-engine-global-index-integration.js';
+import {hasPreDeliveryCrossPartitionUniqueCheck} from './distributed/distributed-write-constraint-helpers.js';
 import {resolveRoutingKeyFenceExpectation} from '../partition/partition-routing-key-fence.js';
 
 const {
@@ -302,7 +303,14 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
     };
   }
 
-  async executeWriteTransaction(transaction, buildOperation, executeWrite) {
+  canDeferWriteBegin(statement) {
+    return !hasPreDeliveryCrossPartitionUniqueCheck(
+      this.distributedWriteCoordinator,
+      statement.writePlan?.ast,
+    ) && !hasActiveGlobalIndexes(this.indexService, statement.tableName);
+  }
+
+  async executeWriteTransaction(transaction, buildOperation, executeWrite, options = {}) {
     if (transaction.failure) {
       return transaction.failure;
     }
@@ -318,6 +326,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
       (transactionIdentity) =>
         executeWrite(transaction.sessionId, transactionIdentity),
       transaction.transactionState?.transactionId,
+      options.deferBeginToStatement === true ? {deferBeginToStatement: true} : {},
     );
   }
 
@@ -691,6 +700,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
             transactionIdentity,
           });
         },
+        {deferBeginToStatement: this.canDeferWriteBegin(statement)},
       );
     } catch (error) {
       await this.rollbackOwnedWriteTransaction(writeTransaction, error);

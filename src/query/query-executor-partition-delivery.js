@@ -63,6 +63,11 @@ import {
 } from './query-executor-self-leader-term-floor.js';
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from '../partition/partition-service-constants.js';
 import {PARTITION_ROUTE_UNAVAILABLE_FAILURE_CODE} from '../partition/partition-write-kernel.js';
+import {
+  acquireParticipantImplicitBeginLease,
+  resolveDeliveryResponseRetryDecision,
+  resolveNextReadAttemptLimit,
+} from './distributed/distributed-transaction-implicit-begin.js';
 import * as deliveryTelemetry from './query-executor-delivery-telemetry.js';
 
 const {
@@ -163,7 +168,10 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
     partitionId, sql, params, forRead, preferLeader, preferSameLatencyGroup, deliveryOptions = {},
   ) {
     assertExecuteOnPartitionBooleanFlags(forRead, preferLeader, preferSameLatencyGroup);
-    const executionOptions = withWriteEntryIdentity(deliveryOptions, forRead);
+    const implicitBeginLease = await acquireParticipantImplicitBeginLease(
+      deliveryOptions, partitionId);
+    const executionOptions = withWriteEntryIdentity(
+      implicitBeginLease.applyToOptions(deliveryOptions), forRead);
     const resolveNowMs = () => (this.nowFn ? this.nowFn() : this.timeSource.now());
     const isParticipantStagingWrite = isParticipantStagingWriteDelivery(forRead, executionOptions);
     const unknownOutcome = createUnknownOutcomeRedelivery({
@@ -178,26 +186,30 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
       this.shouldAllowRoutingAuthoritativeRefresh(executionOptions);
     const requireCanonicalLeader = shouldRequireCanonicalLeader(executionOptions);
     const isLeaderPinnedDelivery = isLeaderPinnedPartitionDelivery(forRead, executionOptions);
-    const attemptBudget = createPartitionAttemptBudget({
-      executor: this, partitionId, forRead, executionOptions,
-      routingReadinessDimension, cancellationToken,
-    });
-    this.throwIfCancelled(cancellationToken);
-    const readDelivery = attemptBudget.retainsRecoveryReadResponse ?
-      createRecoveryReadDelivery(this, executionOptions) : null;
-    const buildFailureResult = (errorMessage, details = {}) =>
-      unknownOutcome.finish(buildPartitionExecutionFailureResult({
-        partitionId, failedTable, errorMessage, details,
-      }), this.logger);
+    let readDelivery = null;
     const requestRecord = deliveryTelemetry.begin(partitionId, forRead);
-    const settle = (result) => deliveryTelemetry.settle(this, requestRecord, result);
+    let deliveryMayHaveReachedHandler = false;
+    const settle = (result) => {
+      implicitBeginLease.settle(result, {deliveryMayHaveReachedHandler});
+      return deliveryTelemetry.settle(this, requestRecord, result);
+    };
     let pendingWrite = false;
     try {
+      const attemptBudget = createPartitionAttemptBudget({
+        executor: this, partitionId, forRead, executionOptions,
+        routingReadinessDimension, cancellationToken,
+      });
+      this.throwIfCancelled(cancellationToken);
+      readDelivery = attemptBudget.retainsRecoveryReadResponse ?
+        createRecoveryReadDelivery(this, executionOptions) : null;
+      const buildFailureResult = (errorMessage, details = {}) =>
+        unknownOutcome.finish(buildPartitionExecutionFailureResult({
+          partitionId, failedTable, errorMessage, details,
+        }), this.logger);
       const {
         buildRouterDeliveryOptions, getRemainingExecutionBudgetMs,
         recoveryReadProbeMs, waitForRetryBudget,
       } = attemptBudget;
-      let deliveryMayHaveReachedHandler = false;
       let sawNoHandler = false;
       const buildPreSubmissionRouteFailureResult = (errorMessage, details = {}) => {
         const failureResult = buildFailureResult(errorMessage, details);
@@ -594,6 +606,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
                 return settle(redirectStep.result);
               }
               if (redirectStep.action === REDIRECT_STEP_ACTION.BREAK) {
+                currentMaxAttempts = resolveNextReadAttemptLimit(
+                  currentMaxAttempts, attempt, redirectStep);
                 break;
               }
               continue;
@@ -625,33 +639,20 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               continue;
             }
             const errorMessage = response.error || ERRORS.QUERY_FAILED;
-            const controlPlaneWriteRetryDecision =
-              this.resolveControlPlaneWriteRetryDecision(
-                partitionId,
-                {
-                  error: errorMessage,
-                  errorCode: response?.errorCode,
-                  failureCode: response?.failureCode,
-                  retryAfterMs: response?.retryAfterMs,
-                  deferRetry: response?.deferRetry,
-                },
-                forRead,
-                deliveryTransportOf(delivery),
-              );
-            if (
-              controlPlaneWriteRetryDecision.state !==
-              CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE
-            ) {
+            const controlPlaneWriteRetryDecision = resolveDeliveryResponseRetryDecision(
+              this, partitionId, response, errorMessage, forRead, deliveryTransportOf(delivery),
+              executionOptions, CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.DEFER_PARTITION_RETRY,
+            );
+            if (controlPlaneWriteRetryDecision.state !==
+                CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE) {
               recordCandidateFailure(errorMessage, response, serviceInfo?.nodeId, address);
-              if (followRetryDecision(controlPlaneWriteRetryDecision)) {
-                break;
-              }
+              currentMaxAttempts = resolveNextReadAttemptLimit(
+                currentMaxAttempts, attempt, controlPlaneWriteRetryDecision);
+              if (followRetryDecision(controlPlaneWriteRetryDecision)) break;
               continue;
             }
-            if (
-              isLeaderPinnedDelivery &&
-              this.isLeaderUnavailable(errorMessage, response?.errorCode)
-            ) {
+            if (isLeaderPinnedDelivery &&
+                this.isLeaderUnavailable(errorMessage, response?.errorCode)) {
               recordCandidateFailure(errorMessage, response, serviceInfo?.nodeId, address);
               widenWriteCandidate(address);
               continue;
@@ -718,39 +719,16 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               continue;
             }
             const controlPlaneWriteRetryDecision =
-              this.resolveControlPlaneWriteRetryDecision(
-                partitionId,
-                error,
-                forRead,
-              );
-            if (
-              controlPlaneWriteRetryDecision.state !==
-              CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE
-            ) {
-              recordCandidateFailure(
-                errorMessage,
-                error,
-                serviceInfo?.nodeId,
-                address,
-              );
-              if (followRetryDecision(controlPlaneWriteRetryDecision)) {
-                break;
-              }
+              this.resolveControlPlaneWriteRetryDecision(partitionId, error, forRead);
+            if (controlPlaneWriteRetryDecision.state !==
+                CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE) {
+              recordCandidateFailure(errorMessage, error, serviceInfo?.nodeId, address);
+              if (followRetryDecision(controlPlaneWriteRetryDecision)) break;
               continue;
             }
-            if (
-              isLeaderPinnedDelivery &&
-              this.isLeaderUnavailable(
-                errorMessage,
-                classifyThrownDeliveryError(error).errorCode,
-              )
-            ) {
-              recordCandidateFailure(
-                errorMessage,
-                error,
-                serviceInfo?.nodeId,
-                address,
-              );
+            const thrownErrCode = classifyThrownDeliveryError(error).errorCode;
+            if (isLeaderPinnedDelivery && this.isLeaderUnavailable(errorMessage, thrownErrCode)) {
+              recordCandidateFailure(errorMessage, error, serviceInfo?.nodeId, address);
               widenWriteCandidate(address);
               continue;
             }
@@ -789,9 +767,15 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
       }
       return settle(returnReadAttemptsSpent());
     } catch (error) {
-      if (unknownOutcome.isUnresolved()) return settle(buildFailureResult(error.message, error));
+      if (unknownOutcome.isUnresolved()) {
+        return settle(unknownOutcome.finish(buildPartitionExecutionFailureResult({
+          partitionId, failedTable, errorMessage: error.message, details: error,
+        }), this.logger));
+      }
+      implicitBeginLease.settleThrown(error, {deliveryMayHaveReachedHandler});
       throw deliveryTelemetry.settleThrown(this, requestRecord, error);
     } finally {
+      implicitBeginLease.releaseIfUnsettled();
       readDelivery?.dispose();
     }
   }

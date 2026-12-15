@@ -359,7 +359,9 @@ const distributedTransactionDecisionProtocolMethods = {
     }
     const entries = tx.readOnlyParticipants instanceof Map ?
       Array.from(tx.readOnlyParticipants.values()).filter(
-        (participant) => participant.status !== PARTICIPANT_STATUS.ROLLED_BACK,
+        (participant) => participant.status !== PARTICIPANT_STATUS.ROLLED_BACK &&
+          (participant.status === PARTICIPANT_STATUS.ACTIVE ||
+            participant.beginDeliveryMayHaveReached === true),
       ) :
       [];
     if (entries.length === 0) return;

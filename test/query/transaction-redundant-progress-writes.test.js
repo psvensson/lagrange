@@ -143,6 +143,7 @@ test('kept: a participant that lost its session is not begun again; the ' +
   const facts = await runParticipantSessionLossScenario();
   assert.deepEqual(facts, {
     begins: 1,
+    separateBegins: 0,
     statements: [true, true, false],
     beginsAfterLoss: 0,
     refusalAfterLoss: 'participant_transaction_not_active',
@@ -196,9 +197,10 @@ test('kept: a participant that never began (its BEGIN never arrived) ends ' +
   const facts = await runRealParticipantScenario(
     REAL_PARTICIPANT_SCENARIO.NEVER_BEGAN);
   assert.equal(facts.beginsDelivered, 0, 'the participant never began');
-  assert.ok(facts.beginsUndelivered > 0, 'the BEGIN was attempted');
+  assert.equal(facts.separateBeginsDelivered, 0, 'zero separate BEGIN RPCs');
+  assert.ok(facts.beginsUndelivered > 0, 'the piggybacked BEGIN was attempted');
   assert.deepEqual(facts.statements, [{success: false,
-    errorCode: 'INTERNAL_ERROR', stage: null}]);
+    errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE', stage: null}]);
   assert.deepEqual(facts.finished, {success: false,
     errorCode: 'TRANSACTION_CONFLICT', stage: 'PREPARING'});
   assert.deepEqual(facts.finishAnswers, REFUSED_PREPARES,
@@ -500,8 +502,14 @@ test('kept: real locking-read producer (SELECT ... FOR UPDATE) preserves ' +
         'no ACTIVE participant row is written on locking-read enlistment',
       );
       const beginsAfterLock = answers.slice(ansStart)
-        .filter((entry) => entry.operation === QUERY_OPERATION.BEGIN).length;
-      assert.equal(beginsAfterLock, 1, 'locking read sends BEGIN once');
+        .filter((entry) => entry.operation === QUERY_OPERATION.BEGIN ||
+          entry.implicitBegin === true).length;
+      assert.equal(
+        answers.slice(ansStart).filter((e) => e.operation === QUERY_OPERATION.BEGIN).length,
+        0,
+        'locking read uses piggybacked implicitBegin with 0 separate BEGIN RPCs',
+      );
+      assert.equal(beginsAfterLock, 1, 'locking read sends implicitBegin once');
 
       const updated = await engine.executeQuery(
         `UPDATE ${SESSION_LOSS_TABLE} SET value = ? WHERE id = ?`,
@@ -516,7 +524,8 @@ test('kept: real locking-read producer (SELECT ... FOR UPDATE) preserves ' +
       );
       assert.equal(inserted.success, true, inserted.error);
       const beginsAfterWrites = answers.slice(ansStart)
-        .filter((entry) => entry.operation === QUERY_OPERATION.BEGIN).length;
+        .filter((entry) => entry.operation === QUERY_OPERATION.BEGIN ||
+          entry.implicitBegin === true).length;
       assert.equal(
         beginsAfterWrites,
         1,
@@ -529,7 +538,8 @@ test('kept: real locking-read producer (SELECT ... FOR UPDATE) preserves ' +
       });
       assert.equal(committed.success, true, committed.error);
       assert.equal(
-        answers.slice(ansStart).filter((e) => e.operation === QUERY_OPERATION.BEGIN).length,
+        answers.slice(ansStart).filter((e) => e.operation === QUERY_OPERATION.BEGIN ||
+          e.implicitBegin === true).length,
         1,
       );
       const participantRows = gateway.rows(TABLES.SQL_TRANSACTION_PARTICIPANTS)
@@ -627,11 +637,16 @@ async function withGlobalIndexProducerWorld(run) {
   const beginDeliveries = [];
   const messageRouter = {
     async deliver(address, message) {
-      if (message?.type === QUERY_OPERATION.TRANSACTION &&
-          message?.operation === QUERY_OPERATION.BEGIN) {
+      if ((message?.type === QUERY_OPERATION.TRANSACTION &&
+          message?.operation === QUERY_OPERATION.BEGIN) ||
+          message?.implicitBegin === true) {
         const parts = address.split('/');
         const targetId = parts[1] === 'partition' ? parts[2] : parts[1];
-        beginDeliveries.push({partitionId: targetId, transactionId: message.transactionId});
+        beginDeliveries.push({
+          partitionId: targetId,
+          transactionId: message.transactionId,
+          separateBegin: message?.operation === QUERY_OPERATION.BEGIN,
+        });
       }
       return innerRouter.deliver(address, message);
     },

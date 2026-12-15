@@ -229,7 +229,12 @@ function createParticipantLedger() {
     },
     stage(message, partitionId) {
       if (typeof message.participantId !== 'string') return;
-      entryOf(message.participantId, partitionId).staged += 1;
+      const entry = entryOf(message.participantId, partitionId);
+      if (message.implicitBegin === true) {
+        entry.begins += 1;
+        if (entry.state === STATE.ABSENT) entry.state = STATE.ACTIVE;
+      }
+      entry.staged += 1;
     },
     answer(message, partitionId) {
       const entry = entryOf(message.participantId, partitionId);
@@ -363,11 +368,12 @@ function createProgressWriteWorld(options = {}) {
           const copy = structuredClone(message);
           if (copy.type !== QUERY_OPERATION.TRANSACTION) {
             timeline.push({kind: 'delivery', operation: copy.type,
-              partitionId});
+              partitionId, ...(copy.implicitBegin === true ? {implicitBegin: true} : {})});
             await engineOptions.deliveryHold?.wait(copy);
             ledger.stage(copy, partitionId);
             return buildDeliveryEnvelope({acknowledged: true},
-              {success: true, rows: [], changes: 1});
+              {success: true, rows: [], changes: 1,
+                ...(copy.implicitBegin === true ? {implicitBeginApplied: true} : {})});
           }
           timeline.push({kind: 'delivery', operation: copy.operation,
             partitionId});
@@ -573,7 +579,8 @@ async function measureBeginGate(scenario) {
       expectedTransactionId: begun.transactionId});
     const beginsByPartition = {};
     for (const event of world.timeline) {
-      if (event.kind === 'delivery' && event.operation === QUERY_OPERATION.BEGIN) {
+      if (event.kind === 'delivery' &&
+          (event.operation === QUERY_OPERATION.BEGIN || event.implicitBegin === true)) {
         beginsByPartition[event.partitionId] =
           (beginsByPartition[event.partitionId] ?? 0) + 1;
       }
@@ -1059,7 +1066,8 @@ async function runHeldObligationScenario(options) {
 async function runBeginNotDeliveredCrashScenario(options) {
   const world = createProgressWriteWorld({tables: options.tables});
   try {
-    const hold = createHold(participantDeliveryOf(QUERY_OPERATION.BEGIN));
+    const hold = createHold((message) =>
+      message.operation === QUERY_OPERATION.BEGIN || message.implicitBegin === true);
     const {engine} = world.createEngine({deliveryHold: hold});
     const sessionId = 'begin-not-delivered';
     const begun = await engine.executeQuery('BEGIN', [], {sessionId});
@@ -1136,12 +1144,16 @@ async function onRealParticipant(script, options = {}) {
           messageRouter: {async deliver(_address, message) {
             const failure = options.failDelivery?.(message) ?? null;
             if (failure !== null) {
-              undelivered.push(message.operation ?? message.type);
+              undelivered.push({
+                operation: message.operation ?? message.type,
+                implicitBegin: message.implicitBegin === true,
+              });
               throw failure;
             }
             const answer = await leader.handleApplicationMessage(
               structuredClone(message));
             answers.push({operation: message.operation ?? message.type,
+              implicitBegin: message.implicitBegin === true,
               success: answer?.success === true,
               failureCode: answer?.failureCode ?? null});
             return buildDeliveryEnvelope({acknowledged: true}, answer);
@@ -1201,10 +1213,12 @@ async function runParticipantSessionLossScenario() {
       .all(`${begun.transactionId}:${leader.partitionId}`);
     return {
       begins: answers.filter((answer) =>
+        answer.operation === QUERY_OPERATION.BEGIN || answer.implicitBegin === true).length,
+      separateBegins: answers.filter((answer) =>
         answer.operation === QUERY_OPERATION.BEGIN).length,
       statements,
       beginsAfterLoss: lossAnswers.filter((answer) =>
-        answer.operation === QUERY_OPERATION.BEGIN).length,
+        answer.operation === QUERY_OPERATION.BEGIN || answer.implicitBegin === true).length,
       refusalAfterLoss: lossAnswers.find((answer) =>
         answer.success !== true)?.failureCode ?? null,
       rolledBack: rolledBack.success === true,
@@ -1282,7 +1296,7 @@ function outcomeFactsOf(answer) {
  */
 async function runRealParticipantScenario(scenario) {
   const failDelivery = (message) => (scenario.failBegin === true &&
-    message.operation === QUERY_OPERATION.BEGIN ?
+    (message.operation === QUERY_OPERATION.BEGIN || message.implicitBegin === true) ?
     new Error(BEGIN_UNDELIVERED) : null);
   return onRealParticipant(async ({leader, proposed, engine, gateway,
     answers, undelivered}) => {
@@ -1306,9 +1320,11 @@ async function runRealParticipantScenario(scenario) {
       const row = gateway.rows(TABLES.SQL_TRANSACTIONS)[0] || {};
       return {
         beginsDelivered: answers.filter((answer) =>
+          answer.operation === QUERY_OPERATION.BEGIN || answer.implicitBegin === true).length,
+        separateBeginsDelivered: answers.filter((answer) =>
           answer.operation === QUERY_OPERATION.BEGIN).length,
-        beginsUndelivered: undelivered.filter((operation) =>
-          operation === QUERY_OPERATION.BEGIN).length,
+        beginsUndelivered: undelivered.filter((entry) =>
+          entry.operation === QUERY_OPERATION.BEGIN || entry.implicitBegin === true).length,
         statements,
         finished,
         finishAnswers: answers.slice(finishFrom).map((answer) =>
@@ -1347,7 +1363,9 @@ function timelinePositionsOf(timeline) {
   const mutations = (label) => indexes((event) =>
     event.kind === 'mutation' && event.label === label);
   return {
-    begins: deliveries(QUERY_OPERATION.BEGIN),
+    begins: indexes((event) => event.kind === 'delivery' &&
+      (event.operation === QUERY_OPERATION.BEGIN || event.implicitBegin === true)),
+    separateBegins: deliveries(QUERY_OPERATION.BEGIN),
     prepares: deliveries(QUERY_OPERATION.PREPARE),
     commits: deliveries(QUERY_OPERATION.COMMIT),
     manifestAppends: mutations(MUTATION_KIND.MANIFEST_APPEND),

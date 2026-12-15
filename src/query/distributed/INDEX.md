@@ -27,6 +27,7 @@ documentClass: generated
 - [distributed-transaction-decision-record.js](distributed-transaction-decision-record.js) - Actual stored decision bytes: no reconstruction and no coordinator execution dependency. (importers: few)
 - [distributed-transaction-decision.js](distributed-transaction-decision.js) - The coordinator's decision record of one distributed transaction (TX1 design revision 10, sections 2.3 and 2.4; seam... (importers: many)
 - [distributed-transaction-identity.js](distributed-transaction-identity.js) - The identity of a coordinator-managed transaction and of each of its participants (TX1 design revision 10, section... (importers: many)
+- [distributed-transaction-implicit-begin.js](distributed-transaction-implicit-begin.js) - Coordinator-side piggybacked PARTICIPANT_BEGIN (implicitBegin: true) gate. (importers: few)
 - [distributed-transaction-participant-admission.js](distributed-transaction-participant-admission.js) - The coordinator ledger cannot also reserve itself as a participant: its decision write must remain possible after... (importers: few)
 - [distributed-transaction-participant-manifest.js](distributed-transaction-participant-manifest.js) - Canonical retained participant bytes, shared by query admission and committed settlement. (importers: many)
 - [distributed-transaction-participant-set.js](distributed-transaction-participant-set.js) - Exact admitted participants in the existing sql_transactions owner row. (importers: many)

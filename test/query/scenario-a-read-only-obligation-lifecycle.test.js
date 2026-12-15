@@ -217,19 +217,26 @@ test('A2R-Control-P1: SELECT FOR UPDATE persists registration and participant ma
   const world = createProgressWriteWorld({tables: ['stock']});
   try {
     const {engine, gateway} = world.createEngine();
-    const coordinator = engine.transactionCoordinator;
     const partitionId = world.layout.partitionOf.stock;
     const events = [];
-    const origBegin = coordinator.beginParticipant.bind(coordinator);
-    coordinator.beginParticipant = async (sessionId, pid, identity) => {
-      const row = world.transactionRow(identity.transactionId);
-      events.push({
-        kind: 'participant-begin',
-        pid,
-        rowPresent: row !== null,
-        participantSetText: row?.participant_set_text ?? null,
-      });
-      return origBegin(sessionId, pid, identity);
+    let separateBegins = 0;
+    const origDeliver = engine.messageRouter.deliver.bind(engine.messageRouter);
+    engine.messageRouter.deliver = async (address, message) => {
+      const pid = address.split('/')[2];
+      if (message?.type === QUERY_OPERATION.TRANSACTION &&
+          message?.operation === QUERY_OPERATION.BEGIN) {
+        separateBegins += 1;
+      }
+      if (message?.implicitBegin === true || message?.operation === QUERY_OPERATION.BEGIN) {
+        const row = world.transactionRow(message.transactionId);
+        events.push({
+          kind: 'participant-begin',
+          pid,
+          rowPresent: row !== null,
+          participantSetText: row?.participant_set_text ?? null,
+        });
+      }
+      return origDeliver(address, message);
     };
 
     const sessionId = 'control-p1-for-update';
@@ -242,6 +249,7 @@ test('A2R-Control-P1: SELECT FOR UPDATE persists registration and participant ma
       {sessionId, expectedTransactionId: begun.transactionId},
     );
     assert.equal(lockingRead.success, true, lockingRead.error);
+    assert.equal(separateBegins, 0, 'locking read piggybacks begin with 0 separate BEGIN RPCs');
     assert.equal(events.length, 1);
     assert.equal(events[0].rowPresent, true,
       'sql_transactions row must be durable before locking-read participant BEGIN');
@@ -274,13 +282,21 @@ test('A2R-Control-P2: read-to-write promotion persists registration before freez
     const customerPid = world.layout.partitionOf.customer;
     const ordersPid = world.layout.partitionOf.orders;
     const beginsByPartition = {customer: 0, orders: 0};
+    let separateBegins = 0;
     let rowDurableBeforePrepare = false;
 
-    const origBegin = coordinator.beginParticipant.bind(coordinator);
-    coordinator.beginParticipant = async (sessionId, pid, identity) => {
-      if (pid === customerPid) beginsByPartition.customer += 1;
-      if (pid === ordersPid) beginsByPartition.orders += 1;
-      return origBegin(sessionId, pid, identity);
+    const origDeliver = engine.messageRouter.deliver.bind(engine.messageRouter);
+    engine.messageRouter.deliver = async (address, message) => {
+      const pid = address.split('/')[2];
+      if (message?.type === QUERY_OPERATION.TRANSACTION &&
+          message?.operation === QUERY_OPERATION.BEGIN) {
+        separateBegins += 1;
+      }
+      if (message?.implicitBegin === true || message?.operation === QUERY_OPERATION.BEGIN) {
+        if (pid === customerPid) beginsByPartition.customer += 1;
+        if (pid === ordersPid) beginsByPartition.orders += 1;
+      }
+      return origDeliver(address, message);
     };
     const origPrepare = coordinator.prepareParticipant.bind(coordinator);
     coordinator.prepareParticipant = async (sessionId, pid, identity) => {
@@ -328,6 +344,7 @@ test('A2R-Control-P2: read-to-write promotion persists registration before freez
     });
     assert.equal(committed.success, true);
     assert.equal(rowDurableBeforePrepare, true);
+    assert.equal(separateBegins, 0, 'read-to-write promotion uses 0 separate BEGIN RPCs');
     assert.deepEqual(beginsByPartition, {customer: 1, orders: 1},
       'promoted read-only participant must not receive a second BEGIN');
     const persisted = world.transactionRow(begun.transactionId);

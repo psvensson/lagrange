@@ -19,8 +19,10 @@ import {
 } from '../query/sql-value-codec.js';
 import {PARTITION_CDC_COMMAND_TYPES} from
   './partition-cdc-obligation-constants.js';
-import {PARTICIPANT_TRANSACTION_COMMAND_TYPES} from
-  './partition-participant-transaction-constants.js';
+import {
+  PARTICIPANT_IMPLICIT_BEGIN_APPLIED_FIELD,
+  PARTICIPANT_TRANSACTION_COMMAND_TYPES,
+} from './partition-participant-transaction-constants.js';
 import {PARTITION_MEMBERSHIP_RECOVERY_TYPE} from
   './partition-membership-recovery-constants.js';
 import {PARTITION_SETTLED_REPLAY} from
@@ -280,6 +282,7 @@ const TYPED_WRITE_ANSWER_FIELDS = Object.freeze([
   'code',
   'failureReason',
   'deadlockDetected',
+  PARTICIPANT_IMPLICIT_BEGIN_APPLIED_FIELD,
 ]);
 
 /**

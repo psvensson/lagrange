@@ -37,6 +37,7 @@ documentClass: generated
 - [call-nested-invocation-custody.js](call-nested-invocation-custody.js) - Request-wide nested Call Cell invocation lineage, shared budget/depth/cycle/ duplicate-branch enforcement, and... (importers: many)
 - [call-partition-topology.js](call-partition-topology.js) - Shard-host topology resolution for data-local call dispatch (sole owner of the call-path view onto partition ownership). (importers: few)
 - [call-selector-parameter-contract.js](call-selector-parameter-contract.js) - Canonical owner of Call Cell selector parameter schema declaration, SQL placeholder correspondence, and runtime... (importers: many)
+- [call-selector-syntax-memo.js](call-selector-syntax-memo.js) - Owner-held, bounded LRU memo for pure SQL selector syntax artifacts (placeholder structure and deeply frozen SELECT... (importers: one)
 - [call-shard-dispatch-pool.js](call-shard-dispatch-pool.js) - Bounded shard-dispatch pool - the named concurrency owner for the call-cell invocation path (brief:... (importers: few)
 - [call-shard-paged-execution.js](call-shard-paged-execution.js) - Owner of Call-shard paged execution (Q3: `call-shard-paged-execution`). (importers: many)
 - [call-shard-read-view-accounting.js](call-shard-read-view-accounting.js) - Snapshot-local watermark observation, real `-wal` shared-file byte accounting (without double counting), pinned... (importers: few)

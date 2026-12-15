@@ -111,7 +111,9 @@ function harness(options = {}) {
       const copy = JSON.parse(JSON.stringify(message));
       log.push({kind: 'deliver', partitionId, message: copy});
       if (message.type !== QUERY_OPERATION.TRANSACTION) {
-        return buildDeliveryEnvelope({acknowledged: true}, {
+        const overridden = copy.implicitBegin === true ?
+          options.answer?.(copy, partitionId, clock) : null;
+        return buildDeliveryEnvelope({acknowledged: true}, overridden ?? {
           success: true,
           rows: [],
           changes: 1,
@@ -217,7 +219,10 @@ async () => {
       run.transactionId),
     rows: gateway.rows(TABLES.SQL_TRANSACTIONS).length,
     begin: byOperation(QUERY_OPERATION.BEGIN),
-    statements: sessionStatements(log).map(identityOf),
+    statements: sessionStatements(log).map((request) => ({
+      ...identityOf(request),
+      implicitBegin: request.implicitBegin === true,
+    })),
     prepare: byOperation(QUERY_OPERATION.PREPARE),
     commit: byOperation(QUERY_OPERATION.COMMIT),
     everyRequestCarriesIt: requests.every((request) =>
@@ -227,10 +232,9 @@ async () => {
     identity: true,
     insertedOnce: [true],
     rows: 1,
-    begin: [1, 2].map(() => ({transactionId: true, participantId: true,
-      epoch: true, commitMode: COMMIT_MODE.NOT_SELECTED})),
+    begin: [],
     statements: [1, 2].map(() => ({transactionId: true, participantId: true,
-      epoch: true, commitMode: COMMIT_MODE.NOT_SELECTED})),
+      epoch: true, commitMode: COMMIT_MODE.NOT_SELECTED, implicitBegin: true})),
     prepare: [1, 2].map(() => ({transactionId: true, participantId: true,
       epoch: true, commitMode: COMMIT_MODE.TWO_PHASE_COMMIT})),
     commit: [1, 2].map(() => ({transactionId: true, participantId: true,
@@ -417,11 +421,17 @@ test('C56-1: contradictory PREPARE and terminal tuples cannot authorize ' +
   }});
   const invalidBegin = await badBegin.engine.executeQuery('BEGIN', [],
     {sessionId: 'bad-begin-tuple'});
-  const invalidWrite = await badBegin.engine.executeQuery(INSERT, ['alice', 'A'],
-    {sessionId: 'bad-begin-tuple'});
+  let invalidEnlistFailed = false;
+  try {
+    await badBegin.engine.transactionCoordinator.enlistParticipants(
+      'bad-begin-tuple', ['p1'], invalidBegin.transactionId,
+    );
+  } catch {
+    invalidEnlistFailed = true;
+  }
   const invalidBeginRow = storeRowOf(badBegin.gateway,
     invalidBegin.transactionId);
-  assert.deepEqual({begin: invalidBegin.success, write: invalidWrite.success,
+  assert.deepEqual({begin: invalidBegin.success, write: !invalidEnlistFailed,
     row: [invalidBeginRow.status, invalidBeginRow.decision],
     prepares: transactionRequests(badBegin.log,
       QUERY_OPERATION.PREPARE).length,
@@ -806,7 +816,7 @@ async () => {
   for (const code of [ANSWER.GENERATION_ORIGIN_PENDING,
     ANSWER.DETERMINISM_SELF_CHECK_FAILED]) {
     const {engine, log} = harness({answer: (message) =>
-      (message.operation === QUERY_OPERATION.BEGIN ?
+      (message.operation === QUERY_OPERATION.BEGIN || message.implicitBegin === true ?
         refusalOf(message, code) : null)});
     await engine.executeQuery('BEGIN', [], {sessionId: code});
     const write = await engine.executeQuery(INSERT, ['alice', 'A'],
@@ -916,8 +926,10 @@ async function runStatement(sessionId, answer) {
     ['alice', 'A', 'zack', 'Z'], {sessionId});
   engine.logger.warn = warn;
   await engine.shutdown();
-  const attempts = [...new Set(transactionRequests(log,
-    QUERY_OPERATION.BEGIN).map((request) => request.transactionId))];
+  const attempts = [...new Set([
+    ...transactionRequests(log, QUERY_OPERATION.BEGIN),
+    ...sessionStatements(log).filter((request) => request.implicitBegin === true),
+  ].map((request) => request.transactionId))];
   return {result, gateway, log, backoff, attempts, stopped,
     stored: attempts.map((transactionId) =>
       storeRowOf(gateway, transactionId))};
@@ -948,7 +960,8 @@ async () => {
     entry.message.operation === QUERY_OPERATION.ROLLBACK &&
     entry.message.transactionId === first);
   const secondBeginAt = run.log.findIndex((entry) => entry.kind === 'deliver' &&
-    entry.message.operation === QUERY_OPERATION.BEGIN &&
+    (entry.message.operation === QUERY_OPERATION.BEGIN ||
+      entry.message.implicitBegin === true) &&
     entry.message.transactionId === second);
   const partitionsOf = (requests) => requests.map((request) =>
     request.partitionId).sort();
@@ -1073,8 +1086,10 @@ test('TX1 protocol W-RETRY-NEVER: no fresh transaction follows an explicit ' +
   });
   assert.deepEqual({
     explicit: {
-      attempts: new Set(transactionRequests(explicit.log,
-        QUERY_OPERATION.BEGIN).map((request) => request.transactionId)).size,
+      attempts: new Set([
+        ...transactionRequests(explicit.log, QUERY_OPERATION.BEGIN),
+        ...sessionStatements(explicit.log).filter((request) => request.implicitBegin === true),
+      ].map((request) => request.transactionId)).size,
       errorCode: explicitRun.commit.errorCode,
       commitPointReached: explicitRun.commit.commitPointReached,
       stored: [[storeRowOf(explicit.gateway, explicitRun.transactionId)

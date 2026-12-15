@@ -74,6 +74,8 @@ import {
   buildLockConflictAnswerFields, checkOperationsLockingReadConflict,
 } from './partition-locking-read-write-check.js';
 import {
+  PARTICIPANT_IMPLICIT_BEGIN_APPLIED_FIELD as IMPLICIT_BEGIN_APPLIED,
+  PARTICIPANT_IMPLICIT_BEGIN_FIELD as IMPLICIT_BEGIN,
   PARTICIPANT_TRANSACTION_DECISION as DECISION, PARTICIPANT_TRANSACTION_FAILURE_CODE as CODE,
   PARTICIPANT_TRANSACTION_MESSAGE as MESSAGE, PARTICIPANT_TRANSACTION_REFUSAL_CAUSE as CAUSE,
   PARTICIPANT_TRANSACTION_SESSION_PHASE as PHASE, PARTICIPANT_TRANSACTION_STATE as STATE,
@@ -85,7 +87,7 @@ const {PARTITION_SERVICE_LITERAL, PARTITION_SERVICE_OPERATION} = PARTITION_SERVI
 // to the log: it is proposed, and its apply decides.
 const PROPOSE_DECISION = Object.freeze({proposeDecision: true});
 const REQUEST_IDENTITY_FIELDS = Object.freeze([
-  'transactionId', 'participantId', 'commitMode', 'transactionEpoch',
+  'transactionId', 'participantId', 'commitMode', 'transactionEpoch', IMPLICIT_BEGIN,
 ]);
 const PARTICIPANT_QUERY_KIND = Object.freeze({
   ORDINARY: 'ordinary', CURRENT: 'current', REFUSED: 'refused',
@@ -115,9 +117,11 @@ function participantQueryClassification(service, payload) {
     return {kind: PARTICIPANT_QUERY_KIND.REFUSED, request: {},
       failureCode: CODE.IDENTITY_REQUIRED};
   } else if (requestCarriesIdentity(request)) {
-    const failureCode = identityRefusalOf(request, service.partitionId);
-    return failureCode === null ?
-      {kind: PARTICIPANT_QUERY_KIND.CURRENT, request} :
+    const badBeginFlag = request[IMPLICIT_BEGIN] !== undefined &&
+      typeof request[IMPLICIT_BEGIN] !== 'boolean';
+    const failureCode = badBeginFlag ? CODE.IDENTITY_REQUIRED :
+      identityRefusalOf(request, service.partitionId);
+    return failureCode === null ? {kind: PARTICIPANT_QUERY_KIND.CURRENT, request} :
       {kind: PARTICIPANT_QUERY_KIND.REFUSED, request, failureCode};
   } else if (participantRoutingSessionCollision(service, request.sessionId)) {
     return {kind: PARTICIPANT_QUERY_KIND.REFUSED, request,
@@ -232,16 +236,12 @@ function topologyRefusalOf(service, payload) {
 // self-check, the removal fence.
 function beginRefusalOf(service, payload) {
   const leadership = partitionWriteLeadershipRefusalOf(service);
-  if (leadership !== null) {
-    return answerOf(service, payload, leadership);
-  }
+  if (leadership !== null) return answerOf(service, payload, leadership);
   if (participantCutoverPauseOf(service) !== null) {
     return refusalOf(service, payload, CODE.CUTOVER_PAUSED, {deferRetry: true});
   }
-  const origin = readPartitionWriteOrigin(service.db);
-  if (origin === null) {
-    return refusalOf(service, payload, CODE.GENERATION_ORIGIN_PENDING,
-      participantOutcomeOf(null));
+  if (readPartitionWriteOrigin(service.db) === null) {
+    return refusalOf(service, payload, CODE.GENERATION_ORIGIN_PENDING, participantOutcomeOf(null));
   }
   if (participantDeterminismSelfCheckOf(service)?.passed !== true) {
     return refusalOf(service, payload, CODE.DETERMINISM_SELF_CHECK_FAILED);
@@ -253,12 +253,9 @@ function beginRefusalOf(service, payload) {
 
 function existingSessionAnswer(service, payload, session) {
   const refused = sessionRefusalOf(service, payload, session);
-  if (refused !== null) {
-    return refused;
-  }
+  if (refused !== null) return refused;
   return session.phase === PHASE.PREPARING ?
-    refusalOf(service, payload, CODE.PREPARING, participantOutcomeOf(null,
-      STATE.PREPARING)) :
+    refusalOf(service, payload, CODE.PREPARING, participantOutcomeOf(null, STATE.PREPARING)) :
     answerOf(service, payload, {success: true, idempotent: true,
       ...participantOutcomeOf(null, STATE.ACTIVE)});
 }
@@ -267,17 +264,13 @@ function beginParticipantSession(service, payload) {
   const coordinatorRefusal = coordinatorTableParticipantRefusal(service.tableName);
   if (coordinatorRefusal !== null) return answerOf(service, payload, coordinatorRefusal);
   const refused = beginRefusalOf(service, payload);
-  if (refused !== null) {
-    return refused;
-  }
+  if (refused !== null) return refused;
   const {row, session} = rowEndingSession(service, payload);
   if (row !== null) {
     return refusalOf(service, payload, row.state === STATE.PREPARED ?
       CODE.SEALED : CODE.TERMINAL, participantOutcomeOf(row));
   }
-  if (session !== null) {
-    return existingSessionAnswer(service, payload, session);
-  }
+  if (session !== null) return existingSessionAnswer(service, payload, session);
   // One non-terminal participant transaction per partition by default;
   // row-key mode admits concurrent ACTIVE sessions when not reserved/preparing.
   if (participantTransactionActive(service) &&
@@ -525,19 +518,13 @@ function decisionRequestRefusalOf(binding, decision) {
 
 async function decideParticipant(service, payload, decision) {
   const leadership = partitionWriteLeadershipRefusalOf(service);
-  if (leadership !== null) {
-    return answerOf(service, payload, leadership);
-  }
+  if (leadership !== null) return answerOf(service, payload, leadership);
   const binding = bindingOf(payload);
   const bindingRefusal = decisionRequestRefusalOf(binding, decision);
-  if (bindingRefusal !== null) {
-    return refusalOf(service, payload, bindingRefusal);
-  }
+  if (bindingRefusal !== null) return refusalOf(service, payload, bindingRefusal);
   const pending = service.getPendingCommittedWriteOutcome(
     decisionEntryIdOf(payload.participantId, binding.decisionDigest));
-  if (pending !== null) {
-    return proposalAnswerOf(service, payload, await pending);
-  }
+  if (pending !== null) return proposalAnswerOf(service, payload, await pending);
   const {row, session} = rowEndingSession(service, payload);
   if (decision === DECISION.COMMIT && session?.phase === PHASE.PREPARING) {
     return refusalOf(service, payload, CODE.PREPARING, {deferRetry: true});
@@ -545,9 +532,7 @@ async function decideParticipant(service, payload, decision) {
   const command = buildDecisionCommand(identityOf(payload), binding,
     commandStampOf(service));
   const refused = admissionRefusalOf(service, payload, command);
-  if (refused !== null) {
-    return refused;
-  }
+  if (refused !== null) return refused;
   const answered = row === null ?
     decisionOverSession(service, payload, binding, session) :
     decisionOverRow(service, payload, binding, row);
@@ -636,33 +621,47 @@ function routeParticipantTransactionRequest(service, payload) {
 
 // --- session statements (QUERY) ---
 
+function resolveStatementSession(service, payload, session) {
+  const wantsImplicitBegin = payload[IMPLICIT_BEGIN] === true;
+  if (session !== null) {
+    const refused = sessionRefusalOf(service, payload, session);
+    if (refused !== null) return {refusal: refused};
+    return wantsImplicitBegin && session.phase === PHASE.PREPARING ?
+      {refusal: refusalOf(service, payload, CODE.PREPARING,
+        participantOutcomeOf(null, STATE.PREPARING))} :
+      {session, implicitBeginApplied: wantsImplicitBegin};
+  }
+  if (!wantsImplicitBegin) {
+    return {refusal: refusalOf(service, payload, CODE.NOT_ACTIVE, participantOutcomeOf(null))};
+  }
+  const beginAnswer = beginParticipantSession(service, payload);
+  if (beginAnswer.success !== true) return {refusal: beginAnswer};
+  return {session: findParticipantSession(service, payload), implicitBeginApplied: true};
+}
+
 function sessionStatementAnswer(service, payload) {
   const identityRefusal = identityRefusalOf(payload, service.partitionId);
-  if (identityRefusal !== null) {
-    return refusalOf(service, payload, identityRefusal);
-  }
+  if (identityRefusal !== null) return refusalOf(service, payload, identityRefusal);
   const {row, session} = rowEndingSession(service, payload);
   if (row !== null) {
     return refusalOf(service, payload, row.state === STATE.PREPARED ?
       CODE.SEALED : CODE.TERMINAL, participantOutcomeOf(row));
   }
-  if (session === null) {
-    return refusalOf(service, payload, CODE.NOT_ACTIVE, participantOutcomeOf(null));
-  }
-  const refused = sessionRefusalOf(service, payload, session);
-  if (refused !== null) {
-    return refused;
-  }
+  const resolved = resolveStatementSession(service, payload, session);
+  if (resolved.refusal !== undefined) return resolved.refusal;
+  const active = resolved.session;
+  const beginFields = resolved.implicitBeginApplied ? {[IMPLICIT_BEGIN_APPLIED]: true} : null;
   // A sealed session stages no write; it still reads its sealed operations.
   if (transactionStatementKindOf(payload.sql) === TRANSACTION_STATEMENT_KIND.WRITE) {
-    if (session.phase === PHASE.PREPARING) return refusalOf(service, payload, CODE.PREPARING);
-    if (session.operations.length === 0) {
+    if (active.phase === PHASE.PREPARING) return refusalOf(service, payload, CODE.PREPARING);
+    if (active.operations.length === 0) {
       const lockRefusal = checkPartitionWriteLockingReadConflict(service, payload);
-      if (lockRefusal !== null) return answerOf(service, payload, lockRefusal);
+      if (lockRefusal !== null) return answerOf(service, payload, {...lockRefusal, ...beginFields});
     }
   }
-  return answerOf(service, payload,
-    runParticipantSessionStatement(service, session, payload));
+  return answerOf(service, payload, {
+    ...runParticipantSessionStatement(service, active, payload), ...beginFields,
+  });
 }
 
 /**

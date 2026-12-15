@@ -446,6 +446,9 @@ const PARTICIPANT_TRANSACTION_LOG_MSG = Object.freeze({
     'participant transactions retained for explicit incident disposition',
 });
 
+const PARTICIPANT_IMPLICIT_BEGIN_FIELD = 'implicitBegin';
+const PARTICIPANT_IMPLICIT_BEGIN_APPLIED_FIELD = 'implicitBeginApplied';
+
 const PARTICIPANT_CONCURRENCY_GRANULARITY = Object.freeze({
   PARTITION: 'partition',
   ROW_KEY: 'row-key',
@@ -464,6 +467,8 @@ function resolveParticipantConcurrencyGranularity(value) {
 
 export {
   PARTICIPANT_CONCURRENCY_GRANULARITY,
+  PARTICIPANT_IMPLICIT_BEGIN_APPLIED_FIELD,
+  PARTICIPANT_IMPLICIT_BEGIN_FIELD,
   PARTICIPANT_ORIGIN_HISTORY_REASON,
   PARTICIPANT_ORIGIN_HISTORY_STATE,
   PARTICIPANT_READ_DEPENDENCY_BOUND,

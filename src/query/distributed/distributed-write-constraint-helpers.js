@@ -748,49 +748,42 @@ async function checkUpdateColumnSetUniqueness(
   );
 }
 
-async function enforceCoordinatorUniqueConstraints(coordinator, ast, params = []) {
-  if (
-    !ast?.table ||
-    (ast.type !== QUERY_AST_TYPE.INSERT && ast.type !== QUERY_AST_TYPE.UPDATE)
-  ) {
-    return;
+function resolveCrossPartitionUniqueCheckPlan(coordinator, ast) {
+  if (!coordinator || !ast?.table ||
+      (ast.type !== QUERY_AST_TYPE.INSERT && ast.type !== QUERY_AST_TYPE.UPDATE) ||
+      (ast.type === QUERY_AST_TYPE.INSERT && ast.orIgnore === true)) {
+    return null;
   }
   const schema = resolveCoordinatorTableSchema(coordinator, ast.table);
   const uniqueColumnSets = collectUniqueColumnSets(schema);
-  if (uniqueColumnSets.length === 0) return;
+  if (uniqueColumnSets.length === 0) return null;
   const partitionIds = resolveTablePartitionIds(coordinator, ast.table);
-  if (partitionIds.length <= 1) return;
-  if (ast.type === QUERY_AST_TYPE.INSERT && ast.orIgnore === true) {
-    return;
-  }
+  return partitionIds.length > 1 ? {schema, uniqueColumnSets, partitionIds} : null;
+}
 
+function hasPreDeliveryCrossPartitionUniqueCheck(coordinator, ast) {
+  return resolveCrossPartitionUniqueCheckPlan(coordinator, ast) !== null;
+}
+
+async function enforceCoordinatorUniqueConstraints(coordinator, ast, params = []) {
+  const plan = resolveCrossPartitionUniqueCheckPlan(coordinator, ast);
+  if (plan === null) return;
+  const {schema, uniqueColumnSets, partitionIds} = plan;
   for (const colNames of uniqueColumnSets) {
     if (ast.type === QUERY_AST_TYPE.INSERT) {
       await checkInsertColumnSetUniqueness(
-        coordinator,
-        ast,
-        params,
-        partitionIds,
-        colNames,
-        schema,
+        coordinator, ast, params, partitionIds, colNames, schema,
       );
     } else {
       await checkUpdateColumnSetUniqueness(
-        coordinator,
-        ast,
-        params,
-        partitionIds,
-        colNames,
-        schema,
+        coordinator, ast, params, partitionIds, colNames, schema,
       );
     }
   }
 }
 
 export {
-  enforceCoordinatorUniqueConstraints,
-  evaluateKeyExpressionsInSqlite,
-  extractCoordinatorKeyValue,
-  resolveCoordinatorTableSchema,
-  resolveSchemaColumnDefinition,
+  enforceCoordinatorUniqueConstraints, evaluateKeyExpressionsInSqlite,
+  extractCoordinatorKeyValue, hasPreDeliveryCrossPartitionUniqueCheck,
+  resolveCoordinatorTableSchema, resolveSchemaColumnDefinition,
 };
