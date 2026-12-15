@@ -28,7 +28,7 @@
   "censusSize": 3125,
   "digest": "fnv1a32-9c5b671f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-b25b6bf8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -7707,6 +7707,7 @@
         "src/storage/data-directory-manager.js",
         "src/storage/data-directory-process-owner.js",
         "test/convergence/formation-joint-admission-world.js",
+        "test/convergence/formation-placement-drain-worker.js",
         "test/simulation/formation-sim-infrastructure-composition.js",
         "test/test-helpers/controllable-consensus-port.js"
       ],
@@ -36739,6 +36740,9 @@
     },
     "test/scripts/test-placement-lab-split.test.js": {
       "files": [
+        ".gitignore",
+        "README.md",
+        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -36749,10 +36753,14 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js"
+        "scripts/test-machine-factor.js",
+        "test/shards/impact-graph-seal.json"
       ],
       "directories": [
-        "scripts"
+        "data/storage-load",
+        "scripts",
+        "src",
+        "test/scripts"
       ],
       "env": [
         "APPDATA",
@@ -36764,7 +36772,9 @@
     },
     "test/scripts/test-placement.test.js": {
       "files": [
+        ".gitignore",
         "README.md",
+        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -36781,12 +36791,15 @@
         "test/query/budget-limit-error.test.js",
         "test/query/distributed-merge-engine.test.js",
         "test/scripts/check-operation-dispatch-completion-owner.test.js",
+        "test/shards/impact-graph-seal.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
         "data/storage-load",
         "scripts",
-        "test"
+        "src",
+        "test",
+        "test/scripts"
       ],
       "env": [
         "APPDATA",

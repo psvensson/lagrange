@@ -156,7 +156,6 @@ const DUE_NOW_DELAY_MS = 0;
 const SETTLE_TURNS = 12;
 const SETTLE_ROUND_LIMIT = 400;
 const QUIET_ROUNDS_TO_SETTLE = 2;
-const STACK_LINE_SEPARATOR = '\n';
 // A stack frame of production source: the repository's own src directory.
 const SOURCE_FRAME_MARKER = new URL('../../src/', import.meta.url).pathname;
 const SOURCE_FRAME_PREFIX = 'src/';
@@ -415,13 +414,27 @@ function simulatedHostIdOf(nodeId) {
 // that reads the platform clock against a world-clock lease, as the
 // background placement path's transport readiness does) pins the platform
 // clock to the world clock instead: one clock, as in production.
-function parseArmingSourceFrames(stack) {
-  return stack.split(STACK_LINE_SEPARATOR)
-    .filter((line) => line.includes(SOURCE_FRAME_MARKER))
-    .slice(0, ARMING_FRAME_LIMIT)
-    .map((line) => SOURCE_FRAME_PREFIX + line.slice(
-      line.indexOf(SOURCE_FRAME_MARKER) + SOURCE_FRAME_MARKER.length)
-      .replace(/\)$/u, ''));
+function captureArmingSourceFrames(skipFn) {
+  const previousPrepare = Error.prepareStackTrace;
+  let sites;
+  try {
+    Error.prepareStackTrace = (_error, callSites) => callSites;
+    const holder = {};
+    Error.captureStackTrace(holder, skipFn);
+    sites = holder.stack;
+  } finally {
+    Error.prepareStackTrace = previousPrepare;
+  }
+  const frames = [];
+  for (const site of Array.isArray(sites) ? sites : []) {
+    const file = site.getFileName();
+    const idx = file ? file.indexOf(SOURCE_FRAME_MARKER) : -1;
+    if (idx === -1) continue;
+    frames.push(`${SOURCE_FRAME_PREFIX}${file.slice(idx + SOURCE_FRAME_MARKER.length)}:` +
+      `${site.getLineNumber()}:${site.getColumnNumber()}`);
+    if (frames.length >= ARMING_FRAME_LIMIT) break;
+  }
+  return frames;
 }
 
 function createWorldClock({platformClockIsWorldClock = false} = {}) {
@@ -440,12 +453,12 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
     dueNow.add(handle);
     return handle;
   };
-  const armWithStack = (schedule, repeating, callback, delayMs, args, stack) => {
+  const armWithFrames = (schedule, repeating, callback, delayMs, args, preCapturedFrames) => {
     const delay = Number.isFinite(Number(delayMs)) && Number(delayMs) > 0 ?
       Number(delayMs) : DUE_NOW_DELAY_MS;
     if (delay <= DUE_NOW_DELAY_MS) return runDueNow(callback, args);
     const handle = schedule(callback, delay, ...args);
-    const frames = parseArmingSourceFrames(stack ?? String(new Error().stack));
+    const frames = preCapturedFrames ?? captureArmingSourceFrames(armWithFrames);
     armed.set(handle, {
       delayMs: delay, repeating, armedBy: frames[0] || UNKNOWN_ARMING_SOURCE,
       frames, armedAtMs: clock.now(), callback, args,
@@ -453,7 +466,7 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
     return handle;
   };
   const arm = (schedule, repeating) => (callback, delayMs, ...args) =>
-    armWithStack(schedule, repeating, callback, delayMs, args, null);
+    armWithFrames(schedule, repeating, callback, delayMs, args, null);
   const clear = (handle) => {
     armed.delete(handle);
     dueNow.delete(handle);
@@ -476,21 +489,19 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
     Date.now = () => clock.now();
   }
   const ownerHandles = new WeakSet();
-  const ownerTimer = (schedule, repeating, platformArm) =>
-    (callback, delayMs, ...args) => {
-      const stack = String(new Error().stack);
-      if (!stack.includes(SOURCE_FRAME_MARKER)) {
-        return platformArm(callback, delayMs, ...args);
-      }
+  const ownerTimer = (schedule, repeating, platformArm) => {
+    const wrapped = (callback, delayMs, ...args) => {
+      const frames = captureArmingSourceFrames(wrapped);
+      if (frames.length === 0) return platformArm(callback, delayMs, ...args);
       const handle = {
-        id: armWithStack(schedule, repeating, callback, delayMs, args, stack),
-        ref: () => handle,
-        unref: () => handle,
-        hasRef: () => false,
+        id: armWithFrames(schedule, repeating, callback, delayMs, args, frames),
+        ref: () => handle, unref: () => handle, hasRef: () => false,
       };
       ownerHandles.add(handle);
       return handle;
     };
+    return wrapped;
+  };
   const ownerClear = (platformClear) => (handle) => {
     if (handle && typeof handle === 'object' && ownerHandles.has(handle)) {
       clear(handle.id);

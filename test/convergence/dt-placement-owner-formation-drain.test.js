@@ -58,6 +58,7 @@ const EXAMPLE_LIMIT = 8;
 const TABLE_PAD = 9;
 const FOUR_JOINER_SWEEP_PREFIX = 'four/';
 const BATCH_PRIORITY = Object.freeze({
+  DRAIN: 4,
   FOUR_JOINER: 3,
   TWO_JOINER: 2,
   SINGLE_VOTER: 1,
@@ -82,12 +83,12 @@ function sweepKeyFor(entry) {
 const scenarioBatch = createPlacementDrainBatch([
   {
     key: SCENARIO_KEY.DRAIN,
-    priority: BATCH_PRIORITY.TWO_JOINER,
+    priority: BATCH_PRIORITY.DRAIN,
     payload: {order: LOSING_ORDER, options: {}},
   },
   {
     key: SCENARIO_KEY.FAILED_LEDGER_CREATE,
-    priority: BATCH_PRIORITY.TWO_JOINER,
+    priority: BATCH_PRIORITY.FOUR_JOINER,
     payload: {
       order: LOSING_ORDER,
       options: {failFirstCreateOf: LEDGER_PARTITION_ID},
