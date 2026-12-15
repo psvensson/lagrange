@@ -342,6 +342,8 @@ function registerSqlQueryEngineExecutionTestCases({
         {
           partition_id: partitionId,
           table_name: TABLES.LOGS,
+          partition_key_start: null,
+          partition_key_end: null,
         },
       ],
       [
@@ -424,6 +426,8 @@ function registerSqlQueryEngineExecutionTestCases({
           {
             partition_id: partitionId,
             table_name: TABLES.LOGS,
+            partition_key_start: null,
+            partition_key_end: null,
           },
         ],
         [
@@ -508,6 +512,8 @@ function registerSqlQueryEngineExecutionTestCases({
           {
             partition_id: partitionId,
             table_name: TABLES.NODES,
+            partition_key_start: null,
+            partition_key_end: null,
           },
         ],
         [

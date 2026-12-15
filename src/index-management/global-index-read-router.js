@@ -287,13 +287,17 @@ function matchPartitionByKey(basePartitions, pkValues) {
  * @return {string}
  */
 function assertRouterPartitionMapComplete(router, tableName, partitions) {
-  if (!Array.isArray(partitions) || partitions.length === 0) return;
   assertCompleteTablePartitionMap(
     tableName, router?.getTableInfo?.(tableName) ?? null, partitions,
   );
 }
 
 function resolveCurrentBasePartitionId(router, tableName, pkValues, storedPartitionId) {
+  const basePartitions = router?.getBaseTablePartitions ?
+    router.getBaseTablePartitions(tableName) :
+    [];
+  assertRouterPartitionMapComplete(router, tableName, basePartitions);
+
   if (router && typeof router.resolveBasePartitionId === 'function') {
     const resolved = router.resolveBasePartitionId(tableName, pkValues, storedPartitionId);
     if (resolved) {
@@ -301,21 +305,15 @@ function resolveCurrentBasePartitionId(router, tableName, pkValues, storedPartit
     }
   }
 
-  const basePartitions = router?.getBaseTablePartitions ?
-    router.getBaseTablePartitions(tableName) :
-    [];
-  if (Array.isArray(basePartitions) && basePartitions.length > 0) {
-    assertRouterPartitionMapComplete(router, tableName, basePartitions);
-    const matched = matchPartitionByKey(basePartitions, pkValues);
-    if (matched) {
-      return matched;
-    }
-    const isStoredActive = basePartitions.some(
-      (p) => (p.partition_id || p.partitionId) === storedPartitionId,
-    );
-    if (isStoredActive) {
-      return storedPartitionId;
-    }
+  const matched = matchPartitionByKey(basePartitions, pkValues);
+  if (matched) {
+    return matched;
+  }
+  const isStoredActive = basePartitions.some(
+    (p) => (p.partition_id || p.partitionId) === storedPartitionId,
+  );
+  if (isStoredActive) {
+    return storedPartitionId;
   }
 
   return storedPartitionId;
@@ -559,6 +557,7 @@ export class GlobalIndexReadRouter {
     const basePartitions = this.getBaseTablePartitions ?
       this.getBaseTablePartitions(tableName) :
       [];
+    assertRouterPartitionMapComplete(this, tableName, basePartitions);
 
     for (const {pk, attemptedPartitionId} of missingPks) {
       let ownerId = null;

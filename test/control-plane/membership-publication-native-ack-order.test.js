@@ -730,7 +730,8 @@ function createNamedSqlWriter(executeOnPartitions) {
   const catalog = {
     [TABLES.TABLES]: [table],
     [TABLES.PARTITIONS]: [{partition_id: PARTITION_ID, table_id: TABLE,
-      table_name: TABLE, leader_node_id: NODES[0], status: 'active'}],
+      table_name: TABLE, partition_key_start: null, partition_key_end: null,
+      leader_node_id: NODES[0], status: 'active'}],
   };
   const systemCache = createCanonicalSystemCache(catalog);
   const engine = new SQLQueryEngine({nodeId: NODES[0], systemCache});

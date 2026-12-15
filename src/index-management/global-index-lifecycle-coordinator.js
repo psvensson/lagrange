@@ -231,6 +231,7 @@ export class GlobalIndexLifecycleCoordinator {
       getIndexCatalog: (tbl) => this.getIndexesForTable(tbl),
       getIndexPartitions: (idx) => this.getIndexPartitions(idx),
       getBaseTablePartitions: (tbl) => this.getBaseTablePartitions(tbl),
+      getTableInfo: options.getTableInfo || null,
       resolveBasePartitionId: options.resolveBasePartitionId || null,
       executeIndexScan: options.executeIndexScan,
       executeBaseFetch: options.executeBaseFetch,

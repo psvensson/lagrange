@@ -21,6 +21,15 @@ import {GLOBAL_INDEX_ERROR_CODE} from './index-constants.js';
 
 const LOCAL_STR_ESCAPED_QUOTE = '""';
 const LOCAL_STR_TEXT = 'TEXT';
+const LOCAL_STR_OBJECT = 'object';
+const DISCOVERY_BOUND_FIELD = Object.freeze({
+  START: 'partition_key_start',
+  END: 'partition_key_end',
+  START_CAMEL: 'partitionKeyStart',
+  END_CAMEL: 'partitionKeyEnd',
+  RANGE_START: 'start',
+  RANGE_END: 'end',
+});
 const SQL_SELECT_ALL_PARTITIONS = 'SELECT * FROM partitions';
 const SQL_SELECT_ALL_TABLES = 'SELECT * FROM tables';
 const SQL_SELECT_ALL_INDICES = 'SELECT * FROM indices';
@@ -234,32 +243,95 @@ function collectServicesFromContainer(container, result) {
   if (container.partitionId) result.push(container);
 }
 
+function extractExplicitBound(svc, snakeField, camelField, rangeField) {
+  if (Object.hasOwn(svc, snakeField) && svc[snakeField] !== undefined) {
+    return {present: true, value: svc[snakeField]};
+  }
+  if (Object.hasOwn(svc, camelField) && svc[camelField] !== undefined) {
+    return {present: true, value: svc[camelField]};
+  }
+  if (svc.keyRange && typeof svc.keyRange === LOCAL_STR_OBJECT &&
+      Object.hasOwn(svc.keyRange, rangeField) && svc.keyRange[rangeField] !== undefined) {
+    return {present: true, value: svc.keyRange[rangeField]};
+  }
+  return {present: false, value: undefined};
+}
+
 function toPartitionDescriptor(svc) {
   const partitionId = extractPartitionIdFromRow(svc);
   const tableName = extractTableNameFromRow(svc);
   const tableId = extractTableIdFromRow(svc);
-  const keyRange = svc.keyRange;
-  let start = svc.partition_key_start;
-  let end = svc.partition_key_end;
-  if (start === undefined && svc.partitionKeyStart !== undefined) start = svc.partitionKeyStart;
-  if (end === undefined && svc.partitionKeyEnd !== undefined) end = svc.partitionKeyEnd;
-  if (start === undefined && keyRange) start = keyRange.start;
-  if (end === undefined && keyRange) end = keyRange.end;
-  return {
+  const startBound = extractExplicitBound(
+    svc,
+    DISCOVERY_BOUND_FIELD.START,
+    DISCOVERY_BOUND_FIELD.START_CAMEL,
+    DISCOVERY_BOUND_FIELD.RANGE_START,
+  );
+  const endBound = extractExplicitBound(
+    svc,
+    DISCOVERY_BOUND_FIELD.END,
+    DISCOVERY_BOUND_FIELD.END_CAMEL,
+    DISCOVERY_BOUND_FIELD.RANGE_END,
+  );
+  const descriptor = {
     ...svc,
     partition_id: partitionId,
     partitionId,
     table_id: tableId,
     table_name: tableName,
-    partition_key_start: start === undefined ? null : start,
-    partition_key_end: end === undefined ? null : end,
   };
+  if (startBound.present) {
+    descriptor.partition_key_start = startBound.value;
+  } else {
+    delete descriptor.partition_key_start;
+  }
+  if (endBound.present) {
+    descriptor.partition_key_end = endBound.value;
+  } else {
+    delete descriptor.partition_key_end;
+  }
+  return descriptor;
 }
 
 function matchesAnyTarget(partition, targetSet) {
   const tName = extractTableNameFromRow(partition);
   const tId = extractTableIdFromRow(partition);
   return (tName && targetSet.has(tName)) || (tId && targetSet.has(tId));
+}
+
+function resolveMergedBoundField(existing, desc, field) {
+  const existingHas = Object.hasOwn(existing, field) && existing[field] !== undefined;
+  const descHas = Object.hasOwn(desc, field) && desc[field] !== undefined;
+  if (existingHas && existing[field] !== null) {
+    return {present: true, value: existing[field]};
+  }
+  if (descHas && desc[field] !== null) {
+    return {present: true, value: desc[field]};
+  }
+  if (existingHas) {
+    return {present: true, value: existing[field]};
+  }
+  if (descHas) {
+    return {present: true, value: desc[field]};
+  }
+  return {present: false, value: undefined};
+}
+
+function mergeSinglePartitionDescriptor(existing, desc) {
+  const merged = {...desc, ...existing};
+  const startMerged = resolveMergedBoundField(existing, desc, DISCOVERY_BOUND_FIELD.START);
+  const endMerged = resolveMergedBoundField(existing, desc, DISCOVERY_BOUND_FIELD.END);
+  if (startMerged.present) {
+    merged.partition_key_start = startMerged.value;
+  } else {
+    delete merged.partition_key_start;
+  }
+  if (endMerged.present) {
+    merged.partition_key_end = endMerged.value;
+  } else {
+    delete merged.partition_key_end;
+  }
+  return merged;
 }
 
 function mergePartitionsById(lists) {
@@ -270,20 +342,10 @@ function mergePartitionsById(lists) {
       const desc = toPartitionDescriptor(raw);
       if (!desc.partition_id) continue;
       const existing = byId.get(desc.partition_id);
-      if (!existing) {
-        byId.set(desc.partition_id, desc);
-      } else {
-        byId.set(desc.partition_id, {
-          ...desc,
-          ...existing,
-          partition_key_start: existing.partition_key_start !== null ?
-            existing.partition_key_start :
-            desc.partition_key_start,
-          partition_key_end: existing.partition_key_end !== null ?
-            existing.partition_key_end :
-            desc.partition_key_end,
-        });
-      }
+      byId.set(
+        desc.partition_id,
+        existing ? mergeSinglePartitionDescriptor(existing, desc) : desc,
+      );
     }
   }
   return Array.from(byId.values());

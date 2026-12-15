@@ -477,7 +477,11 @@ test('Mod 4 & 9: locking-read reciprocal exclusion with prefix writes and mixed-
         primary_key: OL_PK.join(','),
         schema_json: JSON.stringify({primaryKey: OL_PK}),
       }),
-      getTablePartitions: () => [{partition_id: 'p-mod4-ol'}],
+      getTablePartitions: () => [{
+        partition_id: 'p-mod4-ol',
+        partition_key_start: null,
+        partition_key_end: null,
+      }],
       queryExecutor: {
         async executeSelect() {
           fallbackSelects += 1;

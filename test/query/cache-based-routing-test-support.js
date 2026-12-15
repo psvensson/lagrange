@@ -46,8 +46,8 @@ export function buildSingleLeaderRoutingRows(tableName, partitionId, nodeAddress
     partitions: [{
       partition_id: partitionId,
       table_name: tableName,
-      start_key: '',
-      end_key: '',
+      partition_key_start: null,
+      partition_key_end: null,
       partition_version: 1,
       state: 'NORMAL',
     }],

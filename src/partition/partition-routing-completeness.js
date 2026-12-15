@@ -9,6 +9,7 @@
  */
 import {
   decodePartitionBoundaryValue,
+  normalizePartitionBoundaryKeyType,
   resolveDeclaredPartitionKeyType,
 } from './partition-boundary-representation.js';
 import {compareRoutingKeys} from './split-key-comparator.js';
@@ -19,16 +20,41 @@ const ONE = 1;
 const OBJECT_TYPE = 'object';
 const STRING_TYPE = 'string';
 
-const PARTITION_BOUND_FIELD = Object.freeze({
+const PARTITION_FIELD = Object.freeze({
+  ID: 'partition_id',
+  ID_CAMEL: 'partitionId',
+  TABLE_NAME: 'table_name',
+  TABLE_NAME_CAMEL: 'tableName',
+  TABLE_ID: 'table_id',
+  TABLE_ID_CAMEL: 'tableId',
+  VERSION: 'partition_version',
+  VERSION_CAMEL: 'partitionVersion',
+  ACTIVE_VERSION: 'active_partition_version',
+  ACTIVE_VERSION_CAMEL: 'activePartitionVersion',
+  PARTITION_COUNT: 'partition_count',
+  PARTITION_COUNT_CAMEL: 'partitionCount',
+  KEY_TYPE: 'partition_key_type',
+  KEY_TYPE_CAMEL: 'partitionKeyType',
   START: 'partition_key_start',
   END: 'partition_key_end',
   START_CAMEL: 'partitionKeyStart',
   END_CAMEL: 'partitionKeyEnd',
+  RANGE_START: 'start',
+  RANGE_END: 'end',
 });
 
 const PARTITION_MAP_INCOMPLETE_REASON = Object.freeze({
   EMPTY_PARTITION_MAP: 'empty_partition_map',
+  INVALID_PARTITION_COUNT: 'invalid_partition_count',
   PARTITION_COUNT_MISMATCH: 'partition_count_mismatch',
+  INVALID_PARTITION_DESCRIPTOR: 'invalid_partition_descriptor',
+  DUPLICATE_PARTITION_ID: 'duplicate_partition_id',
+  TABLE_IDENTITY_MISMATCH: 'table_identity_mismatch',
+  INVALID_PARTITION_VERSION: 'invalid_partition_version',
+  STALE_PARTITION_VERSION: 'stale_partition_version',
+  MIXED_PARTITION_VERSIONS: 'mixed_partition_versions',
+  MISSING_BOUNDARY_FIELDS: 'missing_boundary_fields',
+  MISSING_BOUNDARY_KEY_TYPE: 'missing_boundary_key_type',
   SINGLE_PARTITION_BOUNDED_GAP: 'single_partition_bounded_gap',
   MISSING_LOWER_UNBOUNDED: 'missing_lower_unbounded',
   MULTIPLE_LOWER_UNBOUNDED: 'multiple_lower_unbounded',
@@ -41,61 +67,357 @@ const PARTITION_MAP_INCOMPLETE_REASON = Object.freeze({
   UNCOMPARABLE_BOUNDARIES: 'uncomparable_boundaries',
 });
 
+const DETAIL_MSG = Object.freeze({
+  NON_OBJECT_DESCRIPTOR: 'Partition descriptor must be a non-null object',
+  MISSING_PARTITION_ID: 'Partition descriptor must declare a non-empty string partition_id',
+  DUPLICATE_PARTITION_ID_PREFIX: 'Duplicate partition_id in partition map: ',
+  INVALID_PARTITION_COUNT: 'Declared table partition_count must be a positive integer',
+  INVALID_TABLE_IDENTITY: 'Table identity fields must be non-empty strings when declared',
+  TABLE_INFO_MISMATCH: 'tableInfo identity does not match expected table name',
+  PARTITION_TABLE_MISMATCH: 'Partition table identity does not match expected table',
+  MIXED_PARTITION_TABLES: 'Partitions in map declare conflicting table identities',
+  INVALID_ACTIVE_VERSION: 'Declared active_partition_version must be a positive integer',
+  INVALID_PARTITION_VERSION: 'Partition version must be a positive integer',
+  STALE_PARTITION_VERSION: 'Partition version does not match table active_partition_version',
+  MIXED_PARTITION_VERSIONS: 'Partitions in map span multiple or mixed partition generations',
+  MISSING_BOUNDARY_FIELDS: 'Partition descriptor must explicitly declare start and end boundaries',
+  MISSING_BOUNDARY_KEY_TYPE: 'Finite partition boundary requires a valid declared partition key type',
+  INVALID_KEY_TYPE: 'Declared partition key type is invalid or mismatched',
+});
+
 const DEFAULT_INCOMPLETE_PREFIX = 'Routing partition map incomplete for table ';
 const REASON_SEPARATOR = ': ';
 
-function isNil(value) {
-  return value === null || value === undefined;
+function isPlainObjectRecord(value) {
+  return value !== null && typeof value === OBJECT_TYPE && !Array.isArray(value);
 }
 
-function isObjectRecord(value) {
-  return value !== null && typeof value === OBJECT_TYPE;
+function isNonEmptyString(value) {
+  return typeof value === STRING_TYPE && value.trim().length > ZERO;
 }
 
-function expectedPartitionCountOf(tableInfo) {
-  const count = tableInfo?.partition_count;
-  return Number.isInteger(count) && count > ZERO ? count : null;
+function isPositiveInteger(value) {
+  return Number.isInteger(value) && value >= ONE;
 }
 
-function hasDeclaredBoundFields(partition) {
-  if (!isObjectRecord(partition)) return false;
-  return Object.hasOwn(partition, PARTITION_BOUND_FIELD.START) ||
-    Object.hasOwn(partition, PARTITION_BOUND_FIELD.END) ||
-    Object.hasOwn(partition, PARTITION_BOUND_FIELD.START_CAMEL) ||
-    Object.hasOwn(partition, PARTITION_BOUND_FIELD.END_CAMEL) ||
-    partition.keyRange !== undefined;
-}
-
-function extractRawStartBound(partition) {
-  if (!isObjectRecord(partition)) return undefined;
-  if (Object.hasOwn(partition, PARTITION_BOUND_FIELD.START)) {
-    return partition[PARTITION_BOUND_FIELD.START];
+function readAliasedField(record, snakeField, camelField) {
+  if (!isPlainObjectRecord(record)) {
+    return {declared: false, value: undefined};
   }
-  if (Object.hasOwn(partition, PARTITION_BOUND_FIELD.START_CAMEL)) {
-    return partition[PARTITION_BOUND_FIELD.START_CAMEL];
+  if (Object.hasOwn(record, snakeField)) {
+    return {declared: true, value: record[snakeField]};
   }
-  return partition.keyRange?.start;
+  if (Object.hasOwn(record, camelField)) {
+    return {declared: true, value: record[camelField]};
+  }
+  return {declared: false, value: undefined};
 }
 
-function extractRawEndBound(partition) {
-  if (!isObjectRecord(partition)) return undefined;
-  if (Object.hasOwn(partition, PARTITION_BOUND_FIELD.END)) {
-    return partition[PARTITION_BOUND_FIELD.END];
+function extractExpectedTableName(options) {
+  if (isNonEmptyString(options)) {
+    return options;
   }
-  if (Object.hasOwn(partition, PARTITION_BOUND_FIELD.END_CAMEL)) {
-    return partition[PARTITION_BOUND_FIELD.END_CAMEL];
+  if (isPlainObjectRecord(options) && isNonEmptyString(options.tableName)) {
+    return options.tableName;
   }
-  return partition.keyRange?.end;
+  return null;
 }
 
-function resolveKeyTypeForPartition(partition, tableInfo) {
-  if (partition?.partition_key_type) return partition.partition_key_type;
-  return resolveDeclaredPartitionKeyType(tableInfo);
+function parseExpectedPartitionCount(tableInfo) {
+  const field = readAliasedField(
+    tableInfo,
+    PARTITION_FIELD.PARTITION_COUNT,
+    PARTITION_FIELD.PARTITION_COUNT_CAMEL,
+  );
+  if (!field.declared || field.value === null || field.value === undefined) {
+    return {ok: true, expectedCount: null};
+  }
+  if (!isPositiveInteger(field.value)) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_COUNT,
+      detail: DETAIL_MSG.INVALID_PARTITION_COUNT,
+    };
+  }
+  return {ok: true, expectedCount: field.value};
+}
+
+function validateSinglePartitionDescriptor(partition, seenIds) {
+  let verdict;
+  if (!isPlainObjectRecord(partition)) {
+    verdict = {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_DESCRIPTOR,
+      detail: DETAIL_MSG.NON_OBJECT_DESCRIPTOR,
+    };
+  } else {
+    const idField = readAliasedField(partition, PARTITION_FIELD.ID, PARTITION_FIELD.ID_CAMEL);
+    if (!isNonEmptyString(idField.value)) {
+      verdict = {
+        ok: false,
+        reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_DESCRIPTOR,
+        detail: DETAIL_MSG.MISSING_PARTITION_ID,
+      };
+    } else if (seenIds.has(idField.value)) {
+      verdict = {
+        ok: false,
+        reason: PARTITION_MAP_INCOMPLETE_REASON.DUPLICATE_PARTITION_ID,
+        detail: `${DETAIL_MSG.DUPLICATE_PARTITION_ID_PREFIX}${idField.value}`,
+      };
+    } else {
+      seenIds.add(idField.value);
+      verdict = {ok: true};
+    }
+  }
+  return verdict;
+}
+
+function validatePartitionDescriptorsAndIds(visiblePartitions) {
+  const seenIds = new Set();
+  for (const partition of visiblePartitions) {
+    const check = validateSinglePartitionDescriptor(partition, seenIds);
+    if (!check.ok) return check;
+  }
+  return {ok: true};
+}
+
+function readOptionalIdentityField(record, snakeField, camelField) {
+  const field = readAliasedField(record, snakeField, camelField);
+  if (!field.declared || field.value === null || field.value === undefined) {
+    return {ok: true, value: null};
+  }
+  if (!isNonEmptyString(field.value)) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.TABLE_IDENTITY_MISMATCH,
+      detail: DETAIL_MSG.INVALID_TABLE_IDENTITY,
+    };
+  }
+  return {ok: true, value: field.value};
+}
+
+function extractRecordTableIdentity(record) {
+  const nameResult = readOptionalIdentityField(
+    record, PARTITION_FIELD.TABLE_NAME, PARTITION_FIELD.TABLE_NAME_CAMEL,
+  );
+  if (!nameResult.ok) return nameResult;
+  const idResult = readOptionalIdentityField(
+    record, PARTITION_FIELD.TABLE_ID, PARTITION_FIELD.TABLE_ID_CAMEL,
+  );
+  if (!idResult.ok) return idResult;
+  return {ok: true, tableName: nameResult.value, tableId: idResult.value};
+}
+
+function matchesInfoIdentity(partId, infoId) {
+  if (infoId.tableName !== null && partId.tableName !== null) {
+    if (partId.tableName !== infoId.tableName) return false;
+  }
+  if (infoId.tableId !== null && partId.tableId !== null) {
+    if (partId.tableId !== infoId.tableId) return false;
+  }
+  const hasOnlyPartIdAgainstInfoName = infoId.tableName !== null &&
+    infoId.tableId === null &&
+    partId.tableName === null &&
+    partId.tableId !== null;
+  return !hasOnlyPartIdAgainstInfoName || partId.tableId === infoId.tableName;
+}
+
+function matchesExpectedRefOnly(partId, expectedTableName) {
+  if (partId.tableName !== null && partId.tableId !== null) {
+    return partId.tableName === expectedTableName || partId.tableId === expectedTableName;
+  }
+  if (partId.tableName !== null) return partId.tableName === expectedTableName;
+  if (partId.tableId !== null) return partId.tableId === expectedTableName;
+  return true;
+}
+
+function matchesExpectedIdentity(partId, infoId, expectedTableName) {
+  if (!matchesInfoIdentity(partId, infoId)) return false;
+  const hasInfoIdentity = infoId.tableName !== null || infoId.tableId !== null;
+  if (expectedTableName !== null && !hasInfoIdentity) {
+    return matchesExpectedRefOnly(partId, expectedTableName);
+  }
+  return true;
+}
+
+function isTableInfoMatchingExpected(infoId, expectedTableName) {
+  if (expectedTableName === null) return true;
+  if (infoId.tableName === null && infoId.tableId === null) return true;
+  return expectedTableName === infoId.tableName || expectedTableName === infoId.tableId;
+}
+
+function updateSeenIdentity(seen, value) {
+  if (value === null) return {ok: true, value: seen};
+  if (seen !== null && seen !== value) return {ok: false, value: seen};
+  return {ok: true, value};
+}
+
+function buildIdentityMismatch(detail) {
+  return {
+    ok: false,
+    reason: PARTITION_MAP_INCOMPLETE_REASON.TABLE_IDENTITY_MISMATCH,
+    detail,
+  };
+}
+
+function validateTableIdentity(tableInfo, visiblePartitions, expectedTableName) {
+  const infoId = extractRecordTableIdentity(tableInfo);
+  if (!infoId.ok) return infoId;
+  if (!isTableInfoMatchingExpected(infoId, expectedTableName)) {
+    return buildIdentityMismatch(DETAIL_MSG.TABLE_INFO_MISMATCH);
+  }
+  let seenPartName = null;
+  let seenPartId = null;
+  for (const partition of visiblePartitions) {
+    const partId = extractRecordTableIdentity(partition);
+    if (!partId.ok) return partId;
+    if (!matchesExpectedIdentity(partId, infoId, expectedTableName)) {
+      return buildIdentityMismatch(DETAIL_MSG.PARTITION_TABLE_MISMATCH);
+    }
+    const nameTrack = updateSeenIdentity(seenPartName, partId.tableName);
+    if (!nameTrack.ok) return buildIdentityMismatch(DETAIL_MSG.MIXED_PARTITION_TABLES);
+    seenPartName = nameTrack.value;
+    const idTrack = updateSeenIdentity(seenPartId, partId.tableId);
+    if (!idTrack.ok) return buildIdentityMismatch(DETAIL_MSG.MIXED_PARTITION_TABLES);
+    seenPartId = idTrack.value;
+  }
+  return {ok: true};
+}
+
+function parseActivePartitionVersion(tableInfo) {
+  const field = readAliasedField(
+    tableInfo,
+    PARTITION_FIELD.ACTIVE_VERSION,
+    PARTITION_FIELD.ACTIVE_VERSION_CAMEL,
+  );
+  if (!field.declared || field.value === null || field.value === undefined) {
+    return {ok: true, activeVersion: null};
+  }
+  if (!isPositiveInteger(field.value)) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_VERSION,
+      detail: DETAIL_MSG.INVALID_ACTIVE_VERSION,
+    };
+  }
+  return {ok: true, activeVersion: field.value};
+}
+
+function validateSinglePartitionVersion(partition, activeVersion) {
+  const field = readAliasedField(
+    partition, PARTITION_FIELD.VERSION, PARTITION_FIELD.VERSION_CAMEL,
+  );
+  const absent = !field.declared || field.value === null || field.value === undefined;
+  let verdict;
+  if (absent) {
+    verdict = activeVersion !== null ?
+      {
+        ok: false,
+        reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_VERSION,
+        detail: DETAIL_MSG.INVALID_PARTITION_VERSION,
+      } :
+      {ok: true, version: null};
+  } else if (!isPositiveInteger(field.value)) {
+    verdict = {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_VERSION,
+      detail: DETAIL_MSG.INVALID_PARTITION_VERSION,
+    };
+  } else if (activeVersion !== null && field.value !== activeVersion) {
+    verdict = {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.STALE_PARTITION_VERSION,
+      detail: DETAIL_MSG.STALE_PARTITION_VERSION,
+    };
+  } else {
+    verdict = {ok: true, version: field.value};
+  }
+  return verdict;
+}
+
+function validatePartitionVersions(tableInfo, visiblePartitions) {
+  const activeResult = parseActivePartitionVersion(tableInfo);
+  if (!activeResult.ok) return activeResult;
+  const activeVersion = activeResult.activeVersion;
+  const observedVersions = new Set();
+  let unversionedCount = ZERO;
+  for (const partition of visiblePartitions) {
+    const partVer = validateSinglePartitionVersion(partition, activeVersion);
+    if (!partVer.ok) return partVer;
+    if (partVer.version === null) {
+      unversionedCount += ONE;
+    } else {
+      observedVersions.add(partVer.version);
+    }
+  }
+  if (observedVersions.size > ONE || (observedVersions.size > ZERO && unversionedCount > ZERO)) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.MIXED_PARTITION_VERSIONS,
+      detail: DETAIL_MSG.MIXED_PARTITION_VERSIONS,
+    };
+  }
+  return {ok: true};
+}
+
+function extractExplicitBound(partition, snakeField, camelField, rangeField) {
+  if (Object.hasOwn(partition, snakeField)) {
+    const value = partition[snakeField];
+    return value === undefined ? {present: false, value: undefined} : {present: true, value};
+  }
+  if (Object.hasOwn(partition, camelField)) {
+    const value = partition[camelField];
+    return value === undefined ? {present: false, value: undefined} : {present: true, value};
+  }
+  const keyRange = partition.keyRange;
+  if (isPlainObjectRecord(keyRange) && Object.hasOwn(keyRange, rangeField)) {
+    const value = keyRange[rangeField];
+    return value === undefined ? {present: false, value: undefined} : {present: true, value};
+  }
+  return {present: false, value: undefined};
+}
+
+function parseExplicitKeyType(record) {
+  const field = readAliasedField(
+    record, PARTITION_FIELD.KEY_TYPE, PARTITION_FIELD.KEY_TYPE_CAMEL,
+  );
+  if (!field.declared || field.value === null || field.value === undefined) {
+    return {ok: true, keyType: null};
+  }
+  const normalized = normalizePartitionBoundaryKeyType(field.value);
+  if (!normalized) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+      detail: DETAIL_MSG.INVALID_KEY_TYPE,
+    };
+  }
+  return {ok: true, keyType: normalized};
+}
+
+function resolveKeyTypeForPartition(partition, tableKeyType) {
+  const partKeyTypeResult = parseExplicitKeyType(partition);
+  if (!partKeyTypeResult.ok) return partKeyTypeResult;
+  const partKeyType = partKeyTypeResult.keyType;
+  if (partKeyType && tableKeyType && partKeyType !== tableKeyType) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+      detail: DETAIL_MSG.INVALID_KEY_TYPE,
+    };
+  }
+  return {ok: true, keyType: partKeyType || tableKeyType};
 }
 
 function decodeSingleBound(rawValue, keyType) {
-  if (isNil(rawValue)) return {ok: true, value: null};
-  if (!keyType) return {ok: true, value: rawValue};
+  if (rawValue === null) return {ok: true, value: null};
+  if (!keyType) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.MISSING_BOUNDARY_KEY_TYPE,
+      detail: DETAIL_MSG.MISSING_BOUNDARY_KEY_TYPE,
+    };
+  }
   let decodedValue = null;
   let decodeError = null;
   try {
@@ -112,19 +434,48 @@ function decodeSingleBound(rawValue, keyType) {
     };
 }
 
+function decodeSinglePartitionEntry(partition, tableKeyType) {
+  const startBound = extractExplicitBound(
+    partition,
+    PARTITION_FIELD.START,
+    PARTITION_FIELD.START_CAMEL,
+    PARTITION_FIELD.RANGE_START,
+  );
+  const endBound = extractExplicitBound(
+    partition,
+    PARTITION_FIELD.END,
+    PARTITION_FIELD.END_CAMEL,
+    PARTITION_FIELD.RANGE_END,
+  );
+  if (!startBound.present || !endBound.present) {
+    return {
+      ok: false,
+      reason: PARTITION_MAP_INCOMPLETE_REASON.MISSING_BOUNDARY_FIELDS,
+      detail: DETAIL_MSG.MISSING_BOUNDARY_FIELDS,
+    };
+  }
+  const keyTypeResult = resolveKeyTypeForPartition(partition, tableKeyType);
+  if (!keyTypeResult.ok) return keyTypeResult;
+  const startDecoded = decodeSingleBound(startBound.value, keyTypeResult.keyType);
+  if (!startDecoded.ok) return startDecoded;
+  const endDecoded = decodeSingleBound(endBound.value, keyTypeResult.keyType);
+  if (!endDecoded.ok) return endDecoded;
+  return {ok: true, start: startDecoded.value, end: endDecoded.value};
+}
+
 function decodeAllPartitionEntries(visiblePartitions, tableInfo) {
+  const explicitTableKeyType = parseExplicitKeyType(tableInfo);
+  if (!explicitTableKeyType.ok) return explicitTableKeyType;
+  const tableKeyType = resolveDeclaredPartitionKeyType(tableInfo) || explicitTableKeyType.keyType;
   const entries = [];
   let lowerUnboundedCount = ZERO;
   let upperUnboundedCount = ZERO;
   for (const partition of visiblePartitions) {
-    const keyType = resolveKeyTypeForPartition(partition, tableInfo);
-    const startDecoded = decodeSingleBound(extractRawStartBound(partition), keyType);
-    if (!startDecoded.ok) return startDecoded;
-    const endDecoded = decodeSingleBound(extractRawEndBound(partition), keyType);
-    if (!endDecoded.ok) return endDecoded;
-    if (startDecoded.value === null) lowerUnboundedCount += ONE;
-    if (endDecoded.value === null) upperUnboundedCount += ONE;
-    entries.push({start: startDecoded.value, end: endDecoded.value});
+    const entry = decodeSinglePartitionEntry(partition, tableKeyType);
+    if (!entry.ok) return entry;
+    if (entry.start === null) lowerUnboundedCount += ONE;
+    if (entry.end === null) upperUnboundedCount += ONE;
+    entries.push({start: entry.start, end: entry.end});
   }
   return {ok: true, entries, lowerUnboundedCount, upperUnboundedCount};
 }
@@ -192,19 +543,20 @@ function validatePartitionSpan(entry) {
 }
 
 function validateAdjacentBoundary(current, next) {
-  if (current.end === null || next.start === null) {
-    return {ok: false, reason: PARTITION_MAP_INCOMPLETE_REASON.UNBOUNDED_INTERIOR_PARTITION};
-  }
-  const edgeCheck = safeCompareBoundaries(current.end, next.start);
   let verdict;
-  if (!edgeCheck.ok) {
-    verdict = edgeCheck;
-  } else if (edgeCheck.cmp < ZERO) {
-    verdict = {ok: false, reason: PARTITION_MAP_INCOMPLETE_REASON.RANGE_GAP};
-  } else if (edgeCheck.cmp > ZERO) {
-    verdict = {ok: false, reason: PARTITION_MAP_INCOMPLETE_REASON.RANGE_OVERLAP};
+  if (current.end === null || next.start === null) {
+    verdict = {ok: false, reason: PARTITION_MAP_INCOMPLETE_REASON.UNBOUNDED_INTERIOR_PARTITION};
   } else {
-    verdict = {ok: true};
+    const edgeCheck = safeCompareBoundaries(current.end, next.start);
+    if (!edgeCheck.ok) {
+      verdict = edgeCheck;
+    } else if (edgeCheck.cmp < ZERO) {
+      verdict = {ok: false, reason: PARTITION_MAP_INCOMPLETE_REASON.RANGE_GAP};
+    } else if (edgeCheck.cmp > ZERO) {
+      verdict = {ok: false, reason: PARTITION_MAP_INCOMPLETE_REASON.RANGE_OVERLAP};
+    } else {
+      verdict = {ok: true};
+    }
   }
   return verdict;
 }
@@ -234,12 +586,7 @@ function buildIncompleteOutcome(reason, expectedCount, observedCount, detail = n
   };
 }
 
-function evaluateMultiPartitionContiguity(visiblePartitions, tableInfo, expectedCount) {
-  const observedCount = visiblePartitions.length;
-  const decoded = decodeAllPartitionEntries(visiblePartitions, tableInfo);
-  if (!decoded.ok) {
-    return buildIncompleteOutcome(decoded.reason, expectedCount, observedCount, decoded.detail);
-  }
+function evaluateDecodedMultiPartitionContiguity(decoded, expectedCount, observedCount) {
   const edgeFailure = validateEdgeUnboundedCounts(
     decoded.lowerUnboundedCount, decoded.upperUnboundedCount,
   );
@@ -258,40 +605,74 @@ function evaluateMultiPartitionContiguity(visiblePartitions, tableInfo, expected
     buildIncompleteOutcome(contiguity.reason, expectedCount, observedCount, contiguity.detail);
 }
 
-/**
- * Evaluate whether `visiblePartitions` forms a complete, contiguous (-inf, +inf)
- * partition map matching `tableInfo.partition_count` when declared.
- * @param {Object|null} tableInfo - Table metadata row.
- * @param {Array<Object>} visiblePartitions - Visible partition rows.
- * @return {{complete: boolean, reason?: string, expectedCount: number|null,
- *   observedCount: number, detail?: string}}
- */
-function evaluateTablePartitionMapCompleteness(tableInfo, visiblePartitions) {
-  const expectedCount = expectedPartitionCountOf(tableInfo);
-  if (!Array.isArray(visiblePartitions) || visiblePartitions.length === ZERO) {
+function validateMapPreconditions(tableInfo, visiblePartitions, expectedTableName, expectedCount) {
+  const observedCount = visiblePartitions.length;
+  const descriptorCheck = validatePartitionDescriptorsAndIds(visiblePartitions);
+  if (!descriptorCheck.ok) {
     return buildIncompleteOutcome(
-      PARTITION_MAP_INCOMPLETE_REASON.EMPTY_PARTITION_MAP, expectedCount, ZERO,
+      descriptorCheck.reason, expectedCount, observedCount, descriptorCheck.detail,
     );
   }
-  const observedCount = visiblePartitions.length;
+  const identityCheck = validateTableIdentity(tableInfo, visiblePartitions, expectedTableName);
+  if (!identityCheck.ok) {
+    return buildIncompleteOutcome(
+      identityCheck.reason, expectedCount, observedCount, identityCheck.detail,
+    );
+  }
+  const versionCheck = validatePartitionVersions(tableInfo, visiblePartitions);
+  if (!versionCheck.ok) {
+    return buildIncompleteOutcome(
+      versionCheck.reason, expectedCount, observedCount, versionCheck.detail,
+    );
+  }
   if (expectedCount !== null && observedCount !== expectedCount) {
     return buildIncompleteOutcome(
       PARTITION_MAP_INCOMPLETE_REASON.PARTITION_COUNT_MISMATCH, expectedCount, observedCount,
     );
   }
+  return null;
+}
+
+/**
+ * Evaluate whether `visiblePartitions` forms a complete, contiguous (-inf, +inf)
+ * partition map matching declared table identity, active partition version,
+ * explicit boundary contracts, and `tableInfo.partition_count` when declared.
+ * @param {Object|null} tableInfo - Table metadata row.
+ * @param {Array<Object>} visiblePartitions - Visible partition rows.
+ * @param {Object|string} [options={}] - Optional `{tableName}` or table name string.
+ * @return {{complete: boolean, reason?: string, expectedCount: number|null,
+ *   observedCount: number, detail?: string}}
+ */
+function evaluateTablePartitionMapCompleteness(tableInfo, visiblePartitions, options = {}) {
+  const expectedTableName = extractExpectedTableName(options);
+  const countCheck = parseExpectedPartitionCount(tableInfo);
+  const observedCount = Array.isArray(visiblePartitions) ? visiblePartitions.length : ZERO;
+  if (!countCheck.ok) {
+    return buildIncompleteOutcome(countCheck.reason, null, observedCount, countCheck.detail);
+  }
+  const expectedCount = countCheck.expectedCount;
+  if (!Array.isArray(visiblePartitions) || observedCount === ZERO) {
+    return buildIncompleteOutcome(
+      PARTITION_MAP_INCOMPLETE_REASON.EMPTY_PARTITION_MAP, expectedCount, ZERO,
+    );
+  }
+  const preconditionFailure = validateMapPreconditions(
+    tableInfo, visiblePartitions, expectedTableName, expectedCount,
+  );
+  if (preconditionFailure) return preconditionFailure;
+  const decoded = decodeAllPartitionEntries(visiblePartitions, tableInfo);
+  if (!decoded.ok) {
+    return buildIncompleteOutcome(decoded.reason, expectedCount, observedCount, decoded.detail);
+  }
   if (observedCount === ONE) {
-    const only = visiblePartitions[ZERO];
-    const hasBoundedGap = !isNil(extractRawStartBound(only)) || !isNil(extractRawEndBound(only));
-    return hasBoundedGap ?
+    const only = decoded.entries[ZERO];
+    return (only.start !== null || only.end !== null) ?
       buildIncompleteOutcome(
         PARTITION_MAP_INCOMPLETE_REASON.SINGLE_PARTITION_BOUNDED_GAP, expectedCount, ONE,
       ) :
       {complete: true, expectedCount, observedCount: ONE};
   }
-  if (!visiblePartitions.some(hasDeclaredBoundFields)) {
-    return {complete: true, expectedCount, observedCount};
-  }
-  return evaluateMultiPartitionContiguity(visiblePartitions, tableInfo, expectedCount);
+  return evaluateDecodedMultiPartitionContiguity(decoded, expectedCount, observedCount);
 }
 
 /**
@@ -316,14 +697,16 @@ function createRoutingMetadataUnavailableError(message, details = {}) {
 
 /**
  * Assert that a table's visible partition map is complete, throwing a typed
- * ROUTING_METADATA_UNAVAILABLE error if torn or empty.
+ * ROUTING_METADATA_UNAVAILABLE error if torn, stale, malformed, or empty.
  * @param {string} tableName - Table or dataset name.
  * @param {Object|null} tableInfo - Table metadata row.
  * @param {Array<Object>} visiblePartitions - Visible partition rows.
  * @return {Object} Completeness result when complete.
  */
 function assertCompleteTablePartitionMap(tableName, tableInfo, visiblePartitions) {
-  const completeness = evaluateTablePartitionMapCompleteness(tableInfo, visiblePartitions);
+  const completeness = evaluateTablePartitionMapCompleteness(
+    tableInfo, visiblePartitions, {tableName},
+  );
   if (!completeness.complete) {
     throw createRoutingMetadataUnavailableError(
       `${DEFAULT_INCOMPLETE_PREFIX}${tableName}${REASON_SEPARATOR}${completeness.reason}`,
@@ -344,7 +727,7 @@ function hasCompleteTablePartitions(engine, tableName, tableInfo = null) {
   const resolvedInfo = tableInfo ?? engine?.getTableInfo?.(tableName) ?? null;
   if (!resolvedInfo) return false;
   const partitions = engine?.getTablePartitions?.(tableName) || [];
-  return evaluateTablePartitionMapCompleteness(resolvedInfo, partitions).complete;
+  return evaluateTablePartitionMapCompleteness(resolvedInfo, partitions, {tableName}).complete;
 }
 
 export {

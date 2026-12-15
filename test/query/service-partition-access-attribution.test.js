@@ -63,6 +63,8 @@ function buildEngine() {
   const partitions = [{
     partition_id: 'orders-p1',
     table_name: 'orders',
+    partition_key_start: null,
+    partition_key_end: null,
     status: 'active',
   }];
   const engine = new SQLQueryEngine({

@@ -217,7 +217,12 @@ async function engineCommittedWriteAnswer(sql, params = [], options = {}, effect
   const {ast, partitionId} = routeSystemTableWrite(sql, effect);
   const coordinator = new DistributedWriteCoordinator({
     queryExecutor: createRenderingExecutor(sql, effect),
-    getTablePartitions: () => [{partitionId}],
+    getTablePartitions: () => [{
+      partition_id: partitionId,
+      partitionId,
+      partition_key_start: null,
+      partition_key_end: null,
+    }],
     getTableInfo: () => null,
   });
   coordinator.logger = QUIET;

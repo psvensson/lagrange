@@ -522,6 +522,8 @@ describe('minimal deployment runtime access production path', () => {
       });
       engine.getTablePartitions = () => [{
         partition_id: DATA_PARTITION_ID,
+        partition_key_start: null,
+        partition_key_end: null,
         status: 'active',
         table_name: 'orders',
       }];

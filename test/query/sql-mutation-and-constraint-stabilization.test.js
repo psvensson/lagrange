@@ -281,8 +281,8 @@ test('Q02: Cross-partition UNIQUE constraint enforcement rejects duplicate candi
   const coordinator = new DistributedWriteCoordinator({
     getTableInfo: () => mockTableMetadata,
     getTablePartitions: () => [
-      {partition_id: 'p1', table_name: 'u'},
-      {partition_id: 'p2', table_name: 'u'},
+      {partition_id: 'p1', table_name: 'u', partition_key_start: null, partition_key_end: 100, partition_key_type: 'INTEGER'},
+      {partition_id: 'p2', table_name: 'u', partition_key_start: 100, partition_key_end: null, partition_key_type: 'INTEGER'},
     ],
   });
 
@@ -352,8 +352,8 @@ test('Q02: UPDATE uniqueness distinguishes self-update, zero-row stale CAS, comp
         schema_definition: JSON.stringify(schema),
       }),
       getTablePartitions: () => [
-        {partition_id: 'nodes-p1', table_name: 'nodes'},
-        {partition_id: 'nodes-p2', table_name: 'nodes'},
+        {partition_id: 'nodes-p1', table_name: 'nodes', partition_key_start: null, partition_key_end: 'node-2', partition_key_type: 'TEXT'},
+        {partition_id: 'nodes-p2', table_name: 'nodes', partition_key_start: 'node-2', partition_key_end: null, partition_key_type: 'TEXT'},
       ],
     });
     coordinator.queryExecutor = {

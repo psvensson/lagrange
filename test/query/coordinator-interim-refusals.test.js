@@ -232,6 +232,7 @@ function createSqliteBackedExecutor(tableFixtures) {
       table_name: schema.tableName,
       schema_definition: JSON.stringify(schema),
     });
+    const totalPartitions = fixture.partitions.length;
     fixture.partitions.forEach((rows, index) => {
       const partitionId = `${schema.tableName}-p${index + 1}`;
       const db = new Database(':memory:');
@@ -245,7 +246,13 @@ function createSqliteBackedExecutor(tableFixtures) {
           .run(...cols.map((col) => row[col]));
       }
       dbByPartition.set(partitionId, db);
-      partitionRows.push({partition_id: partitionId, table_name: schema.tableName});
+      partitionRows.push({
+        partition_id: partitionId,
+        table_name: schema.tableName,
+        partition_key_start: index === 0 ? null : index * 100,
+        partition_key_end: index === totalPartitions - 1 ? null : (index + 1) * 100,
+        partition_key_type: 'INTEGER',
+      });
     });
   }
   const systemCache = {
@@ -408,8 +415,18 @@ describe('MF-3 composed SQLite + QueryExecutor + LiveQuery witnesses', () => {
       const writeCoordinator = new DistributedWriteCoordinator({
         getTableInfo: (name) => systemCache.find(TABLES.TABLES, (t) => t.table_name === name),
         getTablePartitions: () => [
-          {partition_id: 'accounts-p1'},
-          {partition_id: 'accounts-p2'},
+          {
+            partition_id: 'accounts-p1',
+            partition_key_start: null,
+            partition_key_end: 100,
+            partition_key_type: 'INTEGER',
+          },
+          {
+            partition_id: 'accounts-p2',
+            partition_key_start: 100,
+            partition_key_end: null,
+            partition_key_type: 'INTEGER',
+          },
         ],
         queryExecutor: {
           executeOnPartitions: async (partitionIds) =>
