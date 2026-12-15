@@ -488,10 +488,10 @@ test('SQLQueryEngine preserves the underlying retryable failure when transaction
       {table_name: TABLES.SQL_WRITE_OPERATIONS},
     ],
     [
-      {partition_id: 'tables-p1', table_name: TABLES.TABLES, leader_node_id: 'node-a'},
-      {partition_id: 'sql_transactions-p1', table_name: TABLES.SQL_TRANSACTIONS, leader_node_id: null},
-      {partition_id: 'sql_transaction_participants-p1', table_name: TABLES.SQL_TRANSACTION_PARTICIPANTS, leader_node_id: 'node-b'},
-      {partition_id: 'sql_write_operations-p1', table_name: TABLES.SQL_WRITE_OPERATIONS, leader_node_id: 'node-c'},
+      {partition_id: 'tables-p1', table_name: TABLES.TABLES, partition_key_start: null, partition_key_end: null, leader_node_id: 'node-a'},
+      {partition_id: 'sql_transactions-p1', table_name: TABLES.SQL_TRANSACTIONS, partition_key_start: null, partition_key_end: null, leader_node_id: null},
+      {partition_id: 'sql_transaction_participants-p1', table_name: TABLES.SQL_TRANSACTION_PARTICIPANTS, partition_key_start: null, partition_key_end: null, leader_node_id: 'node-b'},
+      {partition_id: 'sql_write_operations-p1', table_name: TABLES.SQL_WRITE_OPERATIONS, partition_key_start: null, partition_key_end: null, leader_node_id: 'node-c'},
     ],
     [
       {
@@ -901,6 +901,7 @@ test('SQLQueryEngine - remains correct before and after partition split updates'
     cache.tables = [{
       table_name: 'users',
       primaryKey: 'id',
+      partition_key_type: 'TEXT',
       active_partition_version: 2,
     }];
     cache.partitions = [
@@ -909,6 +910,7 @@ test('SQLQueryEngine - remains correct before and after partition split updates'
         table_name: 'users',
         partition_key_start: null,
         partition_key_end: null,
+        partition_key_type: 'TEXT',
         partition_version: 1,
         state: 'NORMAL',
       },
@@ -917,6 +919,7 @@ test('SQLQueryEngine - remains correct before and after partition split updates'
         table_name: 'users',
         partition_key_start: null,
         partition_key_end: 'm',
+        partition_key_type: 'TEXT',
         partition_version: 2,
         state: 'NORMAL',
       },
@@ -925,6 +928,7 @@ test('SQLQueryEngine - remains correct before and after partition split updates'
         table_name: 'users',
         partition_key_start: 'm',
         partition_key_end: null,
+        partition_key_type: 'TEXT',
         partition_version: 2,
         state: 'NORMAL',
       },

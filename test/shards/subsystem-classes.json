@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 338,
-    "query-sql": 264,
+    "query-sql": 265,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 196,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-9c5b671f",
+  "censusSize": 3126,
+  "digest": "fnv1a32-fc5206d0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-0ef58d49",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1979,6 +1979,7 @@
     "test/query/sql-value-codec.test.js": "query-sql",
     "test/query/straggler-detection.property.test.js": "query-sql",
     "test/query/strategy-selector.test.js": "query-sql",
+    "test/query/strict-partition-map-completeness-controls.test.js": "query-sql",
     "test/query/system-table-ingress-boundary-adversarial.test.js": "query-sql",
     "test/query/table-creation-service.test.js": "query-sql",
     "test/query/torn-partition-map-routing-completeness.test.js": "query-sql",
@@ -23871,6 +23872,14 @@
     "test/query/sql-table-definition.test.js": {
       "files": [
         "src/partition/partition-service-table-bootstrap.js"
+      ]
+    },
+    "test/query/strict-partition-map-completeness-controls.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "test/control-plane/serve-eligibility-test-support.js"
       ]
     },
     "test/query/system-table-ingress-boundary-adversarial.test.js": {

@@ -577,7 +577,9 @@ function settleFetchedMetadataOutcome(engine, store, gateway, context) {
   const applied = applyAuthoritativeRowsToStore(store, gateway, fetchOutcome.results, tableName);
   const tableInfo = engine?.getTableInfo?.(tableName);
   const partitions = engine?.getTablePartitions?.(tableName) || [];
-  const completeness = evaluateTablePartitionMapCompleteness(tableInfo, partitions);
+  const completeness = evaluateTablePartitionMapCompleteness(
+    tableInfo, partitions, {tableName},
+  );
   if (!tableInfo || !completeness.complete) {
     return buildUnavailableRefreshResult(
       tableName, METADATA_AUTHORITY_UNAVAILABLE_REASON.AUTHORITY_READ_FAILED, '',

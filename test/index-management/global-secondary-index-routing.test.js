@@ -34,9 +34,9 @@ test('C5: 2-stage routed query execution narrows base partitions vs scatter-gath
   ];
 
   const basePartitions = [
-    {partition_id: 'p-base-0'},
-    {partition_id: 'p-base-1'},
-    {partition_id: 'p-base-2'},
+    {partition_id: 'p-base-0', partition_key_start: null, partition_key_end: 50, partition_key_type: 'INTEGER'},
+    {partition_id: 'p-base-1', partition_key_start: 50, partition_key_end: 100, partition_key_type: 'INTEGER'},
+    {partition_id: 'p-base-2', partition_key_start: 100, partition_key_end: null, partition_key_type: 'INTEGER'},
   ];
 
   // Stage 1 index mock: customer_id = 42 exists only in base partition p-base-2
@@ -97,8 +97,13 @@ test('C5: Covering index returns directly from Stage 1 without base fetch', asyn
 
   const router = new GlobalIndexReadRouter({
     getIndexCatalog: () => activeIndexes,
-    getIndexPartitions: () => [{partition_id: 'p-idx-orders-0'}],
-    getBaseTablePartitions: () => [{partition_id: 'p-base-0'}, {partition_id: 'p-base-1'}],
+    getIndexPartitions: () => [
+      {partition_id: 'p-idx-orders-0', partition_key_start: null, partition_key_end: null},
+    ],
+    getBaseTablePartitions: () => [
+      {partition_id: 'p-base-0', partition_key_start: null, partition_key_end: 100, partition_key_type: 'INTEGER'},
+      {partition_id: 'p-base-1', partition_key_start: 100, partition_key_end: null, partition_key_type: 'INTEGER'},
+    ],
     executeIndexScan: async () => [
       {customer_id: 42, __base_pk_id: 101, __base_partition_id: 'p-base-1'},
     ],
@@ -136,8 +141,8 @@ test('C5: Automatic scatter-gather fallback when index is unreadable or non-matc
     ],
     getIndexPartitions: () => [],
     getBaseTablePartitions: () => [
-      {partition_id: 'p-base-0'},
-      {partition_id: 'p-base-1'},
+      {partition_id: 'p-base-0', partition_key_start: null, partition_key_end: 100, partition_key_type: 'INTEGER'},
+      {partition_id: 'p-base-1', partition_key_start: 100, partition_key_end: null, partition_key_type: 'INTEGER'},
     ],
   });
 
@@ -174,8 +179,12 @@ test('C5: Compound index strict left-prefix matching and EXPLAIN DISTRIBUTED dia
 
   const router = new GlobalIndexReadRouter({
     getIndexCatalog: () => activeIndexes,
-    getIndexPartitions: () => [{partition_id: 'p-idx-0'}],
-    getBaseTablePartitions: () => [{partition_id: 'p-base-0'}],
+    getIndexPartitions: () => [
+      {partition_id: 'p-idx-0', partition_key_start: null, partition_key_end: null},
+    ],
+    getBaseTablePartitions: () => [
+      {partition_id: 'p-base-0', partition_key_start: null, partition_key_end: null},
+    ],
   });
 
   // Direct prefix & covering helper tests

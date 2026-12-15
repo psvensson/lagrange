@@ -743,6 +743,7 @@ function buildProductionCoordinatorOptions(indexService) {
     },
     getBaseTablePartitions,
     getIndexPartitions,
+    getTableInfo: (target) => indexService?.sqlQueryEngine?.getTableInfo?.(target) ?? null,
     resolveBasePartitionId: (tableName, pkValues) =>
       resolveBasePartitionForPkValues(
         indexService, getBaseTablePartitions(tableName), tableName, pkValues,

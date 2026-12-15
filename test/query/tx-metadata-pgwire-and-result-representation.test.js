@@ -1201,6 +1201,7 @@ test('Unit 4 Public Path Witness: PostgresWireAdapter -> SQLCore / ' +
     table_name: TABLE,
     primaryKey: 'id',
     partition_key: 'id',
+    partition_key_type: 'INTEGER',
     columns: [
       {name: 'id', type: 'INTEGER', primaryKey: true},
       {name: 'amount', type: 'INTEGER'},
@@ -1393,13 +1394,13 @@ test('Unit 4 Public Path Witness: PostgresWireAdapter -> SQLCore / ' +
     );
   const hedgedPartitions = [
     {
-      partition_id: 'p1',
-      table_name: TABLE,
+      partition_id: 'p1', table_name: TABLE,
+      partition_key_type: 'INTEGER', partition_key_start: null, partition_key_end: 20,
       executeQuery: async () => decodeHedgedPartition('p1', multiP1Encoded),
     },
     {
-      partition_id: 'p2',
-      table_name: TABLE,
+      partition_id: 'p2', table_name: TABLE,
+      partition_key_type: 'INTEGER', partition_key_start: 20, partition_key_end: null,
       executeQuery: async () => {
         await hedgedSlowPrimaryBarrier;
         return decodeHedgedPartition('p2', multiP2Encoded);

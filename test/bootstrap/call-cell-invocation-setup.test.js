@@ -285,8 +285,8 @@ function createRoutedActivationLeaseFixture() {
       partition_id: leasePartitionId,
       table_name: TABLES.CALL_ACTIVATION_LEASES,
       leader_node_id: 'node-leader-f1',
-      min_key: null,
-      max_key: null,
+      partition_key_start: null,
+      partition_key_end: null,
       state: 'NORMAL',
     }],
     [{

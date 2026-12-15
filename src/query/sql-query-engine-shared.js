@@ -26,6 +26,7 @@
 import {createHash} from 'node:crypto';
 import {SQLParser, createUnsupportedStatementError} from './sql-parser.js';
 import {
+  INITIAL_PARTITION_IDS,
   getSchemaByTableName,
   SYSTEM_TABLE_NAME,
 } from '../bootstrap/system-table-schemas-constants.js';
@@ -206,6 +207,29 @@ const BOOTSTRAP_ROUTING_OVERLAY_RETENTION_MODE = Object.freeze({
   SYSTEM_TABLE_SERVICE_GAP_BRIDGE: 'system_table_service_gap_bridge',
 });
 const BOOTSTRAP_ROUTING_OVERLAY_NO_EXPIRY_MS = Number.POSITIVE_INFINITY;
+const OVERLAY_BOUND_FIELD = Object.freeze({
+  START: 'partition_key_start',
+  END: 'partition_key_end',
+  START_CAMEL: 'partitionKeyStart',
+  END_CAMEL: 'partitionKeyEnd',
+  KEY_RANGE: 'keyRange',
+  RANGE_START: 'start',
+  RANGE_END: 'end',
+  TABLE_NAME: 'table_name',
+  TABLE_NAME_CAMEL: 'tableName',
+  TABLE_ID: 'table_id',
+  TABLE_ID_CAMEL: 'tableId',
+  KEY_TYPE: 'partition_key_type',
+  KEY_TYPE_CAMEL: 'partitionKeyType',
+  VERSION: 'partition_version',
+  VERSION_CAMEL: 'partitionVersion',
+});
+const INITIAL_SYSTEM_TABLE_BY_PARTITION_ID = new Map(
+  Object.entries(INITIAL_PARTITION_IDS).map(([tableName, partitionId]) => [
+    partitionId,
+    tableName,
+  ]),
+);
 const RETRYABLE_CONTROL_PLANE_MUTATION_DEFER_STATE = Object.freeze({
   BYPASS_CRITICAL: 'bypass_critical',
   DEFER: 'defer',
@@ -257,6 +281,81 @@ function buildBootstrapRoutingOverlayEntryState(options = {}) {
     services: Object.freeze(services),
     entry,
   });
+}
+
+function hasExplicitOverlayBound(partition, snakeField, camelField, rangeField) {
+  if (!partition || typeof partition !== LOCAL_STR_OBJECT) return false;
+  if (Object.hasOwn(partition, snakeField) && partition[snakeField] !== undefined) return true;
+  if (Object.hasOwn(partition, camelField) && partition[camelField] !== undefined) return true;
+  if (!Object.hasOwn(partition, OVERLAY_BOUND_FIELD.KEY_RANGE)) return false;
+  const keyRange = partition[OVERLAY_BOUND_FIELD.KEY_RANGE];
+  return Boolean(
+    keyRange && typeof keyRange === LOCAL_STR_OBJECT &&
+    Object.hasOwn(keyRange, rangeField) && keyRange[rangeField] !== undefined,
+  );
+}
+
+function resolveSystemOverlayTableRef(partition, partitionId) {
+  const candidates = [
+    partition?.table_name,
+    partition?.tableName,
+    partition?.table_id,
+    partition?.tableId,
+    INITIAL_SYSTEM_TABLE_BY_PARTITION_ID.get(partitionId),
+  ];
+  const found = candidates.find((c) => typeof c === LOCAL_STR_STRING && c.length > 0);
+  return found || '';
+}
+
+function applyMissingSystemOverlayBounds(normalized) {
+  if (!hasExplicitOverlayBound(
+    normalized,
+    OVERLAY_BOUND_FIELD.START, OVERLAY_BOUND_FIELD.START_CAMEL, OVERLAY_BOUND_FIELD.RANGE_START,
+  )) {
+    normalized.partition_key_start = null;
+  }
+  if (!hasExplicitOverlayBound(
+    normalized,
+    OVERLAY_BOUND_FIELD.END, OVERLAY_BOUND_FIELD.END_CAMEL, OVERLAY_BOUND_FIELD.RANGE_END,
+  )) {
+    normalized.partition_key_end = null;
+  }
+}
+
+function setIfBothAbsent(record, snakeField, camelField, defaultValue) {
+  if (record[snakeField] === undefined && record[camelField] === undefined &&
+      defaultValue !== null && defaultValue !== undefined) {
+    record[snakeField] = defaultValue;
+  }
+}
+
+function applyMissingSystemOverlayMetadata(normalized, tableRef) {
+  setIfBothAbsent(
+    normalized, OVERLAY_BOUND_FIELD.TABLE_NAME, OVERLAY_BOUND_FIELD.TABLE_NAME_CAMEL, tableRef,
+  );
+  setIfBothAbsent(
+    normalized, OVERLAY_BOUND_FIELD.TABLE_ID, OVERLAY_BOUND_FIELD.TABLE_ID_CAMEL, tableRef,
+  );
+  const keyType = getSchemaByTableName(tableRef)?.columns?.[0]?.type || null;
+  setIfBothAbsent(
+    normalized, OVERLAY_BOUND_FIELD.KEY_TYPE, OVERLAY_BOUND_FIELD.KEY_TYPE_CAMEL, keyType,
+  );
+  setIfBothAbsent(
+    normalized,
+    OVERLAY_BOUND_FIELD.VERSION,
+    OVERLAY_BOUND_FIELD.VERSION_CAMEL,
+    DEFAULT_PARTITION_VERSION,
+  );
+  if (!normalized.state) normalized.state = ACTIVE_PARTITION_STATE;
+}
+
+function normalizeSystemTableOverlayPartition(partition, partitionId, isSystemTableFn) {
+  const tableRef = resolveSystemOverlayTableRef(partition, partitionId);
+  if (tableRef.length === 0 || !isSystemTableFn(tableRef)) return partition;
+  const normalized = {...partition};
+  applyMissingSystemOverlayBounds(normalized);
+  applyMissingSystemOverlayMetadata(normalized, tableRef);
+  return normalized;
 }
 
 function buildBootstrapRoutingOverlayEntry(options = {}) {
@@ -407,6 +506,7 @@ export const SQL_QUERY_ENGINE_SHARED = {
   isRetryableManagedSplitTransition,
   isSqlRequest,
   normalizeControlPlaneMutationWorkClass,
+  normalizeSystemTableOverlayPartition,
   reorderParams,
   resolveBootstrapLeaderSelection,
   resolveRetryableControlPlaneMutationDeferState,

@@ -11,8 +11,8 @@ if (!config.isInitialized()) {
 
 function createTablePartitions() {
   return [
-    {partition_id: 'p1', partition_key_start: null, partition_key_end: 'm'},
-    {partition_id: 'p2', partition_key_start: 'm', partition_key_end: null},
+    {partition_id: 'p1', partition_key_start: null, partition_key_end: 'm', partition_key_type: 'TEXT'},
+    {partition_id: 'p2', partition_key_start: 'm', partition_key_end: null, partition_key_type: 'TEXT'},
   ];
 }
 

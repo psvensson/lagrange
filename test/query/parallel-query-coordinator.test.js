@@ -964,12 +964,22 @@ test(
       queryExecutor: executor,
       getTablePartitions() {
         return [
-          {partition_id: 'p1', partition_key_start: null, partition_key_end: '5'},
-          {partition_id: 'p2', partition_key_start: '5', partition_key_end: null},
+          {
+            partition_id: 'p1',
+            partition_key_start: null,
+            partition_key_end: '5',
+            partition_key_type: 'INTEGER',
+          },
+          {
+            partition_id: 'p2',
+            partition_key_start: '5',
+            partition_key_end: null,
+            partition_key_type: 'INTEGER',
+          },
         ];
       },
       getTableInfo() {
-        return {primaryKey: 'id'};
+        return {primaryKey: 'id', partition_key_type: 'INTEGER'};
       },
     });
 

@@ -110,7 +110,11 @@ test('Scenario A deep-stack: Workstream 1 locking-read parameter propagation and
       return null;
     },
     getTablePartitions(tableName) {
-      return [{partition_id: `${tableName}-p1`}];
+      return [{
+        partition_id: `${tableName}-p1`,
+        partition_key_start: null,
+        partition_key_end: null,
+      }];
     },
     queryExecutor: {
       async executeSelect(ast, _partitions, params) {

@@ -749,8 +749,12 @@ test('Production construction 4: unwired backfill and read-router fail closed (n
         state: GLOBAL_INDEX_STATE.READ_WRITE,
       },
     ],
-    getIndexPartitions: () => [{partition_id: 'p-idx-0'}],
-    getBaseTablePartitions: () => [{partition_id: 'p-base-0'}],
+    getIndexPartitions: () => [
+      {partition_id: 'p-idx-0', partition_key_start: null, partition_key_end: null},
+    ],
+    getBaseTablePartitions: () => [
+      {partition_id: 'p-base-0', partition_key_start: null, partition_key_end: null},
+    ],
   });
 
   let scanErr = null;

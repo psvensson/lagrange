@@ -22,7 +22,9 @@ const {
   TABLES,
   buildBootstrapRoutingOverlayEntry,
   buildBootstrapRoutingOverlayEntryState,
+  getSchemaByTableName,
   hasActiveAddressedPartitionService,
+  normalizeSystemTableOverlayPartition,
   resolveBootstrapLeaderSelection,
 } = SQL_QUERY_ENGINE_SHARED;
 
@@ -265,10 +267,8 @@ class SQLQueryEngineBootstrapRoutingOverlay extends SQLQueryEnginePartitionRouti
         entry?.partition && typeof entry.partition === 'object' ?
           entry.partition :
           {partition_id: partitionId};
-    return Object.freeze({
-      state: BOOTSTRAP_ROUTING_OVERLAY_REUSE_STATE.LEADER_SERVICE_GAP,
-      reason: BOOTSTRAP_ROUTING_OVERLAY_REASON.LEADER_SERVICE_GAP,
-      partition: {
+    const reusedPartition = normalizeSystemTableOverlayPartition(
+      {
         ...basePartition,
         partition_id:
           basePartition?.partition_id ||
@@ -276,6 +276,13 @@ class SQLQueryEngineBootstrapRoutingOverlay extends SQLQueryEnginePartitionRouti
           partitionId,
         leader_node_id: cachedLeaderNodeId,
       },
+      partitionId,
+      (tableRef) => this.isSystemTable(tableRef),
+    );
+    return Object.freeze({
+      state: BOOTSTRAP_ROUTING_OVERLAY_REUSE_STATE.LEADER_SERVICE_GAP,
+      reason: BOOTSTRAP_ROUTING_OVERLAY_REASON.LEADER_SERVICE_GAP,
+      partition: reusedPartition,
       services: overlayLeaderServices.map((service) => ({...service})),
     });
   }
@@ -364,24 +371,28 @@ class SQLQueryEngineBootstrapRoutingOverlay extends SQLQueryEnginePartitionRouti
         options.partitionMetadata :
         {partition_id: partitionId});
     const nowMs = this.nowFn();
-    const overlayPartition = {
-      ...basePartition,
-      partition_id:
-        basePartition?.partition_id ||
-        basePartition?.partitionId ||
-        partitionId,
-      leader_node_id: leaderNodeId,
-      created_at: Number.isFinite(
-        basePartition?.created_at ?? basePartition?.createdAt,
-      ) ?
-        (basePartition?.created_at ?? basePartition?.createdAt) :
-        nowMs,
-      updated_at: Number.isFinite(
-        basePartition?.updated_at ?? basePartition?.updatedAt,
-      ) ?
-        (basePartition?.updated_at ?? basePartition?.updatedAt) :
-        nowMs,
-    };
+    const overlayPartition = normalizeSystemTableOverlayPartition(
+      {
+        ...basePartition,
+        partition_id:
+          basePartition?.partition_id ||
+          basePartition?.partitionId ||
+          partitionId,
+        leader_node_id: leaderNodeId,
+        created_at: Number.isFinite(
+          basePartition?.created_at ?? basePartition?.createdAt,
+        ) ?
+          (basePartition?.created_at ?? basePartition?.createdAt) :
+          nowMs,
+        updated_at: Number.isFinite(
+          basePartition?.updated_at ?? basePartition?.updatedAt,
+        ) ?
+          (basePartition?.updated_at ?? basePartition?.updatedAt) :
+          nowMs,
+      },
+      partitionId,
+      (tableRef) => this.isSystemTable(tableRef),
+    );
     const retentionMode = this.resolveBootstrapRoutingOverlayRetentionMode(
       overlayPartition,
       null,
@@ -527,11 +538,18 @@ class SQLQueryEngineBootstrapRoutingOverlay extends SQLQueryEnginePartitionRouti
    * @param {Array<Object>} serviceRows
    * @return {boolean}
    */
+  hasValidRecoveryOverlayInputs(partitionId, tableName, serviceRows) {
+    return Boolean(
+      partitionId &&
+      tableName &&
+      this.isSystemTable(tableName) &&
+      Array.isArray(serviceRows) &&
+      serviceRows.length > 0,
+    );
+  }
+
   installRecoveryRoutingOverlayEntry(partitionId, tableName, serviceRows) {
-    if (!partitionId || !tableName) {
-      return false;
-    }
-    if (!Array.isArray(serviceRows) || serviceRows.length === 0) {
+    if (!this.hasValidRecoveryOverlayInputs(partitionId, tableName, serviceRows)) {
       return false;
     }
     const cachedLeaderNodeId =
@@ -546,9 +564,15 @@ class SQLQueryEngineBootstrapRoutingOverlay extends SQLQueryEnginePartitionRouti
       return false;
     }
     const nowMs = this.nowFn();
+    const schema = getSchemaByTableName(tableName);
+    const keyType = schema?.columns?.[0]?.type || null;
     const overlayPartition = {
       partition_id: partitionId,
+      table_id: tableName,
       table_name: tableName,
+      partition_key_start: null,
+      partition_key_end: null,
+      ...(keyType ? {partition_key_type: keyType} : {}),
       partition_version: DEFAULT_PARTITION_VERSION,
       state: ACTIVE_PARTITION_STATE,
       leader_node_id: resolveBootstrapLeaderSelection({

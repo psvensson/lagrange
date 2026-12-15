@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3097,
+    "ordinary": 3098,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-5810105a",
+  "censusSize": 3126,
+  "digest": "fnv1a32-ba3c34b6",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1959,6 +1959,7 @@
     "test/query/sql-value-codec.test.js": "ordinary",
     "test/query/straggler-detection.property.test.js": "ordinary",
     "test/query/strategy-selector.test.js": "ordinary",
+    "test/query/strict-partition-map-completeness-controls.test.js": "ordinary",
     "test/query/system-table-ingress-boundary-adversarial.test.js": "ordinary",
     "test/query/table-creation-service.test.js": "ordinary",
     "test/query/torn-partition-map-routing-completeness.test.js": "ordinary",

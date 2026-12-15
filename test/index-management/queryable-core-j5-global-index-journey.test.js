@@ -92,18 +92,21 @@ function createClusterFixture() {
     {
       partition_id: 'orders_p0',
       partition_key: 'order_id',
+      partition_key_type: 'INTEGER',
       partition_key_start: null,
       partition_key_end: 100,
     },
     {
       partition_id: 'orders_p1',
       partition_key: 'order_id',
+      partition_key_type: 'INTEGER',
       partition_key_start: 100,
       partition_key_end: 200,
     },
     {
       partition_id: 'orders_p2',
       partition_key: 'order_id',
+      partition_key_type: 'INTEGER',
       partition_key_start: 200,
       partition_key_end: null,
     },
@@ -113,12 +116,14 @@ function createClusterFixture() {
     {
       partition_id: '__gsi_orders_idx_customer_p0',
       partition_key: 'customer_id',
+      partition_key_type: 'INTEGER',
       partition_key_start: null,
       partition_key_end: 50,
     },
     {
       partition_id: '__gsi_orders_idx_customer_p1',
       partition_key: 'customer_id',
+      partition_key_type: 'INTEGER',
       partition_key_start: 50,
       partition_key_end: null,
     },

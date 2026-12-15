@@ -182,6 +182,8 @@ test('executeSelect threads the issuing service readLocality into ' +
   const partitions = [{
     partition_id: 'orders-p1',
     table_name: 'orders',
+    partition_key_start: null,
+    partition_key_end: null,
     status: 'active',
   }];
   const cache = cacheWithServiceDefinitions(
@@ -259,6 +261,8 @@ test('end-to-end: policy-on SELECT delivers to the local-node replica ' +
   const partitions = [{
     partition_id: partitionId,
     table_name: 'orders',
+    partition_key_start: null,
+    partition_key_end: null,
     status: 'active',
     leader_node_id: 'node-b',
   }];
@@ -383,7 +387,12 @@ test('read candidate ordering: policy-on prefers local node then same ' +
     },
   ];
   const systemCache = {
-    partitions: [{partition_id: partitionId, leader_node_id: 'node-b'}],
+    partitions: [{
+      partition_id: partitionId,
+      partition_key_start: null,
+      partition_key_end: null,
+      leader_node_id: 'node-b',
+    }],
     services,
     nodes,
     get(type, key) {

@@ -46,6 +46,11 @@ import {PG_ERROR_CODE} from '../runtime/pgwire-protocol-constants.js';
 
 const LOCAL_LOG_QUERY_MATCHING_PK_ROWS_FAILED =
   'locking read query matching pk rows failed';
+const CANDIDATE_PARTITION_ID_FIELDS = Object.freeze([
+  'partition_id',
+  'partitionId',
+  'id',
+]);
 
 /**
  * Determine whether a parsed AST is a locking read (SELECT ... FOR UPDATE).
@@ -88,26 +93,29 @@ function extractRowPkValues(row, pkColumns) {
  */
 function partitionIdOfCandidate(candidate) {
   if (typeof candidate === 'object' && candidate !== null) {
-    return candidate.partition_id || candidate.id || LOCKING_READ_UNKNOWN_PARTITION;
+    for (const field of CANDIDATE_PARTITION_ID_FIELDS) {
+      if (candidate[field]) return candidate[field];
+    }
+    return LOCKING_READ_UNKNOWN_PARTITION;
   }
   return candidate || LOCKING_READ_UNKNOWN_PARTITION;
 }
 
 /**
  * Resolve target partition ID for a primary key tuple.
+ * Always validates table partition-map completeness before routing.
  * @param {Object} engine - SQL query engine.
  * @param {string} tableName - Target table.
  * @param {Array<*>} pkValues - Primary key tuple.
- * @param {string[]} candidatePartitions - Candidate partition IDs.
  * @return {string}
  */
-function resolveRowPartitionId(engine, tableName, pkValues, candidatePartitions) {
-  if (Array.isArray(candidatePartitions) && candidatePartitions.length === 1) {
-    return partitionIdOfCandidate(candidatePartitions[0]);
-  }
+function resolveRowPartitionId(engine, tableName, pkValues) {
   const tablePartitions = engine.getTablePartitions?.(tableName) || [];
   const tableInfo = engine.getTableInfo?.(tableName) ?? null;
   assertCompleteTablePartitionMap(tableName, tableInfo, tablePartitions);
+  if (tablePartitions.length === 1) {
+    return partitionIdOfCandidate(tablePartitions[0]);
+  }
   const keyValue = pkValues.length === 1 ? pkValues[0] : pkValues;
   const resolved = engine.partitionResolver?.resolvePartitionForKey?.(
     tableName, keyValue, tablePartitions, {tableInfo});
@@ -249,10 +257,10 @@ async function tryResolveCanonicalPkTuples(engine, ctx) {
 }
 
 function checkLocalStagedWriteConflicts(
-  engine, tableName, canonicalTuples, candidatePartitions, transactionId,
+  engine, tableName, canonicalTuples, transactionId,
 ) {
   for (const pkValues of canonicalTuples) {
-    const partitionId = resolveRowPartitionId(engine, tableName, pkValues, candidatePartitions);
+    const partitionId = resolveRowPartitionId(engine, tableName, pkValues);
     const conflict = checkLocalStagedWriteConflict({
       tableName,
       partitionId,
@@ -270,15 +278,20 @@ function checkLocalStagedWriteConflicts(
   return null;
 }
 
+function assertLockingReadPartitionsComplete(engine, target) {
+  const tablePartitions = engine.getTablePartitions?.(target.tableName) || [];
+  assertCompleteTablePartitionMap(target.tableName, target.tableInfo, tablePartitions);
+  return tablePartitions.map(partitionIdOfCandidate);
+}
+
 export async function executeLockingReadReservations(options) {
   const {engine, ast, sessionId, transactionRead, selectResult} = options;
   const target = validateLockingReadTarget(engine, ast, selectResult);
   if (!target.proceed) return target.result;
 
-  const candidatePartitions = options.candidatePartitions || selectResult.partitions ||
-    (target.tableInfo ?
-      engine.getTablePartitions(target.tableName).map((p) => p.partition_id) :
-      []);
+  const validatedPartitionIds = assertLockingReadPartitionsComplete(engine, target);
+  const candidatePartitions =
+    options.candidatePartitions || selectResult.partitions || validatedPartitionIds;
   const params = options.params || selectResult._boundParams || selectResult.params || [];
 
   const resolution = await tryResolveCanonicalPkTuples(engine, {
@@ -290,7 +303,7 @@ export async function executeLockingReadReservations(options) {
 
   const transactionId = transactionRead.identity.transactionId;
   const localStagedConflict = checkLocalStagedWriteConflicts(
-    engine, target.tableName, resolution.tuples, candidatePartitions, transactionId,
+    engine, target.tableName, resolution.tuples, transactionId,
   );
   if (localStagedConflict) {
     await rollbackConflictingSession(engine, sessionId, transactionId);
@@ -300,7 +313,7 @@ export async function executeLockingReadReservations(options) {
   const failure = await acquireAllRowReservations({
     engine, tableName: target.tableName, canonicalTuples: resolution.tuples,
     resolvePartitionId: (pkValues) =>
-      resolveRowPartitionId(engine, target.tableName, pkValues, candidatePartitions),
+      resolveRowPartitionId(engine, target.tableName, pkValues),
     transactionId,
     sessionId, holdTimeoutMs: options.holdTimeoutMs,
     readGenerationsByPartition: selectResult.readGenerationsByPartition || {},
@@ -462,8 +475,8 @@ function inspectRowConflict(engine, {tableName, partitionId, pkValues, transacti
  * @return {Promise<Object|null>} Conflict refusal or null.
  */
 async function checkSinglePkConflict(ctx, wherePk) {
-  const {engine, tableName, candidatePartitions, statement, writeTransaction, transactionId} = ctx;
-  const partitionId = resolveRowPartitionId(engine, tableName, wherePk, candidatePartitions);
+  const {engine, tableName, statement, writeTransaction, transactionId} = ctx;
+  const partitionId = resolveRowPartitionId(engine, tableName, wherePk);
   const check = inspectRowConflict(engine, {
     tableName,
     partitionId,
@@ -517,7 +530,7 @@ async function checkQueriedCandidatesConflict(ctx) {
   for (const row of rows) {
     const pkValues = extractRowPkValues(row, pkColumns);
     if (!pkValues) continue;
-    const partitionId = resolveRowPartitionId(engine, tableName, pkValues, candidatePartitions);
+    const partitionId = resolveRowPartitionId(engine, tableName, pkValues);
     const check = inspectRowConflict(engine, {
       tableName,
       partitionId,
@@ -635,23 +648,13 @@ function isEligibleForWriteStaging(result, writeTransaction) {
 }
 
 /**
- * Extract candidate partitions from a write plan statement.
- * @param {Object} statement - Write statement.
- * @return {string[]} Partition IDs.
- */
-function extractWriteCandidatePartitions(statement) {
-  const partMap = statement.writePlan?.partitionStatements;
-  return partMap ? Array.from(partMap.keys()) : [];
-}
-
-/**
  * Stage INSERT primary key reservations.
  * @param {Object} args - Stage arguments.
  */
 function stageInsertPkReservations(args) {
-  const {engine, tableName, ast, pkColumns, params, candidatePartitions, meta} = args;
+  const {engine, tableName, ast, pkColumns, params, meta} = args;
   for (const pkValues of extractInsertPkValues(ast, pkColumns, params)) {
-    const partitionId = resolveRowPartitionId(engine, tableName, pkValues, candidatePartitions);
+    const partitionId = resolveRowPartitionId(engine, tableName, pkValues);
     stageLocalWriteReservation({
       tableName,
       partitionId,
@@ -666,7 +669,7 @@ function stageInsertPkReservations(args) {
  * @param {Object} args - Stage arguments.
  */
 function stageWherePkReservations(args) {
-  const {engine, tableName, ast, pkColumns, params, candidatePartitions, meta} = args;
+  const {engine, tableName, ast, pkColumns, params, meta} = args;
   const footprint = extractStatementWriteFootprint({
     ast,
     params: params || [],
@@ -677,7 +680,7 @@ function stageWherePkReservations(args) {
   }
   for (const pkTuple of footprint.pkTuples) {
     const pkValues = [...pkTuple];
-    const partitionId = resolveRowPartitionId(engine, tableName, pkValues, candidatePartitions);
+    const partitionId = resolveRowPartitionId(engine, tableName, pkValues);
     stageLocalWriteReservation({
       tableName,
       partitionId,
@@ -700,7 +703,6 @@ export function stageWriteReservationsAfterExecution(context) {
   const pkColumns = resolveDeclaredPrimaryKeyColumns(tableInfo);
   if (!transactionId || pkColumns.length === 0) return;
 
-  const candidatePartitions = extractWriteCandidatePartitions(statement);
   const ast = statement.writePlan?.ast || statement.ast;
   const meta = {
     transactionId,
@@ -713,7 +715,6 @@ export function stageWriteReservationsAfterExecution(context) {
     ast,
     pkColumns,
     params: statement.params,
-    candidatePartitions,
     meta,
   };
 

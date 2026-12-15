@@ -680,11 +680,14 @@ function attachGlobalIndexFixture(cluster, {
     columnTypes,
   });
   const ddl = generateCreateIndexDatasetSql(schema);
-  const tRow = makeTableRow({
-    name: datasetName,
-    primaryKey: schema.primaryKey,
-    ddl,
-  }, 1, null, 1000);
+  const tRow = {
+    ...makeTableRow({
+      name: datasetName,
+      primaryKey: schema.primaryKey,
+      ddl,
+    }, 1, null, 1000),
+    partition_key: columnNames[0],
+  };
   cluster.authorityTables.set(datasetName, tRow);
   cluster.cache.applySystemTableChange(TABLES.TABLES, CDC_OP.UPSERT, tRow, {
     sourcePartition: 'tables-p1',

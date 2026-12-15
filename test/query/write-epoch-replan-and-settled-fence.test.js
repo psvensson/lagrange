@@ -216,7 +216,11 @@ test('F5: deliveryDisposition pre_submission_route_unavailable survives QueryExe
     partitionResolver: {
       resolvePartitionForKey: () => 'account_events-p1',
     },
-    getTablePartitions: () => [{partition_id: 'account_events-p1'}],
+    getTablePartitions: () => [{
+      partition_id: 'account_events-p1',
+      partition_key_start: null,
+      partition_key_end: null,
+    }],
     getTableInfo: () => ({table_name: 'account_events', primaryKey: 'account_id'}),
   });
   const ast = new SQLParser(
@@ -244,8 +248,29 @@ test('F5: deliveryDisposition pre_submission_route_unavailable survives QueryExe
     getTableInfo: () => ({active_partition_version: version, partition_transition_state: null}),
     resolveWriteFencePartitionVersion: (info) => info.active_partition_version,
     getTablePartitions: () => (version === 1 ?
-      [{partition_id: 'account_events-p1'}] :
-      [{partition_id: 'account_events-p1_left'}, {partition_id: 'account_events-p1_right'}]),
+      [{
+        partition_id: 'account_events-p1',
+        partition_key_start: null,
+        partition_key_end: null,
+        partition_key_type: 'TEXT',
+        partition_version: 1,
+      }] :
+      [
+        {
+          partition_id: 'account_events-p1_left',
+          partition_key_start: null,
+          partition_key_end: 'm',
+          partition_key_type: 'TEXT',
+          partition_version: 2,
+        },
+        {
+          partition_id: 'account_events-p1_right',
+          partition_key_start: 'm',
+          partition_key_end: null,
+          partition_key_type: 'TEXT',
+          partition_version: 2,
+        },
+      ]),
     refreshTableRoutingMetadataFromAuthority: async () => {
       refreshCount += 1;
       version = 2;
