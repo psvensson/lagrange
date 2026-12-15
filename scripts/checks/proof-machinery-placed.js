@@ -50,6 +50,7 @@ const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const stringSplit = Function.call.bind(String.prototype.split);
+const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringTrim = Function.call.bind(String.prototype.trim);
 const DRIVER_FILE_PREFIX = 'predecessor-driver-';
 const DRIVER_FILE_SUFFIX = '.mjs';
@@ -61,6 +62,9 @@ const CLASSIFIED_RUNNER = 'scripts/run-classified-test-files.js';
 const PREREQUISITES_MODULE = 'scripts/checks/test-resource-classification-prerequisites.js';
 const REQUIREMENTS_MODULE = 'scripts/checks/test-resource-classification-requirements.js';
 const REPORT_MODULE = 'scripts/test-execution-report.js';
+const DISPATCH_GATE_MODULE = 'scripts/test-dispatch-gate.js';
+const ADMIT_FILE_TOKEN = 'dispatchGate.admitFile';
+const ADMIT_BOUNDS_CHECK_TOKEN = 'nextFileIndex >= fileCount';
 const PREDECESSOR_ARCHIVE_PATHS = Object.freeze(['package.json', 'scripts', 'src']);
 const OPTIONAL_ARCHIVE_PATHS = Object.freeze([
   'examples/service-data-affinity',
@@ -231,6 +235,14 @@ function withRequirements(costs, requires) {
  *   env?: Object, write?: Function, placement?: Object}} options
  * @return {Promise<number>}
  */
+function predecessorNeedsSerialCap(predDir) {
+  const gateFile = path.join(predDir, DISPATCH_GATE_MODULE);
+  if (!fs.existsSync(gateFile)) return false;
+  const source = fs.readFileSync(gateFile, UTF8);
+  return stringIncludes(source, ADMIT_FILE_TOKEN) &&
+    !stringIncludes(source, ADMIT_BOUNDS_CHECK_TOKEN);
+}
+
 export async function runPredecessorStagedPlacedFiles(files, {
   base, predDir, root, sha, env = process.env,
   write = (line) => process.stdout.write(`${line}${NEWLINE}`),
@@ -248,6 +260,7 @@ export async function runPredecessorStagedPlacedFiles(files, {
     base,
     archivePaths: archivePathsForBase(root, base),
     driverSource: PREDECESSOR_SHARD_DRIVER_SOURCE,
+    serialCap: predecessorNeedsSerialCap(predDir),
   };
   const runLocal = (planned) => {
     const refused = prerequisites.refusalsFor(prepared.refusals, planned);

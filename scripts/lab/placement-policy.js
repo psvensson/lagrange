@@ -56,6 +56,13 @@ const PLACEMENT_TEXT = Object.freeze({
   HOST_BUSY: 'host-busy ', HELD_BY: ' held-by ', SINCE: ' since ',
   NO_HOLDER: ' held-by (no holder record)', MOVED_FROM: ' (from ', MOVED_CLOSE: ')',
   REFUSED_BUSY: 'held by another agent', REFUSED_HOT: 'too hot to run',
+  REFUSED_SETUP: 'setup failed', REFUSED_SSH: 'ssh disconnected',
+  REFUSED_SILENT: 'exited without verdicts', REFUSED_UNSETTLED: 'unsettled exit',
+  CUSTODY_COMPLETE: 'complete',
+  EXIT_PREFIX: 'exit ',
+  UNSETTLED_OUTSTANDING: ' file(s) outstanding (execution custody unsettled: ',
+  UNSETTLED_CLOSE: ')',
+  HOST_SUMMARY_PREFIX: 'host-summary ',
   NO_NEXT_HOST: ', and no ready lab host is left', DEADLINE: 'deadline', INTERRUPTED: 'interrupted',
 });
 
@@ -64,12 +71,26 @@ const PLACEMENT_ENV_TEXT = Object.freeze({
   REFUSAL_PREFIX: 'placement: refused single-host execution of large batch',
   REMEDIATION: 'distribute across the home-lab fleet (check \'node scripts/lab.js fleet\', ' +
     `commit dirty changes, or pass ${ALLOW_SINGLE_HOST_ENV}=1 to override explicitly)`,
+  SOLE_CONTROLLER: 'only the controller is eligible for this large batch',
+  SOLE_REMOTE_PREFIX: 'only one host (',
+  SOLE_REMOTE_SUFFIX: ') is eligible for this large batch',
   LEFTOVER_REFUSED: 'mid-run remote failures left a large unproved batch with no healthy lab host',
   CENSUS_REFUSED: 'fallback-branch-census: refused unsharded single-host collection of lane ',
   CENSUS_REMEDIATION: 'shard across the home-lab fleet with --command (or pass ' +
     `${ALLOW_SINGLE_HOST_ENV}=1 to override explicitly)`,
   LAB_TEST_REFUSED: 'lab test: refused single-host execution of large batch without --split',
 });
+
+const CUSTODY_REPORT_KIND = Object.freeze({
+  COMPLETE: 'complete',
+  BUSY: 'busy',
+  THERMAL: 'thermal',
+  SETUP: 'setup',
+  EXITED: 'exited',
+  UNSETTLED: 'unsettled',
+});
+const WORKER_STARTED_LINE = /^(?:placement-pid=\d+|# test-files planned=\d+)/u;
+const MIN_DISTRIBUTABLE_FILES = 2;
 
 function isPlacementChild(env = process.env) {
   return env?.[PLACEMENT_CHILD_ENV] === PLACEMENT_CHILD_VALUE;
@@ -197,80 +218,360 @@ function placeAcrossFleetWithReserve({
   return placeTestFiles(costs, [{...controller, tier: 0}, ...machines, ...heldTier]);
 }
 
+function custodyOutcome(settled, reportKind, reason) {
+  return {settled, reportKind, reason};
+}
+
+function unsettledOrExited(started, reason) {
+  return custodyOutcome(
+    !started,
+    started ? CUSTODY_REPORT_KIND.UNSETTLED : CUSTODY_REPORT_KIND.EXITED,
+    reason,
+  );
+}
+
+function classifyIncompleteCustody(outcome, started, exits, deadlineReason) {
+  let result;
+  if (outcome.reason === PLACEMENT_TEXT.INTERRUPTED || outcome.status === exits.TERMINATED) {
+    result = custodyOutcome(false, CUSTODY_REPORT_KIND.UNSETTLED,
+      outcome.reason || PLACEMENT_TEXT.INTERRUPTED);
+  } else if (outcome.reason === deadlineReason) {
+    result = unsettledOrExited(started, deadlineReason);
+  } else if (outcome.status === exits.SSH) {
+    result = unsettledOrExited(
+      started,
+      started ? PLACEMENT_TEXT.REFUSED_SSH : (outcome.reason || PLACEMENT_TEXT.REFUSED_SSH),
+    );
+  } else if (typeof outcome.status !== 'number') {
+    result = unsettledOrExited(started, outcome.reason || PLACEMENT_TEXT.REFUSED_UNSETTLED);
+  } else {
+    result = custodyOutcome(
+      true,
+      CUSTODY_REPORT_KIND.EXITED,
+      outcome.status === 0 ?
+        PLACEMENT_TEXT.REFUSED_SILENT : `${PLACEMENT_TEXT.EXIT_PREFIX}${outcome.status}`,
+    );
+  }
+  return result;
+}
+
 /**
- * Pick the fastest healthy lab host (not previously refused in this run) that
- * fits every unproved file. Unlike a `tried` set that blocks every initially
- * assigned host, excluding only `unhealthy` hosts allows healthy peers to pick
- * up shards from a thermally aborted or busy host instead of dumping onto the
- * controller.
- * @param {string[]} files
- * @param {{machines: Object[], unhealthy: Set<string>, costs: Object[],
- *   fits: Function, bySpeed: Function, setupMs: number}} context
- * @return {{machine: Object, files: string[], loadMs: number}|null}
+ * Classify whether a finished remote shard has settled execution custody (so
+ * demonstrably unfinished files may safely move to healthy peers) or unsettled
+ * custody (where a remote worker may still be running and must never be
+ * automatically duplicated).
+ * @param {{outcome: Object, lines: string[], unreportedCount: number,
+ *   exits: {BUSY: number, SETUP: number, SSH: number},
+ *   thermalRefusalLine: RegExp, deadlineReason: string}} input
+ * @return {{settled: boolean, reportKind: string, reason: string}}
  */
-function nextHealthyHostFor(files, {machines, unhealthy, costs, fits, bySpeed, setupMs}) {
-  const priced = costs.filter((cost) => files.includes(cost.file));
-  const machine = machines
-    .filter((one) => !unhealthy.has(one.name))
-    .sort(bySpeed)
-    .find((one) => priced.every((cost) => fits(one, cost)));
-  if (!machine) return null;
+function classifyShardCustody({
+  outcome, lines, unreportedCount, exits, thermalRefusalLine, deadlineReason,
+}) {
+  let result;
+  if (outcome.status === exits.BUSY) {
+    result = custodyOutcome(true, CUSTODY_REPORT_KIND.BUSY, PLACEMENT_TEXT.REFUSED_BUSY);
+  } else if (lines.some((line) => thermalRefusalLine.test(line))) {
+    result = custodyOutcome(true, CUSTODY_REPORT_KIND.THERMAL, PLACEMENT_TEXT.REFUSED_HOT);
+  } else if (outcome.status === exits.SETUP) {
+    result = custodyOutcome(true, CUSTODY_REPORT_KIND.SETUP,
+      outcome.reason || PLACEMENT_TEXT.REFUSED_SETUP);
+  } else if (unreportedCount === 0) {
+    result = custodyOutcome(true, CUSTODY_REPORT_KIND.COMPLETE, PLACEMENT_TEXT.CUSTODY_COMPLETE);
+  } else {
+    const started = lines.some((line) => WORKER_STARTED_LINE.test(line));
+    result = classifyIncompleteCustody(outcome, started, exits, deadlineReason);
+  }
+  return result;
+}
+
+function orderCostsLongestFirst(costs) {
+  return [...costs].sort((left, right) =>
+    (right.ms / right.jobs) - (left.ms / left.jobs) ||
+    (left.file < right.file ? -1 : 1));
+}
+
+function pickPeerShardForCost(peerShards, cost, fits, jobsOn) {
+  let best = null;
+  let bestFinish = Infinity;
+  let bestDelta = 0;
+  for (const shard of peerShards) {
+    if (!fits(shard.machine, cost)) continue;
+    const jobs = jobsOn(shard.machine, cost);
+    const delta = (cost.ms / jobs) * shard.machine.speed;
+    const finish = shard.loadMs + delta;
+    const tie = finish === bestFinish && best && (
+      shard.machine.speed < best.machine.speed ||
+      (shard.machine.speed === best.machine.speed && shard.machine.name < best.machine.name)
+    );
+    if (!best || finish < bestFinish || tie) {
+      best = shard;
+      bestFinish = finish;
+      bestDelta = delta;
+    }
+  }
+  return {best, bestFinish, bestDelta};
+}
+
+/**
+ * Partition demonstrably unfinished files per-file across all eligible healthy
+ * lab peers, using the existing cost, lane-concurrency, setup-cost, speed, and
+ * queued-load owners.
+ * @param {string[]} unreported
+ * @param {{machines: Object[], unhealthy: Set<string>, costs: Object[],
+ *   fits: Function, jobsOn: Function, queuedLoadByHost?: Map<string, number>,
+ *   setupMs: number}} context
+ * @return {{shards: Array<{machine: Object, files: string[], loadMs: number,
+ *   projectedFinishMs: number}>, unplaceable: string[]}}
+ */
+function planPeerRedistribution(unreported, {
+  machines, unhealthy, costs, fits, jobsOn, queuedLoadByHost, setupMs,
+}) {
+  const peers = machines.filter((one) => !unhealthy.has(one.name));
+  if (peers.length === 0) return {shards: [], unplaceable: [...unreported]};
+  const fileSet = new Set(unreported);
+  const priced = orderCostsLongestFirst(costs.filter((cost) => fileSet.has(cost.file)));
+  const pricedFiles = new Set(priced.map((cost) => cost.file));
+  const peerShards = peers.map((machine) => {
+    const queued = queuedLoadByHost?.get(machine.name) ?? 0;
+    return {machine, files: [], loadMs: queued + setupMs, addedMs: setupMs};
+  });
+  const unplaceable = unreported.filter((file) => !pricedFiles.has(file));
+  for (const cost of priced) {
+    const {best, bestFinish, bestDelta} = pickPeerShardForCost(peerShards, cost, fits, jobsOn);
+    if (!best) {
+      unplaceable.push(cost.file);
+      continue;
+    }
+    best.files.push(cost.file);
+    best.loadMs = bestFinish;
+    best.addedMs += bestDelta;
+  }
   return {
-    machine,
-    files,
-    loadMs: setupMs + priced.reduce((sum, cost) => sum + cost.ms / cost.jobs, 0) * machine.speed,
+    shards: peerShards
+      .filter((shard) => shard.files.length > 0)
+      .map((shard) => ({
+        machine: shard.machine,
+        files: shard.files,
+        loadMs: shard.addedMs,
+        projectedFinishMs: shard.loadMs,
+      })),
+    unplaceable,
   };
 }
 
 /**
- * Reserve a peer host slot synchronously so multiple failing shards targeting
- * the same healthy peer serialize cleanly without machine.lock self-contention.
- * @param {string[]} unreported
- * @param {{machines: Object[], unhealthy: Set<string>, activeByHost?: Map,
- *   costs: Object[], fits: Function, bySpeed: Function, setupMs: number}} context
- * @return {Promise<{next: Object, slot: Promise, releaseSlot: Function}|null>}
+ * Serialize per-physical-host slot reservations so concurrent redistributions
+ * targeting the same peer never contend on machine.lock or duplicate work.
+ * Returns null if the host became unhealthy while waiting.
+ * @param {string} host
+ * @param {Map<string, Promise>} activeByHost
+ * @param {Set<string>} unhealthy
+ * @return {Promise<{slot: Promise, releaseSlot: Function}|null>}
  */
-async function acquirePeerHostSlot(unreported, context) {
+async function reserveHostSlot(host, activeByHost, unhealthy) {
   for (;;) {
-    const next = nextHealthyHostFor(unreported, context);
-    if (!next) return null;
-    const host = next.machine.name;
-    const active = context.activeByHost?.get(host);
-    if (active) {
-      await active.catch(() => {});
-      if (context.activeByHost.get(host) === active) context.activeByHost.delete(host);
-      continue;
+    if (unhealthy.has(host)) return null;
+    const active = activeByHost?.get(host);
+    if (!active) {
+      let releaseSlot;
+      const slot = new Promise((resolve) => {
+        releaseSlot = resolve;
+      });
+      activeByHost?.set(host, slot);
+      return {slot, releaseSlot};
     }
-    let releaseSlot;
-    const slot = new Promise((resolve) => {
-      releaseSlot = resolve;
-    });
-    context.activeByHost?.set(host, slot);
-    return {next, slot, releaseSlot};
+    await active.catch(() => {});
+    if (activeByHost.get(host) === active) activeByHost.delete(host);
   }
+}
+
+/**
+ * Check whether a planned multi-file large batch collapsed onto a single host
+ * (whether controller or one remote machine) without explicit override.
+ * @param {{fileCount: number, aloneMs: number, minPlanMs: number,
+ *   shards: Object[], env?: Object}} input
+ * @return {string|null} refusal line, or null if admitted
+ */
+function singleHostPlanRefusal({fileCount, aloneMs, minPlanMs, shards, env = process.env}) {
+  if (fileCount < MIN_DISTRIBUTABLE_FILES || shards.length !== 1) return null;
+  if (!isLargeTestBatch({fileCount, aloneMs, minPlanMs}) || isSingleHostAllowed(env)) return null;
+  const sole = shards[0].machine;
+  const reason = sole.controller ?
+    PLACEMENT_ENV_TEXT.SOLE_CONTROLLER :
+    `${PLACEMENT_ENV_TEXT.SOLE_REMOTE_PREFIX}${sole.name}${PLACEMENT_ENV_TEXT.SOLE_REMOTE_SUFFIX}`;
+  return formatSingleHostRefusal({fileCount, aloneMs, reason});
+}
+
+/**
+ * Aggregate per-host execution accounting across all settled shard records.
+ * Conservation invariant per host:
+ *   assigned === completed + failed + redistributed + outstanding
+ * @param {Array<{host: string, assigned: number, completed: number,
+ *   failed: number, redistributed: number, outstanding: number}>} records
+ * @return {Array<{host: string, assigned: number, started: number,
+ *   completed: number, failed: number, redistributed: number, outstanding: number}>}
+ */
+function summarizeHostAccounting(records) {
+  const byHost = new Map();
+  for (const record of records) {
+    const existing = byHost.get(record.host) ?? {
+      host: record.host,
+      assigned: 0,
+      started: 0,
+      completed: 0,
+      failed: 0,
+      redistributed: 0,
+      outstanding: 0,
+    };
+    existing.assigned += record.assigned;
+    existing.completed += record.completed;
+    existing.failed += record.failed;
+    existing.started += record.completed + record.failed;
+    existing.redistributed += record.redistributed;
+    existing.outstanding += record.outstanding;
+    byHost.set(record.host, existing);
+  }
+  return [...byHost.values()];
+}
+
+function formatHostAccountingLines(summaries) {
+  return summaries.map((entry) =>
+    `${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.HOST_SUMMARY_PREFIX}${entry.host}: ` +
+    `assigned=${entry.assigned} started=${entry.started} completed=${entry.completed} ` +
+    `failed=${entry.failed} redistributed=${entry.redistributed} ` +
+    `outstanding=${entry.outstanding}`);
+}
+
+function adjustQueuedLoad(queuedLoadByHost, host, deltaMs) {
+  const next = (queuedLoadByHost.get(host) ?? 0) + deltaMs;
+  if (next > 0) queuedLoadByHost.set(host, next);
+  else queuedLoadByHost.delete(host);
+}
+
+async function launchRedistributedShard(next, sourceName, reason, context) {
+  adjustQueuedLoad(context.queuedLoadByHost, next.machine.name, next.loadMs);
+  const reserved = await reserveHostSlot(next.machine.name, context.activeByHost,
+    context.unhealthy);
+  if (!reserved) {
+    adjustQueuedLoad(context.queuedLoadByHost, next.machine.name, -next.loadMs);
+    const fallback = await runPeerRedistribution(next.files, sourceName, reason, context);
+    return {entries: fallback.entries, placedCount: fallback.redistributedCount,
+      unplaceableCount: fallback.outstandingCount};
+  }
+  const {slot, releaseSlot} = reserved;
+  context.write(`${PLACEMENT_TEXT.PREFIX}${next.machine.name}: ${next.files.length} files, ` +
+    `~${context.minutes(next.loadMs)} min${PLACEMENT_TEXT.MOVED_FROM}${sourceName}` +
+    `${PLACEMENT_TEXT.MOVED_CLOSE}`);
+  let moved;
+  const release = () => {
+    if (context.activeByHost.get(next.machine.name) === slot) {
+      context.activeByHost.delete(next.machine.name);
+    }
+    adjustQueuedLoad(context.queuedLoadByHost, next.machine.name, -next.loadMs);
+    releaseSlot();
+  };
+  try {
+    moved = await context.startShard(next);
+  } catch (error) {
+    release();
+    throw error;
+  }
+  context.runs.push(moved);
+  moved.done.finally(release);
+  return {entries: await context.followShard(next, moved), placedCount: next.files.length,
+    unplaceableCount: 0};
+}
+
+/**
+ * Partition demonstrably unfinished files across eligible healthy peers and
+ * execute each redistributed shard under per-host slot serialization.
+ * @param {string[]} unreported
+ * @param {string} sourceName
+ * @param {string} reason
+ * @param {Object} context
+ * @return {Promise<{entries: Object[], redistributedCount: number, outstandingCount: number}>}
+ */
+async function runPeerRedistribution(unreported, sourceName, reason, context) {
+  const plan = planPeerRedistribution(unreported, {
+    machines: context.machines, unhealthy: context.unhealthy, costs: context.costs,
+    fits: context.fits, jobsOn: context.jobsOn, queuedLoadByHost: context.queuedLoadByHost,
+    setupMs: context.setupMs,
+  });
+  if (plan.unplaceable.length > 0) {
+    context.write(`${PLACEMENT_TEXT.PREFIX}${sourceName}: ${plan.unplaceable.length}` +
+      `${PLACEMENT_TEXT.UNREPORTED}${reason}${PLACEMENT_TEXT.NO_NEXT_HOST}`);
+    context.leftover.push(...plan.unplaceable);
+  }
+  if (plan.shards.length === 0) {
+    return {entries: [], redistributedCount: 0, outstandingCount: plan.unplaceable.length};
+  }
+  const outcomes = await Promise.all(
+    plan.shards.map((next) => launchRedistributedShard(next, sourceName, reason, context)),
+  );
+  return {
+    entries: outcomes.flatMap((one) => one.entries),
+    redistributedCount: outcomes.reduce((sum, one) => sum + one.placedCount, 0),
+    outstandingCount: plan.unplaceable.length +
+      outcomes.reduce((sum, one) => sum + one.unplaceableCount, 0),
+  };
+}
+
+function trackInitialRemoteShards(remote, started, context) {
+  remote.forEach((shard, index) => {
+    const done = started[index].done;
+    context.activeByHost.set(shard.machine.name, done);
+    adjustQueuedLoad(context.queuedLoadByHost, shard.machine.name, shard.loadMs);
+    done.finally(() => {
+      if (context.activeByHost.get(shard.machine.name) === done) {
+        context.activeByHost.delete(shard.machine.name);
+      }
+      adjustQueuedLoad(context.queuedLoadByHost, shard.machine.name, -shard.loadMs);
+    });
+  });
+}
+
+function buildControllerAccounting(controllerShard, controllerStatus, controllerName) {
+  if (!controllerShard) return [];
+  const count = controllerShard.files.length;
+  return [{
+    host: controllerName,
+    assigned: count,
+    completed: controllerStatus === 0 ? count : 0,
+    failed: controllerStatus === 0 ? 0 : count,
+    redistributed: 0,
+    outstanding: 0,
+  }];
 }
 
 export {
   ALLOW_SINGLE_HOST_ENV,
   CONTROLLER_RESERVE_MIN_HOSTS,
   CONTROLLER_THERMAL_LANE_CAP,
+  CUSTODY_REPORT_KIND,
   LARGE_BATCH_MIN_FILES,
   PLACEMENT_CHILD_ENV,
   PLACEMENT_CHILD_VALUE,
   PLACEMENT_ENV_TEXT,
   PLACEMENT_TEXT,
   SINGLE_HOST_REFUSAL_EXIT,
-  acquirePeerHostSlot,
+  adjustQueuedLoad,
   assertShardedCensusAllowed,
   assertSingleHostLabTestAllowed,
+  buildControllerAccounting,
+  classifyShardCustody,
   effectiveControllerAloneMs,
+  formatHostAccountingLines,
   formatLeftoverSingleHostRefusal,
   formatSingleHostRefusal,
   isLargeTestBatch,
   isPlacementChild,
   isSingleHostAllowed,
-  nextHealthyHostFor,
   placeAcrossFleetWithReserve,
   resolveControllerThermalCap,
+  runPeerRedistribution,
+  singleHostPlanRefusal,
+  summarizeHostAccounting,
+  trackInitialRemoteShards,
   withControllerThermalLaneCap,
 };

@@ -32,23 +32,13 @@ import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines
   sshControlIsolationArgs, workerThermalModeFor} from './process.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
 import {
-  CONTROLLER_RESERVE_MIN_HOSTS,
-  PLACEMENT_CHILD_ENV,
-  PLACEMENT_CHILD_VALUE,
-  PLACEMENT_ENV_TEXT,
-  PLACEMENT_TEXT,
-  SINGLE_HOST_REFUSAL_EXIT,
-  acquirePeerHostSlot,
-  assertSingleHostLabTestAllowed,
-  effectiveControllerAloneMs,
-  formatLeftoverSingleHostRefusal,
-  formatSingleHostRefusal,
-  isLargeTestBatch,
-  isPlacementChild,
-  isSingleHostAllowed,
-  placeAcrossFleetWithReserve,
-  resolveControllerThermalCap,
-  withControllerThermalLaneCap,
+  CONTROLLER_RESERVE_MIN_HOSTS, CUSTODY_REPORT_KIND, PLACEMENT_CHILD_ENV, PLACEMENT_CHILD_VALUE,
+  PLACEMENT_ENV_TEXT, PLACEMENT_TEXT, SINGLE_HOST_REFUSAL_EXIT, assertSingleHostLabTestAllowed,
+  buildControllerAccounting, classifyShardCustody, effectiveControllerAloneMs,
+  formatHostAccountingLines, formatLeftoverSingleHostRefusal, formatSingleHostRefusal,
+  isLargeTestBatch, isPlacementChild, isSingleHostAllowed, placeAcrossFleetWithReserve,
+  resolveControllerThermalCap, runPeerRedistribution, singleHostPlanRefusal,
+  summarizeHostAccounting, trackInitialRemoteShards, withControllerThermalLaneCap,
 } from './placement-policy.js';
 import {bundleFor} from './placement-bundle.js';
 import {
@@ -1571,60 +1561,38 @@ function startShard(shard, {deps, sha, forward, costs, executionReportFile}) {
     holder: {purpose: labTestPurpose(lanes), expectedMs: shard.loadMs}});
 }
 
-// Whether a lab host refused its shard, as a typed placement outcome: held
-// by another agent for the whole wait (the lab shell's busy exit), or too
-// hot to run (its runner's thermal refusal). Reported once; null if it ran.
-function hostRefusal(shard, outcome, write) {
-  const lines = String(outcome.log || EMPTY).split(PLACEMENT_LINE);
-  if (outcome.status === PLACEMENT_EXIT.BUSY) {
-    reportHostBusy(shard.machine.name, lines, write);
-    return PLACEMENT_TEXT.REFUSED_BUSY;
-  }
-  if (!lines.some((line) => THERMAL_REFUSAL_LINE.test(line))) return null;
-  reportThermalUnfit(shard.machine.name, lines, write);
-  return PLACEMENT_TEXT.REFUSED_HOT;
-}
-
 async function followShard(shard, run, context) {
   const outcome = await run.done;
-  const refusal = hostRefusal(shard, outcome, context.write);
-  if (!refusal) return [{shard, outcome}];
+  const lines = String(outcome.log || EMPTY).split(PLACEMENT_LINE);
+  const {green, red, unreported} = logVerdicts(shard.files, outcome.log);
+  const custody = classifyShardCustody({outcome, lines, unreportedCount: unreported.length,
+    exits: PLACEMENT_EXIT, thermalRefusalLine: THERMAL_REFUSAL_LINE,
+    deadlineReason: PLACEMENT_TEXT.DEADLINE});
+  if (custody.reportKind === CUSTODY_REPORT_KIND.BUSY) {
+    reportHostBusy(shard.machine.name, lines, context.write);
+  } else if (custody.reportKind === CUSTODY_REPORT_KIND.THERMAL) {
+    reportThermalUnfit(shard.machine.name, lines, context.write);
+  }
+  const base = {host: shard.machine.name, assigned: shard.files.length,
+    completed: green.size, failed: red.size, redistributed: 0, outstanding: unreported.length};
+  if (custody.reportKind === CUSTODY_REPORT_KIND.COMPLETE || unreported.length === 0) {
+    return [{shard, outcome, accounting: base}];
+  }
   context.unhealthy.add(shard.machine.name);
-  const {unreported} = logVerdicts(shard.files, outcome.log);
-  const ran = {shard: {...shard, files: shard.files.filter((file) => !unreported.includes(file))},
-    outcome};
-  if (unreported.length === 0) return [ran];
-  const acquired = await acquirePeerHostSlot(unreported, {machines: context.machines,
-    unhealthy: context.unhealthy, activeByHost: context.activeByHost, costs: context.costs,
-    fits, bySpeed, setupMs: PLACEMENT_REMOTE_SETUP_MS});
-  if (!acquired) {
+  const reported = shard.files.filter((file) => !unreported.includes(file));
+  if (!custody.settled) {
     context.write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${unreported.length}` +
-      `${PLACEMENT_TEXT.UNREPORTED}${refusal}${PLACEMENT_TEXT.NO_NEXT_HOST}`);
-    context.leftover.push(...unreported);
-    return [ran];
+      `${PLACEMENT_TEXT.UNSETTLED_OUTSTANDING}${custody.reason}${PLACEMENT_TEXT.UNSETTLED_CLOSE}`);
+    context.unsettled.push(...unreported);
+    return [{shard: {...shard, files: reported}, outcome, accounting: base}];
   }
-  const {next, slot, releaseSlot} = acquired;
-  context.write(`${PLACEMENT_TEXT.PREFIX}${next.machine.name}: ${next.files.length} files, ` +
-    `~${minutes(next.loadMs)} min${PLACEMENT_TEXT.MOVED_FROM}${shard.machine.name}` +
-    `${PLACEMENT_TEXT.MOVED_CLOSE}`);
-  let moved;
-  try {
-    moved = await startShard(next, context);
-  } catch (error) {
-    if (context.activeByHost?.get(next.machine.name) === slot) {
-      context.activeByHost.delete(next.machine.name);
-    }
-    releaseSlot();
-    throw error;
-  }
-  context.runs.push(moved);
-  moved.done.finally(() => {
-    if (context.activeByHost?.get(next.machine.name) === slot) {
-      context.activeByHost.delete(next.machine.name);
-    }
-    releaseSlot();
-  });
-  return [ran, ...await followShard(next, moved, context)];
+  const moved = await runPeerRedistribution(unreported, shard.machine.name, custody.reason, {
+    ...context, fits, jobsOn, minutes, setupMs: PLACEMENT_REMOTE_SETUP_MS,
+    startShard: (next) => startShard(next, context),
+    followShard: (next, movedRun) => followShard(next, movedRun, context)});
+  return [{shard: {...shard, files: reported}, outcome, accounting: {...base,
+    redistributed: moved.redistributedCount, outstanding: moved.outstandingCount}},
+  ...moved.entries];
 }
 
 /**
@@ -1673,6 +1641,12 @@ export async function runPlacedTestFiles(files, deps) {
     laneJobsCap: controllerCap};
   const shards = placeAcrossFleetWithReserve({costs, controller, machines: fleet.machines, held,
     headroom, tier: TIER, maxWaitMs: LAB_LOCK_WAIT_MAX_MS, placeTestFiles});
+  const soleRefusal = singleHostPlanRefusal({fileCount: files.length, aloneMs,
+    minPlanMs: PLACEMENT_MIN_PLAN_MS, shards, env});
+  if (soleRefusal) {
+    write(soleRefusal);
+    return SINGLE_HOST_REFUSAL_EXIT;
+  }
   const remote = shards.filter((shard) => !shard.machine.controller);
   if (remote.length === 0) return local(PLACEMENT_TEXT.NO_GAIN);
   let checkBase;
@@ -1684,13 +1658,11 @@ export async function runPlacedTestFiles(files, deps) {
   reportPlacement({files, shards, headroom, aloneMs, write});
   const executionReportFile = executionReportFileOf(env);
   const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
-    executionReportFile, machines: [...fleet.machines, ...held],
-    unhealthy: new Set(), activeByHost: new Map(), runs: [], leftover: []};
+    executionReportFile, machines: [...fleet.machines, ...held], unhealthy: new Set(),
+    activeByHost: new Map(), queuedLoadByHost: new Map(), runs: [], leftover: [], unsettled: []};
   const started = await Promise.all(remote.map((shard) => startShard(shard, context)));
   context.runs.push(...started);
-  remote.forEach((shard, index) => {
-    context.activeByHost.set(shard.machine.name, started[index].done);
-  });
+  trackInitialRemoteShards(remote, started, context);
   const followed = Promise.all(remote.map((shard, index) =>
     followShard(shard, started[index], context)));
   let here = null;
@@ -1705,10 +1677,12 @@ export async function runPlacedTestFiles(files, deps) {
   });
   try {
     const controllerShard = shards.find((shard) => shard.machine.controller);
-    const statuses = controllerShard ? [await runHere(controllerShard.files)] : [];
+    const controllerStatus = controllerShard ? await runHere(controllerShard.files) : null;
+    const statuses = controllerStatus === null ? [] : [controllerStatus];
     return await settleRemoteShards((await followed).flat(),
-      {deps, fleet, statuses, write, runHere, leftover: context.leftover, executionReportFile,
-        env, costs, controllerCap});
+      {deps, fleet, statuses, write, runHere, leftover: context.leftover,
+        unsettled: context.unsettled, controllerShard, controllerStatus,
+        executionReportFile, env, costs, controllerCap});
   } finally {
     release();
   }
@@ -1770,10 +1744,14 @@ function abortOnSignals(deps, cutAll) {
 }
 
 async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHere, leftover,
+  unsettled = [], controllerShard = null, controllerStatus = null,
   executionReportFile = EMPTY, env = process.env, costs = [], controllerCap = null}) {
   const reruns = [];
   const fallback = [...leftover];
-  settled.forEach(({shard, outcome}) => {
+  const accounting = buildControllerAccounting(controllerShard, controllerStatus,
+    FLEET_CONTROLLER_NAME);
+  settled.forEach(({shard, outcome, accounting: entry}) => {
+    if (entry) accounting.push(entry);
     relayShardLines(shard, outcome, write);
     relayOutcomeExecutionReport(outcome, executionReportFile, null, deps.appendExecutionSection);
     const {red, fallback: back} = shardVerdicts(shard, outcome);
@@ -1787,6 +1765,7 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
       reruns.push({shard, red});
     }
   });
+  for (const line of formatHostAccountingLines(summarizeHostAccounting(accounting))) write(line);
   const redCount = reruns.reduce((sum, rerun) => sum + rerun.red.length, 0);
   if (redCount > PLACEMENT_RERUN_CAP) {
     write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.OVER_CAP}`);
@@ -1800,6 +1779,7 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
       await fleet.record(shard.machine.name, shard.machine.gapsKey, misses);
     }
   }
+  if (unsettled.length > 0) statuses.push(1);
   if (fallback.length > 0) {
     const fallbackCosts = costs.filter((cost) => fallback.includes(cost.file));
     const fallbackAloneMs = effectiveControllerAloneMs(fallbackCosts, controllerCap);
@@ -1847,6 +1827,7 @@ const PLACEMENT_SCRIPT_HEAD = [
   // the runner's group and whose exit removes everything below.
   'echo "placement-shell=$$"',
   `cd "$repo" || exit ${PLACEMENT_EXIT.SETUP}`,
+  `repo="$(pwd -P)" || exit ${PLACEMENT_EXIT.SETUP}`,
   `parent="$repo/${PLACEMENT_PARENT}"`,
   'wt="$parent/$run"; list="$parent/$run.files"; ref="refs/lagrange-placement/$run"',
   'pred=""; pred_driver=""; pred_tar=""',
@@ -1884,7 +1865,9 @@ const PLACEMENT_SCRIPT_HEAD = [
   'exec 8>"$common/lagrange-placement.lock"',
   `flock -n 8 || { echo "${LAB_LOCK_LINE.BUSY}"; exit ${PLACEMENT_EXIT.BUSY}; }`,
   ...LAB_LOCK_RECORD,
-  `mkdir -p "$parent" || exit ${PLACEMENT_EXIT.SETUP}`,
+  `mkdir -p "$parent" && parent="$(cd "$parent" && pwd -P)" || exit ${PLACEMENT_EXIT.SETUP}`,
+  'wt="$parent/$run"; list="$parent/$run.files"; if [ -n "$bundle" ] && [ -e "$bundle" ]; then ' +
+    'bdir="$(cd "${bundle%/*}" 2>/dev/null && pwd -P)" && bundle="$bdir/${bundle##*/}"; fi',
   // Under the lock nothing else is placed here, so anything left by an
   // earlier run - a connection lost after its upload, an interrupted one -
   // is stale and goes (verifier round 1).
@@ -1976,7 +1959,8 @@ export function placementScript(files, remote = true, predecessor = null) {
   const prep = predecessor ?
     predecessorPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP) :
     placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP);
-  const launch = predecessor ? predecessorWorkerLaunchLines(remote) :
+  const launch = predecessor ?
+    predecessorWorkerLaunchLines(remote, Boolean(predecessor.serialCap)) :
     classifiedWorkerLaunchLines(remote);
   return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT, ...staging,
     ...prep, ...PLACEMENT_SCRIPT_ENV, ...launch,

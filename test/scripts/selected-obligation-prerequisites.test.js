@@ -639,7 +639,8 @@ test('B1: classified runner reads >128 KB --stdin without EAGAIN and run-quest-p
   const runnerResult = spawnSync(
     process.execPath,
     ['scripts/run-classified-test-files.js', '--stdin'],
-    {cwd: root, input: largeInput, encoding: UTF8, env: {PATH: binDir, LAGRANGE_PLACEMENT: 'local'}},
+    {cwd: root, input: largeInput, encoding: UTF8,
+      env: {PATH: binDir, LAGRANGE_PLACEMENT: 'local', LAGRANGE_ALLOW_SINGLE_HOST: '1'}},
   );
   assert.equal(runnerResult.status, PREREQUISITE_REFUSAL_EXIT,
     `large --stdin must refuse cleanly with 78, not EAGAIN: ${runnerResult.stdout}${runnerResult.stderr}`);

@@ -393,14 +393,14 @@ function retainGateDiagnostics(root, worktree, head) {
   return kept;
 }
 
+const GATE_STRIPPED_ENV_KEYS = Object.freeze(['LAGRANGE_PUSH_SKIP_TESTS', 'LAGRANGE_PUSH_ON_RED',
+  'LAGRANGE_GATE_RED_MAIN_CHECKED', 'LAGRANGE_PLACEMENT', 'LAGRANGE_PLACEMENT_CHILD']);
+
 // Internal hook/placement overrides cannot authorize or serialize the first gate.
 export function firstPublicationGateEnvironment() {
   const env = gitProcessEnvironment();
-  delete env.LAGRANGE_PUSH_SKIP_TESTS;
   delete env[GATE_ALREADY_PROVED_SHA_ENV];
-  delete env.LAGRANGE_PUSH_ON_RED;
-  delete env.LAGRANGE_GATE_RED_MAIN_CHECKED;
-  delete env.LAGRANGE_PLACEMENT;
+  for (const key of GATE_STRIPPED_ENV_KEYS) delete env[key];
   return env;
 }
 

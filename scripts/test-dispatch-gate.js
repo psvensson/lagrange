@@ -454,6 +454,7 @@ function createIndexClaimer(fileCount, dispatchGate) {
         if (refusal !== null || admission?.decision === GATE_DECISION.REFUSE) {
           return NO_INDEX;
         }
+        if (nextFileIndex >= fileCount) return NO_INDEX;
       }
       return nextFileIndex++;
     }

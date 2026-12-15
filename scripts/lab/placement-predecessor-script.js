@@ -14,7 +14,7 @@ const FULL_HEX_SHA = /^[0-9a-f]{40}$/u;
 const PID_NAMESPACE = '/usr/bin/unshare --user --map-current-user --pid --fork ' +
   '--mount-proc --kill-child=KILL';
 const SUPERVISOR_REL = 'scripts/lab/placement-worker.js';
-const REDIRECT = ' 8>&- 9>&- &';
+const SERIAL_LANE_CAP_LINE = 'export LAGRANGE_LANE_JOBS_CAP=1';
 const WAIT_FOR_PREPARATION = '  wait "$pid"; status=$?; pid=""';
 const CHECK_PREPARATION = '  if [ "$status" != 0 ]; then ' +
   'echo "placement: the import graph could not be generated" >&2; ';
@@ -99,7 +99,7 @@ export function predecessorPreparationLines(remote, graph, setupExit) {
       `else unset ${WORKER_THERMAL_MODE_ENV}; fi`,
     ...preflight,
     `if [ -f ${producer} ]; then`,
-    ...placementRunnerLaunchLines(`${node} ${producer} ${graph.FLAG}${quiet}${REDIRECT}`),
+    ...placementRunnerLaunchLines(`${node} ${producer} ${graph.FLAG}${quiet} 8>&- 9>&- &`),
     WAIT_FOR_PREPARATION,
     `  if [ "$status" = ${THERMAL_REFUSAL_EXIT} ]; then exit "$status"; fi`,
     `${CHECK_PREPARATION}exit ${setupExit}; fi`,
@@ -112,8 +112,11 @@ export function predecessorPreparationLines(remote, graph, setupExit) {
  * @param {boolean} remote
  * @return {string[]}
  */
-export function predecessorWorkerLaunchLines(remote) {
+export function predecessorWorkerLaunchLines(remote, serialCap = false) {
   const supervisor = `"$pred/${SUPERVISOR_REL}"`;
   const launcher = remote ? `${PID_NAMESPACE} node ${supervisor}` : SHELL.NODE;
-  return placementRunnerLaunchLines(`${launcher} "$pred_driver" "$pred" "$wt" "$list"${REDIRECT}`);
+  const launch = placementRunnerLaunchLines(
+    `${launcher} "$pred_driver" "$pred" "$wt" "$list" 8>&- 9>&- &`,
+  );
+  return serialCap ? [SERIAL_LANE_CAP_LINE, ...launch] : launch;
 }

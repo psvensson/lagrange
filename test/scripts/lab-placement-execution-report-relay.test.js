@@ -108,6 +108,7 @@ function createRelayFixture(t) {
   delete env.NODE_TEST_CONTEXT;
   delete env[EXECUTION_SECTIONS_ENV];
   delete env.LAGRANGE_PLACEMENT;
+  delete env.LAGRANGE_PLACEMENT_CHILD;
   delete env.LAGRANGE_PLACEMENT_FILES;
   delete env.LAGRANGE_PLACEMENT_COMMIT;
   env.LAB_LOCK_DIR = labLockDir;

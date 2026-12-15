@@ -23,9 +23,11 @@ import {
 } from '../../scripts/lab/placement-policy.js';
 import {
   bundleFor,
+  PLACEMENT_EXIT,
   PLACEMENT_MIN_PLAN_MS,
   placeLabLanes,
   runPlacedTestFiles,
+  startRemoteShard,
 } from '../../scripts/lab/probe.js';
 import {predecessorStagingLines} from '../../scripts/lab/placement-predecessor-script.js';
 import {firstPublicationGateEnvironment} from '../../scripts/publish-head.js';
@@ -77,15 +79,20 @@ test('controller thermal cap defaults measured hosts to 2 workers and respects e
   );
 });
 
-test('firstPublicationGateEnvironment strips ambient LAGRANGE_PLACEMENT=local', () => {
-  const saved = process.env.LAGRANGE_PLACEMENT;
+test('firstPublicationGateEnvironment strips ambient LAGRANGE_PLACEMENT and LAGRANGE_PLACEMENT_CHILD', () => {
+  const savedPlacement = process.env.LAGRANGE_PLACEMENT;
+  const savedChild = process.env.LAGRANGE_PLACEMENT_CHILD;
   process.env.LAGRANGE_PLACEMENT = 'local';
+  process.env.LAGRANGE_PLACEMENT_CHILD = '1';
   try {
     const env = firstPublicationGateEnvironment();
     assert.equal(env.LAGRANGE_PLACEMENT, undefined);
+    assert.equal(env.LAGRANGE_PLACEMENT_CHILD, undefined);
   } finally {
-    if (saved === undefined) delete process.env.LAGRANGE_PLACEMENT;
-    else process.env.LAGRANGE_PLACEMENT = saved;
+    if (savedPlacement === undefined) delete process.env.LAGRANGE_PLACEMENT;
+    else process.env.LAGRANGE_PLACEMENT = savedPlacement;
+    if (savedChild === undefined) delete process.env.LAGRANGE_PLACEMENT_CHILD;
+    else process.env.LAGRANGE_PLACEMENT_CHILD = savedChild;
   }
 });
 
@@ -563,4 +570,403 @@ test('predecessor-staged remote placement executes ONLY base machinery against a
     [],
     'base admission accepts remote staged execution at exact hostile-candidate sha/tree',
   );
+});
+
+test('distributed-only guard refuses multi-file large batch collapsing onto a single remote machine', async () => {
+  const files = Array.from({length: LARGE_BATCH_MIN_FILES}, (_, i) => `test/solo-${i}.test.js`);
+  const lines = [];
+  let remoteStarts = 0;
+  const status = await runPlacedTestFiles(files, {
+    env: {},
+    write: (line) => lines.push(line),
+    planCosts: (list) => list.map((file) => ({file, ms: 5000, jobs: 2, lane: 'ordinary'})),
+    runLocal: () => {
+      throw new Error('must refuse, never run locally');
+    },
+    lastGreen: () => true,
+    checkBase: () => null,
+    commitAt: () => 'c'.repeat(40),
+    controllerHeadroom: () => ({fit: false, reason: 'controller hot'}),
+    discover: async () => ({machines: [lab('solo-remote', 1.2)], held: [], record: async () => {}}),
+    runRemote: () => {
+      remoteStarts += 1;
+      return {done: Promise.resolve({status: 0, log: ''})};
+    },
+  });
+  assert.equal(status, 1);
+  assert.equal(remoteStarts, 0, 'single remote machine must never start a multi-file large batch');
+  assert.match(
+    lines[0],
+    /refused single-host execution of large batch.*only one host \(solo-remote\)/u,
+  );
+});
+
+test('per-file multi-peer redistribution splits across heterogeneous avoid lists, serializes host slots, preserves failures, and conserves per-host accounting', async () => {
+  const files = Array.from({length: 12}, (_, i) => `test/multi-${i}.test.js`);
+  const lines = [];
+  const localReruns = [];
+  const activeOnHost = new Map();
+  let overlapDetected = false;
+  const peerA = {...lab('peer-a', 1.5), avoid: ['test/multi-0.test.js', 'test/multi-2.test.js']};
+  const peerB = {...lab('peer-b', 1.8), avoid: ['test/multi-1.test.js', 'test/multi-3.test.js']};
+  const hot = lab('hot-host', 1.0);
+
+  const status = await runPlacedTestFiles(files, {
+    env: {},
+    write: (line) => lines.push(line),
+    planCosts: (list) => list.map((file) => ({file, ms: MINUTE, jobs: 2, lane: 'ordinary'})),
+    runLocal: (planned) => {
+      localReruns.push(...planned);
+      return 0;
+    },
+    lastGreen: () => true,
+    checkBase: () => null,
+    commitAt: () => 'd'.repeat(40),
+    discover: async () => ({machines: [hot, peerA, peerB], held: [], record: async () => {}}),
+    runRemote: (shard) => {
+      const host = shard.machine.name;
+      if (activeOnHost.get(host)) overlapDetected = true;
+      activeOnHost.set(host, true);
+      const done = new Promise((resolve) => {
+        setTimeout(() => {
+          activeOnHost.set(host, false);
+          if (host === 'hot-host') {
+            const passed = shard.files[0];
+            const failed = shard.files[1];
+            resolve({
+              status: 75,
+              log: [
+                'placement-pid=1111',
+                `# test-files planned=${shard.files.length}`,
+                `ok ${passed} (1 assertions, 5ms)`,
+                `not ok ${failed} (1 assertions, 5ms)`,
+                'thermal: thermal-headroom-exhausted - CPU package 85C >= 85C abort',
+              ].join('\n'),
+            });
+            return;
+          }
+          for (const file of shard.files) {
+            assert.ok(!shard.machine.avoid.includes(file),
+              `${host} must never receive avoided file ${file}`);
+          }
+          resolve({
+            status: 0,
+            log: [
+              'placement-pid=2222',
+              `# test-files planned=${shard.files.length}`,
+              ...shard.files.map((file) => `ok ${file} (1 assertions, 5ms)`),
+            ].join('\n'),
+          });
+        }, host === 'hot-host' ? 5 : 20);
+      });
+      return {done};
+    },
+  });
+
+  assert.equal(status, 0, lines.join('\n'));
+  assert.equal(overlapDetected, false, 'per-host slot serialization prevents concurrent shards on same peer');
+  assert.equal(localReruns.length, 1, 'only the single reported red file is verified on controller');
+  const summaries = lines.filter((line) => line.startsWith('placement: host-summary '));
+  assert.equal(summaries.length, 3, `expected summary for all 3 hosts:\n${lines.join('\n')}`);
+  for (const summary of summaries) {
+    const match = /assigned=(\d+) started=(\d+) completed=(\d+) failed=(\d+) redistributed=(\d+) outstanding=(\d+)/u
+      .exec(summary);
+    assert.ok(match, `malformed host summary: ${summary}`);
+    const [, assigned, started, completed, failed, redistributed, outstanding] = match.map(Number);
+    assert.equal(assigned, completed + failed + redistributed + outstanding, summary);
+    assert.equal(started, completed + failed, summary);
+    assert.equal(outstanding, 0, summary);
+  }
+  const hotSummary = summaries.find((line) => line.includes('host-summary hot-host:'));
+  assert.match(hotSummary, /completed=1 failed=1 redistributed=[1-9]\d* outstanding=0/u);
+});
+
+test('unsettled remote execution custody (SSH 255 or deadline after placement-pid) never duplicates work onto peers or controller', async () => {
+  for (const [label, unsettledOutcome] of [
+    ['ssh-drop', (shard) => ({
+      status: PLACEMENT_EXIT.SSH,
+      log: [
+        'placement-pid=3333',
+        `ok ${shard.files[0]} (1 assertions, 5ms)`,
+        `not ok ${shard.files[1]} (1 assertions, 5ms)`,
+      ].join('\n'),
+    })],
+    ['deadline-active', (shard) => ({
+      status: null,
+      reason: 'deadline',
+      log: [
+        'placement-pid=4444',
+        `ok ${shard.files[0]} (1 assertions, 5ms)`,
+        `not ok ${shard.files[1]} (1 assertions, 5ms)`,
+      ].join('\n'),
+    })],
+    ['terminated-interrupted', (shard) => ({
+      status: PLACEMENT_EXIT.TERMINATED,
+      reason: 'interrupted',
+      log: [
+        'placement-pid=4555',
+        `ok ${shard.files[0]} (1 assertions, 5ms)`,
+        `not ok ${shard.files[1]} (1 assertions, 5ms)`,
+      ].join('\n'),
+    })],
+  ]) {
+    const files = Array.from({length: 10}, (_, i) => `test/unsettled-${i}.test.js`);
+    const lines = [];
+    const peerAssigned = [];
+    const localRan = [];
+    let flakyFiles = [];
+    const status = await runPlacedTestFiles(files, {
+      env: {},
+      write: (line) => lines.push(line),
+      planCosts: (list) => list.map((file) => ({file, ms: MINUTE, jobs: 1, lane: 'ordinary'})),
+      runLocal: (planned) => {
+        localRan.push(...planned);
+        return 0;
+      },
+      lastGreen: () => true,
+      checkBase: () => null,
+      commitAt: () => 'e'.repeat(40),
+      discover: async () => ({
+        machines: [lab('flaky', 1), lab('peer', 1.2)],
+        held: [],
+        record: async () => {},
+      }),
+      runRemote: (shard) => {
+        if (shard.machine.name === 'flaky') {
+          flakyFiles = [...shard.files];
+          return {done: Promise.resolve(unsettledOutcome(shard))};
+        }
+        peerAssigned.push(...shard.files);
+        return {done: Promise.resolve({
+          status: 0,
+          log: shard.files.map((file) => `ok ${file} (1 assertions, 5ms)`).join('\n'),
+        })};
+      },
+    });
+    const unreported = flakyFiles.slice(2);
+    assert.equal(status, 1, `${label}: unsettled custody must exit non-zero`);
+    for (const file of unreported) {
+      assert.ok(!peerAssigned.includes(file), `${label}: peer must never duplicate ${file}`);
+      assert.ok(!localRan.includes(file), `${label}: controller must never duplicate ${file}`);
+    }
+    assert.deepEqual(localRan, [flakyFiles[1]],
+      `${label}: reported failure is preserved for controller verification`);
+    assert.ok(lines.some((line) => line.includes('execution custody unsettled')),
+      `${label}: emits unsettled custody diagnostic`);
+    const flakySummary = lines.find((line) => line.includes('host-summary flaky:'));
+    assert.ok(flakySummary, `${label}: emits flaky host summary`);
+    assert.match(flakySummary,
+      new RegExp(`redistributed=0 outstanding=${unreported.length}$`, 'u'));
+  }
+});
+
+test('settled zero-verdict exit or pre-start SSH failure safely redistributes across remaining healthy peers', async () => {
+  for (const [label, settledOutcome] of [
+    ['silent-zero-exit', {status: 0, log: 'placement-head=abc\nplacement-pid=5555\n'}],
+    ['setup-failed', {status: PLACEMENT_EXIT.SETUP, log: '', reason: 'bundle upload failed'}],
+    ['pre-start-ssh', {status: PLACEMENT_EXIT.SSH, log: '', errors: 'ssh: connect failed'}],
+  ]) {
+    const files = Array.from({length: 12}, (_, i) => `test/settled-${i}.test.js`);
+    const lines = [];
+    const peerRuns = new Map();
+    const status = await runPlacedTestFiles(files, {
+      env: {},
+      write: (line) => lines.push(line),
+      planCosts: (list) => list.map((file) => ({file, ms: MINUTE, jobs: 2, lane: 'ordinary'})),
+      runLocal: () => {
+        throw new Error(`${label}: healthy peers should absorb settled files`);
+      },
+      lastGreen: () => true,
+      checkBase: () => null,
+      commitAt: () => 'f'.repeat(40),
+      discover: async () => ({
+        machines: [lab('bad-host', 1), lab('good-a', 1.2), lab('good-b', 1.3)],
+        held: [],
+        record: async () => {},
+      }),
+      runRemote: (shard) => {
+        if (shard.machine.name === 'bad-host') {
+          return {done: Promise.resolve(settledOutcome)};
+        }
+        peerRuns.set(
+          shard.machine.name,
+          [...(peerRuns.get(shard.machine.name) ?? []), ...shard.files],
+        );
+        return {done: Promise.resolve({
+          status: 0,
+          log: shard.files.map((file) => `ok ${file} (1 assertions, 5ms)`).join('\n'),
+        })};
+      },
+    });
+    assert.equal(status, 0, `${label}:\n${lines.join('\n')}`);
+    const proved = [...peerRuns.values()].flat().sort();
+    assert.deepEqual(proved, [...files].sort(), `${label}: every file proved by healthy peers`);
+    const badSummary = lines.find((line) => line.includes('host-summary bad-host:'));
+    assert.match(badSummary, /started=0 completed=0 failed=0 redistributed=[1-9]\d* outstanding=0/u);
+  }
+});
+
+test('symlinked remote repo canonicalizes repo and bundle paths, preserves current bundle during stale cleanup, and runs both ordinary and predecessor-9e176795e workers', async (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-symlink-placement-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+
+  const controller = path.join(scratch, 'controller');
+  const realRemote = path.join(scratch, 'real-remote');
+  const symlinkRemote = path.join(scratch, 'symlink-remote');
+  const labLockDir = path.join(scratch, 'lab-locks');
+  fs.mkdirSync(labLockDir, {recursive: true});
+
+  git(scratch, 'clone', '-q', '--shared', REPO_ROOT, controller);
+  fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(controller, 'node_modules'));
+
+  // Base commit carries the legacy 9e176795e symlink-fragile placement-worker.js.
+  const workerPath = path.join(controller, 'scripts/lab/placement-worker.js');
+  const candidateWorkerSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts/lab/placement-worker.js'),
+    'utf8',
+  );
+  const legacyWorkerSrc = candidateWorkerSrc.replace(
+    /function isDirectEntrypoint[\s\S]*$/u,
+    'if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {\n' +
+      '  supervisePlacement(arraySlice(process.argv, ARGV_START));\n}\n',
+  );
+  fs.writeFileSync(workerPath, legacyWorkerSrc);
+  git(controller, 'config', 'user.email', 'symlink-test@example.invalid');
+  git(controller, 'config', 'user.name', 'Symlink Test');
+  git(controller, 'add', 'scripts/lab/placement-worker.js');
+  git(controller, 'commit', '-qam', 'base with legacy symlink-fragile placement-worker');
+  const base = git(controller, 'rev-parse', 'HEAD');
+
+  git(scratch, 'clone', '-q', '--shared', controller, realRemote);
+  fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(realRemote, 'node_modules'));
+  fs.symlinkSync(realRemote, symlinkRemote);
+
+  // Restore candidate placement-worker.js + refresh import graph seal so a bundle must be uploaded.
+  const {spawnSync} = await import('node:child_process');
+  fs.writeFileSync(workerPath, candidateWorkerSrc);
+  const refreshed = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, IMPORT_GRAPH_PRODUCER), '--refresh-import-graph-only'],
+    {cwd: controller, encoding: 'utf8', env: gitProcessEnvironment()},
+  );
+  assert.equal(refreshed.status, 0, refreshed.stderr || refreshed.stdout);
+  git(controller, 'add', 'scripts/lab/placement-worker.js', 'test/shards/impact-graph-seal.json');
+  git(controller, 'commit', '-qam', 'candidate commit requiring uploaded bundle');
+  const sha = git(controller, 'rev-parse', 'HEAD');
+
+  const env = {...gitProcessEnvironment(), LAB_LOCK_DIR: labLockDir};
+  delete env.NODE_TEST_CONTEXT;
+  delete env.LAGRANGE_PLACEMENT;
+  delete env.LAGRANGE_PLACEMENT_CHILD;
+
+  const machine = {
+    name: 'symlink-host',
+    sshTarget: null,
+    repoPath: symlinkRemote,
+    repoHead: base,
+    nodeMajor: '',
+    factor: 1,
+    speed: 1,
+    cores: 4,
+    memKiB: 16 * 1024 * 1024,
+    capability: {thermal: 'unmeasurable'},
+  };
+
+  // Seed stale artifacts behind a symlinked test-output directory inside realRemote
+  // so both symlinked $repo and symlinked $repo/test-output are canonicalized together.
+  const externalOutput = path.join(scratch, 'external-test-output');
+  const staleDir = path.join(externalOutput, 'placement-worktrees');
+  fs.mkdirSync(staleDir, {recursive: true});
+  fs.symlinkSync(externalOutput, path.join(realRemote, 'test-output'));
+  const staleBundle = path.join(staleDir, 'stale-old.bundle');
+  const staleWorktree = path.join(staleDir, 'stale-worktree');
+  fs.writeFileSync(staleBundle, 'stale');
+  fs.mkdirSync(staleWorktree, {recursive: true});
+
+  // 1) Ordinary worker via symlinked repo + uploaded bundle + stale cleanup + real import-graph.
+  const ordinary = await startRemoteShard(
+    {machine, files: [REMOTE_PASS_TEST], loadMs: MINUTE},
+    {root: controller, sha, deadlineMs: 2 * MINUTE, env,
+      holder: {purpose: 'test:symlink-ordinary', expectedMs: MINUTE}},
+  ).done;
+  assert.equal(ordinary.status, 0, `ordinary failed: ${ordinary.log}\n${ordinary.errors}`);
+  assert.match(ordinary.log, new RegExp(`^placement-head=${sha}$`, 'mu'));
+  assert.match(ordinary.log, /^placement-prepared=import-graph$/mu);
+  assert.match(ordinary.log, new RegExp(`^ok ${REMOTE_PASS_TEST} `, 'mu'));
+  assert.equal(fs.existsSync(staleBundle), false, 'stale bundle removed');
+  assert.equal(fs.existsSync(staleWorktree), false, 'stale worktree removed');
+
+  // 2) Predecessor-staged worker using base's unpatched symlink-fragile placement-worker.js.
+  const {PREDECESSOR_SHARD_DRIVER_SOURCE} = await import('../../scripts/checks/proof-machinery-placed.js');
+  const staleAgain = path.join(staleDir, 'stale-before-pred.bundle');
+  fs.writeFileSync(staleAgain, 'stale');
+  const staged = await startRemoteShard(
+    {machine, files: [REMOTE_PASS_TEST], loadMs: MINUTE},
+    {root: controller, sha, deadlineMs: 2 * MINUTE, env,
+      holder: {purpose: 'test:symlink-predecessor', expectedMs: MINUTE},
+      predecessor: {
+        base,
+        archivePaths: ['package.json', 'scripts', 'src'],
+        driverSource: PREDECESSOR_SHARD_DRIVER_SOURCE,
+      }},
+  ).done;
+  assert.equal(staged.status, 0, `predecessor-staged failed: ${staged.log}\n${staged.errors}`);
+  assert.match(staged.log, new RegExp(`^placement-head=${sha}$`, 'mu'));
+  assert.match(staged.log, /^placement-prepared=import-graph$/mu);
+  assert.match(staged.log, new RegExp(`^ok ${REMOTE_PASS_TEST} `, 'mu'));
+  assert.equal(fs.existsSync(staleAgain), false, 'stale artifact cleaned on predecessor run');
+
+  // 3) Direct symlink invocation of candidate placement-worker.js inside real PID namespace.
+  const workerSymlink = path.join(symlinkRemote, 'candidate-worker-link.js');
+  fs.symlinkSync(path.join(REPO_ROOT, 'scripts/lab/placement-worker.js'), workerSymlink);
+  const workerProbe = spawnSync(
+    '/usr/bin/unshare',
+    [
+      '--user', '--map-current-user', '--pid', '--fork', '--mount-proc', '--kill-child=KILL',
+      process.execPath, workerSymlink, '-e', 'console.log("symlink-worker-ran")',
+    ],
+    {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: {...env, LAGRANGE_WORKER_THERMAL_MODE: 'paced-unmeasurable'},
+    },
+  );
+  assert.equal(workerProbe.status, 0, workerProbe.stdout + workerProbe.stderr);
+  assert.match(workerProbe.stdout, /symlink-worker-ran/u,
+    'candidate placement-worker.js executes when invoked via symlinked argv[1]');
+});
+
+test('runContinuousQueue re-checks file bounds after async admitFile wait so concurrent workers never claim undefined', async () => {
+  const {runContinuousQueue} = await import('../../scripts/test-dispatch-gate.js');
+  const seen = [];
+  let calls = 0;
+  let releaseFirst;
+  const gate = {
+    isDue: () => false,
+    admit: async () => ({decision: 'proceed'}),
+    admitFile: () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          releaseFirst = () => resolve({decision: 'proceed'});
+        });
+      }
+      return Promise.resolve({decision: 'proceed'});
+    },
+  };
+  const promise = runContinuousQueue(['only-file.test.js'], {
+    jobs: 2,
+    dispatchGate: gate,
+    runFile: async (file) => {
+      assert.equal(typeof file, 'string', `claimed non-string file: ${String(file)}`);
+      seen.push(file);
+      return {file, ok: true, assertions: 1};
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  releaseFirst();
+  const out = await promise;
+  assert.deepEqual(seen, ['only-file.test.js']);
+  assert.equal(out.results.length, 1);
+  assert.equal(out.refusal, null);
 });

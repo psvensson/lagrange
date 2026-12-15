@@ -3,7 +3,7 @@
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
   CONTROLLER_RESERVATION_OUTCOME, CONTROLLER_RESERVATION_REFUSAL_EXIT,
   waitForControllerReservationClear, workerReservationEnvironment,
@@ -166,6 +166,15 @@ export function supervisePlacement(args, {
   if (watchdog.state() === WATCHDOG_STATE.READY) launchChild();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectEntrypoint(argv1, moduleUrl) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return pathToFileURL(argv1).href === moduleUrl;
+  }
+}
+
+if (isDirectEntrypoint(process.argv[1], import.meta.url)) {
   supervisePlacement(arraySlice(process.argv, ARGV_START));
 }
