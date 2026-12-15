@@ -298,7 +298,7 @@ function formatFatalError(entry) {
     `${COLON_SEPARATOR}${entry.column}${SINGLE_SPACE}${entry.message}`;
 }
 
-function isVerifiedCompleteScan(completeness) {
+export function isVerifiedCompleteScan(completeness) {
   if (!completeness || completeness.complete !== true) {
     return false;
   }

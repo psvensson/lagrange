@@ -1089,12 +1089,13 @@ test('full-corpus and dirty cone runs never write to lagrange-cone-evidence', (t
   })), 0);
   assert.equal(fs.existsSync(greenParent), false, 'full-corpus never writes green cone evidence');
 
-  // Uncommitted edit makes the checkout dirty -> cone must NOT retain green cone evidence.
+  // Uncommitted edit makes the checkout dirty -> exact-candidate cone must refuse
+  // admission AND never write green cone evidence.
   fs.writeFileSync(path.join(fixture.root, REPORT_FILE_A), '// dirty\n');
   assert.equal(runDecision(conePlan(), CONE_DECISION, runners(fixture, {
     runCone: sectionsRunner(fixture, []),
-  })), 0);
-  assert.equal(fs.existsSync(greenDir), false, 'dirty passing cone never writes green evidence');
+  })), 1);
+  assert.equal(fs.existsSync(greenDir), false, 'dirty cone is refused and never writes green evidence');
 });
 
 test('invalidateRetainedUnits moves aside matching entries in both retention and green cone dirs', (t) => {

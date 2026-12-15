@@ -426,6 +426,32 @@ describe('project hardening contracts', () => {
     assert.ok(!/npm run (?:test:complexity|test:unused:ratchet|audit:file-size)(?![\w:-])/u
       .test(analysis.steps.map((step) => String(step.run)).join('\n')),
     'the analysis never produces a report the gate already produced');
+    assertAnalysisConsumesGateDuplicationReports(gate, analysis, health, verify, stepIndex);
+  }
+
+  function assertAnalysisConsumesGateDuplicationReports(gate, analysis, health, verify, stepIndex) {
+    const dupCheck = stepIndex(gate, 'Check sealed duplication reports');
+    const dupUpload = gate.steps[stepIndex(gate, 'Upload the sealed duplication reports')];
+    assert.ok(dupCheck > stepIndex(gate, 'Ordinary proof'),
+      'duplication report presence is checked after Ordinary proof');
+    assert.match(String(dupUpload?.uses), /^actions\/upload-artifact@/u);
+    assert.equal(dupUpload.with.name, 'gate-duplication-reports');
+    assert.equal(dupUpload.with['if-no-files-found'], 'error');
+    assert.deepEqual(dupUpload.with.path.split('\n').filter(Boolean), [
+      'test-output/analysis/jscpd-src-scripts/jscpd-report.json',
+      'test-output/analysis/jscpd-test/jscpd-report.json',
+    ]);
+    assert.equal(gate.outputs.duplication_reports_present,
+      '${{ steps.duplication_reports.outputs.present }}');
+    const dupDownload = stepIndex(analysis, 'Download the gate\'s sealed duplication reports');
+    const dupVerify = stepIndex(analysis, 'Verify the gate\'s sealed duplication reports');
+    assert.match(String(analysis.steps[dupDownload]?.uses), /^actions\/download-artifact@/u);
+    assert.equal(analysis.steps[dupDownload].with.name, 'gate-duplication-reports');
+    assert.equal(analysis.steps[dupDownload].with.path, 'test-output/analysis');
+    assert.ok(String(analysis.steps[dupVerify]?.run).includes('npm run test:duplication:from-report'));
+    assert.ok(dupDownload > verify && dupDownload < dupVerify &&
+      dupVerify < analysis.steps.indexOf(health),
+    'transferred duplication reports are verified via --from-report before test:owner-debt:prepare');
   }
 
   const USERNS_STEP = 'Provide and prove unprivileged user namespaces';

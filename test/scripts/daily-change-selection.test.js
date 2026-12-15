@@ -6,11 +6,13 @@ import {test} from 'node:test';
 
 import {
   loadDeveloperSmokeTests,
+  requiresLiveMovieLensE2e,
   selectDailyProofPlan,
 } from '../../scripts/checks/daily-change-selection.js';
 import {
   IMPACT_CONTRACTS_PATH,
   REASON_COUPLED_WITNESS,
+  REASON_HELPER_IMPORTER,
   REASON_IMPACT_WITNESS,
   REASON_SAFETY_SPINE,
   REFUSAL_UNKNOWN_SCOPE,
@@ -690,4 +692,257 @@ test('a witness that is a convergence probe is observed elsewhere and not counte
   const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
   assert.deepEqual(plan.observedElsewhere.map((entry) => entry.path), ['test/contract/alpha.test.js']);
   assert.equal(plan.witnessCount, 2);
+});
+
+test('selectDailyProofPlan invokes helperImportClosure transitively for changed test-support helpers without widening product imports', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/distributed/cluster-readiness.test.js': 'distributed-harness',
+      'test/query/uses-fixture.test.js': 'query-sql',
+      'test/raft/transitive-product.test.js': 'storage-raft',
+      'test/smoke/core.test.js': 'test-infrastructure',
+    },
+    importers: {
+      'test/distributed/harness/topology.js': ['test/distributed/harness/cluster.js'],
+      'test/distributed/harness/cluster.js': ['test/distributed/cluster-readiness.test.js'],
+      'src/test-helpers/shared-fixture.js': ['test/query/uses-fixture.test.js'],
+      'src/raft/core.js': ['src/raft/mid.js'],
+      'src/raft/mid.js': ['src/raft/top.js'],
+      'src/raft/top.js': ['test/raft/transitive-product.test.js'],
+    },
+  });
+  const helperPlan = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['test/distributed/harness/topology.js', 'src/test-helpers/shared-fixture.js'],
+  });
+  assert.equal(helperPlan.kind, SELECTION_PRECISE);
+  assert.deepEqual(reasonsOf(helperPlan, 'test/distributed/cluster-readiness.test.js'),
+    [`${REASON_HELPER_IMPORTER}: test/distributed/harness/topology.js`]);
+  assert.deepEqual(reasonsOf(helperPlan, 'test/query/uses-fixture.test.js'), [
+    'direct-importer: src/test-helpers/shared-fixture.js',
+    `${REASON_HELPER_IMPORTER}: src/test-helpers/shared-fixture.js`,
+  ]);
+  const productPlan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/core.js']});
+  assert.equal(
+    productPlan.tests.some((entry) => entry.path === 'test/raft/transitive-product.test.js'),
+    false,
+    'product imports stay bounded and do not transitively close like test-support helpers',
+  );
+});
+
+test('selectDailyProofPlan admits genuine 1-hop cross-subsystem direct test importers while keeping 2-hop parent fallback within owner subsystem', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/transaction/locking-read.test.js': 'transactions',
+      'test/query/local.test.js': 'query-sql',
+      'test/smoke/core.test.js': 'test-infrastructure',
+    },
+    importers: {
+      'src/query/locking-read.js': ['test/transaction/locking-read.test.js'],
+    },
+  });
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/query/locking-read.js']});
+  assert.equal(plan.kind, SELECTION_PRECISE);
+  assert.deepEqual(reasonsOf(plan, 'test/transaction/locking-read.test.js'),
+    ['direct-importer: src/query/locking-read.js']);
+});
+
+test('real repository Tier 1 selector catches all 9 witnesses from 9e176795e on their breaking ranges', () => {
+  const topologyPlan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/distributed/harness/scenario-host-topology.js'],
+  });
+  assert.equal(topologyPlan.kind, SELECTION_PRECISE);
+  assert.ok(
+    topologyPlan.tests.some((entry) =>
+      entry.path === 'test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js'),
+    'scenario-host-topology.js helper closure catches cluster-stop-load-config-readiness.test.js',
+  );
+  const routingPlan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['src/partition/partition-routing-completeness.js'],
+  });
+  assert.equal(routingPlan.kind, SELECTION_PRECISE);
+  const selected = new Set(routingPlan.tests.map((entry) => entry.path));
+  for (const witness of [
+    'test/query/torn-partition-map-routing-completeness.test.js',
+    'test/transaction/queryable-core-j4-locking-read-journey.test.js',
+    'test/index-management/queryable-core-j3-local-compound-index-journey.test.js',
+    'test/migration/sql-query-engine-dual-write-mode.test.js',
+    'test/query/distributed-sql-baseline-gaps.test.js',
+    'test/query/sql-query-engine-distributed-transactions.test.js',
+    'test/query/sql-query-engine-transaction-owned-commit-mode.test.js',
+    'test/query/tx-metadata-pgwire-and-result-representation.test.js',
+    'test/transaction/transaction-support.test.js',
+  ]) {
+    assert.ok(selected.has(witness), `partition-routing-completeness must select ${witness}`);
+  }
+});
+
+test('TE-6: runLiveE2e skips edits outside live MovieLens E2E closure and fires on any mixed closure/static/machinery change', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/query/unit-only.test.js': 'query-sql',
+      'test/smoke/core.test.js': 'test-infrastructure',
+    },
+    importers: {
+      'src/runtime/server.js': ['src/index.js'],
+      'src/query/executor.js': ['src/runtime/server.js'],
+      'test/distributed/harness/cluster.js': [
+        'examples/service-data-affinity/run-movielens-3node-e2e.js',
+      ],
+      'scripts/test-machine-factor.js': [
+        'examples/service-data-affinity/run-movielens-3node-e2e.js',
+      ],
+    },
+  });
+
+  // Pure edits outside the live E2E closure skip live MovieLens E2E.
+  for (const exemptPaths of [
+    ['test/query/unit-only.test.js'],
+    ['scripts/solve/board.js'],
+    ['models/active-gate.tla'],
+  ]) {
+    const plan = selectDailyProofPlan({root: dir, changedPaths: exemptPaths});
+    assert.equal(plan.kind, SELECTION_PRECISE, JSON.stringify(exemptPaths));
+    assert.equal(plan.runLiveE2e, false, `${JSON.stringify(exemptPaths)} should skip live E2E`);
+  }
+
+  // Adversarial mixed-change controls: exempt unit test + ANY closure/static/machinery path
+  // MUST trigger runLiveE2e = true.
+  for (const trigger of [
+    'src/query/executor.js',
+    'test/distributed/harness/cluster.js',
+    'wit/lagrange-service.wit',
+    'vendor/raft-rs-wasm/artifact-digest.json',
+    'package.json',
+    'package-lock.json',
+    'data/examples/movielens-100k/u.data',
+    'scripts/test-machine-factor.js',
+    'examples/service-data-affinity/movie-ranking.js',
+    'scripts/checks/daily-change-selection.js',
+  ]) {
+    const plan = selectDailyProofPlan({
+      root: dir,
+      changedPaths: ['test/query/unit-only.test.js', trigger],
+    });
+    assert.equal(plan.kind, SELECTION_PRECISE, trigger);
+    assert.equal(plan.runLiveE2e, true, `mixed edit with ${trigger} must trigger live E2E`);
+  }
+
+  // Vanished/deleted file inside closure or non-test source fails closed -> runLiveE2e = true.
+  const vanishedInClosure = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['test/query/unit-only.test.js', 'src/query/executor.js'],
+    vanishedPaths: new Set(['src/query/executor.js']),
+  });
+  assert.equal(vanishedInClosure.runLiveE2e, true, 'vanished closure file must trigger live E2E');
+
+  const vanishedUnlistedSource = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['test/query/unit-only.test.js', 'src/query/deleted-old.js'],
+    vanishedPaths: new Set(['src/query/deleted-old.js']),
+  });
+  assert.equal(vanishedUnlistedSource.runLiveE2e, true,
+    'vanished non-test source file must fail closed to runLiveE2e = true');
+});
+
+test('TE-6: requiresLiveMovieLensE2e fails closed on missing/unsealed import graph, missing entrypoints, and unclassifiable paths', (t) => {
+  const noGraph = createSyntheticRepo(t, {
+    classes: {'test/query/unit-only.test.js': 'query-sql', 'test/smoke/core.test.js': 'test-infrastructure'},
+    omitImportGraph: true,
+  });
+  assert.equal(requiresLiveMovieLensE2e({
+    root: noGraph,
+    changedPaths: ['test/query/unit-only.test.js'],
+  }), true, 'missing import graph must fail closed to runLiveE2e = true');
+
+  const unsealed = createSyntheticRepo(t, {
+    classes: {'test/query/unit-only.test.js': 'query-sql', 'test/smoke/core.test.js': 'test-infrastructure'},
+    importers: {
+      'src/runtime/server.js': ['src/index.js'],
+      'scripts/test-machine-factor.js': [
+        'examples/service-data-affinity/run-movielens-3node-e2e.js',
+      ],
+    },
+  });
+  fs.writeFileSync(path.join(unsealed, IMPORT_GRAPH_SEAL_PATH), JSON.stringify({
+    importGraphSchemaVersion: 1,
+    sourceDigest: 'mismatch',
+    producerInputDigest: 'p1',
+    resolverStateDigest: 'r1',
+    snapshotDigest: 'n1',
+  }));
+  assert.equal(requiresLiveMovieLensE2e({
+    root: unsealed,
+    changedPaths: ['test/query/unit-only.test.js'],
+  }), true, 'unsealed import graph must fail closed to runLiveE2e = true');
+
+  // Incomplete graph missing one entrypoint fails closed.
+  const incompleteGraph = createSyntheticRepo(t, {
+    classes: {'test/query/unit-only.test.js': 'query-sql', 'test/smoke/core.test.js': 'test-infrastructure'},
+    importers: {'src/runtime/server.js': ['src/index.js']},
+  });
+  assert.equal(selectDailyProofPlan({
+    root: incompleteGraph,
+    changedPaths: ['test/query/unit-only.test.js'],
+  }).runLiveE2e, true, 'graph missing run-movielens-3node-e2e.js must fail closed');
+
+  // Real repository sanity check: pure unit test or solve script skips E2E, while
+  // mixing with scripts/test-machine-factor.js or src/query/sql-query-engine.js triggers E2E.
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js'],
+  }).runLiveE2e, false, 'pure unit test outside closure skips live E2E in real repo');
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['scripts/solve/board.js'],
+  }).runLiveE2e, false, 'scripts/solve edit skips live E2E in real repo');
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js', 'scripts/test-machine-factor.js'],
+  }).runLiveE2e, true, 'mixed edit with scripts/test-machine-factor.js triggers live E2E in real repo');
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js', 'src/query/sql-query-engine.js'],
+  }).runLiveE2e, true, 'mixed edit with src/index.js closure file triggers live E2E in real repo');
+  assert.equal(requiresLiveMovieLensE2e({
+    root: REPO_ROOT,
+    changedPaths: ['mystery/unclassifiable.foo'],
+  }), true, 'unclassifiable path fails closed to runLiveE2e = true');
+
+  // Dynamically spawned runtime workers and their transitive imports MUST trigger live E2E.
+  for (const workerFile of [
+    'src/runtime/wasi-component-cell-worker.js',
+    'src/runtime/component-export-resolution.js',
+    'src/runtime/wasi-component-derivation-worker.js',
+    'src/threading/service-worker.js',
+  ]) {
+    assert.equal(selectDailyProofPlan({
+      root: REPO_ROOT,
+      changedPaths: [workerFile],
+    }).runLiveE2e, true, `${workerFile} must trigger live E2E`);
+    assert.equal(selectDailyProofPlan({
+      root: REPO_ROOT,
+      changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js', workerFile],
+    }).runLiveE2e, true, `mixed edit with ${workerFile} must trigger live E2E`);
+  }
+});
+
+test('TE-1: primary-classes.json change selects test-primary-classification.test.js without false-positive observers', () => {
+  const plan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/shards/primary-classes.json'],
+  });
+  assert.equal(plan.kind, SELECTION_PRECISE);
+  const selected = new Set(plan.tests.map((entry) => entry.path));
+  assert.ok(
+    selected.has('test/scripts/test-primary-classification.test.js'),
+    'primary-classes.json change must select test/scripts/test-primary-classification.test.js',
+  );
+  assert.equal(
+    selected.has('test/active-gate/active-gate-authoritative-repair-convergence.test.js'),
+    false,
+    'unrelated active-gate test must not falsely observe test/shards/primary-classes.json',
+  );
 });

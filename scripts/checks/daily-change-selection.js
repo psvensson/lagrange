@@ -2,8 +2,10 @@
 //
 // Selects the bounded daily verification set for daytime pushes and PRs:
 //   1. Changed classified test files directly.
-//   2. Direct 1-hop same-subsystem test importers from the sealed import graph
-//      (plus 1-hop same-directory non-barrel parents when direct count is 0).
+//   2. Direct 1-hop classified test importers from the sealed import graph
+//      (plus 1-hop same-directory non-barrel parents within the owner
+//      subsystem when direct count is 0), and transitive test-support helper
+//      closures via helperImportClosure for test-support edits.
 //   3. Named-file and spawned-script observers from the subsystem census.
 //   4. The developer-smoke contract manifest (17 core contract tests).
 //   5. The safety spine (the one loader, select-change-tests.js) for every
@@ -16,7 +18,11 @@
 //      named in the plan explanation as owed to nightly or release. A registry
 //      the owner reports problems for, or a witness no classified test backs,
 //      throws; nothing is skipped.
-//   7. Live local 3-node MovieLens E2E execution for every non-inert diff.
+//   7. Live local 3-node MovieLens E2E execution when any non-inert changed
+//      path touches the live E2E dependency closure (run-movielens-3node-e2e.js
+//      or src/index.js import closures), its static runtime/dataset/package
+//      surfaces, or proof machinery; fails closed on missing/unsealed graph,
+//      unclassifiable paths, or vanished non-test files.
 //
 // Tier 2 nightly and Tier 3 release cuts retain the full 2,941-test corpus and
 // subsystem-wide release qualification via change-selection.js.
@@ -35,7 +41,11 @@ import {
 } from './test-subsystem-classification-constants.js';
 import {isTestCensusPath, derivePrimaryClasses} from './test-primary-classification.js';
 import {PRIMARY_CLASS_CONVERGENCE_PROBE} from './test-primary-classification-constants.js';
-import {loadSealedImporters} from './helper-import-closure.js';
+import {
+  helperImportClosure,
+  isTestSupportPath,
+  loadSealedImporters,
+} from './helper-import-closure.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
 import {
   contractsForChangedPath,
@@ -62,8 +72,11 @@ import {
   HELPER_IMPORT_GRAPH_HINT,
   OBSERVATION_DRIFT_HINT,
   OBSERVATION_DRIFT_LIMIT,
+  PACKAGE_LOCKFILE_PATH,
+  PACKAGE_MANIFEST_PATH,
   REASON_CHANGED_TEST,
   REASON_COUPLED_WITNESS,
+  REASON_HELPER_IMPORTER,
   REASON_IMPACT_WITNESS,
   REASON_OBSERVER,
   REASON_SAFETY_SPINE,
@@ -72,6 +85,7 @@ import {
   REFUSED_UNCLASSIFIED_TEST_PROBLEM,
   SELECTION_PRECISE,
   SELECTION_REFUSED,
+  proofMachineryChanges,
 } from './change-selection-constants.js';
 
 const UTF8 = 'utf8';
@@ -88,10 +102,34 @@ const IMPACT_WITNESS_PROBLEM = 'impact witness is not a classified test';
 const PROBLEM_SEPARATOR = '; ';
 const SUBSYSTEM_PROOF_OWED = 'its subsystem-wide proof is owed to nightly or release';
 const PATH_LIST_SEPARATOR = ', ';
+const LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS = Object.freeze([
+  'examples/service-data-affinity/run-movielens-3node-e2e.js',
+  'src/index.js',
+]);
+const LIVE_E2E_WORKER_ENTRYPOINTS = Object.freeze([
+  'src/runtime/wasi-component-cell-worker.js',
+  'src/runtime/wasi-component-derivation-worker.js',
+  'src/threading/service-worker.js',
+]);
+const LIVE_E2E_ENTRYPOINTS = Object.freeze([
+  ...LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS,
+  ...LIVE_E2E_WORKER_ENTRYPOINTS,
+]);
+const LIVE_E2E_STATIC_PREFIXES = Object.freeze([
+  'examples/service-data-affinity/',
+  'vendor/raft-rs-wasm/',
+  'wit/',
+  'data/examples/movielens-100k/',
+]);
+const LIVE_E2E_STATIC_FILES = Object.freeze([
+  PACKAGE_MANIFEST_PATH,
+  PACKAGE_LOCKFILE_PATH,
+]);
 
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arraySome = Function.call.bind(Array.prototype.some);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const objectKeys = Object.keys;
@@ -143,14 +181,21 @@ function matchesOwnerSubsystem(testPath, classes, ownerSubsystem) {
   return ownerSubsystem === null || testSubsystem === ownerSubsystem;
 }
 
-function addDirectTestImporters(planMap, importers, targetPath, classes, ownerSubsystem, source) {
+function addDirectTestImporters(
+  planMap, importers, targetPath, classes, ownerSubsystem, source,
+  {requireOwnerSubsystem = false} = {},
+) {
   const direct = importers[targetPath];
   if (!Array.isArray(direct)) return 0;
   let added = 0;
   for (let index = 0; index < direct.length; index += 1) {
     const candidate = direct[index];
     if (!isTestCensusPath(candidate)) continue;
-    if (!matchesOwnerSubsystem(candidate, classes, ownerSubsystem)) continue;
+    if (requireOwnerSubsystem) {
+      if (!matchesOwnerSubsystem(candidate, classes, ownerSubsystem)) continue;
+    } else if (!objectHasOwn(classes, candidate)) {
+      continue;
+    }
     addReason(planMap, candidate, `${REASON_DIRECT_IMPORTER}${REASON_SEPARATOR}${source}`);
     added += 1;
   }
@@ -167,7 +212,16 @@ function addSameDirParentImporters(planMap, importers, changedPath, classes, own
     if (isTestCensusPath(parent)) continue;
     if (path.posix.dirname(parent) !== targetDir) continue;
     if (path.posix.basename(parent) === BARREL_BASENAME) continue;
-    addDirectTestImporters(planMap, importers, parent, classes, ownerSubsystem, changedPath);
+    addDirectTestImporters(planMap, importers, parent, classes, ownerSubsystem, changedPath,
+      {requireOwnerSubsystem: true});
+  }
+}
+
+function addHelperImporters(planMap, importers, changedPath, classes) {
+  const tests = helperImportClosure(importers, changedPath, classes);
+  for (let index = 0; index < tests.length; index += 1) {
+    addReason(planMap, tests[index],
+      `${REASON_HELPER_IMPORTER}${REASON_SEPARATOR}${changedPath}`);
   }
 }
 
@@ -212,7 +266,9 @@ function admitNonInertPath(state, changedPath) {
   if (ownerSubsystem) orderedStringSetAdd(subsystems, ownerSubsystem);
   const directHits = addDirectTestImporters(
     planMap, importers, changedPath, classes, ownerSubsystem, changedPath);
-  if (directHits === 0) {
+  if (isTestSupportPath(changedPath)) {
+    addHelperImporters(planMap, importers, changedPath, classes);
+  } else if (directHits === 0) {
     addSameDirParentImporters(planMap, importers, changedPath, classes, ownerSubsystem);
   }
 }
@@ -395,9 +451,108 @@ function collectDailyPaths(state, changedPaths) {
   return hasNonInert;
 }
 
+function matchesLiveE2eStaticSurface(changedPath) {
+  if (arrayIncludes(LIVE_E2E_STATIC_FILES, changedPath)) return true;
+  for (let index = 0; index < LIVE_E2E_STATIC_PREFIXES.length; index += 1) {
+    if (stringStartsWith(changedPath, LIVE_E2E_STATIC_PREFIXES[index])) return true;
+  }
+  return false;
+}
+
+function buildForwardDependencyMap(importers) {
+  const forward = createOrderedStringMap();
+  const targets = objectKeys(importers);
+  for (let targetIndex = 0; targetIndex < targets.length; targetIndex += 1) {
+    const target = targets[targetIndex];
+    const direct = importers[target];
+    if (!Array.isArray(direct)) continue;
+    for (let index = 0; index < direct.length; index += 1) {
+      const importer = direct[index];
+      if (!orderedStringMapHas(forward, importer)) {
+        orderedStringMapSet(forward, importer, []);
+      }
+      appendArrayValue(orderedStringMapGet(forward, importer), target);
+    }
+  }
+  return forward;
+}
+
+function liveE2eDependencyClosure(importers) {
+  if (!importers || typeof importers !== 'object' || Array.isArray(importers)) return null;
+  const forward = buildForwardDependencyMap(importers);
+  for (let index = 0; index < LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS.length; index += 1) {
+    if (!orderedStringMapHas(forward, LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS[index])) return null;
+  }
+  const closure = createOrderedStringSet(LIVE_E2E_ENTRYPOINTS);
+  const frontier = [...LIVE_E2E_ENTRYPOINTS];
+  for (let cursor = 0; cursor < frontier.length; cursor += 1) {
+    const deps = orderedStringMapGet(forward, frontier[cursor]);
+    if (!Array.isArray(deps)) continue;
+    for (let index = 0; index < deps.length; index += 1) {
+      const dep = deps[index];
+      if (orderedStringSetHas(closure, dep)) continue;
+      orderedStringSetAdd(closure, dep);
+      appendArrayValue(frontier, dep);
+    }
+  }
+  return closure;
+}
+
+function resolveLiveE2eImporters(root, importers) {
+  if (importers !== null && importers !== undefined) return importers;
+  if (typeof root !== 'string' || root.length === 0) return null;
+  const sealed = loadSealedImporters(root);
+  return sealed.ok ? sealed.importers : null;
+}
+
+function pathRequiresLiveE2e(changedPath, closure, vanishedPaths, classes) {
+  if (matchesLiveE2eStaticSurface(changedPath)) return true;
+  if (orderedStringSetHas(closure, changedPath)) return true;
+  if (isTestCensusPath(changedPath)) return false;
+  if (hasPathInSet(vanishedPaths, changedPath)) return true;
+  return !categoryForPath(changedPath, classes).category;
+}
+
+/**
+ * Whether the live 3-node MovieLens E2E journey is owed for `changedPaths`.
+ * Uses the exact sealed import closure of run-movielens-3node-e2e.js union
+ * src/index.js plus static runtime/dataset/package surfaces and proof
+ * machinery. Fails closed (returns true) when the sealed import graph is
+ * missing/unsealed, lacks either entrypoint, or any non-inert path is
+ * unclassifiable or vanished outside tests.
+ * @param {{root?: string, changedPaths: string[], vanishedPaths?: Object,
+ *   importers?: Object|null, classes?: Object|null}} input
+ * @return {boolean}
+ */
+export function requiresLiveMovieLensE2e({
+  root,
+  changedPaths,
+  vanishedPaths = createOrderedStringSet(),
+  importers = null,
+  classes = null,
+}) {
+  if (!Array.isArray(changedPaths)) return true;
+  if (proofMachineryChanges(changedPaths).length > 0) return true;
+  const nonInert = [];
+  for (let index = 0; index < changedPaths.length; index += 1) {
+    const changedPath = changedPaths[index];
+    if (matchesLiveE2eStaticSurface(changedPath)) return true;
+    if (!isInertPath(changedPath)) appendArrayValue(nonInert, changedPath);
+  }
+  if (nonInert.length === 0) return false;
+  const closure = liveE2eDependencyClosure(resolveLiveE2eImporters(root, importers));
+  if (closure === null) return true;
+  const classMap = classes || {};
+  for (let index = 0; index < nonInert.length; index += 1) {
+    if (pathRequiresLiveE2e(nonInert[index], closure, vanishedPaths, classMap)) return true;
+  }
+  return false;
+}
+
 function finalizeDailyPlan(root, state, changedPaths, hasNonInert) {
   const directCount = orderedStringMapKeys(state.planMap).length;
-  if (!hasNonInert && directCount === 0) {
+  const liveStaticHit = arraySome(changedPaths, matchesLiveE2eStaticSurface);
+  if (!hasNonInert && directCount === 0 && !liveStaticHit) {
     return {
       kind: SELECTION_PRECISE,
       inert: true,
@@ -427,6 +582,13 @@ function finalizeDailyPlan(root, state, changedPaths, hasNonInert) {
     addInteractionWitnesses(root, state) : {contractCount: 0, coupledPairs: []};
   const {tests, observedElsewhere} = partitionConvergenceProbes(state.planMap, root);
   const witnessCount = countWitnessTests(tests);
+  const runLiveE2e = (hasNonInert || liveStaticHit) && requiresLiveMovieLensE2e({
+    root,
+    changedPaths,
+    vanishedPaths: state.vanished,
+    importers: state.importers,
+    classes: state.classes,
+  });
   return {
     kind: SELECTION_PRECISE,
     inert: false,
@@ -439,7 +601,7 @@ function finalizeDailyPlan(root, state, changedPaths, hasNonInert) {
     smokeCount: smokeTests.length,
     spineCount: spineTests.length,
     selectedCount: directCount,
-    runLiveE2e: hasNonInert,
+    runLiveE2e,
     observedElsewhere,
     witnessCount,
     coupledPairs: interaction.coupledPairs,

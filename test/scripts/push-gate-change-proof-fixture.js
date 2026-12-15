@@ -8,6 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {
+  EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection,
+} from '../../scripts/test-execution-report.js';
 
 const UTF8 = 'utf8';
 const PASSING_TEST = 'test/fx/passes.test.js';
@@ -58,6 +61,12 @@ function initFixtureRepo(root) {
   }
 }
 
+function headTree(root, sha) {
+  const result = spawnGit(['rev-parse', `${sha}^{tree}`], {cwd: root, encoding: UTF8});
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
 function baselineCandidateTemplate() {
   if (baselineTemplate !== null) return baselineTemplate;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-predecessor-tpl-'));
@@ -65,7 +74,7 @@ function baselineCandidateTemplate() {
   initFixtureRepo(root);
   writeFiles(root, FIXTURE_FILES);
   const sha = commitAll(root, 'base');
-  baselineTemplate = {root, sha};
+  baselineTemplate = {root, sha, tree: headTree(root, sha)};
   return baselineTemplate;
 }
 
@@ -77,13 +86,42 @@ function candidateCheckout(t, files = {}, base = null) {
     const template = baselineCandidateTemplate();
     fs.cpSync(template.root, root, {recursive: true});
     writeFiles(root, files);
-    return {root, sha: template.sha, baseSha: template.sha};
+    return {root, sha: template.sha, tree: template.tree, baseSha: template.sha};
   }
   initFixtureRepo(root);
   writeFiles(root, {...FIXTURE_FILES, ...base});
   const baseSha = commitAll(root, 'base');
   writeFiles(root, files);
-  return {root, sha: commitAll(root, 'candidate'), baseSha};
+  const sha = commitAll(root, 'candidate');
+  return {root, sha, tree: headTree(root, sha), baseSha};
+}
+
+function passingConeSectionsRunner({sha, tree}, onRun = null) {
+  let runCount = 0;
+  return (files, {env} = {}) => {
+    const hookResult = onRun ? onRun(files, {env}) : 0;
+    const status = typeof hookResult === 'number' ? hookResult : 0;
+    const sectionsFile = env?.[EXECUTION_SECTIONS_ENV];
+    if (sectionsFile && status === 0) {
+      runCount += 1;
+      const runId = `cone-fixture-${runCount}`;
+      const results = files.map((file) => ({
+        file, ok: true, assertions: 2,
+        attempts: [{attempt: 1, ok: true, assertions: 2, reasons: []}],
+      }));
+      appendExecutionSection(sectionsFile, {
+        kind: SECTION_KIND.START, runId, planned: files, argv: files,
+        checkout: {head: sha, tree, clean: true},
+      });
+      for (const result of results) {
+        appendExecutionSection(sectionsFile, {kind: SECTION_KIND.FILE, runId, result});
+      }
+      appendExecutionSection(sectionsFile, {
+        kind: SECTION_KIND.END, runId, exitStatus: 0, results,
+      });
+    }
+    return status;
+  };
 }
 
 export {
@@ -92,6 +130,7 @@ export {
   PASSING_TEST,
   candidateCheckout,
   commitAll,
+  passingConeSectionsRunner,
   testOf,
   writeFiles,
 };

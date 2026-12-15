@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 253,
     "convergence-topology": 88,
-    "distributed-harness": 253,
+    "distributed-harness": 254,
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 338,
@@ -19,16 +19,16 @@
     "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 306,
-    "storage-raft": 185,
-    "test-infrastructure": 197,
+    "storage-raft": 186,
+    "test-infrastructure": 199,
     "transactions": 19,
-    "transport-messaging": 128,
+    "transport-messaging": 129,
     "wasm-toolchain": 75
   },
-  "censusSize": 3126,
-  "digest": "fnv1a32-fc5206d0",
+  "censusSize": 3131,
+  "digest": "fnv1a32-65c2f541",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0ef58d49",
+  "observationDigest": "fnv1a32-29d89280",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -918,6 +918,7 @@
     "test/distributed/harness/__tests__/benchmark-cohort-preserving-dataset-reset.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/benchmark-cohort-remote-reset-timing.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/benchmark-history-selection.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/benchmark-http-connection-lifecycle.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/benchmark-oltp-state-reconciliation.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/benchmark-operation-outcome.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/benchmark-partition-convergence.test.js": "distributed-harness",
@@ -2109,6 +2110,7 @@
     "test/raft/raft-rs-backend/queued-proposal-leadership-fence.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-durability-census.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-rs-ingress-fuzz.test.js": "storage-raft",
+    "test/raft/raft-rs-backend/raft-rs-read-index-authority.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "storage-raft",
     "test/raft/raft-rs-backend/real-partition-on-raft-rs.test.js": "storage-raft",
     "test/raft/raft-rs-backend/recovery-timer-early-wake.test.js": "storage-raft",
@@ -2736,6 +2738,7 @@
     "test/scripts/fallback-branch-census-launch-coordinators.test.js": "test-infrastructure",
     "test/scripts/fallback-branch-census.test.js": "test-infrastructure",
     "test/scripts/formation-health.test.js": "test-infrastructure",
+    "test/scripts/fresh-cone-execution-admission.test.js": "test-infrastructure",
     "test/scripts/gen-solve-commands-index.test.js": "test-infrastructure",
     "test/scripts/generate-source-owner-index.test.js": "test-infrastructure",
     "test/scripts/git-invocation-owner.test.js": "test-infrastructure",
@@ -2790,6 +2793,7 @@
     "test/scripts/proof-authority.test.js": "test-infrastructure",
     "test/scripts/proof-checkout-preparation.test.js": "test-infrastructure",
     "test/scripts/proof-cone-cli-output-completeness.test.js": "test-infrastructure",
+    "test/scripts/proof-continuation-exit75.test.js": "test-infrastructure",
     "test/scripts/proof-machinery-placement.test.js": "test-infrastructure",
     "test/scripts/proof-obligations-knip-coverage.test.js": "test-infrastructure",
     "test/scripts/proof-receipt-execution-report.test.js": "test-infrastructure",
@@ -3027,6 +3031,7 @@
     "test/transport/node-registration-creates-endpoint.property.test.js": "transport-messaging",
     "test/transport/outbound-saturation-warn-rate-limit.test.js": "transport-messaging",
     "test/transport/owner-retry-budget.test.js": "transport-messaging",
+    "test/transport/package-deployment-congestion-handoff.test.js": "transport-messaging",
     "test/transport/q7-node-transport-authenticated-encryption.test.js": "transport-messaging",
     "test/transport/raft-frame-liveness-residual.integration.test.js": "transport-messaging",
     "test/transport/raft-frame-pair-coalescing.integration.test.js": "transport-messaging",
@@ -3169,8 +3174,7 @@
         "src/control-plane/control-plane-authoritative-read-witness.js",
         "src/control-plane/control-plane-system-table-gateway-read-dispatch.js",
         "src/control-plane/control-plane-system-table-gateway-read-strategies.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -7708,6 +7712,7 @@
         "src/storage/data-directory-manager.js",
         "src/storage/data-directory-process-owner.js",
         "test/convergence/formation-joint-admission-world.js",
+        "test/convergence/formation-placement-drain-worker.js",
         "test/simulation/formation-sim-infrastructure-composition.js",
         "test/test-helpers/controllable-consensus-port.js"
       ],
@@ -8175,8 +8180,7 @@
         "test/convergence/dt6-publication-failback-network.test.js",
         "test/convergence/dt6-publication-failback-pct-search.test.js",
         "test/convergence/dt6-publication-quorum-failback-network.test.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -8421,6 +8425,7 @@
         "test/distributed/harness/assertions-publication-recovery-gate.js",
         "test/distributed/harness/assertions.js",
         "test/distributed/harness/benchmark-claim-admission.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-invalidation-ledger.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
@@ -8715,6 +8720,74 @@
         "LAGRANGE_CAPTURE_LOGS",
         "LAGRANGE_DEBUG_LOGS",
         "TAP"
+      ]
+    },
+    "test/distributed/harness/__tests__/benchmark-http-connection-lifecycle.test.js": {
+      "files": [
+        "Dockerfile",
+        "README.md",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/README.md",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
+        "examples/scenario-b-risk-decision/lagrange.service.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-ingress.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
+        "test/distributed/harness/benchmark-oltp-attempt-capture.js",
+        "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
+        "test/distributed/harness/benchmark-operation-outcome.js",
+        "test/distributed/harness/benchmark-scenario-a-run.js",
+        "test/distributed/harness/benchmark-workload-dispatch.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/oltp-baseline-dataset.js",
+        "test/distributed/harness/oltp-baseline-transaction-executor.js",
+        "test/distributed/harness/oltp-baseline-workload.js",
+        "test/distributed/harness/oltp-error-classification.js",
+        "test/distributed/harness/oltp-open-loop-step-owner.js",
+        "test/distributed/harness/oltp-paired-retry-owner.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
+        "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
+        "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-call-cell-telemetry.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
+        "test/distributed/harness/scenario-b-dynamic-investigation-oracle.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
+        "test/distributed/reference-client/lagrange-oltp-adapter.js",
+        "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
+        "test/distributed/reference-client/oltp-state-snapshot-shared.js",
+        "test/distributed/reference-client/postgresql-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+      ],
+      "directories": [
+        "data/tidb-comparison",
+        "data/tidb-comparison/forensic",
+        "docs/benchmarks",
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/benchmark-oltp-state-reconciliation.test.js": {
@@ -9620,6 +9693,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -9690,6 +9764,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -9803,6 +9878,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -9885,6 +9961,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -9972,6 +10049,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -10091,6 +10169,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -10154,6 +10233,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -10235,6 +10315,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -10318,6 +10399,7 @@
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-claim-admission.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-invalidation-ledger.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
@@ -10449,6 +10531,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -10976,6 +11059,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -11045,8 +11129,7 @@
         "architecture/contracts/invariants.json",
         "test/distributed/harness/owner-interaction-model.js",
         "test/integration/membership-consistency-integration-test-helpers.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "architecture/contracts",
@@ -11577,6 +11660,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -11638,6 +11722,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -11699,6 +11784,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -11748,6 +11834,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -11797,6 +11884,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12096,6 +12184,7 @@
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-claim-admission.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-invalidation-ledger.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
@@ -12175,6 +12264,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12274,6 +12364,7 @@
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12346,6 +12437,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12413,6 +12505,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12476,6 +12569,7 @@
         "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12564,6 +12658,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -12642,6 +12737,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -13290,6 +13386,7 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-http-service-client.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
         "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
         "test/distributed/harness/benchmark-operation-outcome.js",
@@ -25847,6 +25944,16 @@
         "INGRESS_FUZZ_SEEDS"
       ]
     },
+    "test/raft/raft-rs-backend/raft-rs-read-index-authority.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": {
       "files": [
         "src/partition/partition-mirror-effect-retention.js",
@@ -32621,8 +32728,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/gcp-vm-lifetime.js",
-        "test/shards/primary-classes.json"
+        "test/distributed/harness/gcp-vm-lifetime.js"
       ],
       "directories": [
         "examples/service-data-affinity",
@@ -32750,10 +32856,6 @@
         "test/scripts/agent-tooling-process.test.js",
         "test/scripts/publish-head.test.js",
         "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json",
         "test/solve/probes.test.js"
       ],
       "directories": [
@@ -32853,7 +32955,6 @@
         "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/proof-authority-falsifiers.receipt.json",
         "test/manifests/proof-obligations.json",
-        "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],
@@ -33127,8 +33228,7 @@
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
-        "src/constants/entrypoint.js",
-        "test/shards/primary-classes.json"
+        "src/constants/entrypoint.js"
       ],
       "directories": [
         "data",
@@ -33161,8 +33261,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -33194,8 +33293,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -33241,8 +33339,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -33299,8 +33396,7 @@
         ".gitignore",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/run-classified-test-files.js",
-        "src/rebalancer/move-planner-priority-spread-cure.js",
-        "test/shards/primary-classes.json"
+        "src/rebalancer/move-planner-priority-spread-cure.js"
       ],
       "directories": [
         "data",
@@ -33446,7 +33542,15 @@
     },
     "test/scripts/check-fast-static.test.js": {
       "files": [
+        "package.json",
         "test/scripts/check-fast-static.test.js"
+      ],
+      "env": [
+        "LANG",
+        "LC_ALL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "TZ"
       ]
     },
     "test/scripts/check-file-size-thresholds.test.js": {
@@ -33838,11 +33942,7 @@
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
         "test/query/transaction-coordinator-participant-protocol.test.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "scripts",
@@ -33896,8 +33996,7 @@
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
         "scripts/test-machine-factor.js",
-        "test/address/address-manager.test.js",
-        "test/shards/primary-classes.json"
+        "test/address/address-manager.test.js"
       ],
       "directories": [
         ".githooks",
@@ -33924,8 +34023,11 @@
     "test/scripts/daily-change-selection.test.js": {
       "files": [
         "docs/development/solver-runbook.md",
+        "examples/service-data-affinity/movie-ranking.js",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
@@ -33939,14 +34041,36 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "src/index.js",
+        "src/partition/partition-routing-completeness.js",
+        "src/query/sql-query-engine.js",
+        "src/runtime/component-export-resolution.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
+        "test/active-gate/active-gate-authoritative-repair-convergence.test.js",
+        "test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js",
+        "test/distributed/harness/cluster.js",
+        "test/distributed/harness/scenario-host-topology.js",
+        "test/index-management/queryable-core-j3-local-compound-index-journey.test.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/migration/sql-query-engine-dual-write-mode.test.js",
+        "test/query/distributed-sql-baseline-gaps.test.js",
+        "test/query/sql-query-engine-distributed-transactions.test.js",
+        "test/query/sql-query-engine-transaction-owned-commit-mode.test.js",
+        "test/query/torn-partition-map-routing-completeness.test.js",
+        "test/query/tx-metadata-pgwire-and-result-representation.test.js",
         "test/release/project-hardening-contracts.test.js",
+        "test/scripts/test-primary-classification.test.js",
         "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/primary-classes.json",
+        "test/transaction/queryable-core-j4-locking-read-journey.test.js",
+        "test/transaction/transaction-support.test.js"
       ],
       "directories": [
         "data",
         "docs/development",
+        "examples/service-data-affinity",
         "scripts",
         "scripts/checks",
         "solve/quests",
@@ -34004,10 +34128,13 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/scripts/change-selection-taxonomy.test.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -34208,11 +34335,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "architecture",
@@ -34288,9 +34411,12 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "data",
@@ -34382,6 +34508,70 @@
         "PATH"
       ]
     },
+    "test/scripts/fresh-cone-execution-admission.test.js": {
+      "files": [
+        ".gitignore",
+        ".taprc",
+        "CHANGELOG.md",
+        "dependency-cruiser.config.cjs",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/helper-import-closure.js",
+        "scripts/checks/impact-proof-cone-constants.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-machine-factor.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/shards/impact-contracts.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "examples/service-data-affinity",
+        "scripts",
+        "scripts/checks",
+        "scripts/lab",
+        "solve/quests",
+        "src",
+        "src/test-helpers"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "XDG_CONFIG_HOME"
+      ]
+    },
     "test/scripts/gen-solve-commands-index.test.js": {
       "files": [
         "docs/steering/generated/solve-commands.md",
@@ -34416,8 +34606,7 @@
     "test/scripts/helper-import-closure.test.js": {
       "files": [
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-classified-test-files.js",
-        "test/shards/primary-classes.json"
+        "scripts/run-classified-test-files.js"
       ],
       "directories": [
         "data",
@@ -34696,11 +34885,14 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/shards/convergence-probes.txt",
         "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],
@@ -34846,8 +35038,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/run.js",
-        "test/shards/primary-classes.json"
+        "test/distributed/run.js"
       ],
       "directories": [
         "data",
@@ -34912,8 +35103,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-machine-factor.js"
       ],
       "directories": [
         "data",
@@ -35007,9 +35197,12 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         ".githooks",
@@ -35158,7 +35351,9 @@
         "package-lock.json",
         "package.json",
         "scripts/baselines/unused-exports-ratchet-baseline.json",
+        "scripts/check-cognitive-complexity.js",
         "scripts/check-complexity.js",
+        "scripts/check-duplication.js",
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/file-size-change-ratchet.js",
         "scripts/generate-global-owner-debt-inventory.js",
@@ -35168,6 +35363,7 @@
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/changes/priority-recovery-owner-inventory/inventory.json",
         "src/index.js",
+        "test/scripts/check-fast-static.test.js",
         "test/scripts/metric-report-fixture.js",
         "test/shards/impact-graph-seal.json"
       ],
@@ -35337,8 +35533,7 @@
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
         "test/distributed/run.js",
-        "test/distributed/scenarios/public-path-baseline-helpers.js",
-        "test/shards/primary-classes.json"
+        "test/distributed/scenarios/public-path-baseline-helpers.js"
       ],
       "directories": [
         "architecture",
@@ -35464,8 +35659,7 @@
         "package.json",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/run-classified-test-files.js",
-        "src/test-helpers/tap.js",
-        "test/shards/primary-classes.json"
+        "src/test-helpers/tap.js"
       ],
       "directories": [
         "data",
@@ -35569,8 +35763,7 @@
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "test/shards/primary-classes.json"
+        "scripts/select-change-tests.js"
       ],
       "directories": [
         "data",
@@ -35596,8 +35789,7 @@
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
-        "test/distributed/config/local.json",
-        "test/shards/primary-classes.json"
+        "test/distributed/config/local.json"
       ],
       "directories": [
         "architecture/contracts/evidence",
@@ -35644,8 +35836,7 @@
         "scripts/select-proof-cone.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/public-api.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "scripts",
@@ -35653,6 +35844,72 @@
         "src",
         "src/test-helpers",
         "test"
+      ]
+    },
+    "test/scripts/proof-continuation-exit75.test.js": {
+      "files": [
+        ".gitignore",
+        ".taprc",
+        "CHANGELOG.md",
+        "dependency-cruiser.config.cjs",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/helper-import-closure.js",
+        "scripts/checks/impact-proof-cone-constants.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/test-primary-classification.js",
+        "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/test-subsystem-classification-constants.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-machine-factor.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/shards/impact-contracts.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "examples/service-data-affinity",
+        "scripts",
+        "scripts/checks",
+        "scripts/lab",
+        "solve/quests",
+        "src",
+        "src/test-helpers"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "XDG_CONFIG_HOME"
       ]
     },
     "test/scripts/proof-machinery-placement.test.js": {
@@ -35716,8 +35973,7 @@
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
-        "src/constants/entrypoint.js",
-        "test/shards/primary-classes.json"
+        "src/constants/entrypoint.js"
       ],
       "directories": [
         "data",
@@ -35769,8 +36025,7 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
-        "scripts/test-execution-sections.js",
-        "test/shards/primary-classes.json"
+        "scripts/test-execution-sections.js"
       ],
       "directories": [
         "data",
@@ -35832,9 +36087,12 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         ".githooks",
@@ -35954,7 +36212,11 @@
         "src/cli/admin-cli-render-methods.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "src/raft/raft-rs-binding-owner.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "src/utils/canonical-json-data.js",
         "src/utils/certification-evidence-record.js",
         "test/distributed/harness/scenario-certification.js",
@@ -36061,8 +36323,7 @@
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
-        "src/public-api.js",
-        "test/shards/primary-classes.json"
+        "src/public-api.js"
       ],
       "directories": [
         "data",
@@ -36083,8 +36344,7 @@
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
-        "src/constants/entrypoint.js",
-        "test/shards/primary-classes.json"
+        "src/constants/entrypoint.js"
       ],
       "directories": [
         "data",
@@ -36121,8 +36381,7 @@
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
-        "src/public-api.js",
-        "test/shards/primary-classes.json"
+        "src/public-api.js"
       ],
       "directories": [
         "data",
@@ -36201,8 +36460,7 @@
         "scripts/solve/landing-lock.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/partition/partition-service.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "architecture",
@@ -36238,8 +36496,7 @@
         "test/bootstrap/_min-test.test.js",
         "test/examples/service-compiler-account-summary-parity.test.js",
         "test/integration/admin-cdc-propagation.integration.test.js",
-        "test/scripts/exact-election-evidence-same-turn-model-contract.test.js",
-        "test/shards/primary-classes.json"
+        "test/scripts/exact-election-evidence-same-turn-model-contract.test.js"
       ],
       "directories": [
         "scripts",
@@ -36431,7 +36688,6 @@
         "src/query/sql-query-engine.js",
         "src/rebalancer/move-planner.js",
         "test/address/address-manager.test.js",
-        "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],
@@ -36450,6 +36706,7 @@
     },
     "test/scripts/selected-obligation-prerequisites.test.js": {
       "files": [
+        ".gitignore",
         ".taprc",
         "CHANGELOG.md",
         "dependency-cruiser.config.cjs",
@@ -36497,6 +36754,10 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/address/address-manager.test.js",
         "test/compatibility/pgwire-client-compat.test.js",
         "test/distributed/harness/__tests__/distributed-failure-analyzer-load-metrics-fallback.test.js",
@@ -36513,7 +36774,6 @@
         "test/scripts/publish-head.test.js",
         "test/scripts/summarize-distributed-failure-report.test.js",
         "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json",
         "test/shards/resource-classes.json"
       ],
       "directories": [
@@ -36554,7 +36814,6 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
-        "test/shards/primary-classes.json",
         "test/shards/selection-golden-corpus.json"
       ],
       "directories": [
@@ -36748,6 +37007,9 @@
     },
     "test/scripts/test-placement-lab-split.test.js": {
       "files": [
+        ".gitignore",
+        "README.md",
+        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -36758,10 +37020,14 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js"
+        "scripts/test-machine-factor.js",
+        "test/shards/impact-graph-seal.json"
       ],
       "directories": [
-        "scripts"
+        "data/storage-load",
+        "scripts",
+        "src",
+        "test/scripts"
       ],
       "env": [
         "APPDATA",
@@ -36773,7 +37039,9 @@
     },
     "test/scripts/test-placement.test.js": {
       "files": [
+        ".gitignore",
         "README.md",
+        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -36790,12 +37058,14 @@
         "test/query/budget-limit-error.test.js",
         "test/query/distributed-merge-engine.test.js",
         "test/scripts/check-operation-dispatch-completion-owner.test.js",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-graph-seal.json"
       ],
       "directories": [
         "data/storage-load",
         "scripts",
-        "test"
+        "src",
+        "test",
+        "test/scripts"
       ],
       "env": [
         "APPDATA",
@@ -36827,8 +37097,7 @@
         "test/service/q3-call-shard-paged-execution.test.js",
         "test/service/q4-call-bounded-structured-partials.test.js",
         "test/service/q5-service-cell-v2-default-multi-operation.test.js",
-        "test/shards/convergence-probes.txt",
-        "test/shards/primary-classes.json"
+        "test/shards/convergence-probes.txt"
       ],
       "directories": [
         "test/bootstrap",
@@ -36851,8 +37120,7 @@
     },
     "test/scripts/test-subsystem-repository-index.test.js": {
       "files": [
-        ".gitignore",
-        "test/shards/primary-classes.json"
+        ".gitignore"
       ],
       "directories": [
         "data",
@@ -36939,10 +37207,7 @@
         "test/distributed/harness/container-memory-working-set.js",
         "test/manifests/proof-obligations.json",
         "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-graph-seal.json"
       ],
       "directories": [
         ".githooks",
@@ -36995,8 +37260,7 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
-        "test/address/address-manager.test.js",
-        "test/shards/primary-classes.json"
+        "test/address/address-manager.test.js"
       ],
       "directories": [
         "scripts"
@@ -37712,11 +37976,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "docs",
@@ -37794,8 +38054,7 @@
         "scripts/solve/landing-lock.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "test/guidelines/release-gate.md",
-        "test/shards/impact-contracts.json",
-        "test/shards/primary-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         "scripts",
@@ -37864,11 +38123,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/shards/impact-contracts.json",
-        "test/shards/impact-graph-seal.json",
-        "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
-        "test/shards/subsystem-classes.json"
+        "test/shards/impact-contracts.json"
       ],
       "directories": [
         ".github/workflows",
@@ -38371,6 +38626,13 @@
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
+      ]
+    },
+    "test/transport/package-deployment-congestion-handoff.test.js": {
+      "files": [
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/rebalancer/rebalance-coordinator-recovery-helper.js",
+        "src/transport/transport-error-codes.js"
       ]
     },
     "test/transport/raft-frame-liveness-residual.integration.test.js": {

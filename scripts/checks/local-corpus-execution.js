@@ -20,6 +20,8 @@ import {
 import {executeWithContinuation} from '../test-execution-retention.js';
 
 const stringSplit = Function.call.bind(String.prototype.split);
+const stringIncludes = Function.call.bind(String.prototype.includes);
+const stringTrim = Function.call.bind(String.prototype.trim);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arraySome = Function.call.bind(Array.prototype.some);
@@ -50,6 +52,7 @@ const LOCAL_CORPUS_ROUND_FILES = '.round.files';
 // whose own owners it changed is not used.
 const LOCAL_CORPUS_CHANGED = Object.freeze(['diff', '--name-only']);
 const FIRST_PARENT = '^1';
+const AUTHORITY_REFUSED_MARKER = 'the authority refused';
 
 // What a merged head changed, or null when git cannot say (then any
 // continuation is refused as possibly changing its own owners).
@@ -138,7 +141,7 @@ function localCorpusReportedRun({root, base, head, coneOwed, attempt}) {
  */
 export function executeLocalCorpus({root, head, base, coneOwed, run, now,
   waitForLoad = waitForLoadHeadroomSync}) {
-  const attempt = {args: [], gated: null, runs: []};
+  const attempt = {args: [], gated: null, runs: [], authorityRefusal: null};
   const gate = (list, env) => localCorpusGate({root, head, run, attempt}, list, env);
   const status = executeWithContinuation({
     checkoutRoot: root,
@@ -149,7 +152,13 @@ export function executeLocalCorpus({root, head, base, coneOwed, run, now,
     plan: {changedPaths: mergedHeadPaths(root, head)},
     now,
     waitForLoad,
-    log: (line) => process.stdout.write(line),
+    log: (line) => {
+      const text = String(line);
+      if (stringIncludes(text, AUTHORITY_REFUSED_MARKER)) {
+        attempt.authorityRefusal = stringTrim(text);
+      }
+      process.stdout.write(line);
+    },
     runCone: (outstanding, {env}) => {
       fs.writeFileSync(`${base}${LOCAL_CORPUS_ROUND_FILES}`,
         `${arrayJoin(outstanding, NEWLINE)}${NEWLINE}`);
@@ -165,5 +174,7 @@ export function executeLocalCorpus({root, head, base, coneOwed, run, now,
     run: (env) => gate(`${base}${LOCAL_CORPUS_SUFFIX.FILES}`, env),
     outputs: null,
   });
+  attempt.authorityRefused = status !== EXIT_SUCCESS &&
+    attempt.gated?.status === EXIT_SUCCESS && attempt.authorityRefusal !== null;
   return {status, attempt};
 }

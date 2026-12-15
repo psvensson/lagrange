@@ -1,35 +1,12 @@
-/**
- * The test execution report: the one machine-readable account of what a proof
- * run executed, written by the runner side and validated by the proof
- * authority before any passing receipt is minted (proof-receipt-bound-to-
- * validated-execution).
- *
- * A report is assembled from runner SECTIONS. Every scripts/run-test-files.js
- * process whose environment names a sections file (EXECUTION_SECTIONS_ENV)
- * appends one `start` line before it runs anything - the checkout it runs in
- * and the files it was given - and one `end` line after its last attempt:
- * every file's result with its assertion count, every attempt of a retried
- * file, and the exit status. A start without its end is a truncated run.
- *
- * The producer (the release proof, the push gate, the local corpus) wraps the
- * sections with the candidate it set out to prove, the commands it ran with
- * their exit statuses, the planned corpus manifest and any durable proof it
- * lawfully reused. The authority recomputes every verdict from the per-file
- * results and the runs, never from a producer's summary. The ceiling: the
- * sections and the report are written by the producer's own processes and are
- * not signed, so the report is evidence the producer's run recorded, not an
- * attestation; the receipt's reportDigest is an audit pointer to it. The
- * planned manifest is the producer's (scripts/plan-test-lane.js
- * wholeCorpusFiles); the authority does not recompute it.
- *
- * A report may carry one CONTINUATION (execution-obligation-continuation) or,
- * for non-receipt-minting units, one DELTA CONTINUATION (`deltaContinuation`).
- * Exact-SHA receipts (`allowDelta: false`) always refuse delta reports.
- *
- * This module is the one owner of the schema, the writer and the validator.
- * It imports only node built-ins, git invocation, and its leaf continuation
- * module, so the runner, the producers and the authority can all hold it.
- */
+// The test execution report: machine-readable account of what a proof run
+// executed, written by the runner side and validated by the proof authority
+// before any passing receipt is minted (proof-receipt-bound-to-validated-execution).
+// Runner processes append `start`, `file`, and `end` sections (a start without
+// an end is truncated); producers wrap candidate, commands, planned manifest,
+// reused proofs, and optional continuation / deltaContinuation. The authority
+// recomputes every verdict from per-file results and runs. Exact-SHA receipts
+// (`allowDelta: false`) always refuse delta reports. Imports only node built-ins,
+// git invocation, and the leaf continuation module.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -82,7 +59,14 @@ const DETAIL = Object.freeze({
   NO_IDENTITY: 'none',
   UNNAMED_COMMAND: 'command',
   UNKNOWN_HEAD: 'unknown',
+  MALFORMED_SECTION: 'malformed execution section',
+  SECTION_NOT_OBJECT: 'section line is not a JSON object',
+  SECTION_INVALID_RECORD: 'section record missing valid runId or kind',
 });
+const VALID_RUN_SECTION_KINDS = new Set([
+  SECTION_KIND.START, SECTION_KIND.FILE, SECTION_KIND.END,
+]);
+const MALFORMED_SECTION_PREFIX = 'malformed-section-line-';
 
 // How a proof contract treats a file that failed and then passed on its one
 // standalone retry. REFUSE: no receipt. ADMIT_QUALIFIED: a receipt that
@@ -106,6 +90,7 @@ const EXECUTION_PROBLEM = Object.freeze({
   RUN_FAILED: 'execution-report-run-failed',
   RUN_TRUNCATED: 'execution-report-run-truncated',
   RUN_OTHER_CHECKOUT: 'execution-report-run-other-checkout',
+  SECTION_MALFORMED: 'execution-report-section-malformed',
   PLANNED_FILE_FAILED: 'execution-report-planned-file-failed',
   PLANNED_FILE_NOT_EXECUTED: 'execution-report-planned-file-not-executed',
   ZERO_ASSERTION_PASS: 'execution-report-zero-assertion-pass',
@@ -204,23 +189,40 @@ function fileResultRecord(first, retry = null) {
   return {file: first.file, ok: decisive.ok, assertions: decisive.assertions, attempts};
 }
 
-function readSectionLines(file) {
+function parseSectionEntry(line, lineNumber) {
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch (error) {
+    return {malformed: {line: lineNumber, detail: error.message}};
+  }
+  if (!isPlainObject(parsed)) {
+    return {malformed: {line: lineNumber, detail: DETAIL.SECTION_NOT_OBJECT}};
+  }
+  if (parsed.kind === SECTION_KIND.GATE) return {section: parsed};
+  if (!isNonEmptyString(parsed.runId) || !VALID_RUN_SECTION_KINDS.has(parsed.kind)) {
+    return {malformed: {line: lineNumber, detail: DETAIL.SECTION_INVALID_RECORD}};
+  }
+  return {section: parsed};
+}
+
+function parseSectionLines(file) {
   let text;
   try {
     text = fs.readFileSync(file, UTF8);
   } catch {
-    return [];
+    return {sections: [], malformed: []};
   }
   const sections = [];
-  for (const line of text.split(NEWLINE)) {
-    if (line.trim() === '') continue;
-    try {
-      sections.push(JSON.parse(line));
-    } catch {
-      // A half-written line is not a section; its run then has no end.
-    }
+  const malformed = [];
+  const lines = text.split(NEWLINE);
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].trim() === '') continue;
+    const outcome = parseSectionEntry(lines[index], index + 1);
+    if (outcome.malformed) malformed.push(outcome.malformed);
+    else sections.push(outcome.section);
   }
-  return sections;
+  return {sections, malformed};
 }
 
 function sectionFields(section, run) {
@@ -239,26 +241,27 @@ function sectionFields(section, run) {
   return {};
 }
 
-/**
- * Pair every runner's start with its end. A start without an end stays,
- * marked incomplete: it is the evidence of a truncated run, and the files it
- * settled before it was cut short stay with it.
- * @param {string} file
- * @return {Object[]}
- */
+// Pair every runner's start with its end; keep truncated runs and malformed
+// section records so admission never silently drops corrupted lines.
 function readExecutionRuns(file) {
   const runs = new Map();
-  for (const section of readSectionLines(file)) {
-    if (typeof section?.runId !== 'string') continue;
+  const {sections, malformed} = parseSectionLines(file);
+  for (const section of sections) {
+    if (section.kind === SECTION_KIND.GATE) continue;
     const run = runs.get(section.runId) || {runId: section.runId, complete: false};
     Object.assign(run, sectionFields(section, run));
     runs.set(section.runId, run);
+  }
+  for (const entry of malformed) {
+    const runId = `${MALFORMED_SECTION_PREFIX}${entry.line}`;
+    runs.set(runId, {runId, complete: false, malformedSection: true, line: entry.line,
+      detail: entry.detail});
   }
   return [...runs.values()];
 }
 
 function readGateSections(file) {
-  return readSectionLines(file).filter((section) => section?.kind === SECTION_KIND.GATE);
+  return parseSectionLines(file).sections.filter((section) => section.kind === SECTION_KIND.GATE);
 }
 
 /**
@@ -342,6 +345,11 @@ function hasProducerIdentity(producer) {
     isNonEmptyString(producer.id);
 }
 
+function isValidReportRun(run) {
+  return isWellFormedRun(run) ||
+    (isPlainObject(run) && isNonEmptyString(run.runId) && run.malformedSection === true);
+}
+
 function partialFields(report) {
   const missing = [];
   if (!isPlainObject(report.candidate)) missing.push(REPORT_FIELD.CANDIDATE);
@@ -353,7 +361,7 @@ function partialFields(report) {
   if (!isList(report.planned) || !report.planned.every(isNonEmptyString)) {
     missing.push(REPORT_FIELD.PLANNED);
   }
-  if (!isList(report.runs) || !report.runs.every(isWellFormedRun)) {
+  if (!isList(report.runs) || !report.runs.every(isValidReportRun)) {
     missing.push(REPORT_FIELD.RUNS);
   }
   if (!isList(report.reusedProofs)) missing.push(REPORT_FIELD.REUSED_PROOFS);
@@ -422,26 +430,28 @@ function runCheckoutProblem(run, sha) {
     `${run.runId} ran in ${checkout?.head ?? DETAIL.UNKNOWN_HEAD} (clean=${checkout?.clean})`)];
 }
 
+function singleRunProblems(run, sha, continuation) {
+  if (run?.malformedSection === true) {
+    return [problem(EXECUTION_PROBLEM.SECTION_MALFORMED,
+      `${run.runId}: ${run.detail ?? DETAIL.MALFORMED_SECTION}`)];
+  }
+  const problems = continuation.allowedPriorRuns.has(run?.runId) ? [] :
+    runCheckoutProblem(run, sha);
+  const forgiven = continuation.forgivenRuns.has(run?.runId);
+  if (run?.complete !== true) {
+    if (!forgiven) problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
+    return problems;
+  }
+  if (run.exitStatus !== 0 && !forgiven) {
+    problems.push(problem(EXECUTION_PROBLEM.RUN_FAILED, `${run.runId} exited ${run.exitStatus}`));
+  }
+  return problems;
+}
+
 // Every run, complete or cut short, forgiven or not, is checked for where it
 // ran: a forgiven run is forgiven its failure, never its identity.
 function runProblems(runs, sha, continuation) {
-  const problems = [];
-  for (const run of runs) {
-    if (!continuation.allowedPriorRuns.has(run?.runId)) {
-      problems.push(...runCheckoutProblem(run, sha));
-    }
-    if (run?.complete !== true) {
-      if (!continuation.forgivenRuns.has(run?.runId)) {
-        problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
-      }
-      continue;
-    }
-    if (run.exitStatus !== 0 && !continuation.forgivenRuns.has(run.runId)) {
-      problems.push(problem(EXECUTION_PROBLEM.RUN_FAILED,
-        `${run.runId} exited ${run.exitStatus}`));
-    }
-  }
-  return problems;
+  return runs.flatMap((run) => singleRunProblems(run, sha, continuation));
 }
 
 function attemptsOf(result) {
@@ -529,7 +539,8 @@ function outstandingObligations(report, {sha}) {
 
 function continuationPlan(report, {sha, tree, planned, allowDelta = false}) {
   const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
-  if (shapeProblems(report).length > 0 || !hasValidContinuationShape(report, sha)) {
+  if (shapeProblems(report).length > 0 || !hasValidContinuationShape(report, sha) ||
+      report.runs.some((run) => run?.malformedSection === true)) {
     return refuse(CONTINUATION_REFUSAL.UNREADABLE);
   }
   if (candidateProblems(report.candidate, {sha, tree}).length > 0 ||
@@ -773,13 +784,14 @@ function receiptExecutionStructureProblems({execution, outcome, contract} = {}) 
 }
 
 export {
-  AUTOMATIC_RERUN_MAX_FILES, CONTINUATION_COMMAND_LABEL, CONTINUATION_OUTCOME, CONTINUATION_REFUSAL,
-  CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL, EXECUTION_PROBLEM, EXECUTION_REPORT_PATH,
-  EXECUTION_REPORT_SCHEMA, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
-  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, RETRY_POLICY, SECTION_KIND,
-  TAP_ASSERTIONS_FAILED, TEST_EXECUTION_OBLIGATION, appendExecutionSection, buildExecutionReport,
-  citesContractProof, continuationPlan, describeCheckout, executionReportProblems, fileResultRecord,
-  hasProducerIdentity, isHexDigest, isNonEmptyString, openExecutionSections, outstandingObligations,
-  readExecutionReport, readExecutionRuns, readGateSections, receiptExecutionStructureProblems,
-  receiptIdentityProblems, writeExecutionReport,
+  AUTOMATIC_RERUN_MAX_FILES, CONTINUATION_COMMAND_LABEL, CONTINUATION_OUTCOME,
+  CONTINUATION_REFUSAL, CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL,
+  EXECUTION_PROBLEM, EXECUTION_REPORT_PATH, EXECUTION_REPORT_SCHEMA, EXECUTION_SECTIONS_ENV,
+  EXECUTION_SECTIONS_PATH, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, RETRY_POLICY,
+  SECTION_KIND, TAP_ASSERTIONS_FAILED, TEST_EXECUTION_OBLIGATION, appendExecutionSection,
+  buildExecutionReport, citesContractProof, continuationPlan, describeCheckout,
+  executionReportProblems, fileResultRecord, hasProducerIdentity, isHexDigest, isNonEmptyString,
+  openExecutionSections, outstandingObligations, readExecutionReport, readExecutionRuns,
+  readGateSections, receiptExecutionStructureProblems, receiptIdentityProblems,
+  writeExecutionReport,
 };

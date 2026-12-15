@@ -11,6 +11,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import {requiresInventoryRefresh} from '../generate-integration-metadata.js';
+import {METRIC_GENERATED_OUTPUTS} from '../metric-report-constants.js';
 import {waitForLoadHeadroomSync} from '../checks/wait-for-load-headroom.js';
 import {
   HEADROOM, formatThermalOutcome, waitForThermalHeadroom,
@@ -69,12 +70,7 @@ const SOURCE_OWNER_INDEX_PATHSPEC = ':(glob)src/**/INDEX.md';
 const LAND_LOCK_TIMEOUT_REFUSAL =
   'land: could not acquire the landing lock in this worktree\'s git directory; ' +
   'another landing in this worktree is in progress';
-const GENERATED_INVENTORY_PATHS = Object.freeze([
-  'test/shards/primary-classes.json',
-  'test/shards/resource-classes.json',
-  'test/shards/subsystem-classes.json',
-  'test/shards/impact-graph-seal.json',
-]);
+const GENERATED_INVENTORY_PATHS = Object.freeze([...METRIC_GENERATED_OUTPUTS]);
 const SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
 // The commit-time checks: `.githooks/pre-commit` over the staged index
 // (file-size ratchets, guideline audits, lint).

@@ -2682,6 +2682,26 @@
         "test/runtime/wasm-driver-contract-conformance.test.js",
         "test/node/call-cell-receiver-phase-telemetry.test.js"
       ]
+    },
+    "partition-routing-completeness": {
+      "description": "Complete table partition-map enforcement across partition routing, distributed writes, SQL locking reads, and global-index partition discovery requires every routing consumer and unit/journey witness to supply and verify complete partition maps.",
+      "owners": [
+        "src/partition/partition-routing-completeness.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/sql-locking-read-execution.js",
+        "src/index-management/global-index-partition-discovery.js"
+      ],
+      "tests": [
+        "test/query/torn-partition-map-routing-completeness.test.js",
+        "test/transaction/queryable-core-j4-locking-read-journey.test.js",
+        "test/index-management/queryable-core-j3-local-compound-index-journey.test.js",
+        "test/migration/sql-query-engine-dual-write-mode.test.js",
+        "test/query/distributed-sql-baseline-gaps.test.js",
+        "test/query/sql-query-engine-distributed-transactions.test.js",
+        "test/query/sql-query-engine-transaction-owned-commit-mode.test.js",
+        "test/query/tx-metadata-pgwire-and-result-representation.test.js",
+        "test/transaction/transaction-support.test.js"
+      ]
     }
   },
   "coupledPairs": {
