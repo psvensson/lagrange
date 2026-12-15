@@ -384,7 +384,7 @@ function resolveContinuedRedirectStep(
     candidateIndex, executionOptions, executor, followRetryDecision, forRead, partitionId, response,
   } = context;
   if (isDeferredImplicitBeginCutoverPause(executionOptions, redirectResponse)) {
-    return {action: REDIRECT_STEP_ACTION.BREAK};
+    return {action: REDIRECT_STEP_ACTION.BREAK, extendReadAttempts: forRead === true};
   }
   const redirectRetryDecision = executor.resolveControlPlaneWriteRetryDecision(
     partitionId, redirectResponse, forRead, transport);

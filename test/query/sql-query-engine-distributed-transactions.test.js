@@ -1395,7 +1395,12 @@ test('volatile readOnly fast-path and zero-write commit safety', async (t) => {
     autoStartDistributedTransactionRecovery: false,
     messageRouter: {async deliver(address, msg) {
       const pid = address.split('/').at(-1);
-      if (msg.type !== 'TRANSACTION') return buildDeliveryEnvelope(ack, {success: true, rows: [{id: '1'}]});
+      if (msg.type !== 'TRANSACTION') {
+        if (msg.implicitBegin === true) {
+          ops.push({partitionId: pid, op: 'QUERY', implicitBegin: true});
+        }
+        return buildDeliveryEnvelope(ack, {success: true, rows: [{id: '1'}]});
+      }
       ops.push({partitionId: pid, op: msg.operation, hasDigest: Boolean(msg.decisionDigest)});
       return buildDeliveryEnvelope(ack, answerParticipantTransactionRequest(msg, pid));
     }},
@@ -1423,7 +1428,8 @@ test('volatile readOnly fast-path and zero-write commit safety', async (t) => {
     {operationId: 'op-w1', sql: 'UPDATE warehouse SET v = 1 WHERE id = 1', partitionIds: ['w-p1']},
     async () => ({success: true, affectedRows: 1}));
   t.equal((await engine.executeQuery('COMMIT', [], {sessionId: 'promo-s'})).success, true);
-  t.equal(ops.filter((e) => e.partitionId === 'w-p1' && e.op === 'BEGIN').length, 1);
+  t.equal(ops.filter((e) => e.partitionId === 'w-p1' && e.op === 'BEGIN').length, 0);
+  t.equal(ops.filter((e) => e.partitionId === 'w-p1' && e.implicitBegin === true).length, 1);
   t.same(ops.filter((e) => e.op === 'PREPARE').map((e) => e.partitionId), ['w-p1']);
   ops.length = 0;
   await engine.executeQuery('BEGIN', [], {sessionId: 'fu-s'});

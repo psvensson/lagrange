@@ -86,10 +86,11 @@ function selectTableEpochEntries(engine, ast) {
 }
 
 function canDeferSelectBegin(lockingRead, ast, allParticipants) {
-  if (!lockingRead || allParticipants.length <= 1) return true;
-  return (ast.limit === undefined || ast.limit === null) &&
-    !(Array.isArray(ast.joins) && ast.joins.length > 0) &&
-    !hasSubqueryCteOrCompound(ast);
+  if (!lockingRead) return true;
+  const hasJoins = Array.isArray(ast.joins) && ast.joins.length > 0;
+  const hasLimit = ast.limit !== undefined && ast.limit !== null;
+  return !hasJoins && !hasSubqueryCteOrCompound(ast) &&
+    ast.limit !== 0 && (!hasLimit || allParticipants.length <= 1);
 }
 
 function selectEnlistOptions(lockingRead, deferBeginToStatement, opts) {

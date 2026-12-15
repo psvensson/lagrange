@@ -606,6 +606,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
                 return settle(redirectStep.result);
               }
               if (redirectStep.action === REDIRECT_STEP_ACTION.BREAK) {
+                currentMaxAttempts = resolveNextReadAttemptLimit(
+                  currentMaxAttempts, attempt, redirectStep);
                 break;
               }
               continue;

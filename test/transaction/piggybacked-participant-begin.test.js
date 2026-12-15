@@ -73,18 +73,24 @@ const SIMPLE_SCHEMA = Object.freeze({
   tableConstraints: [],
 });
 
-async function startRealLeaderPartition(tmpDir, {partitionId, tableName, systemCache}) {
+async function startRealLeaderPartition(
+  tmpDir,
+  {
+    partitionId, tableName, systemCache, nodeId = NODE_ID,
+    keyRange = {start: null, end: null}, schema = SIMPLE_SCHEMA,
+  },
+) {
   const service = new PartitionService(withFoundingStamp({
     partitionId,
     tableId: tableName,
     tableName,
     replicaId: `${partitionId}-r1`,
     replicaIds: [`${partitionId}-r1`],
-    nodeId: NODE_ID,
+    nodeId,
     systemTableCache: systemCache,
     dbPath: path.join(tmpDir, `${partitionId}.db`),
-    keyRange: {start: null, end: null},
-    schema: SIMPLE_SCHEMA,
+    keyRange,
+    schema,
   }));
   await service.initialize();
   service.startElection();
@@ -94,12 +100,73 @@ async function startRealLeaderPartition(tmpDir, {partitionId, tableName, systemC
   return service;
 }
 
-async function withMultiPartitionWorld(tableNames, run, routerOptions = {}) {
+async function withCustomMultiPartitionWorld(worldSpec, run, routerOptions = {}) {
   ConfigurationManager.resetInstance();
   LoggingService.resetInstance();
   ConfigurationManager.getInstance().initialize({node: {id: NODE_ID}});
   LoggingService.getInstance().initialize({level: 'fatal'});
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'piggyback-begin-'));
+  const {tables, partitions, servicesRows, extraEngineOptions = {}} = worldSpec;
+  const systemCache = createMockSystemCache(tables, partitions, servicesRows);
+  const gateway = createTransactionPersistenceGateway();
+  const tableByName = new Map(tables.map((t) => [t.table_name, t]));
+  const services = new Map();
+  for (const part of partitions) {
+    const tableDef = tableByName.get(part.table_name);
+    const svc = await startRealLeaderPartition(tmpDir, {
+      partitionId: part.partition_id,
+      tableName: part.table_name,
+      systemCache,
+      nodeId: part.service_node_id ?? NODE_ID,
+      keyRange: {start: part.partition_key_start ?? null, end: part.partition_key_end ?? null},
+      schema: tableDef?.schema ?? SIMPLE_SCHEMA,
+    });
+    services.set(part.partition_id, svc);
+  }
+  const deliveries = [];
+  const messageRouter = {
+    async deliver(address, message) {
+      const partitionId = address.split('/')[2];
+      const copy = structuredClone(message);
+      deliveries.push({address, partitionId, message: copy});
+      if (typeof routerOptions.intercept === 'function') {
+        const intercepted = await routerOptions.intercept(partitionId, copy, services, address);
+        if (intercepted !== undefined) {
+          return intercepted;
+        }
+      }
+      const svc = services.get(partitionId);
+      const answer = await svc.handleApplicationMessage(copy);
+      return buildDeliveryEnvelope({acknowledged: true}, answer);
+    },
+  };
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache,
+    messageRouter,
+    controlPlaneSystemTableGateway: gateway,
+    autoStartDistributedTransactionRecovery: false,
+    unrefRetryDelayTimers: true,
+    logger: QUIET_LOGGER,
+    ...extraEngineOptions,
+  });
+  engine.transactionCoordinator.sleep = async () => {};
+  engine.transactionCoordinator.logger = QUIET_LOGGER;
+  try {
+    return await run({engine, gateway, services, deliveries, partitions, systemCache});
+  } finally {
+    await engine.shutdown();
+    for (const svc of services.values()) {
+      await svc.shutdown();
+    }
+    gateway.db.close();
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+    ConfigurationManager.resetInstance();
+    LoggingService.resetInstance();
+  }
+}
+
+async function withMultiPartitionWorld(tableNames, run, routerOptions = {}) {
   const tables = tableNames.map((tableName) => ({
     table_id: tableName,
     table_name: tableName,
@@ -125,57 +192,7 @@ async function withMultiPartitionWorld(tableNames, run, routerOptions = {}) {
     address: `${NODE_ID}/partition/${p.partition_id}`,
     status: 'active',
   }));
-  const systemCache = createMockSystemCache(tables, partitions, servicesRows);
-  const gateway = createTransactionPersistenceGateway();
-  const services = new Map();
-  for (const part of partitions) {
-    const svc = await startRealLeaderPartition(tmpDir, {
-      partitionId: part.partition_id,
-      tableName: part.table_name,
-      systemCache,
-    });
-    services.set(part.partition_id, svc);
-  }
-  const deliveries = [];
-  const messageRouter = {
-    async deliver(address, message) {
-      const partitionId = address.split('/')[2];
-      const copy = structuredClone(message);
-      deliveries.push({partitionId, message: copy});
-      if (typeof routerOptions.intercept === 'function') {
-        const intercepted = await routerOptions.intercept(partitionId, copy, services);
-        if (intercepted !== undefined) {
-          return intercepted;
-        }
-      }
-      const svc = services.get(partitionId);
-      const answer = await svc.handleApplicationMessage(copy);
-      return buildDeliveryEnvelope({acknowledged: true}, answer);
-    },
-  };
-  const engine = new SQLQueryEngine({
-    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-    systemCache,
-    messageRouter,
-    controlPlaneSystemTableGateway: gateway,
-    autoStartDistributedTransactionRecovery: false,
-    unrefRetryDelayTimers: true,
-    logger: QUIET_LOGGER,
-  });
-  engine.transactionCoordinator.sleep = async () => {};
-  engine.transactionCoordinator.logger = QUIET_LOGGER;
-  try {
-    return await run({engine, gateway, services, deliveries, partitions});
-  } finally {
-    await engine.shutdown();
-    for (const svc of services.values()) {
-      await svc.shutdown();
-    }
-    gateway.db.close();
-    fs.rmSync(tmpDir, {recursive: true, force: true});
-    ConfigurationManager.resetInstance();
-    LoggingService.resetInstance();
-  }
+  return withCustomMultiPartitionWorld({tables, partitions, servicesRows}, run, routerOptions);
 }
 
 test('Positive witness: TPC-C payment-style 4-partition read/write tx sends 0 separate PARTICIPANT_BEGIN RPCs and commits with exact visibility', async () => {
@@ -705,4 +722,452 @@ test('Statement failure after implicitBegin marks participant ACTIVE (no duplica
       return undefined;
     },
   });
+});
+
+test('Regression: cross-partition UNIQUE violation before delivery does not strand participant and allows COMMIT', async () => {
+  const uniqueUsersSchema = {
+    columns: [
+      {name: 'id', type: 'TEXT', primaryKey: true},
+      {name: 'email', type: 'TEXT', unique: true},
+    ],
+    primaryKey: ['id'],
+    tableConstraints: [],
+  };
+  const tables = [{
+    table_id: 'users',
+    table_name: 'users',
+    primaryKey: 'id',
+    partition_key: 'id',
+    partition_key_type: 'TEXT',
+    active_partition_version: 1,
+    schema: uniqueUsersSchema,
+  }];
+  const partitions = [
+    {
+      partition_id: 'users-p1',
+      table_id: 'users',
+      table_name: 'users',
+      partition_key_start: null,
+      partition_key_end: 'm',
+      partition_version: 1,
+      leader_node_id: NODE_ID,
+    },
+    {
+      partition_id: 'users-p2',
+      table_id: 'users',
+      table_name: 'users',
+      partition_key_start: 'm',
+      partition_key_end: null,
+      partition_version: 1,
+      leader_node_id: NODE_ID,
+    },
+  ];
+  const servicesRows = partitions.map((p) => ({
+    service_id: `${p.partition_id}-r1`,
+    service_type: 'partition',
+    partition_id: p.partition_id,
+    node_id: NODE_ID,
+    raft_role: 'leader',
+    address: `${NODE_ID}/partition/${p.partition_id}`,
+    status: 'active',
+  }));
+
+  await withCustomMultiPartitionWorld(
+    {tables, partitions, servicesRows},
+    async ({engine, services, deliveries}) => {
+    // Seed existing row on users-p1 outside transaction
+      assert.equal((await engine.executeQuery(
+        'INSERT INTO users (id, email) VALUES (?, ?)', ['a1', 'taken@example.com'],
+      )).success, true);
+
+      deliveries.length = 0;
+      const sessionId = 'cross-part-unique-tx';
+      const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+      assert.equal(begun.success, true);
+
+      // Valid write on users-p1
+      const firstInsert = await engine.executeQuery(
+        'INSERT INTO users (id, email) VALUES (?, ?)', ['b1', 'fresh@example.com'], {sessionId},
+      );
+      assert.equal(firstInsert.success, true, firstInsert.error);
+
+      // Cross-partition UNIQUE violation targeting users-p2: fails in coordinator check before QUERY reaches users-p2
+      const duplicateInsert = await engine.executeQuery(
+        'INSERT INTO users (id, email) VALUES (?, ?)', ['z1', 'taken@example.com'], {sessionId},
+      );
+      assert.equal(duplicateInsert.success, false, 'duplicate email across partitions must fail');
+      assert.match(String(duplicateInsert.error || ''), /UNIQUE/iu);
+
+      // Client catches the error and commits: users-p2 must NOT be stranded without an active session
+      const committed = await engine.executeQuery('COMMIT', [], {
+        sessionId,
+        expectedTransactionId: begun.transactionId,
+      });
+      assert.equal(committed.success, true, committed.error);
+
+      // Verify exact committed state on both partitions
+      assert.deepEqual(
+        services.get('users-p1').db.prepare('SELECT id, email FROM users ORDER BY id').all(),
+        [
+          {id: 'a1', email: 'taken@example.com'},
+          {id: 'b1', email: 'fresh@example.com'},
+        ],
+      );
+      assert.deepEqual(
+        services.get('users-p2').db.prepare('SELECT id, email FROM users ORDER BY id').all(),
+        [],
+      );
+    });
+});
+
+test('Regression: GSI pre-delivery failure does not strand base or index participants and allows COMMIT', async () => {
+  const accountsSchema = {
+    columns: [
+      {name: 'id', type: 'TEXT', primaryKey: true},
+      {name: 'email', type: 'TEXT'},
+    ],
+    primaryKey: ['id'],
+    tableConstraints: [],
+  };
+  const indexSchema = {
+    columns: [
+      {name: 'email', type: 'TEXT', primaryKey: true},
+      {name: 'id', type: 'TEXT', primaryKey: true},
+    ],
+    primaryKey: ['email', 'id'],
+    tableConstraints: [],
+  };
+  const tables = [
+    {
+      table_id: 'accounts',
+      table_name: 'accounts',
+      primaryKey: 'id',
+      partition_key: 'id',
+      partition_key_type: 'TEXT',
+      active_partition_version: 1,
+      schema: accountsSchema,
+    },
+    {
+      table_id: '__idx_accounts_email',
+      table_name: '__idx_accounts_email',
+      primaryKey: ['email', 'id'],
+      partition_key: 'email',
+      partition_key_type: 'TEXT',
+      active_partition_version: 1,
+      schema: indexSchema,
+    },
+  ];
+  const partitions = [
+    {
+      partition_id: 'accounts-p1',
+      table_id: 'accounts',
+      table_name: 'accounts',
+      partition_key_start: null,
+      partition_key_end: 'm',
+      partition_version: 1,
+      leader_node_id: NODE_ID,
+    },
+    {
+      partition_id: 'accounts-p2',
+      table_id: 'accounts',
+      table_name: 'accounts',
+      partition_key_start: 'm',
+      partition_key_end: null,
+      partition_version: 1,
+      leader_node_id: NODE_ID,
+    },
+    {
+      partition_id: 'idx-p1',
+      table_id: '__idx_accounts_email',
+      table_name: '__idx_accounts_email',
+      partition_key_start: null,
+      partition_key_end: 'm',
+      partition_version: 1,
+      leader_node_id: NODE_ID,
+    },
+    {
+      partition_id: 'idx-p2',
+      table_id: '__idx_accounts_email',
+      table_name: '__idx_accounts_email',
+      partition_key_start: 'm',
+      partition_key_end: null,
+      partition_version: 1,
+      leader_node_id: NODE_ID,
+    },
+  ];
+  const servicesRows = partitions.map((p) => ({
+    service_id: `${p.partition_id}-r1`,
+    service_type: 'partition',
+    partition_id: p.partition_id,
+    node_id: NODE_ID,
+    raft_role: 'leader',
+    address: `${NODE_ID}/partition/${p.partition_id}`,
+    status: 'active',
+  }));
+
+  let failFirstIndexOp = false;
+  const activeIndex = {
+    indexId: 'idx_accounts_email-gen1',
+    indexName: 'idx_accounts_email',
+    tableName: 'accounts',
+    datasetName: '__idx_accounts_email',
+    columnNames: ['email'],
+    state: 'READ_WRITE',
+    isGlobal: true,
+    generation: 1,
+  };
+  const fakeCoordinator = {
+    getIndexesForTable: (tableName) => (tableName === 'accounts' ? [activeIndex] : []),
+    resolveTableSchema: () => ({basePrimaryKeyColumns: ['id']}),
+    _recordWriteMetric() {},
+    writeMaintenance: {
+      getActiveIndexesForTable: (tableName) => (tableName === 'accounts' ? [activeIndex] : []),
+      planInsertMaintenance: ({insertedRows}) => {
+        const operations = [];
+        const enlistedIndexPartitions = [];
+        for (const afterRow of insertedRows || []) {
+          const indexPartitionId = afterRow.email < 'm' ? 'idx-p1' : 'idx-p2';
+          if (!enlistedIndexPartitions.includes(indexPartitionId)) {
+            enlistedIndexPartitions.push(indexPartitionId);
+          }
+          operations.push({
+            indexPartitionId,
+            datasetName: '__idx_accounts_email',
+            sql: 'INSERT INTO "__idx_accounts_email" ("email", "id") VALUES (?, ?)',
+            params: [afterRow.email, afterRow.id],
+          });
+        }
+        return {operations, enlistedIndexPartitions};
+      },
+    },
+  };
+  const fakeIndexService = {
+    initialized: false,
+    globalIndexCoordinator: fakeCoordinator,
+    getGlobalIndexCoordinator: () => fakeCoordinator,
+  };
+
+  await withCustomMultiPartitionWorld(
+    {tables, partitions, servicesRows, extraEngineOptions: {indexService: fakeIndexService}},
+    async ({engine, services}) => {
+      const sessionId = 'gsi-pre-delivery-tx';
+      const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+      assert.equal(begun.success, true);
+
+      // 1. Insert row on accounts-p1 (also stages idx-p1) -> succeeds
+      const ins1 = await engine.executeQuery(
+        'INSERT INTO accounts (id, email) VALUES (?, ?)', ['a1', 'alice@example.com'], {sessionId},
+      );
+      assert.equal(ins1.success, true, ins1.error);
+
+      // 2. Multi-row INSERT spanning accounts-p1 + accounts-p2 and idx-p1 + idx-p2,
+      // where the first sequential index op on idx-p1 fails before idx-p2 is ever contacted!
+      failFirstIndexOp = true;
+      const ins2 = await engine.executeQuery(
+        'INSERT INTO accounts (id, email) VALUES (?, ?), (?, ?)',
+        ['b1', 'bob@example.com', 'z1', 'zoe@example.com'],
+        {sessionId},
+      );
+      failFirstIndexOp = false;
+      assert.equal(ins2.success, false, 'failed index op must fail statement');
+
+      // 3. Client catches error and commits: idx-p2 (and accounts-p2) must NOT be stranded
+      const committed = await engine.executeQuery('COMMIT', [], {
+        sessionId,
+        expectedTransactionId: begun.transactionId,
+      });
+      assert.equal(committed.success, true, committed.error);
+      assert.ok(
+        services.get('accounts-p1').db.prepare('SELECT id FROM accounts WHERE id = ?').get('a1'),
+        'committed transaction preserved first staged row',
+      );
+    },
+    {
+      intercept: async (partitionId, copy) => {
+        if (failFirstIndexOp && partitionId === 'idx-p1' &&
+            copy.type === PARTITION_SERVICE_MESSAGE_TYPE.QUERY) {
+          return buildDeliveryEnvelope({acknowledged: true}, {
+            success: false,
+            error: 'simulated sequential index staging failure on idx-p1',
+            errorCode: 'SQLITE_CONSTRAINT',
+            failureCode: CODE.STATEMENT_FAILED,
+            partitionId,
+          });
+        }
+        return undefined;
+      },
+    },
+  );
+});
+
+test('Regression: SELECT ... FOR UPDATE with subquery / LIMIT 0 does not strand participant on COMMIT', async () => {
+  await withMultiPartitionWorld(['left_t', 'right_t'], async ({engine, services, deliveries}) => {
+    assert.equal((await engine.executeQuery(
+      'INSERT INTO left_t (id, balance, note) VALUES (?, ?, ?)', ['a1', 10, 'l'],
+    )).success, true);
+    assert.equal((await engine.executeQuery(
+      'INSERT INTO right_t (id, balance, note) VALUES (?, ?, ?)', ['a1', 20, 'r'],
+    )).success, true);
+
+    deliveries.length = 0;
+    const sessionId = 'subquery-for-update-tx';
+    const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+    assert.equal(begun.success, true);
+
+    // 1. Subquery locking read where outer table is pruned empty while subquery table has 1 partition:
+    // canDeferSelectBegin must return false so right_t-p2 is not stranded without an active session.
+    const subSelect = await engine.executeQuery(
+      'SELECT id, balance FROM left_t WHERE id = ? AND id = ? AND id IN (SELECT id FROM right_t) FOR UPDATE',
+      ['a1', 'b2'],
+      {sessionId},
+    );
+    assert.equal(subSelect.success, true, subSelect.error);
+    assert.deepEqual(subSelect.rows, []);
+
+    // 2. LIMIT 0 locking read on single partition must also commit cleanly without stranding.
+    const limitZeroSelect = await engine.executeQuery(
+      'SELECT id FROM right_t LIMIT 0 FOR UPDATE',
+      [],
+      {sessionId},
+    );
+    assert.equal(limitZeroSelect.success, true, limitZeroSelect.error);
+    assert.deepEqual(limitZeroSelect.rows, []);
+
+    // COMMIT must succeed cleanly without NOT_ACTIVE on any enlisted participant
+    const committed = await engine.executeQuery('COMMIT', [], {
+      sessionId,
+      expectedTransactionId: begun.transactionId,
+    });
+    assert.equal(committed.success, true, committed.error);
+    assert.equal(hasParticipantSession(services.get('left_t-p1')), false);
+    assert.equal(hasParticipantSession(services.get('right_t-p2')), false);
+  });
+});
+
+test('Regression: follower LEADER_REDIRECT -> 4 CUTOVER_PAUSED replies -> success on transactional read with implicitBegin', async () => {
+  const remoteLeaderNodeId = 'remote-leader-node';
+  const followerAddress = 'follower-node/partition/warehouse-p1';
+  const leaderAddress = `${remoteLeaderNodeId}/partition/warehouse-p1`;
+  const tables = [{
+    table_id: 'warehouse',
+    table_name: 'warehouse',
+    primaryKey: 'id',
+    active_partition_version: 1,
+    schema: SIMPLE_SCHEMA,
+  }];
+  const partitions = [{
+    partition_id: 'warehouse-p1',
+    table_id: 'warehouse',
+    table_name: 'warehouse',
+    partition_key_start: null,
+    partition_key_end: null,
+    partition_version: 1,
+    leader_node_id: 'follower-node',
+    service_node_id: remoteLeaderNodeId,
+  }];
+  // Stale cache only knows follower-node as leader until leadership update converges
+  const servicesRows = [
+    {
+      service_id: 'warehouse-p1-r-stale',
+      service_type: 'partition',
+      partition_id: 'warehouse-p1',
+      node_id: 'follower-node',
+      raft_role: 'leader',
+      address: followerAddress,
+      status: 'active',
+    },
+  ];
+
+  let interceptReads = false;
+  let redirectCount = 0;
+  let cutoverPausedReplies = 0;
+
+  await withCustomMultiPartitionWorld(
+    {tables, partitions, servicesRows},
+    async ({engine, services, deliveries, systemCache}) => {
+      // Seed directly via real leader PartitionService so queryExecutor has NO cached leader affinity
+      const leaderSvc = services.get('warehouse-p1');
+      const seeded = await leaderSvc.handleApplicationMessage({
+        type: PARTITION_SERVICE_MESSAGE_TYPE.QUERY,
+        sql: 'INSERT INTO warehouse (id, balance, note) VALUES (?, ?, ?)',
+        params: ['w1', 1000, 'seed'],
+      });
+      assert.equal(seeded.success, true, seeded.error);
+
+      deliveries.length = 0;
+      const sessionId = 'redirect-cutover-read-tx';
+      const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+      assert.equal(begun.success, true);
+
+      raiseParticipantCutoverPause(leaderSvc);
+      interceptReads = true;
+
+      const readRes = await engine.executeQuery(
+        'SELECT id, balance FROM warehouse WHERE id = ?',
+        ['w1'],
+        {sessionId, timeoutMs: 5000},
+      );
+      interceptReads = false;
+
+      assert.equal(readRes.success, true, readRes.error);
+      assert.deepEqual(readRes.rows, [{id: 'w1', balance: 1000}]);
+      assert.equal(cutoverPausedReplies, 4,
+        'transactional read must survive 4 redirected CUTOVER_PAUSED replies (> default 3 read attempt limit)');
+      assert.ok(redirectCount >= 5, `expected >= 5 follower redirects, observed ${redirectCount}`);
+      assert.equal(
+        deliveries.filter((d) => d.message.operation === QUERY_OPERATION.BEGIN).length,
+        0,
+        '0 separate BEGIN RPCs across redirected CUTOVER_PAUSED retries',
+      );
+
+      // Cache converges to the real leader before COMMIT releases the read-only session
+      systemCache.services.push({
+        service_id: 'warehouse-p1-r1',
+        service_type: 'partition',
+        partition_id: 'warehouse-p1',
+        node_id: remoteLeaderNodeId,
+        raft_role: 'leader',
+        address: leaderAddress,
+        status: 'active',
+      });
+      const committed = await engine.executeQuery('COMMIT', [], {
+        sessionId,
+        expectedTransactionId: begun.transactionId,
+      });
+      assert.equal(committed.success, true, committed.error);
+    },
+    {
+      intercept: async (partitionId, copy, services, address) => {
+        if (address === followerAddress && copy.type === PARTITION_SERVICE_MESSAGE_TYPE.QUERY) {
+          if (interceptReads) {
+            redirectCount += 1;
+          }
+          return buildDeliveryEnvelope({acknowledged: true}, {
+            success: false,
+            error: 'Not leader',
+            errorCode: 'NOT_LEADER',
+            redirect: 'LEADER_REDIRECT',
+            isLeader: false,
+            leaderAddress,
+            leaderNodeId: remoteLeaderNodeId,
+            partitionId,
+          });
+        }
+        if (interceptReads && address === leaderAddress &&
+            copy.type === PARTITION_SERVICE_MESSAGE_TYPE.QUERY &&
+            copy[PARTICIPANT_IMPLICIT_BEGIN_FIELD] === true) {
+          const svc = services.get(partitionId);
+          if (cutoverPausedReplies >= 4) {
+            await resumeFixtureParticipantAdmission(svc);
+          }
+          const answer = await svc.handleApplicationMessage(copy);
+          if (answer?.failureCode === CODE.CUTOVER_PAUSED) {
+            cutoverPausedReplies += 1;
+          }
+          return buildDeliveryEnvelope({acknowledged: true}, answer);
+        }
+        return undefined;
+      },
+    },
+  );
 });

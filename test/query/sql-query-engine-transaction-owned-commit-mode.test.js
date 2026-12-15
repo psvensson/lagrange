@@ -12,6 +12,9 @@ import {
   QUERY_ERROR_MSG,
   QUERY_OPERATION,
 } from '../../src/query/query-constants.js';
+import {
+  readStatementImplicitBeginController,
+} from '../../src/query/distributed/distributed-transaction-identity.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {createTransactionPersistenceGateway} from
   '../test-helpers/transaction-persistence-gateway.js';
@@ -109,6 +112,7 @@ test('transaction-owned mode - active explicit write enlists and prepares',
   async (t) => {
     const {
       engine,
+      executePlanCalls,
       participantCalls,
       transactionCoordinator,
     } = buildEngineHarness(['p1']);
@@ -121,9 +125,13 @@ test('transaction-owned mode - active explicit write enlists and prepares',
     const commitResult = await transactionCoordinator.commit('explicit-one');
 
     t.equal(writeResult.success, true);
+    t.equal(executePlanCalls.length, 1);
+    t.ok(
+      readStatementImplicitBeginController(executePlanCalls[0].transactionIdentity),
+      'explicit write carries piggybacked implicitBegin controller onto statement delivery',
+    );
     t.equal(commitResult.commitMode, COMMIT_MODE.TWO_PHASE_COMMIT);
     t.same(participantCalls, [
-      'begin:explicit-one:p1',
       'prepare:explicit-one:p1',
       'commit:explicit-one:p1',
     ]);
@@ -131,13 +139,19 @@ test('transaction-owned mode - active explicit write enlists and prepares',
 
 test('transaction-owned mode - post-plan multi participant autocommit uses 2PC',
   async (t) => {
-    const {engine, participantCalls} = buildEngineHarness(['p1', 'p2']);
+    const {engine, executePlanCalls, participantCalls} =
+      buildEngineHarness(['p1', 'p2']);
 
     const result = await engine.executeQuery(UPDATE_SQL);
 
     t.equal(result.success, true);
+    t.equal(executePlanCalls.length, 1);
+    t.ok(
+      readStatementImplicitBeginController(executePlanCalls[0].transactionIdentity),
+      'multi-participant autocommit write carries piggybacked implicitBegin controller',
+    );
     t.equal(result.transaction.commitMode, COMMIT_MODE.TWO_PHASE_COMMIT);
-    t.equal(participantCalls.filter((call) => call.startsWith('begin:')).length, 2);
+    t.equal(participantCalls.filter((call) => call.startsWith('begin:')).length, 0);
     t.equal(
       participantCalls.filter((call) => call.startsWith('prepare:')).length,
       2,
