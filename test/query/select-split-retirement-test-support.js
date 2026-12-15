@@ -293,6 +293,34 @@ function createPartitionDouble({
   return state;
 }
 
+async function resolveTransactionalQuerySession(partition, payload) {
+  const existing = partition.participantTransactionSessions.get(payload.transactionId);
+  if (existing) return {session: existing, refusal: null};
+  if (payload.implicitBegin === true) {
+    const beginReply = await partition.handleTransactionMessage({
+      ...payload,
+      operation: QUERY_OPERATION.BEGIN,
+    });
+    if (beginReply?.success !== true) return {session: null, refusal: beginReply};
+    return {
+      session: partition.participantTransactionSessions.get(payload.transactionId) ?? null,
+      refusal: null,
+    };
+  }
+  return {
+    session: null,
+    refusal: {
+      success: false,
+      operation: payload.operation,
+      partitionId: partition.partitionId,
+      transactionId: payload.transactionId,
+      participantId: payload.participantId,
+      failureCode: TX_CODE.NOT_ACTIVE,
+      error: `Participant transaction request refused: ${TX_CODE.NOT_ACTIVE}`,
+    },
+  };
+}
+
 function createTransactionalQueryHandler(partition) {
   return async (payload) => {
     if (!payload.transactionId || payload.type !== PARTITION_SERVICE_MESSAGE_TYPE.QUERY) {
@@ -309,18 +337,8 @@ function createTransactionalQueryHandler(partition) {
     if (epochRefusal !== null) {
       return epochRefusal;
     }
-    const session = partition.participantTransactionSessions.get(payload.transactionId);
-    if (!session) {
-      return {
-        success: false,
-        operation: payload.operation,
-        partitionId: partition.partitionId,
-        transactionId: payload.transactionId,
-        participantId: payload.participantId,
-        failureCode: TX_CODE.NOT_ACTIVE,
-        error: `Participant transaction request refused: ${TX_CODE.NOT_ACTIVE}`,
-      };
-    }
+    const {session, refusal} = await resolveTransactionalQuerySession(partition, payload);
+    if (!session) return refusal;
     partition.queryLog.push({
       sql: payload.sql,
       params: [...(payload.params || [])],

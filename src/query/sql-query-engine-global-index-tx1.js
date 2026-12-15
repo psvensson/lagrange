@@ -460,6 +460,8 @@ async function enlistAndStageIndexOperationsViaTx(
     const enlistResult = await engine.transactionCoordinator.enlistParticipantsOwned(
       executionSessionId,
       enlistedIndexPartitions,
+      undefined,
+      {deferBeginToStatement: true},
     );
     if (!enlistResult || enlistResult.success !== true) {
       throw createUnavailableError(

@@ -7,6 +7,9 @@ import {
 import {
   statementParticipantFieldsOf,
 } from './distributed/distributed-transaction-identity.js';
+import {
+  PARTICIPANT_IMPLICIT_BEGIN_FIELD,
+} from '../partition/partition-participant-transaction-constants.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {QUERY_RESULT_REQUEST_FIELD} from './query-result-budget.js';
 import {STATEMENT_INGRESS_FIELD} from './sql-statement-ingress.js';
@@ -130,6 +133,9 @@ function stampTransactionIdentityFields(request, executionOptions,
       partitionId.length > 0) {
     Object.assign(request, statementParticipantFieldsOf(identity,
       partitionId));
+    if (executionOptions[PARTICIPANT_IMPLICIT_BEGIN_FIELD] === true) {
+      request[PARTICIPANT_IMPLICIT_BEGIN_FIELD] = true;
+    }
   }
 }
 

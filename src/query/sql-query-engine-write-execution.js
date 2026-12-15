@@ -318,6 +318,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
       (transactionIdentity) =>
         executeWrite(transaction.sessionId, transactionIdentity),
       transaction.transactionState?.transactionId,
+      {deferBeginToStatement: true},
     );
   }
 

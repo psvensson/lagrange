@@ -15,4 +15,4 @@ function coordinatorTableParticipantRefusal(tableName) {
     COORDINATOR_PARTICIPANT_REFUSAL : null;
 }
 
-export {coordinatorTableParticipantRefusal};
+export {COORDINATOR_PARTICIPANT_REFUSAL_CODE, coordinatorTableParticipantRefusal};

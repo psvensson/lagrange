@@ -338,6 +338,7 @@ async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested,
         readOnly: true,
         beginDeliveryMayHaveReached: false,
         beginPreSubmissionUnreached: false,
+        inFlightImplicitBegin: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -346,6 +347,14 @@ async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested,
   const newlyEnlisted = volatileTargets.filter(
     (partitionId) => readOnlyMap.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE,
   );
+  if (options?.deferBeginToStatement === true) {
+    tx.updatedAt = coordinator.now();
+    return {
+      success: true,
+      participants: coordinator.getOrderedParticipantIds(tx),
+      newlyEnlisted,
+    };
+  }
   const errorsByPartition = new Map();
   try {
     await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
@@ -386,6 +395,9 @@ function collectPromotedActiveParticipants(tx, requested) {
     if (!volatileParticipant) continue;
     tx.readOnlyParticipants.delete(partitionId);
     const participant = tx.participants.get(partitionId);
+    if (participant && volatileParticipant.inFlightImplicitBegin) {
+      participant.inFlightImplicitBegin = volatileParticipant.inFlightImplicitBegin;
+    }
     if (participant && volatileParticipant.beginDeliveryMayHaveReached === true) {
       participant.beginDeliveryMayHaveReached = true;
       participant.beginPreSubmissionUnreached = false;
@@ -433,6 +445,7 @@ function registerAdmittedParticipantEntries(tx, pairs, now) {
         status: PARTICIPANT_STATUS.FAILED,
         beginDeliveryMayHaveReached: false,
         beginPreSubmissionUnreached: false,
+        inFlightImplicitBegin: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -572,6 +585,15 @@ const distributedTransactionParticipantSetMethods = {
     const begun = collectPromotedActiveParticipants(tx, requested);
     const newlyEnlisted = requested.filter((partitionId) =>
       tx.participants.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE);
+    if (options?.deferBeginToStatement === true) {
+      markParticipantsBegun(begun, this.now());
+      tx.updatedAt = this.now();
+      return {
+        success: true,
+        participants: this.getOrderedParticipantIds(tx),
+        newlyEnlisted,
+      };
+    }
     await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
       const participant = tx.participants.get(partitionId);
       try {
@@ -611,6 +633,8 @@ const distributedTransactionParticipantSetMethods = {
 export {
   distributedTransactionParticipantSetMethods,
   incompleteParticipantSet,
+  isProvenPreSubmissionBeginFailure,
+  isSafeToRemoveFailedVolatileParticipant,
   participantSetTextOf,
   readParticipantSet,
   recordObservedTableEpochs,

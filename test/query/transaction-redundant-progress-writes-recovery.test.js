@@ -243,8 +243,14 @@ test('PO-1 real-participant crash after BEGIN and staged writes before ' +
       assert.equal(write2.success, true, write2.error);
       assert.equal(
         answers.filter((entry) => entry.operation === QUERY_OPERATION.BEGIN).length,
+        0,
+        'real participant used piggybacked implicitBegin with 0 separate BEGIN RPCs',
+      );
+      assert.equal(
+        answers.filter((entry) => entry.operation === QUERY_OPERATION.BEGIN ||
+          entry.implicitBegin === true).length,
         1,
-        'real participant received BEGIN once',
+        'real participant received implicitBegin once',
       );
       assert.equal(
         hasParticipantSession(leader),

@@ -67,16 +67,19 @@ for (const [name, sql, partitions, affinityReadCount] of [
         AFFINITY_SCHEMA_READ_SQL.test(query.sql));
       assert.equal(affinityReads.length, affinityReadCount);
       assert.equal(queries.length - affinityReads.length, partitions.length);
+      assert.equal(
+        messages.filter((message) => message.operation === 'BEGIN').length,
+        0,
+        'read participant piggybacks implicitBegin with 0 separate BEGIN RPCs',
+      );
       for (const query of queries) {
         const partitionId = query.address.split('/').at(-1);
         assert.equal(query.sessionId, 'reader');
         assert.equal(query.transactionId, begun.transactionId);
         assert.equal(query.participantId,
           `${begun.transactionId}:${partitionId}`);
-        const begin = messages.find((message) => message.operation === 'BEGIN' &&
-          message.participantId === query.participantId);
-        assert.ok(begin, 'read participant BEGIN precedes its QUERY');
-        assert.ok(messages.indexOf(begin) < messages.indexOf(query));
+        assert.equal(query.implicitBegin, true,
+          'first read participant QUERY carries piggybacked implicitBegin');
       }
     });
 }

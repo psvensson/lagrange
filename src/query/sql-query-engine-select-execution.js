@@ -85,9 +85,17 @@ function selectTableEpochEntries(engine, ast) {
   });
 }
 
-function selectEnlistOptions(lockingRead, opts) {
+function canDeferSelectBegin(lockingRead, ast, allParticipants) {
+  if (!lockingRead || allParticipants.length <= 1) return true;
+  return (ast.limit === undefined || ast.limit === null) &&
+    !(Array.isArray(ast.joins) && ast.joins.length > 0) &&
+    !hasSubqueryCteOrCompound(ast);
+}
+
+function selectEnlistOptions(lockingRead, deferBeginToStatement, opts) {
   return {
     durableBeforePrepare: lockingRead,
+    deferBeginToStatement,
     failFastOnEmptyNoHandlerRoute: true,
     ...(opts.timeoutMs !== undefined ? {timeoutMs: opts.timeoutMs} : {}),
     ...(opts.timeoutBudget ? {timeoutBudget: opts.timeoutBudget} : {}),
@@ -95,25 +103,41 @@ function selectEnlistOptions(lockingRead, opts) {
   };
 }
 
+const SELECT_ENLISTMENT_STATE = Object.freeze({
+  ADMITTED: 'admitted',
+  REFUSED: 'refused',
+});
+
+function finalizeSelectEnlistment(tx, tableEpochs, enlisted, deferBeginToStatement) {
+  if (enlisted.success !== true) {
+    return {state: SELECT_ENLISTMENT_STATE.REFUSED, response: enlisted};
+  } else if (!deferBeginToStatement) {
+    recordObservedTableEpochs(tx, tableEpochs);
+    return {state: SELECT_ENLISTMENT_STATE.ADMITTED};
+  }
+  return {
+    state: SELECT_ENLISTMENT_STATE.ADMITTED,
+    recordEpochsOnSuccess: () => recordObservedTableEpochs(tx, tableEpochs),
+  };
+}
+
 async function enlistTransactionSelectParticipants(
   engine, sessionId, ast, distributedPlan, transactionRead, queryOptions = {},
 ) {
-  if (!transactionRead) return null;
   const tx = engine.transactionCoordinator?.transactionsBySession?.get(sessionId) ?? null;
   const tableEpochs = selectTableEpochEntries(engine, ast);
   const epochFailure = validateObservedTableEpochs(tx, tableEpochs,
     {skipIfPristine: transactionRead.isPristineBeforeRead?.() === true});
-  if (epochFailure) return epochFailure;
+  if (epochFailure) return {state: SELECT_ENLISTMENT_STATE.REFUSED, response: epochFailure};
   const allParticipants = Array.from(distributedPlan.tablePlans.values())
     .flatMap((plan) => plan.partitions);
   const lockingRead = isLockingReadAst(ast);
+  const deferBeginToStatement = canDeferSelectBegin(lockingRead, ast, allParticipants);
   const mode = lockingRead ?
     PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE : PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ;
   const enlisted = await transactionRead.enlist(
-    allParticipants, mode, selectEnlistOptions(lockingRead, queryOptions));
-  if (enlisted.success !== true) return enlisted;
-  recordObservedTableEpochs(tx, tableEpochs);
-  return null;
+    allParticipants, mode, selectEnlistOptions(lockingRead, deferBeginToStatement, queryOptions));
+  return finalizeSelectEnlistment(tx, tableEpochs, enlisted, deferBeginToStatement);
 }
 
 const ADMISSIBLE_SYSTEM_TABLE_SELECT_READ_MODES = Object.freeze([
@@ -512,10 +536,11 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
             tableName, routingReadinessDimension, attemptOpts,
             transactionRead, preferSameLatencyGroup,
           );
-          const enlistmentFailure = await enlistTransactionSelectParticipants(
-            this, sessionId, ast, distributedPlan, transactionRead, attemptOpts,
-          );
-          if (enlistmentFailure) return enlistmentFailure;
+          const enlistment = transactionRead ?
+            await enlistTransactionSelectParticipants(
+              this, sessionId, ast, distributedPlan, transactionRead, attemptOpts,
+            ) : {state: SELECT_ENLISTMENT_STATE.ADMITTED};
+          if (enlistment.state === SELECT_ENLISTMENT_STATE.REFUSED) return enlistment.response;
           const executionStartTimeMs = Date.now();
           const deliveryPriority = this.resolveRoutedDeliveryPriority(
             tableName, attemptOpts.deliveryPriority,
@@ -533,6 +558,7 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
           );
           const executionDurationMs = Date.now() - executionStartTimeMs;
           if (result?.success === true) {
+            enlistment.recordEpochsOnSuccess?.();
             const lockingFailure = await this.finalizeSelectSuccess(
               ast, sessionId, attemptOpts, transactionRead,
               result, partitionIds, params,
@@ -699,30 +725,16 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
    */
   getSystemTablePrimaryKeyColumns(tableName) {
     const schema = getSchemaByTableName(tableName);
-    if (!schema) {
-      return [];
+    if (!schema) return [];
+    const isNonEmptyString = (name) => typeof name === LOCAL_STR_STRING && name.length > 0;
+    if (Array.isArray(schema.primaryKey) && schema.primaryKey.length > 0) {
+      return schema.primaryKey.filter(isNonEmptyString);
     }
-    if (
-      Array.isArray(schema.primaryKey) &&
-      schema.primaryKey.length > 0
-    ) {
-      return schema.primaryKey.filter(
-        (columnName) =>
-          typeof columnName === LOCAL_STR_STRING &&
-          columnName.length > 0,
-      );
-    }
-    if (!Array.isArray(schema.columns)) {
-      return [];
-    }
+    if (!Array.isArray(schema.columns)) return [];
     return schema.columns
       .filter((column) => column?.primaryKey === true)
       .map((column) => column.name)
-      .filter(
-        (columnName) =>
-          typeof columnName === LOCAL_STR_STRING &&
-          columnName.length > 0,
-      );
+      .filter(isNonEmptyString);
   }
 
   /**
@@ -762,24 +774,13 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
   }
 
   isRetryableControlPlaneMutationFailure(error) {
-    if (isRetryableControlPlaneError(error)) {
-      return true;
-    }
-    const timeoutClassification =
-      error?.timeoutClassification &&
-      typeof error.timeoutClassification === 'object' ?
-        error.timeoutClassification :
-        null;
-    const classifications = [
-      timeoutClassification?.classification,
-      timeoutClassification?.originalClassification,
-    ];
-    return classifications.some((classification) => {
-      return (
-        typeof classification === LOCAL_STR_STRING &&
-        RETRYABLE_CONTROL_PLANE_TIMEOUT_CLASSIFICATIONS.has(classification)
-      );
-    });
+    if (isRetryableControlPlaneError(error)) return true;
+    const tc = error?.timeoutClassification && typeof error.timeoutClassification === 'object' ?
+      error.timeoutClassification : null;
+    return [tc?.classification, tc?.originalClassification].some(
+      (cls) => typeof cls === LOCAL_STR_STRING &&
+        RETRYABLE_CONTROL_PLANE_TIMEOUT_CLASSIFICATIONS.has(cls),
+    );
   }
 }
 

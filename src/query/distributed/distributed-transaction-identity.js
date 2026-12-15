@@ -27,6 +27,7 @@ import {TRANSACTION_ID_COLLISION_CODE} from
 
 const TRANSACTION_ID_BYTES = 16;
 const TRANSACTION_ID_ENCODING = 'hex';
+const IMPLICIT_BEGIN_CONTROLLER_SYMBOL = Symbol('lagrange.tx.implicitBeginController');
 
 /**
  * Mint one transaction identity: 128 random bits.
@@ -64,12 +65,24 @@ function participantIdentityOf(tx, partitionId, commitMode = tx?.commitMode) {
  * @param {Object} tx - The transaction.
  * @return {Object} {transactionId, commitMode, transactionEpoch}.
  */
-function statementTransactionIdentityOf(tx) {
-  return Object.freeze({
+function statementTransactionIdentityOf(tx, implicitBeginController = null) {
+  const identity = {
     transactionId: tx.transactionId,
     commitMode: COMMIT_MODE.NOT_SELECTED,
     transactionEpoch: tx.transactionEpoch,
-  });
+  };
+  if (implicitBeginController !== null && typeof implicitBeginController === 'object') {
+    Object.defineProperty(identity, IMPLICIT_BEGIN_CONTROLLER_SYMBOL, {
+      value: Object.freeze(implicitBeginController),
+      enumerable: false,
+    });
+  }
+  return Object.freeze(identity);
+}
+
+function readStatementImplicitBeginController(statementIdentity) {
+  return statementIdentity && typeof statementIdentity === 'object' ?
+    (statementIdentity[IMPLICIT_BEGIN_CONTROLLER_SYMBOL] ?? null) : null;
 }
 
 /**
@@ -105,6 +118,7 @@ export {
   mintTransactionId,
   participantIdOf,
   participantIdentityOf,
+  readStatementImplicitBeginController,
   statementParticipantFieldsOf,
   statementTransactionIdentityOf,
 };

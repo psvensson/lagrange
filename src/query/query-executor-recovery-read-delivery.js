@@ -7,6 +7,9 @@ import {
   shouldAbortFailedRedirectResponse,
   shouldAbortRedirectedWriteFailure,
 } from './query-executor-partition-failure.js';
+import {
+  isDeferredImplicitBeginCutoverPause,
+} from './distributed/distributed-transaction-implicit-begin.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {UNKNOWN_OUTCOME_DECISION} from './query-executor-unknown-outcome.js';
 
@@ -378,8 +381,11 @@ function resolveContinuedRedirectStep(
   context, redirectFailureMessage, redirectResponse, redirectUnknownDecision, transport,
 ) {
   const {
-    candidateIndex, executor, followRetryDecision, forRead, partitionId, response,
+    candidateIndex, executionOptions, executor, followRetryDecision, forRead, partitionId, response,
   } = context;
+  if (isDeferredImplicitBeginCutoverPause(executionOptions, redirectResponse)) {
+    return {action: REDIRECT_STEP_ACTION.BREAK};
+  }
   const redirectRetryDecision = executor.resolveControlPlaneWriteRetryDecision(
     partitionId, redirectResponse, forRead, transport);
   if (redirectRetryDecision.state !== CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE) {

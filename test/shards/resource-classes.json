@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3097,
+    "ordinary": 3098,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-5810105a",
+  "censusSize": 3126,
+  "digest": "fnv1a32-f5ab7cfd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2959,6 +2959,7 @@
     "test/topology/node-host-identity.test.js": "ordinary",
     "test/topology/topology-anti-entropy-reconciler.test.js": "ordinary",
     "test/transaction/cross-partition-rejection.property.test.js": "ordinary",
+    "test/transaction/piggybacked-participant-begin.test.js": "ordinary",
     "test/transaction/queryable-core-j4-locking-read-journey.test.js": "ordinary",
     "test/transaction/session-transaction-isolation.test.js": "ordinary",
     "test/transaction/transaction-support.test.js": "ordinary",

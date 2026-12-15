@@ -460,6 +460,10 @@ class DistributedWriteCoordinator {
       participantResults,
       errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
       error: QUERY_ERROR_MSG.DISTRIBUTED_PARTICIPANT_FAILURE,
+      ...(executionOptions?.transactionIdentity &&
+        typeof firstFailedParticipant?.failureCode === LOCAL_STR_STRING &&
+        firstFailedParticipant.failureCode.length > 0 ?
+        {failureCode: firstFailedParticipant.failureCode} : {}),
       ...lockOverlay,
       ...(carriesSplitDescriptorIntent(executionOptions) && participantResults.length === 1 ?
         splitDescriptorFailureFields(failedParticipants[0]) : {}),

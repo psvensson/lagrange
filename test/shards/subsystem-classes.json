@@ -21,14 +21,14 @@
     "storage-partition": 306,
     "storage-raft": 185,
     "test-infrastructure": 197,
-    "transactions": 19,
+    "transactions": 20,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-9c5b671f",
+  "censusSize": 3126,
+  "digest": "fnv1a32-0b8f5031",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-99d23a25",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2979,6 +2979,7 @@
     "test/topology/node-host-identity.test.js": "convergence-topology",
     "test/topology/topology-anti-entropy-reconciler.test.js": "convergence-topology",
     "test/transaction/cross-partition-rejection.property.test.js": "transactions",
+    "test/transaction/piggybacked-participant-begin.test.js": "transactions",
     "test/transaction/queryable-core-j4-locking-read-journey.test.js": "transactions",
     "test/transaction/session-transaction-isolation.test.js": "transactions",
     "test/transaction/transaction-support.test.js": "transactions",
@@ -38187,6 +38188,32 @@
         "src/partition/partition-participant-transaction-constants.js",
         "test/test-helpers/participant-protocol-double.js",
         "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/transaction/piggybacked-participant-begin.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/transaction/queryable-core-j4-locking-read-journey.test.js": {

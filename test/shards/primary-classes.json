@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2737,
+    "unit": 2738,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-d960fc8e",
+  "censusSize": 3126,
+  "digest": "fnv1a32-06b89c51",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2960,6 +2960,7 @@
     "test/topology/node-host-identity.test.js": "unit",
     "test/topology/topology-anti-entropy-reconciler.test.js": "unit",
     "test/transaction/cross-partition-rejection.property.test.js": "unit",
+    "test/transaction/piggybacked-participant-begin.test.js": "unit",
     "test/transaction/queryable-core-j4-locking-read-journey.test.js": "unit",
     "test/transaction/session-transaction-isolation.test.js": "unit",
     "test/transaction/transaction-support.test.js": "unit",

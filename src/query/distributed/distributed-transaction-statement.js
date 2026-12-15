@@ -206,26 +206,31 @@ const distributedTransactionStatementMethods = {
    * @return {Promise<Object>}
    */
   async executeWriteStatement(sessionId, operation, executeWrite,
-    expectedTransactionId = this.transactionsBySession.get(sessionId)?.transactionId) {
+    expectedTransactionId = this.transactionsBySession.get(sessionId)?.transactionId,
+    options = {}) {
     return this.runTransactionOperation(sessionId, TRANSACTION_OPERATION_KIND.WRITE, async () => {
       const admission = admitExpectedTransaction(this, sessionId,
         expectedTransactionId);
       if (admission.state === STATEMENT_ADMISSION.REFUSED) {
         return admission.failure;
       }
+      const deferBeginToStatement = options?.deferBeginToStatement === true;
       const enlistResult = await this.enlistParticipantsOwned(
         sessionId,
         operation.partitionIds,
         PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE,
+        deferBeginToStatement ? {deferBeginToStatement: true} : {},
       );
       if (enlistResult.success !== true) {
         return enlistResult;
       }
       await this.recordWriteOperation(sessionId, operation);
       const tx = this.transactionsBySession.get(sessionId);
-      const result = await executeWrite(
-        tx ? statementTransactionIdentityOf(tx) : null,
-      );
+      const statementIdentity = tx ?
+        statementTransactionIdentityOf(
+          tx, deferBeginToStatement ? {coordinator: this, tx} : null,
+        ) : null;
+      const result = await executeWrite(statementIdentity);
       await this.markWriteOperationResult(
         sessionId,
         operation.operationId,
@@ -257,8 +262,9 @@ const distributedTransactionStatementMethods = {
         return {success: false, operation: QUERY_OPERATION.SELECT,
           errorCode: QUERY_ERROR_CODE.TIMEOUT, error: QUERY_ERROR_MSG.QUERY_TIMEOUT};
       }
+      const identity = statementTransactionIdentityOf(tx, {coordinator: this, tx});
       return executeRead({
-        identity: statementTransactionIdentityOf(tx),
+        identity,
         enlist: (
           partitionIds,
           enlistmentMode = PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
