@@ -6,6 +6,7 @@ import {test} from 'node:test';
 
 import {
   loadDeveloperSmokeTests,
+  requiresLiveMovieLensE2e,
   selectDailyProofPlan,
 } from '../../scripts/checks/daily-change-selection.js';
 import {
@@ -776,4 +777,137 @@ test('real repository Tier 1 selector catches all 9 witnesses from 9e176795e on 
   ]) {
     assert.ok(selected.has(witness), `partition-routing-completeness must select ${witness}`);
   }
+});
+
+test('TE-6: runLiveE2e skips edits outside live MovieLens E2E closure and fires on any mixed closure/static/machinery change', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/query/unit-only.test.js': 'query-sql',
+      'test/smoke/core.test.js': 'test-infrastructure',
+    },
+    importers: {
+      'src/runtime/server.js': ['src/index.js'],
+      'src/query/executor.js': ['src/runtime/server.js'],
+      'test/distributed/harness/cluster.js': [
+        'examples/service-data-affinity/run-movielens-3node-e2e.js',
+      ],
+      'scripts/test-machine-factor.js': [
+        'examples/service-data-affinity/run-movielens-3node-e2e.js',
+      ],
+    },
+  });
+
+  // Pure edits outside the live E2E closure skip live MovieLens E2E.
+  for (const exemptPaths of [
+    ['test/query/unit-only.test.js'],
+    ['scripts/solve/board.js'],
+    ['models/active-gate.tla'],
+  ]) {
+    const plan = selectDailyProofPlan({root: dir, changedPaths: exemptPaths});
+    assert.equal(plan.kind, SELECTION_PRECISE, JSON.stringify(exemptPaths));
+    assert.equal(plan.runLiveE2e, false, `${JSON.stringify(exemptPaths)} should skip live E2E`);
+  }
+
+  // Adversarial mixed-change controls: exempt unit test + ANY closure/static/machinery path
+  // MUST trigger runLiveE2e = true.
+  for (const trigger of [
+    'src/query/executor.js',
+    'test/distributed/harness/cluster.js',
+    'wit/lagrange-service.wit',
+    'vendor/raft-rs-wasm/artifact-digest.json',
+    'package.json',
+    'package-lock.json',
+    'data/examples/movielens-100k/u.data',
+    'scripts/test-machine-factor.js',
+    'examples/service-data-affinity/movie-ranking.js',
+    'scripts/checks/daily-change-selection.js',
+  ]) {
+    const plan = selectDailyProofPlan({
+      root: dir,
+      changedPaths: ['test/query/unit-only.test.js', trigger],
+    });
+    assert.equal(plan.kind, SELECTION_PRECISE, trigger);
+    assert.equal(plan.runLiveE2e, true, `mixed edit with ${trigger} must trigger live E2E`);
+  }
+
+  // Vanished/deleted file inside closure or non-test source fails closed -> runLiveE2e = true.
+  const vanishedInClosure = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['test/query/unit-only.test.js', 'src/query/executor.js'],
+    vanishedPaths: new Set(['src/query/executor.js']),
+  });
+  assert.equal(vanishedInClosure.runLiveE2e, true, 'vanished closure file must trigger live E2E');
+
+  const vanishedUnlistedSource = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['test/query/unit-only.test.js', 'src/query/deleted-old.js'],
+    vanishedPaths: new Set(['src/query/deleted-old.js']),
+  });
+  assert.equal(vanishedUnlistedSource.runLiveE2e, true,
+    'vanished non-test source file must fail closed to runLiveE2e = true');
+});
+
+test('TE-6: requiresLiveMovieLensE2e fails closed on missing/unsealed import graph, missing entrypoints, and unclassifiable paths', (t) => {
+  const noGraph = createSyntheticRepo(t, {
+    classes: {'test/query/unit-only.test.js': 'query-sql', 'test/smoke/core.test.js': 'test-infrastructure'},
+    omitImportGraph: true,
+  });
+  assert.equal(requiresLiveMovieLensE2e({
+    root: noGraph,
+    changedPaths: ['test/query/unit-only.test.js'],
+  }), true, 'missing import graph must fail closed to runLiveE2e = true');
+
+  const unsealed = createSyntheticRepo(t, {
+    classes: {'test/query/unit-only.test.js': 'query-sql', 'test/smoke/core.test.js': 'test-infrastructure'},
+    importers: {
+      'src/runtime/server.js': ['src/index.js'],
+      'scripts/test-machine-factor.js': [
+        'examples/service-data-affinity/run-movielens-3node-e2e.js',
+      ],
+    },
+  });
+  fs.writeFileSync(path.join(unsealed, IMPORT_GRAPH_SEAL_PATH), JSON.stringify({
+    importGraphSchemaVersion: 1,
+    sourceDigest: 'mismatch',
+    producerInputDigest: 'p1',
+    resolverStateDigest: 'r1',
+    snapshotDigest: 'n1',
+  }));
+  assert.equal(requiresLiveMovieLensE2e({
+    root: unsealed,
+    changedPaths: ['test/query/unit-only.test.js'],
+  }), true, 'unsealed import graph must fail closed to runLiveE2e = true');
+
+  // Incomplete graph missing one entrypoint fails closed.
+  const incompleteGraph = createSyntheticRepo(t, {
+    classes: {'test/query/unit-only.test.js': 'query-sql', 'test/smoke/core.test.js': 'test-infrastructure'},
+    importers: {'src/runtime/server.js': ['src/index.js']},
+  });
+  assert.equal(selectDailyProofPlan({
+    root: incompleteGraph,
+    changedPaths: ['test/query/unit-only.test.js'],
+  }).runLiveE2e, true, 'graph missing run-movielens-3node-e2e.js must fail closed');
+
+  // Real repository sanity check: pure unit test or solve script skips E2E, while
+  // mixing with scripts/test-machine-factor.js or src/query/sql-query-engine.js triggers E2E.
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js'],
+  }).runLiveE2e, false, 'pure unit test outside closure skips live E2E in real repo');
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['scripts/solve/board.js'],
+  }).runLiveE2e, false, 'scripts/solve edit skips live E2E in real repo');
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js', 'scripts/test-machine-factor.js'],
+  }).runLiveE2e, true, 'mixed edit with scripts/test-machine-factor.js triggers live E2E in real repo');
+  assert.equal(selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js', 'src/query/sql-query-engine.js'],
+  }).runLiveE2e, true, 'mixed edit with src/index.js closure file triggers live E2E in real repo');
+  assert.equal(requiresLiveMovieLensE2e({
+    root: REPO_ROOT,
+    changedPaths: ['mystery/unclassifiable.foo'],
+  }), true, 'unclassifiable path fails closed to runLiveE2e = true');
 });

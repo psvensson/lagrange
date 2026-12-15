@@ -129,6 +129,7 @@ const LABEL_MODE = 'test stage:';
 const LABEL_LIVE_E2E = 'live-e2e:';
 const LIVE_E2E_LABEL = 'movielens-3node';
 const LIVE_E2E_NONE = 'none (inert)';
+const LIVE_E2E_OUTSIDE_CLOSURE = 'none (outside closure)';
 const stringTrim = Function.call.bind(String.prototype.trim);
 const DEFAULT_HEAD = 'HEAD';
 const HEAD_REVISION_ARGUMENTS = Object.freeze(['rev-parse', DEFAULT_HEAD]);
@@ -201,8 +202,10 @@ export function renderDecision(range, plan, decision) {
   appendArrayValues(lines, machineryLines(plan));
   appendArrayValue(lines, `${LOG_PREFIX} ${LABEL_MODE} ${decision.mode}`);
   if (typeof plan.runLiveE2e === 'boolean' && decision.mode === PROOF_MODE.CHANGE_PROOF) {
-    appendArrayValue(lines,
-      `${LOG_PREFIX} ${LABEL_LIVE_E2E} ${plan.runLiveE2e ? LIVE_E2E_LABEL : LIVE_E2E_NONE}`);
+    const liveLabel = plan.runLiveE2e ?
+      LIVE_E2E_LABEL :
+      (plan.inert === true ? LIVE_E2E_NONE : LIVE_E2E_OUTSIDE_CLOSURE);
+    appendArrayValue(lines, `${LOG_PREFIX} ${LABEL_LIVE_E2E} ${liveLabel}`);
   }
   for (let index = 0; index < decision.reasons.length; index += 1) {
     appendArrayValue(lines,

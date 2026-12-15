@@ -28,7 +28,7 @@
   "censusSize": 3126,
   "digest": "fnv1a32-72fb822f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-80e187b3",
+  "observationDigest": "fnv1a32-c7aead9f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -33897,8 +33897,11 @@
     "test/scripts/daily-change-selection.test.js": {
       "files": [
         "docs/development/solver-runbook.md",
+        "examples/service-data-affinity/movie-ranking.js",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
@@ -33912,7 +33915,9 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "src/index.js",
         "src/partition/partition-routing-completeness.js",
+        "src/query/sql-query-engine.js",
         "test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js",
         "test/distributed/harness/cluster.js",
         "test/distributed/harness/scenario-host-topology.js",
@@ -33932,6 +33937,7 @@
       "directories": [
         "data",
         "docs/development",
+        "examples/service-data-affinity",
         "scripts",
         "scripts/checks",
         "solve/quests",
@@ -33989,6 +33995,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/scripts/change-selection-taxonomy.test.js",
         "test/shards/impact-contracts.json"
@@ -34268,6 +34275,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -34401,6 +34409,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -34734,6 +34743,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/shards/convergence-probes.txt",
@@ -35042,6 +35052,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -35859,6 +35870,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -35980,6 +35992,7 @@
         "src/cli/admin-cli-render-methods.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "src/raft/raft-rs-binding-owner.js",
         "src/utils/canonical-json-data.js",
         "src/utils/certification-evidence-record.js",
@@ -36518,6 +36531,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "src/index.js",
         "test/address/address-manager.test.js",
         "test/compatibility/pgwire-client-compat.test.js",
         "test/distributed/harness/__tests__/distributed-failure-analyzer-load-metrics-fallback.test.js",
