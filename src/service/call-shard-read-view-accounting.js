@@ -55,6 +55,7 @@ const CURSOR_MISSING_MSG =
   'Subsequent page reads (pageIndex > 0) require a valid pageCursor';
 const DECIMAL_DIGITS = /^\d+$/u;
 const ZERO_BIGINT = 0n;
+const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const READ_VIEW_BARRIER_REASON = Object.freeze({
   INVALID_READ_BARRIER: 'INVALID_READ_BARRIER',
   STALE_READ_VIEW_BELOW_BARRIER: 'STALE_READ_VIEW_BELOW_BARRIER',
@@ -63,6 +64,10 @@ const INVALID_READ_BARRIER_MSG =
   'INVALID_READ_BARRIER: readBarrier must be a settled CORE_OK ReadIndex barrier for this partition';
 const STALE_READ_VIEW_BELOW_BARRIER_MSG =
   'STALE_READ_VIEW_BELOW_BARRIER: pinned SQLite WAL snapshot is behind certified ReadIndex barrier';
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
 
 function parseBarrierBigInt(value) {
   if (typeof value === 'bigint') return value >= ZERO_BIGINT ? value : null;
@@ -75,29 +80,40 @@ function parseBarrierBigInt(value) {
   return null;
 }
 
-function barrierMatchesPartition(readBarrier, partitionId) {
-  return typeof partitionId !== 'string' || partitionId.length === 0 ||
-    readBarrier.groupId === partitionId;
+function parseSafeBarrierBigInt(value) {
+  const parsed = parseBarrierBigInt(value);
+  return parsed !== null && parsed <= MAX_SAFE_INTEGER_BIGINT ? parsed : null;
 }
 
-function parseValidatedBarrierPositions(readBarrier, partitionId) {
+function barrierMatchesIdentity(readBarrier, expectedPartitionId, expectedReplicaId) {
+  if (!isNonEmptyString(expectedPartitionId) ||
+      readBarrier.groupId !== expectedPartitionId ||
+      !isNonEmptyString(readBarrier.replicaIdentity)) {
+    return false;
+  }
+  return !isNonEmptyString(expectedReplicaId) ||
+    readBarrier.replicaIdentity === expectedReplicaId;
+}
+
+function parseValidatedBarrierPositions(readBarrier, expectedPartitionId, expectedReplicaId) {
   if (typeof readBarrier !== 'object' ||
       readBarrier.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK ||
-      !barrierMatchesPartition(readBarrier, partitionId)) {
+      !barrierMatchesIdentity(readBarrier, expectedPartitionId, expectedReplicaId)) {
     return null;
   }
-  const readIndex = parseBarrierBigInt(readBarrier.readIndex);
-  const appliedIndex = parseBarrierBigInt(readBarrier.appliedIndex);
-  const term = parseBarrierBigInt(readBarrier.term);
+  const readIndex = parseSafeBarrierBigInt(readBarrier.readIndex);
+  const appliedIndex = parseSafeBarrierBigInt(readBarrier.appliedIndex);
+  const term = parseSafeBarrierBigInt(readBarrier.term);
   if (readIndex === null || appliedIndex === null || term === null || appliedIndex < readIndex) {
     return null;
   }
   return {readIndex: Number(readIndex), appliedIndex: Number(appliedIndex), term: Number(term)};
 }
 
-function validateReadBarrier(readBarrier, partitionId) {
+function validateReadBarrier(readBarrier, expectedPartitionId, expectedReplicaId = null) {
   if (readBarrier === undefined || readBarrier === null) return null;
-  const positions = parseValidatedBarrierPositions(readBarrier, partitionId);
+  const positions = parseValidatedBarrierPositions(
+    readBarrier, expectedPartitionId, expectedReplicaId);
   if (positions === null) {
     throw createPagedRoutingError(
       PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
@@ -107,8 +123,8 @@ function validateReadBarrier(readBarrier, partitionId) {
   }
   return Object.freeze({
     ...positions,
-    replicaIdentity: readBarrier.replicaIdentity ?? null,
-    groupId: readBarrier.groupId ?? partitionId ?? null,
+    replicaIdentity: readBarrier.replicaIdentity,
+    groupId: readBarrier.groupId,
     lifecycleIncarnation: readBarrier.lifecycleIncarnation ?? null,
     runtimeGeneration: readBarrier.runtimeGeneration ?? null,
   });

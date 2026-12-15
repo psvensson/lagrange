@@ -400,6 +400,17 @@ function createShardReadViewManager(options = {}) {
     }
   }
 
+  function resolveExpectedBarrierIdentity(partitionId, partitionService) {
+    const expectedPartitionId =
+      typeof partitionId === 'string' && partitionId.length > 0 ?
+        partitionId :
+        partitionService?.partitionId;
+    return {
+      expectedPartitionId,
+      expectedReplicaId: partitionService?.replicaId,
+    };
+  }
+
   async function acquireReadView({
     invocationId, attemptId = DEFAULT_ATTEMPT_ID, partitionId,
     partitionVersion = 1, bindingVersionId = null, hostNodeId = null,
@@ -414,7 +425,10 @@ function createShardReadViewManager(options = {}) {
       nowMs, partitionService,
       retainedCount: activeViews.size + unclosedViews.size + openingViews.size,
     });
-    const certifiedReadBarrier = validateReadBarrier(readBarrier, partitionId);
+    const {expectedPartitionId, expectedReplicaId} =
+      resolveExpectedBarrierIdentity(partitionId, partitionService);
+    const certifiedReadBarrier = validateReadBarrier(
+      readBarrier, expectedPartitionId, expectedReplicaId);
     viewCounter += 1;
     const readViewId =
       `rv:${PAGED_CONSISTENCY_SCOPE}:${invocationId}:` +

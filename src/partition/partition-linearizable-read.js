@@ -31,18 +31,21 @@ const READ_INDEX_REFUSAL_TO_LEADER_READ = Object.freeze({
   [RAFT_READ_INDEX_REFUSAL.MALFORMED_REQUEST]: LEADER_READ_REQUEST_MALFORMED,
 });
 
-function resolveLinearizableReadTimeoutMs(service, payload, read, defaultTimeoutMs) {
-  if (Number.isSafeInteger(read.timeoutMs) && read.timeoutMs > 0) {
-    return read.timeoutMs;
-  }
+function resolveLinearizableReadTimeout(service, payload, read, defaultTimeoutMs) {
+  const explicitTimeoutMs =
+    Number.isSafeInteger(read.timeoutMs) && read.timeoutMs > 0 ? read.timeoutMs : null;
   const deadlineMs = payload?.[QUERY_RESULT_REQUEST_FIELD.DEADLINE_MS];
-  if (Number.isFinite(deadlineMs)) {
-    const remaining = Math.floor(deadlineMs - service.timeSource.now());
-    if (Number.isSafeInteger(remaining) && remaining > 0) {
-      return remaining;
-    }
+  if (!Number.isFinite(deadlineMs)) {
+    return {ok: true, timeoutMs: explicitTimeoutMs ?? defaultTimeoutMs};
   }
-  return defaultTimeoutMs;
+  const remaining = Math.floor(deadlineMs - service.timeSource.now());
+  if (!Number.isSafeInteger(remaining) || remaining <= 0) {
+    return {ok: false, timeoutMs: null};
+  }
+  const timeoutMs = explicitTimeoutMs !== null ?
+    Math.min(explicitTimeoutMs, remaining) :
+    remaining;
+  return {ok: true, timeoutMs};
 }
 
 function mapBarrierRefusalReason(barrier) {
@@ -56,24 +59,70 @@ function mapBarrierRefusalReason(barrier) {
 function matchesBarrierAuthority(authority, barrier) {
   return authority?.role === RAFT_ROLE.LEADER &&
     authority.term === barrier.term &&
+    authority.groupId === barrier.groupId &&
+    authority.replicaIdentity === barrier.replicaIdentity &&
+    Number.isSafeInteger(barrier.readIndex) &&
     authority.lifecycleIncarnation === barrier.lifecycleIncarnation &&
     authority.runtimeGeneration === barrier.runtimeGeneration;
 }
 
-function preBarrierLinearizableRefusal({
+function captureStorageCustody(service) {
+  return {
+    db: service.db,
+    storageIncarnationId: service.storageIncarnationId,
+  };
+}
+
+function hasStorageCustodyDrift(service, custodyBefore) {
+  return service.db !== custodyBefore.db ||
+    service.db?.open === false ||
+    service.storageIncarnationId !== custodyBefore.storageIncarnationId;
+}
+
+function hasReadIndexPort(service) {
+  return Boolean(service.raft && service.raft.readIndex instanceof Function);
+}
+
+function storageCustodyRefusal({
   service, read, observeOwnAuthority, readAuthorityWitnessOf, leaderReadRefusal,
 }) {
+  return leaderReadRefusal(
+    service,
+    LEADER_READ_REFUSAL.QUORUM_UNAVAILABLE,
+    readAuthorityWitnessOf(service, observeOwnAuthority(service), read),
+  );
+}
+
+function unavailableBarrierRefusal(
+  {service, read, observeOwnAuthority, readAuthorityWitnessOf, leaderReadRefusal},
+  reason = LEADER_READ_REFUSAL.QUORUM_UNAVAILABLE,
+  readIndexRefusal = null,
+) {
+  const witness = readAuthorityWitnessOf(service, observeOwnAuthority(service), read);
+  return {
+    ok: false,
+    refusal: {
+      ...leaderReadRefusal(service, reason, witness),
+      readIndexRefusal,
+    },
+  };
+}
+
+function preBarrierLinearizableRefusal(ctx, custodyBefore) {
+  const {service, read, observeOwnAuthority, readAuthorityWitnessOf, leaderReadRefusal} = ctx;
+  let refusal = null;
   if (isLocalReplicaExcludedFenced(service)) {
-    return excludedMemberFenceRefusalOf(service);
-  }
-  if (service.db?.inTransaction === true) {
-    return leaderReadRefusal(
+    refusal = excludedMemberFenceRefusalOf(service);
+  } else if (hasStorageCustodyDrift(service, custodyBefore)) {
+    refusal = storageCustodyRefusal(ctx);
+  } else if (service.db?.inTransaction === true) {
+    refusal = leaderReadRefusal(
       service,
       LEADER_READ_REFUSAL.FOREIGN_TRANSACTION,
       readAuthorityWitnessOf(service, observeOwnAuthority(service), read),
     );
   }
-  return null;
+  return refusal;
 }
 
 function stampLinearizableWitness({
@@ -91,13 +140,17 @@ function stampLinearizableWitness({
   });
 }
 
-function verifyPostReadLinearizableResult({
-  service, result, read, barrier,
-  observeOwnAuthority, readAuthorityWitnessOf, leaderReadRefusal,
-  remoteQueryAnswer, storePositionOf,
-}) {
+function verifyPostReadLinearizableResult(ctx) {
+  const {
+    service, custodyBefore, result, read, barrier,
+    observeOwnAuthority, readAuthorityWitnessOf, leaderReadRefusal,
+    remoteQueryAnswer, storePositionOf,
+  } = ctx;
   if (isLocalReplicaExcludedFenced(service)) {
     return excludedMemberFenceRefusalOf(service);
+  }
+  if (hasStorageCustodyDrift(service, custodyBefore)) {
+    return storageCustodyRefusal(ctx);
   }
   const after = observeOwnAuthority(service);
   if (!matchesBarrierAuthority(after, barrier)) {
@@ -117,25 +170,22 @@ function verifyPostReadLinearizableResult({
   return remoteQueryAnswer(service, result, witness);
 }
 
-async function acquireLinearizableBarrier({
-  service, payload, read, defaultTimeoutMs,
-  observeOwnAuthority, readAuthorityWitnessOf, leaderReadRefusal,
-}) {
-  const timeoutMs = resolveLinearizableReadTimeoutMs(service, payload, read, defaultTimeoutMs);
+async function acquireLinearizableBarrier(ctx) {
+  const {service, payload, read, defaultTimeoutMs} = ctx;
+  if (!hasReadIndexPort(service)) {
+    return unavailableBarrierRefusal(ctx);
+  }
+  const resolved = resolveLinearizableReadTimeout(service, payload, read, defaultTimeoutMs);
+  if (!resolved.ok) {
+    return unavailableBarrierRefusal(ctx);
+  }
   const barrier = await turnChainValue(service.raft.readIndex({
-    timeoutMs,
+    timeoutMs: resolved.timeoutMs,
     signal: payload.signal ?? null,
   }));
   if (barrier?.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
-    const reason = mapBarrierRefusalReason(barrier);
-    const witness = readAuthorityWitnessOf(service, observeOwnAuthority(service), read);
-    return {
-      ok: false,
-      refusal: {
-        ...leaderReadRefusal(service, reason, witness),
-        readIndexRefusal: barrier?.reason ?? null,
-      },
-    };
+    return unavailableBarrierRefusal(
+      ctx, mapBarrierRefusalReason(barrier), barrier?.reason ?? null);
   }
   return {ok: true, barrier};
 }
@@ -146,12 +196,13 @@ async function answerLinearizableLeaderRead(ctx) {
     executeRemoteQuery, logRemoteQueryHandling, observeOwnAuthority,
     readAuthorityWitnessOf, leaderReadRefusal, remoteQueryFailure,
   } = ctx;
-  const preRefusal = preBarrierLinearizableRefusal(ctx);
+  const custodyBefore = captureStorageCustody(service);
+  const preRefusal = preBarrierLinearizableRefusal(ctx, custodyBefore);
   if (preRefusal !== null) return preRefusal;
   const acquired = await acquireLinearizableBarrier(ctx);
   if (!acquired.ok) return acquired.refusal;
   const {barrier} = acquired;
-  const postBarrierRefusal = preBarrierLinearizableRefusal(ctx);
+  const postBarrierRefusal = preBarrierLinearizableRefusal(ctx, custodyBefore);
   if (postBarrierRefusal !== null) return postBarrierRefusal;
   const before = observeOwnAuthority(service);
   if (!matchesBarrierAuthority(before, barrier)) {
@@ -166,7 +217,7 @@ async function answerLinearizableLeaderRead(ctx) {
   } catch (error) {
     return remoteQueryFailure(service, sql, error);
   }
-  return verifyPostReadLinearizableResult({...ctx, result, barrier});
+  return verifyPostReadLinearizableResult({...ctx, custodyBefore, result, barrier});
 }
 
 export {answerLinearizableLeaderRead};

@@ -46,7 +46,11 @@ import {
   readRaftDurabilityCensusSnapshot,
 } from '../../../src/diagnostics/raft-durability-census.js';
 import {PartitionService} from '../../../src/partition/partition-service.js';
-import {PARTITION_SERVICE_OPERATION} from '../../../src/partition/partition-service-constants.js';
+import {
+  PARTITION_SERVICE_OPERATION,
+  PARTITION_SERVICE_VALUE,
+} from '../../../src/partition/partition-service-constants.js';
+import {QUERY_RESULT_REQUEST_FIELD} from '../../../src/query/query-result-budget.js';
 import {decodeTypedRowSet} from '../../../src/query/sql-value-codec.js';
 import {RAFT_ROLE} from '../../../src/raft/constants.js';
 import {genesisStamp} from '../../../src/raft/raft-committed-membership-stamp.js';
@@ -58,12 +62,21 @@ import {
 import {RAFT_RS_MESSAGE_TYPE} from '../../../src/raft/raft-rs-ingress-constants.js';
 import {RaftRsDurableStore} from '../../../src/raft/raft-rs-durable-store.js';
 import {
+  createReadIndexState,
+  executeReadIndexCommand,
+  startReadIndexCommand,
+} from '../../../src/raft/raft-rs-read-index.js';
+import {
   setActualCoreEntryObserver,
   setCoreFaultInjector,
 } from '../../../src/raft/raft-rs-runtime-owner.js';
-import {CORE_OPERATION} from '../../../src/raft/raft-rs-runtime-owner-constants.js';
+import {
+  CORE_OPERATION,
+  HEALTHY,
+  USABLE,
+} from '../../../src/raft/raft-rs-runtime-owner-constants.js';
 import {tuningOf} from '../../../src/raft/raft-rs-runtime-tuning.js';
-import {turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
+import {settledTurn, turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
 import {READ_VIEW_BARRIER_REASON} from '../../../src/service/call-shard-read-view-accounting.js';
 import {PAGED_EXECUTION_ERROR_CODE} from '../../../src/service/call-shard-read-view-cursor.js';
 import {createShardReadViewManager} from '../../../src/service/call-shard-read-view-manager.js';
@@ -547,6 +560,7 @@ test('5. stale pooled SQLite read view rejection: evicts/closes stale pre-barrie
 
     const partitionService = {
       partitionId: PARTITION_ID,
+      replicaId: REPLICA_A,
       dbPath,
       storageIncarnationId: 'inc-barrier-1',
       checkpointGeneration: 1,
@@ -590,23 +604,64 @@ test('5. stale pooled SQLite read view rejection: evicts/closes stale pre-barrie
       const pooledHandle = openedHandles[0];
       assert.equal(pooledHandle.open, true);
 
-      // Invalid / unsettled readBarrier is rejected before touching the pool.
-      await assert.rejects(
-        () => mgr.acquireReadView({
-          invocationId: 'inv-bad-barrier',
-          partitionId: PARTITION_ID,
-          partitionService,
-          statement: 'SELECT id, val FROM items ORDER BY id ASC',
-          keyColumns: ['id'],
-          readBarrier: {
-            outcome: CORE_REFUSED, groupId: PARTITION_ID, readIndex: 5, appliedIndex: 5, term: 1,
-          },
-          deferReaper: true,
-        }),
-        (err) => err?.pagedCode === PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE &&
-          err?.subReason === READ_VIEW_BARRIER_REASON.INVALID_READ_BARRIER,
-      );
-      assert.equal(mgr.stats().readerPool.idleCount, 1, 'pool untouched on invalid barrier');
+      // Invalid / unsettled / foreign / unsafe-integer readBarriers are rejected before touching pool.
+      const invalidBarriers = [
+        ['unsettled outcome', PARTITION_ID, partitionService, {
+          outcome: CORE_REFUSED, groupId: PARTITION_ID, replicaIdentity: REPLICA_A,
+          readIndex: 5, appliedIndex: 5, term: 1,
+        }],
+        ['foreign group', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: 'other-partition', replicaIdentity: REPLICA_A,
+          readIndex: 5, appliedIndex: 5, term: 1,
+        }],
+        ['foreign replica', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: PARTITION_ID, replicaIdentity: REPLICA_B,
+          readIndex: 5, appliedIndex: 5, term: 1,
+        }],
+        ['missing replicaIdentity', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: PARTITION_ID,
+          readIndex: 5, appliedIndex: 5, term: 1,
+        }],
+        ['empty replicaIdentity', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: PARTITION_ID, replicaIdentity: '',
+          readIndex: 5, appliedIndex: 5, term: 1,
+        }],
+        ['empty partitionId with no service partitionId', '', {
+          ...partitionService, partitionId: '',
+        }, {
+          outcome: CORE_OK, groupId: PARTITION_ID, replicaIdentity: REPLICA_A,
+          readIndex: 5, appliedIndex: 5, term: 1,
+        }],
+        ['unsafe bigint readIndex', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: PARTITION_ID, replicaIdentity: REPLICA_A,
+          readIndex: 9007199254740993n, appliedIndex: 9007199254740993n, term: 1,
+        }],
+        ['unsafe decimal string readIndex', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: PARTITION_ID, replicaIdentity: REPLICA_A,
+          readIndex: '9007199254740993', appliedIndex: '9007199254740993', term: 1,
+        }],
+        ['unsafe bigint term', PARTITION_ID, partitionService, {
+          outcome: CORE_OK, groupId: PARTITION_ID, replicaIdentity: REPLICA_A,
+          readIndex: 5, appliedIndex: 5, term: 9007199254740993n,
+        }],
+      ];
+      for (const [label, targetPartitionId, targetService, badBarrier] of invalidBarriers) {
+        await assert.rejects(
+          () => mgr.acquireReadView({
+            invocationId: `inv-bad-${label}`,
+            partitionId: targetPartitionId,
+            partitionService: targetService,
+            statement: 'SELECT id, val FROM items ORDER BY id ASC',
+            keyColumns: ['id'],
+            readBarrier: badBarrier,
+            deferReaper: true,
+          }),
+          (err) => err?.pagedCode === PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE &&
+            err?.subReason === READ_VIEW_BARRIER_REASON.INVALID_READ_BARRIER,
+          `invalid barrier rejected: ${label}`,
+        );
+      }
+      assert.equal(mgr.stats().readerPool.idleCount, 1, 'pool untouched on invalid barriers');
 
       // Acquire with certified barrier at index 5 while pooled handle pins pre-barrier index 3!
       const certifiedBarrier = Object.freeze({
@@ -929,4 +984,309 @@ test('7. single-shot linearizable answerLeaderQualifiedRead witness (positive + 
       }
       fs.rmSync(tmpDir, {recursive: true, force: true});
     }
+  });
+
+test('8. linearizable partition read regressions: genuine default timeout, expired/clamped deadline, missing raft.readIndex, barrier identity & DB custody across await',
+  async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'read-index-lin-reg-'));
+    const clock = new VirtualTimeSource({startMs: 10000});
+    const svc = new PartitionService({
+      partitionId: PARTITION_ID,
+      tableId: 'items_tbl',
+      tableName: 'items',
+      replicaId: REPLICA_A,
+      replicaIds: [REPLICA_A],
+      bootstrapMembership: genesisStamp([REPLICA_A], {[REPLICA_A]: 'node-a'}),
+      nodeId: 'node-a',
+      dbPath: path.join(tmpDir, 'single.sqlite'),
+      schema: KV_SCHEMA,
+      deferElection: true,
+      timeSource: clock,
+    });
+    try {
+      await svc.initialize();
+      svc.raft.startScheduling();
+      await turnChainValue(svc.raft.campaign());
+      const proposed = await turnChainValue(svc.raft.propose({
+        entryId: 'entry-reg-1',
+        operationId: 'op-reg-1',
+        type: PARTITION_SERVICE_OPERATION.QUERY,
+        sql: 'INSERT INTO items (id, val) VALUES (?, ?)',
+        params: [1, 'reg-v1'],
+        originHlc: svc.hlcClock?.tick?.() ?? '1:0:node-a',
+      }));
+      assert.equal(proposed.outcome, CORE_OK);
+
+      // 8a. Default timeout is a genuine timeout (>= 1000 ms), NOT the 100-char SQL truncation constant.
+      assert.ok(PARTITION_SERVICE_VALUE.LINEARIZABLE_READ_DEFAULT_TIMEOUT_MS >= 1000);
+      assert.notEqual(
+        PARTITION_SERVICE_VALUE.LINEARIZABLE_READ_DEFAULT_TIMEOUT_MS,
+        PARTITION_SERVICE_VALUE.DEFAULT_QUERY_TIMEOUT_MS,
+      );
+      const originalRaft = svc.raft;
+      const recordedTimeouts = [];
+      const wrapReadIndex = (fn) => {
+        svc.raft = Object.create(originalRaft, {
+          readIndex: {value: fn},
+        });
+      };
+
+      wrapReadIndex((req) => {
+        recordedTimeouts.push(req.timeoutMs);
+        return originalRaft.readIndex(req);
+      });
+      const defaultRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf(),
+      });
+      assert.equal(defaultRes.success, true);
+      assert.equal(
+        recordedTimeouts[0],
+        PARTITION_SERVICE_VALUE.LINEARIZABLE_READ_DEFAULT_TIMEOUT_MS,
+        'omitted timeoutMs uses genuine default timeout',
+      );
+
+      // 8b. Expired payload.resultDeadlineMs fails closed immediately without calling readIndex.
+      recordedTimeouts.length = 0;
+      const expiredRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [QUERY_RESULT_REQUEST_FIELD.DEADLINE_MS]: clock.now() - 5,
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 5000}),
+      });
+      assert.equal(expiredRes.success, false);
+      assert.equal(expiredRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+      assert.equal(expiredRes.readIndexRefusal, null);
+      assert.equal(expiredRes.rowSet, undefined);
+      assert.equal(recordedTimeouts.length, 0, 'expired deadline must not call readIndex');
+
+      // 8c. Explicit read.timeoutMs > remaining deadlineMs is clamped to remaining.
+      const clampedRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [QUERY_RESULT_REQUEST_FIELD.DEADLINE_MS]: clock.now() + 120,
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 5000}),
+      });
+      assert.equal(clampedRes.success, true);
+      assert.deepEqual(recordedTimeouts, [120], 'timeout clamped to remaining deadline');
+
+      // 8d. Missing service.raft or missing service.raft.readIndex returns typed QUORUM_UNAVAILABLE.
+      svc.raft = null;
+      const noRaftRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 1000}),
+      });
+      assert.equal(noRaftRes.success, false);
+      assert.equal(noRaftRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+      assert.equal(noRaftRes.readIndexRefusal, null);
+      assert.equal(noRaftRes.rowSet, undefined);
+
+      svc.raft = {observeCurrentAuthority: () => originalRaft.observeCurrentAuthority()};
+      const noMethodRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 1000}),
+      });
+      assert.equal(noMethodRes.success, false);
+      assert.equal(noMethodRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+      assert.equal(noMethodRes.readIndexRefusal, null);
+
+      // 8e. Mismatched barrier identity (foreign group / foreign replica / unsafe readIndex) refused closed.
+      const realBarrier = await turnChainValue(originalRaft.readIndex({timeoutMs: 1000}));
+      assert.equal(realBarrier.outcome, CORE_OK);
+      for (const tampered of [
+        {...realBarrier, groupId: 'foreign-group'},
+        {...realBarrier, replicaIdentity: REPLICA_B},
+        {...realBarrier, readIndex: Number.MAX_SAFE_INTEGER + 2},
+      ]) {
+        wrapReadIndex(() => settledTurn(tampered));
+        const tamperedRes = await svc.handleRemoteQuery({
+          sql: 'SELECT id, val FROM items WHERE id = ?',
+          params: [1],
+          [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 1000}),
+        });
+        assert.equal(tamperedRes.success, false);
+        assert.equal(tamperedRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER);
+        assert.equal(tamperedRes.rowSet, undefined);
+      }
+
+      // 8f. DB swap or storageIncarnationId bump or DB close across async readIndex await fails closed.
+      const originalDb = svc.db;
+      const originalIncarnation = svc.storageIncarnationId;
+      const swapDb = new Database(path.join(tmpDir, 'swap.sqlite'));
+      try {
+        wrapReadIndex(async (req) => {
+          const barrier = await turnChainValue(originalRaft.readIndex(req));
+          svc.db = swapDb;
+          return barrier;
+        });
+        const swappedRes = await svc.handleRemoteQuery({
+          sql: 'SELECT id, val FROM items WHERE id = ?',
+          params: [1],
+          [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 1000}),
+        });
+        assert.equal(swappedRes.success, false);
+        assert.equal(swappedRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+        assert.equal(swappedRes.rowSet, undefined);
+      } finally {
+        svc.db = originalDb;
+        swapDb.close();
+      }
+
+      wrapReadIndex(async (req) => {
+        const barrier = await turnChainValue(originalRaft.readIndex(req));
+        svc.storageIncarnationId = `${originalIncarnation}-replaced`;
+        return barrier;
+      });
+      const incRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 1000}),
+      });
+      assert.equal(incRes.success, false);
+      assert.equal(incRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+      assert.equal(incRes.rowSet, undefined);
+      svc.storageIncarnationId = originalIncarnation;
+
+      wrapReadIndex(async (req) => {
+        const barrier = await turnChainValue(originalRaft.readIndex(req));
+        originalDb.close();
+        return barrier;
+      });
+      const closedDbRes = await svc.handleRemoteQuery({
+        sql: 'SELECT id, val FROM items WHERE id = ?',
+        params: [1],
+        [LEADER_READ_REQUEST_FIELD]: linearizableReadOf({timeoutMs: 1000}),
+      });
+      assert.equal(closedDbRes.success, false);
+      assert.equal(closedDbRes.failureCode, OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+      assert.equal(closedDbRes.rowSet, undefined);
+
+      svc.raft = originalRaft;
+    } finally {
+      await svc.shutdown();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+
+test('9. ReadIndex core & waiter hygiene: higher-term inbound pre-check avoids mutating raft-rs, and throwing timers.setTimeout cleans up waiter & AbortSignal listener',
+  async () => {
+    // 9a. Higher-term inbound queued -> startReadIndexCommand refuses AUTHORITY_LOST BEFORE calling READ_INDEX.
+    const inboundGroup = {
+      ...createReadIndexState(),
+      groupId: PARTITION_ID,
+      replicaIdentity: REPLICA_A,
+      key: 1,
+      closed: false,
+      health: USABLE,
+      gateOpen: true,
+      reseedHold: null,
+      lifecycleIncarnation: 1,
+      inboundCount: 1,
+      inboundHead: 0,
+      inbound: [{message: {term: '9'}}],
+      timers: new VirtualTimeSource({startMs: 1000}),
+    };
+    const waiter = {
+      rctxKey: null,
+      state: 'awaiting-quorum',
+      term: null,
+      termBigInt: null,
+      runtimeGeneration: null,
+      lifecycleIncarnation: 1,
+      certifiedReadIndex: null,
+      timer: null,
+      signal: null,
+      onAbort: null,
+      deferred: Promise.withResolvers(),
+      settled: false,
+      result: null,
+    };
+    inboundGroup.queuedReadIndexes.add(waiter);
+    const invokedOps = [];
+    let drained = false;
+    const preCheckTurn = startReadIndexCommand({
+      group: inboundGroup,
+      waiter,
+      expectedGeneration: 1,
+      runtimeHealth: HEALTHY,
+      runtimeGeneration: 1,
+      invokeCoreAt: (_g, _gen, op) => {
+        invokedOps.push(op);
+        if (op === CORE_OPERATION.STATUS) {
+          return {ok: true, value: {term: '8'}};
+        }
+        throw new Error(`unexpected core op: ${op}`);
+      },
+      drainReady: () => {
+        drained = true;
+        return settledTurn({outcome: CORE_OK});
+      },
+    });
+    const preCheckRes = await turnChainValue(preCheckTurn);
+    assert.equal(preCheckRes.outcome, CORE_REFUSED);
+    assert.equal(preCheckRes.reason, RAFT_READ_INDEX_REFUSAL.AUTHORITY_LOST);
+    assert.deepEqual(
+      invokedOps,
+      [CORE_OPERATION.STATUS],
+      'raft-rs READ_INDEX must not be invoked when higher-term inbound is already queued',
+    );
+    assert.equal(drained, false);
+    assert.equal(inboundGroup.pendingReadIndexes.size, 0);
+    assert.equal(inboundGroup.queuedReadIndexes.size, 0);
+
+    // 9b. Throwing group.timers.setTimeout must clean up queuedReadIndexes and AbortSignal listener.
+    const ac = new AbortController();
+    let addCalls = 0;
+    let removeCalls = 0;
+    const origAdd = ac.signal.addEventListener.bind(ac.signal);
+    const origRemove = ac.signal.removeEventListener.bind(ac.signal);
+    ac.signal.addEventListener = (...args) => {
+      addCalls += 1;
+      return origAdd(...args);
+    };
+    ac.signal.removeEventListener = (...args) => {
+      removeCalls += 1;
+      return origRemove(...args);
+    };
+    const throwingGroup = {
+      ...createReadIndexState(),
+      groupId: PARTITION_ID,
+      replicaIdentity: REPLICA_A,
+      key: 2,
+      closed: false,
+      health: USABLE,
+      gateOpen: true,
+      reseedHold: null,
+      lifecycleIncarnation: 1,
+      timers: {
+        setTimeout: () => {
+          throw new Error('simulated clock failure');
+        },
+        clearTimeout: () => {},
+      },
+    };
+    assert.throws(
+      () => executeReadIndexCommand({
+        group: throwingGroup,
+        request: {timeoutMs: 1000, signal: ac.signal},
+        runtimeHealth: HEALTHY,
+        getRuntimeGeneration: () => 1,
+        enqueue: () => {
+          throw new Error('enqueue should not be reached');
+        },
+        perform: () => {
+          throw new Error('perform should not be reached');
+        },
+      }),
+      /simulated clock failure/u,
+    );
+    assert.equal(throwingGroup.queuedReadIndexes.size, 0, 'queuedReadIndexes cleaned up on throw');
+    assert.equal(throwingGroup.pendingReadIndexes.size, 0);
+    assert.equal(addCalls, 1);
+    assert.equal(removeCalls, 1, 'AbortSignal listener removed on timer arm throw');
+    ac.abort();
+    assert.equal(throwingGroup.queuedReadIndexes.size, 0);
   });

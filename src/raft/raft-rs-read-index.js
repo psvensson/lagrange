@@ -225,19 +225,26 @@ function createReadIndexWaiter(group, {timeoutMs, signal}, getRuntimeGeneration)
     result: null,
   };
   group.queuedReadIndexes.add(waiter);
-  if (signal !== null) {
-    waiter.onAbort = () => {
-      settleReadIndexWaiter(
-        group,
-        waiter,
-        readIndexRefusal(
-          group, RAFT_READ_INDEX_REFUSAL.CANCELLED, getRuntimeGeneration(),
-        ),
-      );
-    };
-    signal.addEventListener(ABORT_EVENT, waiter.onAbort, ABORT_LISTENER_OPTIONS);
+  try {
+    if (signal !== null) {
+      waiter.onAbort = () => {
+        settleReadIndexWaiter(
+          group,
+          waiter,
+          readIndexRefusal(
+            group, RAFT_READ_INDEX_REFUSAL.CANCELLED, getRuntimeGeneration(),
+          ),
+        );
+      };
+      signal.addEventListener(ABORT_EVENT, waiter.onAbort, ABORT_LISTENER_OPTIONS);
+    }
+    armWaiterTimeout(group, waiter, timeoutMs, getRuntimeGeneration);
+  } catch (error) {
+    group.queuedReadIndexes.delete(waiter);
+    clearWaiterTimer(waiter);
+    clearWaiterSignal(waiter);
+    throw error;
   }
-  armWaiterTimeout(group, waiter, timeoutMs, getRuntimeGeneration);
   return waiter;
 }
 
@@ -289,6 +296,24 @@ function evaluatePreSubmissionAdmission(group, waiter, expectedGeneration, runti
   return admission;
 }
 
+const PRE_SUBMISSION_INBOUND_CLEAR = Object.freeze({blocked: false, reason: null});
+
+function resolveInboundTermVerdict(group, statusResult) {
+  let verdict = PRE_SUBMISSION_INBOUND_CLEAR;
+  if (!statusResult.ok) {
+    verdict = {blocked: true, reason: RAFT_READ_INDEX_REFUSAL.INCARNATION_CHANGED};
+  } else if (hasHigherTermInboundQueued(group, statusResult.value.term)) {
+    verdict = {blocked: true, reason: RAFT_READ_INDEX_REFUSAL.AUTHORITY_LOST};
+  }
+  return verdict;
+}
+
+function checkPreSubmissionHigherTermInbound(group, expectedGeneration, invokeCoreAt) {
+  if (group.inboundCount === 0) return PRE_SUBMISSION_INBOUND_CLEAR;
+  const statusResult = invokeCoreAt(group, expectedGeneration, CORE_OPERATION.STATUS);
+  return resolveInboundTermVerdict(group, statusResult);
+}
+
 function startReadIndexCommand({
   group, waiter, expectedGeneration, runtimeHealth, runtimeGeneration,
   invokeCoreAt, drainReady,
@@ -300,6 +325,12 @@ function startReadIndexCommand({
   if (!preAdmission.admitted) {
     return settledTurn(settleReadIndexWaiter(
       group, waiter, readIndexRefusal(group, preAdmission.reason, runtimeGeneration)));
+  }
+  const inboundCheck = checkPreSubmissionHigherTermInbound(
+    group, expectedGeneration, invokeCoreAt);
+  if (inboundCheck.blocked) {
+    return settledTurn(settleReadIndexWaiter(
+      group, waiter, readIndexRefusal(group, inboundCheck.reason, runtimeGeneration)));
   }
   const {bytes, key} = mintReadIndexContext(group, expectedGeneration);
   const invoked = invokeCoreAt(group, expectedGeneration, CORE_OPERATION.READ_INDEX, bytes);

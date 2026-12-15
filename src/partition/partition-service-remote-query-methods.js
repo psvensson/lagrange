@@ -458,7 +458,8 @@ function logRemoteQueryHandling(service, sql) {
 // applied an entry of its own term while a turn pends reports NOT_SETTLED,
 // which is not LEADER.
 function observeOwnAuthority(service) {
-  const observation = service.raft.observeCurrentAuthority();
+  const observation = service.raft?.observeCurrentAuthority instanceof Function ?
+    service.raft.observeCurrentAuthority() : null;
   return observation?.outcome === RAFT_OPERATION_OUTCOME.CORE_OK &&
     observation.groupId === service.partitionId &&
     observation.replicaIdentity === service.replicaId ? observation : null;
@@ -554,7 +555,7 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
   if (read.kind === LEADER_READ_KIND.LINEARIZABLE_READ) {
     return answerLinearizableLeaderRead({
       service, payload, sql, read,
-      defaultTimeoutMs: PARTITION_SERVICE_VALUE.DEFAULT_QUERY_TIMEOUT_MS,
+      defaultTimeoutMs: PARTITION_SERVICE_VALUE.LINEARIZABLE_READ_DEFAULT_TIMEOUT_MS,
       executeRemoteQuery, logRemoteQueryHandling, observeOwnAuthority,
       readAuthorityWitnessOf, leaderReadRefusal, remoteQueryAnswer,
       remoteQueryFailure, storePositionOf,
