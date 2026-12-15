@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
-import {test} from 'node:test';
+import {execFile} from 'node:child_process';
+import {after, before, test} from 'node:test';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {collectLiveInputs, refreshImportGraphReport, verifyImportGraphReport} from
@@ -20,6 +20,48 @@ import {
 import {addComplexTest, createMetricFixture, PRODUCERS, runMetricProducer} from
   './metric-report-fixture.js';
 
+let templateFixtureRoot = null;
+
+before(() => {
+  templateFixtureRoot = createMetricFixture();
+});
+
+after(() => {
+  if (templateFixtureRoot) {
+    fs.rmSync(templateFixtureRoot, {recursive: true, force: true});
+    templateFixtureRoot = null;
+  }
+});
+
+function cloneMetricFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-'));
+  fs.cpSync(templateFixtureRoot, root, {recursive: true, verbatimSymlinks: true});
+  if (t) t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  return root;
+}
+
+function runProducerAsync(root, script, args = [], extraEnv = {}) {
+  const env = gitProcessEnvironment();
+  delete env.LAGRANGE_CHECK_BASE;
+  delete env.LAGRANGE_WORKSPACE_INJECTIONS;
+  Object.assign(env, extraEnv);
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [`scripts/${script}`, ...args],
+      {cwd: root, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024},
+      (error, stdout, stderr) => {
+        const status = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+        if (![0, 1].includes(status)) {
+          reject(new Error(stderr || error?.message || 'producer failed'));
+          return;
+        }
+        resolve({status, stdout, stderr});
+      },
+    );
+  });
+}
+
 function reportFiles(root) {
   return Object.fromEntries(OWNER_DEBT_METRIC_IDS.map((id) => {
     const filename = path.join(root, METRIC_REPORTS[id].reportPath);
@@ -28,9 +70,8 @@ function reportFiles(root) {
 }
 
 test('fresh graph cannot authorize metrics from previous source bytes', async (t) => {
-  const root = createMetricFixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  for (const producer of PRODUCERS) runMetricProducer(root, producer);
+  const root = cloneMetricFixture(t);
+  await Promise.all(PRODUCERS.map((producer) => runProducerAsync(root, producer)));
   await refreshImportGraphReport(root, listJavaScriptFiles(root));
   const before = await collectLiveInputs(root);
   const previousReports = reportFiles(root);
@@ -84,8 +125,7 @@ test('fresh graph cannot authorize metrics from previous source bytes', async (t
 });
 
 test('invalid report custody cannot be reused and changed measurement inputs refuse a seal', (t) => {
-  const root = createMetricFixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const root = cloneMetricFixture(t);
   runMetricProducer(root, 'check-complexity.js');
   const filename = path.join(root, METRIC_REPORTS.complexity.reportPath);
   const original = fs.readFileSync(filename, 'utf8');
@@ -122,7 +162,7 @@ test('invalid report custody cannot be reused and changed measurement inputs ref
 
 test('import-graph and priority-recovery generators cruise sibling roots sharing an ancestor',
   async () => {
-    const templateRoot = createMetricFixture();
+    const templateRoot = cloneMetricFixture();
     const siblingRoot = fs.mkdtempSync(
       path.join(path.dirname(process.cwd()), '.tmp-metric-prov-'),
     );
@@ -162,8 +202,7 @@ test('import-graph and priority-recovery generators cruise sibling roots sharing
 
 test('import-graph verification is read-only and rejects forged or malformed cached reports',
   async (t) => {
-    const root = createMetricFixture();
-    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    const root = cloneMetricFixture(t);
     fs.mkdirSync(path.join(root, 'src/admin'), {recursive: true});
     fs.writeFileSync(path.join(root, 'src/admin/priority-recovery-evidence.js'),
       'export const buildEvidence = () => ({ok: true});\n');
@@ -260,9 +299,8 @@ test('import-graph verification is read-only and rejects forged or malformed cac
     }
   });
 
-test('all 6 metric checkers refuse missing/stale/tampered reports in --from-report mode and enforce identical ratchets', (t) => {
-  const root = createMetricFixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+test('all 6 metric checkers refuse missing/stale/tampered reports in --from-report mode and enforce identical ratchets', async (t) => {
+  const root = cloneMetricFixture(t);
   const checkers = [
     {script: 'check-complexity.js', ids: ['complexity'], mutate: 'test/subject.test.js'},
     {script: 'check-cognitive-complexity.js', ids: ['cognitive'], mutate: 'src/subject.js'},
@@ -273,42 +311,45 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
   ];
 
   // 1. Producer-before-consumer: running --from-report before producer refuses (exit 1).
-  for (const {script} of checkers) {
-    const missing = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+  await Promise.all(checkers.map(async ({script}) => {
+    const missing = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
     assert.equal(missing.status, 1, `${script} --from-report must refuse when report is absent`);
     assert.match(`${missing.stdout}${missing.stderr}`, /Refusing --from-report/u);
-  }
+  }));
 
   // 2. Run every producer to seal valid bound reports, then verify --from-report passes cleanly.
-  for (const {script, ids} of checkers) {
-    const produced = runMetricProducer(root, script);
+  await Promise.all(checkers.map(async ({script, ids}) => {
+    const produced = await runProducerAsync(root, script);
     assert.equal(produced.status, 0, `${script} producer passed: ${produced.stdout}${produced.stderr}`);
     for (const id of ids) {
       assert.ok(readCurrentMetricReport(root, id), `${id} report sealed and bound to live tree`);
     }
-    const consumed = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+    const consumed = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
     assert.equal(consumed.status, 0, `${script} --from-report passed: ${consumed.stdout}${consumed.stderr}`);
-  }
+  }));
 
   // 3. Tampered report payload fails closed (digest mismatch) on --from-report.
-  for (const {script, ids} of checkers) {
+  await Promise.all(checkers.map(async ({script, ids}) => {
     const reportPath = path.join(root, METRIC_REPORTS[ids[0]].reportPath);
     const saved = fs.readFileSync(reportPath, 'utf8');
-    const tampered = JSON.parse(saved);
-    tampered.tampered = true;
-    fs.writeFileSync(reportPath, JSON.stringify(tampered));
-    const refused = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
-    assert.equal(refused.status, 1, `${script} --from-report must refuse tampered report`);
-    fs.writeFileSync(reportPath, saved);
-  }
+    try {
+      const tampered = JSON.parse(saved);
+      tampered.tampered = true;
+      fs.writeFileSync(reportPath, JSON.stringify(tampered));
+      const refused = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
+      assert.equal(refused.status, 1, `${script} --from-report must refuse tampered report`);
+    } finally {
+      fs.writeFileSync(reportPath, saved);
+    }
+  }));
 
   // 4. Stale live source invalidates --from-report across all 6 checkers.
   fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 2;\n');
   fs.writeFileSync(path.join(root, 'test/subject.test.js'), 'export const changed = 1;\n');
-  for (const {script} of checkers) {
-    const stale = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+  await Promise.all(checkers.map(async ({script}) => {
+    const stale = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
     assert.equal(stale.status, 1, `${script} --from-report must refuse stale source digest`);
-  }
+  }));
 
   // 5. No weakened ratchet: a real red cycle fails in BOTH producer and --from-report consumer.
   fs.writeFileSync(path.join(root, 'src/cycle-a.js'), 'import \'./cycle-b.js\';\nexport const a = 1;\n');
@@ -350,7 +391,7 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
 });
 
 function createSiblingWorktreeFixture(t) {
-  const primaryRoot = createMetricFixture();
+  const primaryRoot = cloneMetricFixture();
   const siblingParent = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sibling-'));
   const siblingRoot = path.join(siblingParent, 'worktree');
   const env = gitProcessEnvironment();
@@ -374,17 +415,7 @@ function createSiblingWorktreeFixture(t) {
 }
 
 function runProducerWithEnv(root, script, args = [], extraEnv = {}) {
-  const env = gitProcessEnvironment();
-  delete env.LAGRANGE_CHECK_BASE;
-  delete env.LAGRANGE_WORKSPACE_INJECTIONS;
-  Object.assign(env, extraEnv);
-  const result = spawnSync(process.execPath, [`scripts/${script}`, ...args], {
-    cwd: root, encoding: 'utf8', env,
-  });
-  if (![0, 1].includes(result.status)) {
-    throw new Error(result.stderr || result.error?.message || 'producer failed');
-  }
-  return result;
+  return runProducerAsync(root, script, args, extraEnv);
 }
 
 function sharedMirrorFile(commonGitDir, id) {
@@ -402,7 +433,7 @@ function appendBytePreservingMtime(filePath, byte = ' ') {
   };
 }
 
-test('sibling git worktrees hydrate and reuse sealed metric reports without recomputing', (t) => {
+test('sibling git worktrees hydrate and reuse sealed metric reports without recomputing', async (t) => {
   const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const portableCheckers = [
     {script: 'check-complexity.js', ids: ['complexity']},
@@ -414,8 +445,8 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
   const primaryRuns = new Map();
   const mirrorInodes = new Map();
 
-  for (const {script, ids} of portableCheckers) {
-    const primary = runProducerWithEnv(primaryRoot, script);
+  await Promise.all(portableCheckers.map(async ({script, ids}) => {
+    const primary = await runProducerWithEnv(primaryRoot, script);
     assert.equal(primary.status, 0, `${script} in primaryRoot: ${primary.stdout}${primary.stderr}`);
     primaryRuns.set(script, primary);
     for (const id of ids) {
@@ -425,11 +456,11 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
       assert.equal(fs.existsSync(path.join(siblingRoot, METRIC_REPORTS[id].reportPath)), false,
         `${id} absent in sibling worktree before hydration`);
     }
-  }
+  }));
 
   const stripJscpdBanner = (output) => output.replace(/^.*JSON report saved to .*\n/gmu, '');
-  for (const {script, ids} of portableCheckers) {
-    const sibling = runProducerWithEnv(siblingRoot, script);
+  await Promise.all(portableCheckers.map(async ({script, ids}) => {
+    const sibling = await runProducerWithEnv(siblingRoot, script);
     const primary = primaryRuns.get(script);
     assert.equal(sibling.status, primary.status, `${script} status matches across worktrees`);
     assert.equal(
@@ -453,10 +484,10 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
       assert.equal(fs.statSync(mirror).ino, mirrorInodes.get(id),
         `${id} shared mirror inode stays untouched (no live recompute)`);
     }
-  }
+  }));
 
   // Escape hatch LAGRANGE_METRIC_NO_REUSE=1 forces live recomputation.
-  const forced = runProducerWithEnv(siblingRoot, 'check-complexity.js', [], {
+  const forced = await runProducerWithEnv(siblingRoot, 'check-complexity.js', [], {
     LAGRANGE_METRIC_NO_REUSE: '1',
   });
   assert.equal(forced.status, 0, forced.stdout + forced.stderr);
@@ -482,7 +513,7 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
   }
 
   // Root-bound cycle resolver facts fail closed across different worktrees and rehydrate in-root.
-  const primaryCycles = runProducerWithEnv(primaryRoot, 'check-circular-dependencies.js');
+  const primaryCycles = await runProducerWithEnv(primaryRoot, 'check-circular-dependencies.js');
   assert.equal(primaryCycles.status, 0, primaryCycles.stdout + primaryCycles.stderr);
   assert.equal(readCurrentMetricReport(siblingRoot, 'cycles'), null,
     'cycles resolver custody refuses cross-worktree reuse fail-closed');
@@ -492,10 +523,15 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
     'same-root cycles report rehydrates from verified shared mirror');
 });
 
-test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses shared mirror', (t) => {
+test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses shared mirror', async (t) => {
   const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
+  const seeded = await runProducerWithEnv(primaryRoot, 'check-complexity.js', [], {
+    LAGRANGE_METRIC_NO_REUSE: '1',
+  });
+  assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+  const cleanMirrorBytes = fs.readFileSync(mirrorPath);
   const cases = [
     {
       label: '1-byte mutation in measured test file',
@@ -526,11 +562,11 @@ test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses s
     },
   ];
 
-  for (const item of cases) {
-    const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js', [], {
-      LAGRANGE_METRIC_NO_REUSE: '1',
-    });
-    assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+  for (let index = 0; index < cases.length; index += 1) {
+    const item = cases[index];
+    if (index > 0) {
+      fs.writeFileSync(mirrorPath, cleanMirrorBytes);
+    }
     const mirrorInoBefore = fs.statSync(mirrorPath).ino;
     fs.rmSync(siblingLocalPath, {force: true});
     const restore = item.apply();
@@ -539,7 +575,9 @@ test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses s
         `${item.label}: refuses shared mirror`);
       assert.equal(fs.existsSync(siblingLocalPath), false,
         `${item.label}: never hydrates refused mirror`);
-      const recomputed = runProducerWithEnv(siblingRoot, 'check-complexity.js', [], item.extraEnv);
+      const recomputed = await runProducerWithEnv(
+        siblingRoot, 'check-complexity.js', [], item.extraEnv,
+      );
       assert.equal(recomputed.status, 0, `${item.label}: ${recomputed.stdout}${recomputed.stderr}`);
       assert.equal(fs.existsSync(siblingLocalPath), true,
         `${item.label}: writes fresh local report`);
@@ -551,9 +589,9 @@ test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses s
   }
 });
 
-test('corrupt local report is never silently rescued by a valid shared mirror', (t) => {
+test('corrupt local report is never silently rescued by a valid shared mirror', async (t) => {
   const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
-  const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js');
+  const seeded = await runProducerWithEnv(primaryRoot, 'check-complexity.js');
   assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
@@ -572,14 +610,14 @@ test('corrupt local report is never silently rescued by a valid shared mirror', 
       'corrupt local report fails closed without consulting valid mirror');
     assert.equal(fs.readFileSync(siblingLocalPath, 'utf8'), corrupt,
       'corrupt local bytes remain untouched');
-    const fromReport = runProducerWithEnv(siblingRoot, 'check-complexity.js', [FROM_REPORT_FLAG]);
+    const fromReport = await runProducerWithEnv(siblingRoot, 'check-complexity.js', [FROM_REPORT_FLAG]);
     assert.equal(fromReport.status, 1, '--from-report refuses corrupt local report');
   }
 });
 
-test('tampered shared mirror is rejected fail-closed and never written to local worktree', (t) => {
+test('tampered shared mirror is rejected fail-closed and never written to local worktree', async (t) => {
   const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
-  const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js');
+  const seeded = await runProducerWithEnv(primaryRoot, 'check-complexity.js');
   assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
@@ -599,7 +637,7 @@ test('tampered shared mirror is rejected fail-closed and never written to local 
       'tampered shared mirror is never hydrated to local worktree');
   }
 
-  const liveRun = runProducerWithEnv(siblingRoot, 'check-complexity.js');
+  const liveRun = await runProducerWithEnv(siblingRoot, 'check-complexity.js');
   assert.equal(liveRun.status, 0, liveRun.stdout + liveRun.stderr);
   const restored = readCurrentMetricReport(siblingRoot, 'complexity');
   assert.ok(restored, 'live execution replaces tampered mirror with verified seal');

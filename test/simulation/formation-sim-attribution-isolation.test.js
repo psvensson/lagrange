@@ -39,9 +39,9 @@
 // charging report.
 import {AsyncResource} from 'node:async_hooks';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import path from 'node:path';
-import {test} from 'node:test';
+import {before, test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
@@ -155,6 +155,37 @@ function assertSameShapes(observed, reference, name) {
     `${name}: other nodes or other owners were charged`);
 }
 
+let referenceSample = null;
+let lastGenerationSample = null;
+let plainNodeChargingPromise = null;
+
+function startPlainNodeSimulation() {
+  if (!plainNodeChargingPromise) {
+    const script =
+      'const {simulate} = await import(\'./test/simulation/formation-sim-runner.js\');' +
+      'const report = await simulate(7);' +
+      'process.stdout.write(JSON.stringify(report.formationMetrics.nodes.map(' +
+      '(node) => ({nodeId: node.nodeId, owners: Object.keys(node.ownerSegments)' +
+      '.filter((owner) => node.ownerSegments[owner] > 0).sort()}))));';
+    plainNodeChargingPromise = new Promise((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--input-type=module', '-e', script],
+        {cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 24},
+        (error, stdout) => {
+          if (error) reject(error);
+          else resolve(chargingShapeOfNodes(JSON.parse(stdout)));
+        },
+      );
+    });
+  }
+  return plainNodeChargingPromise;
+}
+
+before(() => {
+  startPlainNodeSimulation();
+});
+
 test('A. three same-seed runs in one process share one attribution shape',
   async () => {
     // No warm-up run: the FIRST simulation is one of the three compared.
@@ -168,6 +199,8 @@ test('A. three same-seed runs in one process share one attribution shape',
       }
       assert.ok(samples[0].attribution.owners.length > 0,
         'the transcript is not empty');
+      referenceSample = samples[0];
+      lastGenerationSample = samples[samples.length - 1];
     });
   });
 
@@ -180,7 +213,8 @@ test('C. the caller\'s async ancestry cannot decide the simulation', async () =>
         simulate(SEED).then(resolve, reject);
       });
     });
-    const plain = await sampleShapes(entries, () => simulate(SEED));
+    const plain = referenceSample ??
+      await sampleShapes(entries, () => simulate(SEED));
     const cases = {
       'an ambient AsyncResource ancestor':
         () => runInside(new AsyncResource('ambient-host-work')),
@@ -195,7 +229,9 @@ test('C. the caller\'s async ancestry cannot decide the simulation', async () =>
     };
     assertSameShapes(plain, plain, 'plain');
     for (const [name, invoke] of Object.entries(cases)) {
-      assertSameShapes(await sampleShapes(entries, invoke), plain, name);
+      const observed = await sampleShapes(entries, invoke);
+      assertSameShapes(observed, plain, name);
+      lastGenerationSample = observed;
     }
   });
 });
@@ -204,11 +240,13 @@ test('D. one generation never supplies identity to the next', async () => {
   // Generation A runs first and leaves its continuations behind; B must begin
   // neutral rather than inheriting whatever node A was last executing.
   await withTranscript(async (entries) => {
-    const a = await sampleShapes(entries, () => simulate(SEED));
+    const a = lastGenerationSample ??
+      await sampleShapes(entries, () => simulate(SEED));
     const b = await sampleShapes(entries, () => simulate(SEED));
     assertSameShapes(a, a, 'generation A');
     assertSameShapes(b, a, 'generation B');
     assert.ok(b.attribution.owners.length > 0);
+    lastGenerationSample = b;
   });
 });
 
@@ -245,17 +283,11 @@ test('E. active-generation production work that needs a node still fails closed'
 
 test('B. the same seed charges the same owners under plain node and under node --test',
   async () => {
-    const inProcess = chargingShape(await simulate(SEED));
-    const script =
-      'const {simulate} = await import(\'./test/simulation/formation-sim-runner.js\');' +
-      'const report = await simulate(7);' +
-      'process.stdout.write(JSON.stringify(report.formationMetrics.nodes.map(' +
-      '(node) => ({nodeId: node.nodeId, owners: Object.keys(node.ownerSegments)' +
-      '.filter((owner) => node.ownerSegments[owner] > 0).sort()}))));';
-    const plainNode = execFileSync(
-      process.execPath, ['--input-type=module', '-e', script],
-      {cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 24});
-    assert.equal(chargingShapeOfNodes(JSON.parse(plainNode)), inProcess,
+    const inProcess = referenceSample ?
+      referenceSample.charging :
+      chargingShape(await simulate(SEED));
+    const plainNode = await startPlainNodeSimulation();
+    assert.equal(plainNode, inProcess,
       'the test runner\'s own async activity changed which owners were charged');
   });
 

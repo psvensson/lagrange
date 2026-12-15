@@ -4,6 +4,7 @@
 // every owner said there. Observation only: nothing here decides.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import {
   Worker,
@@ -491,7 +492,9 @@ function createObserver(world, driver) {
   const gates = [];
   const observe = (label) => {
     const spreadPublished = isSpreadPublished(world);
-    const open = openClientGateLabels(clusterGates(driver));
+    const formation = driver.world.seed.controlPlaneReadinessService
+      .answerFormation?.() || null;
+    const open = openClientGateLabels({formation});
     const last = gates[gates.length - 1];
     if (!last || last.spreadPublished !== spreadPublished ||
         last.openGates !== open.length) {
@@ -818,11 +821,22 @@ function runArrivalScenarioSpec(payload) {
   return runner(payload);
 }
 
+function availableMemoryBytes() {
+  try {
+    const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
+    const match = /^MemAvailable:\s+(\d+)\s+kB$/mu.exec(meminfo);
+    if (match) return Number(match[1]) * 1024;
+  } catch {
+    // Non-Linux hosts fall back to os.freemem().
+  }
+  return os.freemem();
+}
+
 function resolveBatchWorkerCount(taskCount) {
   const cpuCount = typeof os.availableParallelism === 'function' ?
     os.availableParallelism() :
     os.cpus().length;
-  const availableMemBytes = Math.min(os.totalmem(), os.freemem());
+  const availableMemBytes = Math.min(os.totalmem(), availableMemoryBytes());
   const memBudgetWorkers = Math.max(
     1,
     Math.floor(availableMemBytes / BYTES_PER_WORKER_BUDGET),
@@ -881,7 +895,7 @@ function readBatchEntryPromise(entry) {
   return waiter.promise;
 }
 
-function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
+function createScenarioBatchRunner({workerUrl, workerFlag, specs, prepareWorkerData}) {
   const entriesByKey = new Map();
   const queue = specs
     .map((spec, index) => ({...spec, id: index}))
@@ -921,9 +935,9 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
     worker.postMessage({id: task.id, payload: task.payload});
   };
 
-  const spawnWorker = () => {
+  const spawnWorker = (extraWorkerData) => {
     const worker = new Worker(new URL(workerUrl), {
-      workerData: {[workerFlag]: true},
+      workerData: {[workerFlag]: true, ...extraWorkerData},
     });
     const inflight = new Map();
     activeWorkers.add(worker);
@@ -966,6 +980,19 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
     dispatchNext(worker, inflight);
   };
 
+  const launchWorkers = async () => {
+    try {
+      const extraWorkerData = prepareWorkerData ? await prepareWorkerData() : {};
+      if (state.closed) return;
+      const workerCount = resolveBatchWorkerCount(queue.length);
+      for (let index = 0; index < workerCount; index += 1) {
+        spawnWorker(extraWorkerData);
+      }
+    } catch (error) {
+      failAllUnsettled(error);
+    }
+  };
+
   return {
     get(key) {
       const entry = entriesByKey.get(key);
@@ -974,10 +1001,7 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
       }
       if (!state.started && !state.closed && queue.length > 0) {
         state.started = true;
-        const workerCount = resolveBatchWorkerCount(queue.length);
-        for (let index = 0; index < workerCount; index += 1) {
-          spawnWorker();
-        }
+        void launchWorkers();
       }
       return readBatchEntryPromise(entry);
     },

@@ -3,7 +3,7 @@
  * canonical configurations.
  */
 import assert from 'node:assert/strict';
-import {before, describe, it} from 'node:test';
+import {after, before, describe, it} from 'node:test';
 
 import {
   ADMISSION_REASON,
@@ -77,14 +77,31 @@ import {
   SUFFICIENT_SCENARIO_B_WORKLOAD,
   buildGenuineObservedLagrangeRecord,
   buildScenarioBClaim,
+  createSharedScenarioBServiceHarness,
   ensureCompiledRiskService,
   runScenarioBDriverForTarget,
 } from './scenario-b-campaign-test-helpers.js';
 
+let sharedServiceHarness = null;
+let cachedSufficientLagrangeOutputs = null;
+
 before(async () => {
   await ensureCompiledRiskService();
+  sharedServiceHarness = await createSharedScenarioBServiceHarness();
 });
 
+after(async () => {
+  if (sharedServiceHarness) {
+    await sharedServiceHarness.shutdown();
+    sharedServiceHarness = null;
+  }
+});
+
+function runDriver(options) {
+  return runScenarioBDriverForTarget({sharedServiceHarness, ...options});
+}
+
+const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
@@ -289,17 +306,25 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
       assert.equal(await client.flushdb(), 'OK');
       assert.equal(await client.dbsize(), 0);
 
-      const syncOut = await runScenarioBDriverForTarget({
-        targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH, subkind: 'fan-out',
-      });
+      const [syncOut, asyncOut, httpLagrange] = await Promise.all([
+        runDriver({
+          targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH, subkind: 'fan-out',
+        }),
+        runDriver({
+          targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_ASYNC_STREAM, subkind: 'fan-out',
+        }),
+        runDriver({
+          targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+          subkind: 'fan-out',
+          useHttpIngress: true,
+          omitServiceInvoker: true,
+        }),
+      ]);
       assert.equal(syncOut.run.observations.accounting.committed, 8);
       assert.equal(
         syncOut.run.observations.requests[0].effectSummary.preloadMode, 'synchronous-write-through',
       );
 
-      const asyncOut = await runScenarioBDriverForTarget({
-        targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_ASYNC_STREAM, subkind: 'fan-out',
-      });
       assert.equal(asyncOut.run.observations.accounting.committed, 8);
       assert.equal(
         asyncOut.run.observations.requests[0].effectSummary.preloadMode, 'asynchronous-cdc-stream',
@@ -315,12 +340,6 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
       }
 
       // Public HTTP service ingress deployment & invocation for Lagrange
-      const httpLagrange = await runScenarioBDriverForTarget({
-        targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
-        subkind: 'fan-out',
-        useHttpIngress: true,
-        omitServiceInvoker: true,
-      });
       assert.equal(httpLagrange.run.observations.accounting.committed, 8);
       assert.equal(httpLagrange.run.correctness.scenarioBVerification.emulatedProduct, true);
       assert.equal(httpLagrange.run.measurementProvenance.emulatedProduct, true);
@@ -364,10 +383,30 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
   });
 
   it('executes all 14 configurations through executeBenchmarkWorkload, rejects SQLite-double and fixture-laundered runs, and admits genuine observed records', async () => {
-    for (const targetId of ALL_SCENARIO_B_TARGET_IDS) {
-      const {run, output} = await runScenarioBDriverForTarget({
-        targetId, subkind: 'fan-out', repetition: 1,
+    const nonColocatedTargets = arrayFilter(
+      ALL_SCENARIO_B_TARGET_IDS,
+      (id) => getScenarioBConfiguration(id).executionMode !==
+        SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
+    );
+    const colocatedTargets = arrayFilter(
+      ALL_SCENARIO_B_TARGET_IDS,
+      (id) => getScenarioBConfiguration(id).executionMode ===
+        SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
+    );
+    const nonColocatedResults = await Promise.all(
+      arrayMap(nonColocatedTargets, async (targetId) => ({
+        targetId,
+        ...(await runDriver({targetId, subkind: 'fan-out', repetition: 1})),
+      })),
+    );
+    const colocatedResults = [];
+    for (const targetId of colocatedTargets) {
+      colocatedResults.push({
+        targetId,
+        ...(await runDriver({targetId, subkind: 'fan-out', repetition: 1})),
       });
+    }
+    for (const {targetId, run, output} of [...nonColocatedResults, ...colocatedResults]) {
       assert.equal(output.dispatch.status, 'executed', targetId);
       assert.equal(run.observations.accounting.committed, 8, targetId);
       assert.equal(run.correctness.finalState.status, 'reconciled', targetId);
@@ -377,14 +416,15 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     }
 
     // 1. SQLite contract double + fixture run is rejected with EMULATED_PRODUCT
-    const sqliteDouble1 = (await runScenarioBDriverForTarget({
+    const sqliteDouble1 = await runDriver({
       targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, subkind: 'fan-out',
       repetition: 1, workload: SUFFICIENT_SCENARIO_B_WORKLOAD,
-    }));
-    const sqliteDouble2 = (await runScenarioBDriverForTarget({
+    });
+    const sqliteDouble2 = await runDriver({
       targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, subkind: 'fan-out',
       repetition: 2, workload: SUFFICIENT_SCENARIO_B_WORKLOAD,
-    }));
+    });
+    cachedSufficientLagrangeOutputs = [sqliteDouble1.output, sqliteDouble2.output];
     const fixtureHeader = buildFixtureHeader({
       campaignId: sqliteDouble1.run.campaignId,
       targetIds: ['lagrange'],
@@ -408,14 +448,17 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     );
 
     // 2. Wrapped fake product is also rejected with EMULATED_PRODUCT
-    const wrappedFake1 = (await runScenarioBDriverForTarget({
-      targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY, subkind: 'fan-out',
-      repetition: 1, workload: SUFFICIENT_SCENARIO_B_WORKLOAD, useWrappedFakeProduct: true,
-    })).run;
-    const wrappedFake2 = (await runScenarioBDriverForTarget({
-      targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY, subkind: 'fan-out',
-      repetition: 2, workload: SUFFICIENT_SCENARIO_B_WORKLOAD, useWrappedFakeProduct: true,
-    })).run;
+    const wrappedFakeResults = await Promise.all([
+      runDriver({
+        targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY, subkind: 'fan-out',
+        repetition: 1, workload: SUFFICIENT_SCENARIO_B_WORKLOAD, useWrappedFakeProduct: true,
+      }),
+      runDriver({
+        targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY, subkind: 'fan-out',
+        repetition: 2, workload: SUFFICIENT_SCENARIO_B_WORKLOAD, useWrappedFakeProduct: true,
+      }),
+    ]);
+    const [wrappedFake1, wrappedFake2] = arrayMap(wrappedFakeResults, (res) => res.run);
     const wrappedCell = evaluateBenchmarkClaimAdmission({
       claim: buildScenarioBClaim(SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY, 'fan-out', 1),
       runs: [{file: 'raw.ndjson', run: wrappedFake1}, {file: 'raw.ndjson', run: wrappedFake2}],
@@ -444,12 +487,14 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
   });
 
   it('rejects every Scenario B DECISION_THROUGHPUT negative-control violation in claim admission', async () => {
-    const out1 = (await runScenarioBDriverForTarget({
-      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, subkind: 'fan-out', repetition: 1,
-    })).output;
-    const out2 = (await runScenarioBDriverForTarget({
-      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, subkind: 'fan-out', repetition: 2,
-    })).output;
+    const [out1, out2] = cachedSufficientLagrangeOutputs ?? [
+      (await runDriver({
+        targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, subkind: 'fan-out', repetition: 1,
+      })).output,
+      (await runDriver({
+        targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, subkind: 'fan-out', repetition: 2,
+      })).output,
+    ];
     const {run: base1, header} = buildGenuineObservedLagrangeRecord(out1, 1);
     const {run: base2} = buildGenuineObservedLagrangeRecord(out2, 2);
     const claim = buildScenarioBClaim(SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, 'fan-out', 3);
@@ -608,7 +653,7 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     assert.deepEqual(missingSpansRes.executionMetadata.stageSpans, []);
     assert.equal(missingSpansRes.executionMetadata.overlappingExecutionProven, false);
 
-    const httpNoFanOut = await runScenarioBDriverForTarget({
+    const httpNoFanOut = await runDriver({
       targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
       subkind: 'fan-out',
       useHttpIngress: true,
@@ -618,7 +663,7 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     assert.equal(httpNoFanOut.run.observations.accounting.committed, 0);
 
     // (c) HTTP response from emulated harness cannot lose emulatedProduct: true and pass admission
-    const httpEmu1 = await runScenarioBDriverForTarget({
+    const httpEmu1 = await runDriver({
       targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
       subkind: 'fan-out',
       repetition: 1,
@@ -626,7 +671,7 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
       omitServiceInvoker: true,
       httpServerOptions: {omitDriverProvenance: true},
     });
-    const httpEmu2 = await runScenarioBDriverForTarget({
+    const httpEmu2 = await runDriver({
       targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
       subkind: 'fan-out',
       repetition: 2,
@@ -902,7 +947,7 @@ describe('Workstream 7: Topology Impairment & Live Movement Execution Hooks', ()
       firstContainerOfArm = null;
       const deployed = await deployComparativeTarget(targetId, {
         hosts: ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5'],
-        campaignId: 'camp-deploy-b', sshRun: fakeSsh,
+        campaignId: 'camp-deploy-b', sshRun: fakeSsh, sleep: async () => {},
       });
       assert.equal(deployed.targetId, targetId);
       assert.equal(deployed.readiness.state, 'ready', targetId);

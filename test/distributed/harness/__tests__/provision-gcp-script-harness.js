@@ -2,7 +2,7 @@
 // Only `gcloud` (strict stand-in fixture) and the --place runner invocation of `node`
 // are replaced; the create step's lifetime rendering runs on the real node.
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -260,6 +260,67 @@ export function runScript(options = {}) {
   return collectScriptResult({
     status: result.status, dir, state, logFile, out, ledgerFile, nodeArgv, key,
   });
+}
+
+const MAX_CONCURRENT_ASYNC_RUNS = 6;
+let activeAsyncRuns = 0;
+const asyncRunWaiters = [];
+
+function acquireAsyncRunSlot() {
+  if (activeAsyncRuns < MAX_CONCURRENT_ASYNC_RUNS) {
+    activeAsyncRuns += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => asyncRunWaiters.push(resolve));
+}
+
+function releaseAsyncRunSlot() {
+  const next = asyncRunWaiters.shift();
+  if (next) next();
+  else activeAsyncRuns -= 1;
+}
+
+export async function runScriptAsync(options = {}) {
+  await acquireAsyncRunSlot();
+  try {
+    const {args, env, instances, disks, firewall, flags, images, imageFamilies, sharedDir} = {
+      ...DEFAULT_RUN_OPTIONS,
+      ...options,
+    };
+    const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-'));
+    const {bin, state, nodeArgv, key} = prepareScriptWorkdir({
+      dir, sharedDir, instances, disks, firewall, flags, images, imageFamilies,
+    });
+    const spendEnv = resolveSpendEnv(args, dir, env);
+    const logFile = path.join(state, 'log');
+    const out = path.join(dir, 'out');
+    fs.writeFileSync(logFile, '');
+    fs.writeFileSync(out, '');
+    const status = await new Promise((resolve, reject) => {
+      const child = spawn(
+        BASH,
+        ['-c', `"$0" "$@" >> ${JSON.stringify(logFile)} 2>> ${JSON.stringify(out)}`,
+          SCRIPT, ...args],
+        {
+          stdio: 'ignore',
+          env: {
+            PATH: `${bin}:${process.env.PATH}`, HOME: dir, GCLOUD_STATE: state,
+            USER: 'probed-user', PROJECT_ID: 'bench-project', SSH_USER: 'bench',
+            SSH_PUBLIC_KEY_FILE: key, VM_MAX_RUN_DURATION_SECONDS: LIFETIME_SECONDS,
+            ...spendEnv, ...env,
+          },
+        },
+      );
+      child.on('error', reject);
+      child.on('close', (code) => resolve(code));
+    });
+    const ledgerFile = env.GCP_SPEND_LEDGER_FILE ?? spendEnv.GCP_SPEND_LEDGER_FILE ?? null;
+    return collectScriptResult({
+      status, dir, state, logFile, out, ledgerFile, nodeArgv, key,
+    });
+  } finally {
+    releaseAsyncRunSlot();
+  }
 }
 
 export function called(run, pattern) {

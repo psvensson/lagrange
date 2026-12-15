@@ -459,8 +459,10 @@ function createRealSqliteScenarioBProduct({queryDelayMs = 0} = {}) {
   const db = new Database(':memory:');
   initializeSqliteServiceCatalogTables(db);
   let nextConnId = 100;
-  const waitDelay = async () => {
-    if (queryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
+  const waitDelay = async (sql) => {
+    if (queryDelayMs > 0 && /^\s*SELECT\b/iu.test(String(sql))) {
+      await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
+    }
   };
   const createPgClient = () => {
     nextConnId += 1;
@@ -472,7 +474,7 @@ function createRealSqliteScenarioBProduct({queryDelayMs = 0} = {}) {
       connection: {stream: {destroy() {}}},
       async connect() {},
       async query(sql, params) {
-        await waitDelay();
+        await waitDelay(sql);
         return runSqliteStatement(db, sql, params);
       },
       async end() {},
@@ -484,7 +486,7 @@ function createRealSqliteScenarioBProduct({queryDelayMs = 0} = {}) {
     nextConnId += 1;
     const tid = nextConnId;
     const answer = async (sql, params) => {
-      await waitDelay();
+      await waitDelay(sql);
       const res = await runSqliteStatement(db, sql, params);
       return res.command === 'SELECT' ? [res.rows, []] : [{affectedRows: res.rowCount}, []];
     };
@@ -593,22 +595,39 @@ function normalizeDriverOptions(rawOptions = {}) {
     useHttpIngress: Boolean(rawOptions.useHttpIngress),
     httpServerOptions: rawOptions.httpServerOptions || {},
     queryDelayMs: rawOptions.queryDelayMs ?? 1,
+    sharedServiceHarness: rawOptions.sharedServiceHarness ?? null,
   };
+}
+
+export async function createSharedScenarioBServiceHarness({
+  profileId = 'smoke', seed = 20261030, stageBarrierDelayMs = 1,
+} = {}) {
+  const compiled = await ensureCompiledRiskService();
+  const ds = generateScenarioBRiskDataset({profileId, seed});
+  return createScenarioBCompiledServiceHarness({
+    compiledService: compiled, dataset: ds, stageBarrierDelayMs,
+  });
 }
 
 async function createDriverResources(cfg, compiled, opts) {
   let svcHarness = null;
+  let ownsSvcHarness = false;
   let valkeyServer = null;
   let httpServer = null;
   if (cfg.executionMode === SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE &&
       (!opts.omitServiceInvoker || opts.useHttpIngress)) {
-    const ds = generateScenarioBRiskDataset({
-      profileId: opts.effectiveWorkload.profileId || 'smoke',
-      seed: opts.effectiveWorkload.seed || 20261030,
-    });
-    svcHarness = await createScenarioBCompiledServiceHarness({
-      compiledService: compiled, dataset: ds, stageBarrierDelayMs: opts.queryDelayMs,
-    });
+    if (opts.sharedServiceHarness) {
+      svcHarness = opts.sharedServiceHarness;
+    } else {
+      const ds = generateScenarioBRiskDataset({
+        profileId: opts.effectiveWorkload.profileId || 'smoke',
+        seed: opts.effectiveWorkload.seed || 20261030,
+      });
+      svcHarness = await createScenarioBCompiledServiceHarness({
+        compiledService: compiled, dataset: ds, stageBarrierDelayMs: opts.queryDelayMs,
+      });
+      ownsSvcHarness = true;
+    }
     if (opts.useHttpIngress) {
       httpServer = await startLocalHttpServiceServer(svcHarness, opts.httpServerOptions);
     }
@@ -616,7 +635,7 @@ async function createDriverResources(cfg, compiled, opts) {
   if (cfg.adapters.requiresCachePreloadVerification && !opts.omitValkeyEndpoint) {
     valkeyServer = await startLocalResp2ValkeyServer();
   }
-  return {svcHarness, valkeyServer, httpServer};
+  return {svcHarness, ownsSvcHarness, valkeyServer, httpServer};
 }
 
 function selectActiveDriverProduct(fakeProduct, sqliteProduct, opts) {
@@ -632,6 +651,16 @@ function buildDriverConnection(valkeyServer, httpServer) {
   };
 }
 
+async function cleanupDriverResources({
+  httpServer, svcHarness, ownsSvcHarness, valkeyServer, sqliteProduct, evidenceDir,
+}) {
+  if (httpServer) await httpServer.close();
+  if (svcHarness && ownsSvcHarness) await svcHarness.shutdown();
+  if (valkeyServer) await valkeyServer.close();
+  if (sqliteProduct) sqliteProduct.close();
+  fs.rmSync(evidenceDir, {recursive: true, force: true});
+}
+
 export async function runScenarioBDriverForTarget(rawOptions = {}) {
   const compiled = await ensureCompiledRiskService();
   const opts = normalizeDriverOptions(rawOptions);
@@ -640,7 +669,7 @@ export async function runScenarioBDriverForTarget(rawOptions = {}) {
   const sqliteProduct = (opts.useFakeProduct || opts.useWrappedFakeProduct) ?
     null : createRealSqliteScenarioBProduct({queryDelayMs: opts.queryDelayMs});
   const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scen-b-test-ev-'));
-  const {svcHarness, valkeyServer, httpServer} =
+  const {svcHarness, ownsSvcHarness, valkeyServer, httpServer} =
     await createDriverResources(cfg, compiled, opts);
   try {
     const serviceInvoker = (svcHarness && !opts.useHttpIngress) ?
@@ -680,11 +709,9 @@ export async function runScenarioBDriverForTarget(rawOptions = {}) {
     validateRunRecord(sealed);
     return {run: sealed, output, product: fakeProduct};
   } finally {
-    if (httpServer) await httpServer.close();
-    if (svcHarness) await svcHarness.shutdown();
-    if (valkeyServer) await valkeyServer.close();
-    if (sqliteProduct) sqliteProduct.close();
-    fs.rmSync(evidenceDir, {recursive: true, force: true});
+    await cleanupDriverResources({
+      httpServer, svcHarness, ownsSvcHarness, valkeyServer, sqliteProduct, evidenceDir,
+    });
   }
 }
 

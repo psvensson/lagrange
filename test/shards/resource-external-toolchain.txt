@@ -50,23 +50,50 @@
 #
 #   17.13s /  21.74s / 1.3x  scenario-b-v3-harness-and-telemetry-wiring
 #
+# Added 2026-12-15 (TE-5), measured at jobs=1 on the 20-core controller on
+# 4b106273f (real / user+sys CPU / implied cores). Each test imports and runs
+# @bytecodealliance/componentize-js / jco / WasiComponentCellRuntime /
+# Scenario B compiled WASM service harnesses; in matched 1/2/4-worker sweeps
+# co-scheduling them at jobs=4 oversubscribed CPU to 5.18x cores (+15.3% total
+# CPU contention overhead and +24.5% wall amplification on fanout-abi):
+#
+#   79.18s / 133.86s / 1.7x  call-cell-worker-fused-reduce
+#   61.81s /   (j=1) /       scenario-b-native-nested-call-custody
+#   42.73s / 103.32s / 2.4x  wasi-component-runtime-warm-efficiency
+#   33.79s /  78.49s / 2.3x  scenario-b-compiled-risk-decision-journey
+#   33.28s /  73.95s / 2.2x  wasi-component-cell-slot-pool
+#   32.83s /  94.38s / 2.9x  scenario-b-all-configurations-campaign
+#   20.42s /  66.67s / 3.3x  scenario-b-concurrent-fanout-abi
+#   + 7 sibling Scenario B / public-path WASM-compiling tests verified to
+#     invoke the same compileScenarioBRiskDecisionService /
+#     createScenarioBCompiledServiceHarness / componentize-js toolchain.
+#
 # Measured and deliberately EXCLUDED as ordinary despite matching the toolchain
-# grep — they reference the toolchain without driving it:
+# grep — they reference the toolchain without driving multi-core compilation:
 #    1.10s /   0.94s / 0.9x  test/runtime/node-shutdown-cell-worker-teardown.test.js
 #    0.62s /   0.85s / 1.4x  test/examples/js-request-binding-example.test.js
+#   13.70s /   5.72s / 0.4x  test/runtime/wasi-component-startup-budget.test.js
 #
 # Tests under test/integration/ are NOT listed here: their primary class
 # already routes them to a serial lane.
 
 test/cli/service-init-wasm-scaffold.test.js
 test/cli/service-pipeline-command.test.js
+test/distributed/harness/__tests__/public-path-scale-and-failure-certification.test.js
+test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js
+test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js
+test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js
+test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js
 test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js
 test/examples/service-compiler-account-summary-parity.test.js
+test/runtime/call-cell-worker-fused-reduce.test.js
 test/runtime/call-cell-worker.test.js
 test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js
 test/runtime/movielens-public-request-component-validation.test.js
 test/runtime/service-cell-bridge-roundtrip.test.js
 test/runtime/service-cell-worker-modes.test.js
+test/runtime/wasi-component-cell-slot-pool.test.js
+test/runtime/wasi-component-runtime-warm-efficiency.test.js
 test/service/h1-pinned-hono-component-proof.test.js
 test/service/h2-hono-source-ir-deployment-cutover.test.js
 test/service/h3-fetch-ingress-and-scoped-client.test.js
@@ -77,8 +104,14 @@ test/service/q2-call-selector-typed-parameter-narrowing.test.js
 test/service/q3-call-shard-paged-execution.test.js
 test/service/q4-call-bounded-structured-partials.test.js
 test/service/q5-service-cell-v2-default-multi-operation.test.js
+test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js
+test/service/scenario-b-compiled-risk-decision-journey.test.js
+test/service/scenario-b-descendant-adversarial-regressions.test.js
+test/service/scenario-b-descendant-parallel-execution.test.js
+test/service/scenario-b-native-nested-call-custody.test.js
 test/service/service-compiler-editor-typings.test.js
 test/wasm-service/call-cell-world-abi.test.js
+test/wasm-service/scenario-b-concurrent-fanout-abi.test.js
 test/wasm-service/service-cell-v2-world-abi.test.js
 test/wasm-service/service-cell-world-abi.test.js
 test/wasm-service/service-compiler-module-shape-spike.test.js

@@ -1,0 +1,28 @@
+# resource class: cpu-heavy
+#
+# Multi-worker and heavy-subprocess unit tests that internally fan out across
+# worker threads, parallel static-analysis checkers, or nested test/git
+# subprocesses. The classified runner executes this class at jobs=2 (rather
+# than ordinary jobs=4) so internally-parallel tests do not oversubscribe CPU
+# or trigger contention-induced failures.
+#
+# Measured 2026-12-15 (TE-5) at --jobs=1 on the 20-core controller on 4b106273f
+# (real / user+sys CPU / implied cores) and validated in matched 1/2/4-worker
+# concurrency sweeps (jobs=4 hit 5.18x implied cores, +15.3% total CPU overhead,
+# +25.0% wall amplification on formation-sim-attribution-isolation, and 2
+# contention-induced failures in provision-gcp-script; jobs=2 passed 12/12 at
+# 3.11x implied cores with 1.42x wall speedup):
+#
+#   50.99s / 254.13s / 5.0x  dt-formation-joint-admission-release-liveness (4 worker_threads)
+#   70.80s / 317.49s / 4.5x  dt-placement-owner-formation-drain (4 worker_threads)
+#   18.84s /  81.19s / 4.3x  provision-gcp-script (concurrent bash/gcloud subprocesses; failed at jobs=4)
+#   30.06s /  49.50s / 1.6x  formation-sim-attribution-isolation (parallel plain-node + Raft sim; +25% at jobs=4)
+#   39.36s /  57.43s / 1.5x  metric-report-provenance (up to 6 concurrent ESLint/jscpd/knip/madge subprocesses)
+#   ~30.0s /  (local-sh)     test-placement (concurrent git worktrees + nested classified test runners)
+
+test/convergence/dt-formation-joint-admission-release-liveness.test.js
+test/convergence/dt-placement-owner-formation-drain.test.js
+test/distributed/harness/__tests__/provision-gcp-script.test.js
+test/scripts/metric-report-provenance.test.js
+test/scripts/test-placement.test.js
+test/simulation/formation-sim-attribution-isolation.test.js

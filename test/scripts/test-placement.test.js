@@ -10,7 +10,7 @@ import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {after, before, describe, test} from 'node:test';
 
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {
@@ -20,8 +20,9 @@ import {
 } from '../../scripts/lab/probe.js';
 import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
 import {
-  CONTROLLER, IMPORT_GRAPH_PRODUCER, LANE, PRODUCER_STUB, fakeInventory, gateTestSource, lab,
-  sealPlacedCommit, waitForNonEmptyFile, worktreeTap,
+  CONTROLLER, LANE, createMinimalRealProducerRepos, createPlacementTemplates,
+  exitOf, fakeInventory, gateTestSource, lab, labLockFixture, leftovers, processesUnder,
+  waitForNonEmptyFile, waitForProcessGroupExit, worktreeTap,
 } from './test-placement-fixtures.js';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 
@@ -50,13 +51,70 @@ const RUNNER_FAST_FIXTURE = 'test/scripts/placement-runner-fast.test.js';
 const RUNNER_FIXTURE_HEAD = 'import assert from \'node:assert/strict\';\n' +
   'import {test} from \'node:test\';\n';
 
+// push-gate-change-proof's precondition, as a file a fixture commit carries:
+// the sealed import graph loads in the checkout the file runs in.
+const SEALED_GRAPH_TEST = 'test/scripts/lab-sealed-graph.test.js';
+const SEALED_GRAPH_TEST_SOURCE = [
+  'import assert from \'node:assert/strict\';',
+  'import {test} from \'node:test\';',
+  'import {loadSealedImporters} from \'../../scripts/checks/helper-import-closure.js\';',
+  'test(\'the sealed import graph loads here\', () => {',
+  '  const sealed = loadSealedImporters(process.cwd());',
+  '  assert.ok(sealed.ok, `the sealed import graph: ${sealed.problem}`);',
+  '});',
+  '',
+].join('\n');
+// What the change taxonomy enumerates in a lab machine's checkout: none of
+// the placement's workspace links (a linked tools/alloy-* directory was).
+const LINK_UNIVERSE_TEST = 'test/scripts/lab-link-universe.test.js';
+const LINK_UNIVERSE_TEST_SOURCE = [
+  'import assert from \'node:assert/strict\';',
+  'import fs from \'node:fs\';',
+  'import {test} from \'node:test\';',
+  'import {candidatePaths} from \'../../scripts/checks/change-selection.js\';',
+  'test(\'no workspace link is a candidate\', () => {',
+  '  assert.deepEqual(candidatePaths(process.cwd()).untracked',
+  '    .filter((file) => fs.lstatSync(file).isSymbolicLink()), []);',
+  '});',
+  '',
+].join('\n');
+const RESULTS_FILE = 'test-output/reports/test-results.ndjson';
+const RESULTS_TEXT = '{"file":"a","ok":true}\n{"file":"b","ok":false}\n';
+
+let placementTemplates = null;
+
+function ensurePlacementTemplates() {
+  if (!placementTemplates) {
+    placementTemplates = createPlacementTemplates({
+      resultsFile: RESULTS_FILE,
+      resultsText: RESULTS_TEXT,
+      sealedGraphTest: SEALED_GRAPH_TEST,
+      sealedGraphSource: SEALED_GRAPH_TEST_SOURCE,
+      linkUniverseTest: LINK_UNIVERSE_TEST,
+      linkUniverseSource: LINK_UNIVERSE_TEST_SOURCE,
+    });
+  }
+  return placementTemplates;
+}
+
+before(() => {
+  ensurePlacementTemplates();
+});
+
+after(() => {
+  if (placementTemplates) {
+    placementTemplates.cleanup();
+    placementTemplates = null;
+  }
+});
+
 // A throwaway checkout of this commit whose own root the real runner runs in
 // and records its results under - never this worktree, never a corpus file.
 function runnerFixture(t) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'placement-runner-'));
   t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
   const root = path.join(scratch, 'checkout');
-  git(scratch, 'clone', '-q', '--shared', process.cwd(), root);
+  fs.cpSync(ensurePlacementTemplates().baseRepo, root, {recursive: true, verbatimSymlinks: true});
   fs.symlinkSync(path.join(process.cwd(), 'node_modules'), path.join(root, 'node_modules'));
   fs.writeFileSync(path.join(root, RUNNER_SLOW_FIXTURE), `${RUNNER_FIXTURE_HEAD}` +
     'process.stdout.write(\'# started\\n\');\n' +
@@ -679,19 +737,6 @@ test('a second hang-up during the abort neither kills it nor repeats it', async 
   assert.deepEqual(exits, [130]);
 });
 
-async function waitForProcessGroupExit(groupId, maxPolls = 40) {
-  for (let poll = 0; poll < maxPolls; poll += 1) {
-    try {
-      process.kill(-groupId, 0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    } catch (error) {
-      if (error?.code === 'ESRCH') return true;
-      throw error;
-    }
-  }
-  return false;
-}
-
 // The runner's pid once the lab shard's log names it.
 async function runnerPidFrom(logFile) {
   for (let poll = 0; poll < 1200; poll += 1) {
@@ -739,36 +784,6 @@ test('the controller child runs with placement switched off', async (t) => {
     'the worktree\'s results root is untouched');
 });
 
-// push-gate-change-proof's precondition, as a file a fixture commit carries:
-// the sealed import graph loads in the checkout the file runs in.
-const SEALED_GRAPH_TEST = 'test/scripts/lab-sealed-graph.test.js';
-const SEALED_GRAPH_TEST_SOURCE = [
-  'import assert from \'node:assert/strict\';',
-  'import {test} from \'node:test\';',
-  'import {loadSealedImporters} from \'../../scripts/checks/helper-import-closure.js\';',
-  'test(\'the sealed import graph loads here\', () => {',
-  '  const sealed = loadSealedImporters(process.cwd());',
-  '  assert.ok(sealed.ok, `the sealed import graph: ${sealed.problem}`);',
-  '});',
-  '',
-].join('\n');
-// What the change taxonomy enumerates in a lab machine's checkout: none of
-// the placement's workspace links (a linked tools/alloy-* directory was).
-const LINK_UNIVERSE_TEST = 'test/scripts/lab-link-universe.test.js';
-const LINK_UNIVERSE_TEST_SOURCE = [
-  'import assert from \'node:assert/strict\';',
-  'import fs from \'node:fs\';',
-  'import {test} from \'node:test\';',
-  'import {candidatePaths} from \'../../scripts/checks/change-selection.js\';',
-  'test(\'no workspace link is a candidate\', () => {',
-  '  assert.deepEqual(candidatePaths(process.cwd()).untracked',
-  '    .filter((file) => fs.lstatSync(file).isSymbolicLink()), []);',
-  '});',
-  '',
-].join('\n');
-const RESULTS_FILE = 'test-output/reports/test-results.ndjson';
-const RESULTS_TEXT = '{"file":"a","ok":true}\n{"file":"b","ok":false}\n';
-
 test('the controller child gets its file list even while this process is busy', async (t) => {
   // Its list used to go down a socket written from this event loop; a child
   // that read it first - this process blocked after the spawn, as a placed
@@ -804,25 +819,6 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 
-// Processes whose working directory lies under dir (Linux; elsewhere none).
-function processesUnder(dir) {
-  if (!fs.existsSync('/proc/self/cwd')) return [];
-  return fs.readdirSync('/proc').filter((entry) => /^\d+$/u.test(entry)).filter((pid) => {
-    try {
-      return fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(dir);
-    } catch {
-      return false;
-    }
-  });
-}
-
-function exitOf(child) {
-  return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) resolve();
-    else child.once('exit', resolve);
-  });
-}
-
 // The descriptors a started runner holds, read from /proc once its pid is in
 // the log: neither the machine-wide lock nor the checkout lock may be one of
 // them. Returns the runner's pid.
@@ -846,79 +842,40 @@ async function assertRunnerFreeOfLock(logFile) {
   return runnerPid;
 }
 
-function leftovers(repo) {
-  const parent = path.join(repo, 'test-output', 'placement-worktrees');
-  return {
-    worktrees: git(repo, 'worktree', 'list', '--porcelain').split('\n')
-      .filter((line) => line.startsWith('worktree ')).length,
-    refs: git(repo, 'for-each-ref', 'refs/lagrange-placement'),
-    files: fs.existsSync(parent) ? fs.readdirSync(parent) : [],
-  };
-}
-
 // What a fixture shard tells other agents it is doing, unless a witness says.
 const FIXTURE_HOLDER = Object.freeze({purpose: 'test:ordinary', expectedMs: MINUTE});
-
-// The machine-wide lock in a scratch directory the shard's shell is pointed
-// at, and a `flock` first on its PATH that records how it was called.
-function labLockFixture(scratch, env) {
-  const dir = path.join(scratch, 'lab-lock');
-  const calls = path.join(scratch, 'flock-calls');
-  const real = spawnSync('sh', ['-c', 'command -v flock'], {encoding: 'utf8'}).stdout.trim();
-  const stubs = path.join(scratch, 'stub-bin');
-  fs.mkdirSync(stubs);
-  fs.writeFileSync(path.join(stubs, 'flock'),
-    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec '${real}' "$@"\n`, {mode: 0o755});
-  env.PATH = `${stubs}${path.delimiter}${env.PATH}`;
-  env.LAB_LOCK_DIR = dir;
-  env.LAGRANGE_LAB_AGENT = 'claude:placement-witness';
-  return {dir, lock: path.join(dir, 'machine.lock'),
-    holder: path.join(dir, 'machine.holder.json'),
-    calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [])};
-}
 
 // A lab machine's checkout at this commit, and a controller one commit on,
 // in scratch repositories; `start` places files there in local-sh mode.
 function labFixture(t, {realProducer = false} = {}) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'placement-remote-'));
   t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
-  const node = path.join(scratch, 'node');
-  const controller = path.join(scratch, 'controller');
-  git(scratch, 'clone', '-q', '--shared', process.cwd(), node);
-  git(scratch, 'clone', '-q', '--shared', process.cwd(), controller);
-  fs.symlinkSync(path.join(process.cwd(), 'node_modules'), path.join(node, 'node_modules'));
-  // An ignored workspace entry the worktree should get, and a tracked one
-  // the placed commit deletes, which it must not get back from the lab's
-  // older checkout.
-  fs.mkdirSync(path.join(node, 'data', 'examples'), {recursive: true});
-  fs.writeFileSync(path.join(node, 'data', 'examples', 'witness.txt'), 'x');
-  // A fetched model checker: tools/ is untracked, its entries ignored one by one.
-  fs.mkdirSync(path.join(node, 'tools'), {recursive: true});
-  fs.writeFileSync(path.join(node, 'tools', 'tla2tools.jar'), 'x');
-  fs.mkdirSync(path.join(node, 'tools', 'alloy-6.2.0'));
-  // What an earlier, interrupted run left behind.
-  const parent = path.join(node, 'test-output', 'placement-worktrees');
-  fs.mkdirSync(path.join(parent, 'old-run'), {recursive: true});
-  fs.writeFileSync(path.join(parent, 'old-run.bundle'), 'x');
-  fs.writeFileSync(path.join(parent, 'old-run.files'), 'x');
-  const basis = git(node, 'rev-parse', 'HEAD');
-  git(node, 'update-ref', 'refs/lagrange-placement/old-run', basis);
-  fs.appendFileSync(path.join(controller, 'README.md'), '\nplacement witness\n');
-  git(controller, 'rm', '-q', '-r', 'data/storage-load');
-  // A file that finishes only when the witness releases it, so a line can be
-  // shown to arrive while its shard still runs; and a results ledger at the
-  // path a runner leaves one, which a hand run copies back.
   const gate = path.join(scratch, 'release-gate');
-  fs.writeFileSync(path.join(controller, GATE_TEST), gateTestSource(gate));
-  fs.mkdirSync(path.join(controller, 'test-output', 'reports'), {recursive: true});
-  fs.writeFileSync(path.join(controller, RESULTS_FILE), RESULTS_TEXT);
-  if (!realProducer) fs.writeFileSync(path.join(controller, IMPORT_GRAPH_PRODUCER), PRODUCER_STUB);
-  fs.writeFileSync(path.join(controller, SEALED_GRAPH_TEST), SEALED_GRAPH_TEST_SOURCE);
-  fs.writeFileSync(path.join(controller, LINK_UNIVERSE_TEST), LINK_UNIVERSE_TEST_SOURCE);
-  git(controller, 'add', '-f', GATE_TEST, RESULTS_FILE, SEALED_GRAPH_TEST, LINK_UNIVERSE_TEST);
-  if (realProducer) sealPlacedCommit(controller);
-  git(controller, 'commit', '-qam', 'placement witness');
-  const sha = git(controller, 'rev-parse', 'HEAD');
+  let node;
+  let controller;
+  let basis;
+  let sha;
+  if (realProducer) {
+    ({node, controller, basis, sha} = createMinimalRealProducerRepos({
+      scratch,
+      sealedGraphTest: SEALED_GRAPH_TEST,
+      sealedGraphSource: SEALED_GRAPH_TEST_SOURCE,
+      linkUniverseTest: LINK_UNIVERSE_TEST,
+      linkUniverseSource: LINK_UNIVERSE_TEST_SOURCE,
+    }));
+  } else {
+    const templates = ensurePlacementTemplates();
+    node = path.join(scratch, 'node');
+    controller = path.join(scratch, 'controller');
+    fs.cpSync(templates.baseNode, node, {recursive: true, verbatimSymlinks: true});
+    fs.cpSync(templates.baseController, controller, {recursive: true, verbatimSymlinks: true});
+    basis = templates.basis;
+    fs.writeFileSync(path.join(controller, GATE_TEST), gateTestSource(gate));
+    git(controller, 'add', '-f', GATE_TEST);
+    git(controller, 'commit', '-qam', 'placement witness');
+    sha = git(controller, 'rev-parse', 'HEAD');
+  }
+  const parent = path.join(node, 'test-output', 'placement-worktrees');
   const machine = {name: 'lab', sshTarget: null, repoPath: node, repoHead: basis,
     nodeMajor: '', factor: 1.5};
   // Run from inside node:test, the shell here would hand its runner
@@ -950,466 +907,468 @@ function expectedLocalLaneCap() {
   return memKiB > 0 ? Math.min(cpuCap, memCap) : cpuCap;
 }
 
-test('a lab machine proves the exact commit in a throwaway worktree and leaves nothing behind',
-  async (t) => {
-    const {node, controller, parent, machine, sha, basis, env, start} = labFixture(t);
-    const started = start([FAST_TEST], {runId: 'capped',
-      forward: {retry: '1', tapTimeout: '900', checkBase: basis}});
-    assert.equal(typeof started.then, 'undefined', 'a shard is started, not awaited');
-    // The lab-side script as sent, read before its shard removes it and
-    // asserted once the shard has settled, so a red leaves nothing running.
-    const sent = fs.readFileSync(path.join(controller, 'test-output', 'placement',
-      'capped-lab.sh'), 'utf8');
-    const green = await started.done;
-    // The lane cap comes from the host's own processor count and RAM at run
-    // time, never from a host name, and test processes always run nice'd.
-    assert.match(sent, /^cores="\$\(getconf _NPROCESSORS_ONLN 2>\/dev\/null \|\| nproc 2>\/dev\/null\)"$/mu,
-      'the remote host counts its own processors');
-    assert.match(sent, /^mem_kib="\$\(awk '\/\^MemTotal:\/\{print \$2\}' \/proc\/meminfo 2>\/dev\/null\)"$/mu,
-      'the remote host reads its own memory ceiling');
-    assert.match(sent, /setsid nice -n 15 (?:ionice -c 2 -n 7 )?node scripts\/run-classified-test-files\.js/mu,
-      'the remote test runner is always launched nice\'d');
-    // The lab convention's default lock directory is `$HOME/.lab` on every
-    // host; the fixture's machine is also called lab.
-    assert.doesNotMatch(sent.replaceAll('$HOME/.lab', ''), /\blab\b/u,
-      'and no machine is named in what it runs');
-    assert.equal(green.status, 0, green.log + green.errors);
-    assert.match(green.log, new RegExp(`^placement-head=${sha}$`, 'mu'),
-      'the worktree is at the commit the controller holds, sent as a bundle');
-    assert.match(green.log, new RegExp(`^ok ${FAST_TEST} `, 'mu'));
-    assert.match(green.log, new RegExp('^placement-env=factor:1\\.5 mode:local retry:1 ' +
+describe('isolated lab fixture placement witnesses', {concurrency: 2}, () => {
+  test('a lab machine proves the exact commit in a throwaway worktree and leaves nothing behind',
+    async (t) => {
+      const {node, controller, parent, machine, sha, basis, env, start} = labFixture(t);
+      const started = start([FAST_TEST], {runId: 'capped',
+        forward: {retry: '1', tapTimeout: '900', checkBase: basis}});
+      assert.equal(typeof started.then, 'undefined', 'a shard is started, not awaited');
+      // The lab-side script as sent, read before its shard removes it and
+      // asserted once the shard has settled, so a red leaves nothing running.
+      const sent = fs.readFileSync(path.join(controller, 'test-output', 'placement',
+        'capped-lab.sh'), 'utf8');
+      const green = await started.done;
+      // The lane cap comes from the host's own processor count and RAM at run
+      // time, never from a host name, and test processes always run nice'd.
+      assert.match(sent, /^cores="\$\(getconf _NPROCESSORS_ONLN 2>\/dev\/null \|\| nproc 2>\/dev\/null\)"$/mu,
+        'the remote host counts its own processors');
+      assert.match(sent, /^mem_kib="\$\(awk '\/\^MemTotal:\/\{print \$2\}' \/proc\/meminfo 2>\/dev\/null\)"$/mu,
+        'the remote host reads its own memory ceiling');
+      assert.match(sent, /setsid nice -n 15 (?:ionice -c 2 -n 7 )?node scripts\/run-classified-test-files\.js/mu,
+        'the remote test runner is always launched nice\'d');
+      // The lab convention's default lock directory is `$HOME/.lab` on every
+      // host; the fixture's machine is also called lab.
+      assert.doesNotMatch(sent.replaceAll('$HOME/.lab', ''), /\blab\b/u,
+        'and no machine is named in what it runs');
+      assert.equal(green.status, 0, green.log + green.errors);
+      assert.match(green.log, new RegExp(`^placement-head=${sha}$`, 'mu'),
+        'the worktree is at the commit the controller holds, sent as a bundle');
+      assert.match(green.log, new RegExp(`^ok ${FAST_TEST} `, 'mu'));
+      assert.match(green.log, new RegExp('^placement-env=factor:1\\.5 mode:local retry:1 ' +
       `timeout:900 lanecap:${expectedLocalLaneCap()} base:${basis}$`, 'mu'),
-    'its own budgets scaled, the controller\'s retry and timeout policy and check base, ' +
+      'its own budgets scaled, the controller\'s retry and timeout policy and check base, ' +
       'never placed again, and its lanes capped by its interactive CPU/RAM budget');
-    assert.match(sent, /else unset LAGRANGE_CHECK_BASE; fi$/mu, 'none forwarded, none kept');
-    assert.match(green.log, /^placement-link=node_modules$/mu);
-    assert.match(green.log, /^placement-link=data\/examples$/mu, 'an ignored entry is linked');
-    assert.match(green.log, /^placement-link=tools\/tla2tools\.jar$/mu,
-      'a fetched model checker is linked');
-    assert.doesNotMatch(green.log, /^placement-link=data\/storage-load$/mu,
-      'a tracked entry the commit deleted stays deleted');
-    assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []},
-      'no worktree, ref, bundle or file list is left behind, nor an earlier run\'s');
+      assert.match(sent, /else unset LAGRANGE_CHECK_BASE; fi$/mu, 'none forwarded, none kept');
+      assert.match(green.log, /^placement-link=node_modules$/mu);
+      assert.match(green.log, /^placement-link=data\/examples$/mu, 'an ignored entry is linked');
+      assert.match(green.log, /^placement-link=tools\/tla2tools\.jar$/mu,
+        'a fetched model checker is linked');
+      assert.doesNotMatch(green.log, /^placement-link=data\/storage-load$/mu,
+        'a tracked entry the commit deleted stays deleted');
+      assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []},
+        'no worktree, ref, bundle or file list is left behind, nor an earlier run\'s');
 
-    // A shard that finished while this process was blocked past its deadline
-    // is green, not stopped (verifier round 1).
-    const blocked = start([FAST_TEST], {runId: 'blocked', deadlineMs: 1000});
-    // Block until the shard has finished - its file reported and its lab
-    // shell gone - however long that takes on this machine.
-    const blockedLog = path.join(controller, 'test-output', 'placement', 'blocked-lab.log');
-    spawnSync('sh', ['-c', `until grep -q '^placement-shell=' '${blockedLog}'; do sleep 0.1; done; ` +
+      // A shard that finished while this process was blocked past its deadline
+      // is green, not stopped (verifier round 1).
+      const blocked = start([FAST_TEST], {runId: 'blocked', deadlineMs: 1000});
+      // Block until the shard has finished - its file reported and its lab
+      // shell gone - however long that takes on this machine.
+      const blockedLog = path.join(controller, 'test-output', 'placement', 'blocked-lab.log');
+      spawnSync('sh', ['-c', `until grep -q '^placement-shell=' '${blockedLog}'; do sleep 0.1; done; ` +
       `shell=$(sed -n 's/^placement-shell=//p' '${blockedLog}'); ` +
       'while kill -0 "$shell" 2>/dev/null; do sleep 0.1; done; sleep 1'], {timeout: 10 * MINUTE});
-    const finished = await blocked.done;
-    assert.equal(finished.reason, undefined, finished.log);
-    assert.equal(finished.status, 0);
+      const finished = await blocked.done;
+      assert.equal(finished.reason, undefined, finished.log);
+      assert.equal(finished.status, 0);
 
-    // A machine that takes the upload and then stalls holds nothing: the
-    // shard is already started, and its deadline stops it.
-    fs.mkdirSync(parent, {recursive: true});
-    spawnSync('mkfifo', [path.join(parent, 'stalled.bundle')]);
-    const stalledAt = Date.now();
-    const stalled = await start([FAST_TEST], {runId: 'stalled', deadlineMs: 1500}).done;
-    assert.equal(stalled.reason, 'deadline');
-    assert.ok(Date.now() - stalledAt < 15000, 'stopped at its deadline');
-    // And the stalled upload itself is gone, not left to its own 300 s bound
-    // (a plain `timeout` would take it out of the wrapper's group).
-    const fifo = path.join(parent, 'stalled.bundle');
-    let uploading = true;
-    for (let poll = 0; poll < 40 && uploading; poll += 1) {
-      uploading = spawnSync('pgrep', ['-f', fifo]).status === 0;
-      if (uploading) await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    assert.equal(uploading, false, 'the upload was stopped with its shard');
-    assert.deepEqual(fs.readdirSync(path.join(controller, 'test-output', 'placement'))
-      .filter((file) => file.startsWith('stalled') && !/\.(log|err)$/u.test(file)), [],
-    'and its local script and bundle are gone');
-
-    // Stopped mid-run by the deadline: the runner's group dies and the shell
-    // still cleans up.
-    // Stopped once its runner is running - the same stop a deadline makes,
-    // which the stalled upload above already exercised on its timer.
-    const running = start([GATE_TEST], {runId: 'deadline-run'});
-    // While it runs, the machine lock is held by the shell alone: the runner
-    // and its tests do not carry it (Linux, where /proc shows descriptors).
-    await assertRunnerFreeOfLock(
-      path.join(controller, 'test-output', 'placement', 'deadline-run-lab.log'));
-    await waitForNonEmptyFile(worktreeTap(parent, 'deadline-run', GATE_TEST));
-    running.stop();
-    const stopped = await running.done;
-    assert.equal(stopped.reason, 'interrupted');
-    const runner = /^placement-pid=(\d+)$/mu.exec(stopped.log)?.[1];
-    assert.ok(runner, 'the stop fell while the runner ran');
-    assert.throws(() => process.kill(Number(runner), 0),
-      'the shell waited for its runner before cleaning up');
-    assert.doesNotMatch(stopped.log, new RegExp(`^ok ${GATE_TEST} `, 'mu'),
-      'and stopped it before its file finished');
-    assert.equal(await waitForProcessGroupExit(Number(runner), 100), true,
-      'the runner\'s whole group is gone');
-    assert.deepEqual(processesUnder(node), [], 'and nothing it started still runs there');
-    assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []});
-
-    // One placed run per machine: a busy machine is refused at once.
-    if (spawnSync('sh', ['-c', 'command -v flock']).status === 0) {
-      const lock = path.join(node, '.git', 'lagrange-placement.lock');
-      // Its own group: flock's `sleep` child inherits the lock, so the whole
-      // group is released afterwards.
-      const holder = spawn('flock', [lock, 'sleep', '30'], {stdio: 'ignore', detached: true});
-      const release = () => {
-        try {
-          process.kill(-holder.pid, 'SIGKILL');
-        } catch {
-          // already gone
-        }
-      };
-      t.after(release);
-      // Held, not merely created: flock makes the file before it locks it.
-      for (let poll = 0; poll < 600 && spawnSync('flock', ['-n', lock, 'true']).status === 0;
-        poll += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      // A machine that takes the upload and then stalls holds nothing: the
+      // shard is already started, and its deadline stops it.
+      fs.mkdirSync(parent, {recursive: true});
+      spawnSync('mkfifo', [path.join(parent, 'stalled.bundle')]);
+      const stalledAt = Date.now();
+      const stalled = await start([FAST_TEST], {runId: 'stalled', deadlineMs: 1500}).done;
+      assert.equal(stalled.reason, 'deadline');
+      assert.ok(Date.now() - stalledAt < 15000, 'stopped at its deadline');
+      // And the stalled upload itself is gone, not left to its own 300 s bound
+      // (a plain `timeout` would take it out of the wrapper's group).
+      const fifo = path.join(parent, 'stalled.bundle');
+      let uploading = true;
+      for (let poll = 0; poll < 40 && uploading; poll += 1) {
+        uploading = spawnSync('pgrep', ['-f', fifo]).status === 0;
+        if (uploading) await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      const busy = await (await start([FAST_TEST])).done;
-      assert.equal(busy.status, PLACEMENT_EXIT.BUSY);
-      release();
-      await exitOf(holder);
+      assert.equal(uploading, false, 'the upload was stopped with its shard');
+      assert.deepEqual(fs.readdirSync(path.join(controller, 'test-output', 'placement'))
+        .filter((file) => file.startsWith('stalled') && !/\.(log|err)$/u.test(file)), [],
+      'and its local script and bundle are gone');
+
+      // Stopped mid-run by the deadline: the runner's group dies and the shell
+      // still cleans up.
+      // Stopped once its runner is running - the same stop a deadline makes,
+      // which the stalled upload above already exercised on its timer.
+      const running = start([GATE_TEST], {runId: 'deadline-run'});
+      // While it runs, the machine lock is held by the shell alone: the runner
+      // and its tests do not carry it (Linux, where /proc shows descriptors).
+      await assertRunnerFreeOfLock(
+        path.join(controller, 'test-output', 'placement', 'deadline-run-lab.log'));
+      await waitForNonEmptyFile(worktreeTap(parent, 'deadline-run', GATE_TEST));
+      running.stop();
+      const stopped = await running.done;
+      assert.equal(stopped.reason, 'interrupted');
+      const runner = /^placement-pid=(\d+)$/mu.exec(stopped.log)?.[1];
+      assert.ok(runner, 'the stop fell while the runner ran');
+      assert.throws(() => process.kill(Number(runner), 0),
+        'the shell waited for its runner before cleaning up');
+      assert.doesNotMatch(stopped.log, new RegExp(`^ok ${GATE_TEST} `, 'mu'),
+        'and stopped it before its file finished');
+      assert.equal(await waitForProcessGroupExit(Number(runner), 100), true,
+        'the runner\'s whole group is gone');
+      assert.deepEqual(processesUnder(node), [], 'and nothing it started still runs there');
       assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []});
-    }
 
-    // A commit the machine does not hold although its checkout claims it:
-    // nothing is set up, and the shard falls back.
-    fs.appendFileSync(path.join(controller, 'README.md'), 'a second witness line\n');
-    git(controller, 'commit', '-qam', 'placement witness two');
-    const unsent = git(controller, 'rev-parse', 'HEAD');
-    const unreachable = await (await startRemoteShard({machine: {...machine, repoHead: unsent},
-      files: [FAST_TEST]}, {sha: unsent, deadlineMs: MINUTE, root: controller, env,
-      holder: FIXTURE_HOLDER})).done;
-    assert.equal(unreachable.status, PLACEMENT_EXIT.SETUP);
-    assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []});
-  });
+      // One placed run per machine: a busy machine is refused at once.
+      if (spawnSync('sh', ['-c', 'command -v flock']).status === 0) {
+        const lock = path.join(node, '.git', 'lagrange-placement.lock');
+        // Its own group: flock's `sleep` child inherits the lock, so the whole
+        // group is released afterwards.
+        const holder = spawn('flock', [lock, 'sleep', '30'], {stdio: 'ignore', detached: true});
+        const release = () => {
+          try {
+            process.kill(-holder.pid, 'SIGKILL');
+          } catch {
+          // already gone
+          }
+        };
+        t.after(release);
+        // Held, not merely created: flock makes the file before it locks it.
+        for (let poll = 0; poll < 600 && spawnSync('flock', ['-n', lock, 'true']).status === 0;
+          poll += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        const busy = await (await start([FAST_TEST])).done;
+        assert.equal(busy.status, PLACEMENT_EXIT.BUSY);
+        release();
+        await exitOf(holder);
+        assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []});
+      }
 
-// ---------------------------------------------------------------------------
-// Sharing the lab (owner directive 2026-09-23): a placed shard takes the one
-// machine-wide lock every agent in every project takes, waits for it no longer
-// than its own budget, and keeps a holder record beside it for as long as it
-// holds it. A host found held is a typed outcome, and its shard goes on to the
-// next ready host before the controller.
+      // A commit the machine does not hold although its checkout claims it:
+      // nothing is set up, and the shard falls back.
+      fs.appendFileSync(path.join(controller, 'README.md'), 'a second witness line\n');
+      git(controller, 'commit', '-qam', 'placement witness two');
+      const unsent = git(controller, 'rev-parse', 'HEAD');
+      const unreachable = await (await startRemoteShard({machine: {...machine, repoHead: unsent},
+        files: [FAST_TEST]}, {sha: unsent, deadlineMs: MINUTE, root: controller, env,
+        holder: FIXTURE_HOLDER})).done;
+      assert.equal(unreachable.status, PLACEMENT_EXIT.SETUP);
+      assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []});
+    });
 
-const SECOND = 1000;
-// The lab's cap on any lock wait, in seconds.
-const LOCK_WAIT_CAP_SECONDS = 30 * 60;
-const HOLDER_FIELDS = Object.freeze(['project', 'agent', 'controller', 'purpose', 'sha',
-  'startedAt', 'expectedMinutes', 'pid']);
-// Another project's holder of a lab machine.
-const OTHER_HOLDER = Object.freeze({project: 'other-project', agent: 'codex:task-7',
-  controller: 'laptop', purpose: 'formation:rolling-restart', sha: 'e'.repeat(40),
-  startedAt: '2026-09-23T10:00:00Z', expectedMinutes: 25, pid: 4242});
-const HOST_BUSY_LINE = 'placement: host-busy b held-by codex:task-7 since 2026-09-23T10:00:00Z';
+  // ---------------------------------------------------------------------------
+  // Sharing the lab (owner directive 2026-09-23): a placed shard takes the one
+  // machine-wide lock every agent in every project takes, waits for it no longer
+  // than its own budget, and keeps a holder record beside it for as long as it
+  // holds it. A host found held is a typed outcome, and its shard goes on to the
+  // next ready host before the controller.
 
-// Holds a lock file from a process group of its own until released.
-async function holdLock(t, lock) {
-  const holder = spawn('flock', [lock, 'sleep', '60'], {stdio: 'ignore', detached: true});
-  const release = async () => {
-    try {
-      process.kill(-holder.pid, 'SIGKILL');
-    } catch {
+  const SECOND = 1000;
+  // The lab's cap on any lock wait, in seconds.
+  const LOCK_WAIT_CAP_SECONDS = 30 * 60;
+  const HOLDER_FIELDS = Object.freeze(['project', 'agent', 'controller', 'purpose', 'sha',
+    'startedAt', 'expectedMinutes', 'pid']);
+  // Another project's holder of a lab machine.
+  const OTHER_HOLDER = Object.freeze({project: 'other-project', agent: 'codex:task-7',
+    controller: 'laptop', purpose: 'formation:rolling-restart', sha: 'e'.repeat(40),
+    startedAt: '2026-09-23T10:00:00Z', expectedMinutes: 25, pid: 4242});
+  const HOST_BUSY_LINE = 'placement: host-busy b held-by codex:task-7 since 2026-09-23T10:00:00Z';
+
+  // Holds a lock file from a process group of its own until released.
+  async function holdLock(t, lock) {
+    const holder = spawn('flock', [lock, 'sleep', '60'], {stdio: 'ignore', detached: true});
+    const release = async () => {
+      try {
+        process.kill(-holder.pid, 'SIGKILL');
+      } catch {
       // already gone
+      }
+      await exitOf(holder);
+    };
+    t.after(release);
+    for (let poll = 0; poll < 600 && spawnSync('flock', ['-n', lock, 'true']).status === 0;
+      poll += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    await exitOf(holder);
-  };
-  t.after(release);
-  for (let poll = 0; poll < 600 && spawnSync('flock', ['-n', lock, 'true']).status === 0;
-    poll += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    return {pid: holder.pid, release};
   }
-  return {pid: holder.pid, release};
-}
 
-function lockIsFree(lock) {
-  return spawnSync('flock', ['-n', lock, 'true']).status === 0;
-}
+  function lockIsFree(lock) {
+    return spawnSync('flock', ['-n', lock, 'true']).status === 0;
+  }
 
-test('a lab shard takes the machine-wide lock for its budget and records who holds it',
-  async (t) => {
-    const {start, parent, controller, sha, labLock} = labFixture(t);
-    const running = start([GATE_TEST], {runId: 'held',
-      holder: {purpose: 'test:cpu-heavy', expectedMs: 90 * SECOND}});
-    const logFile = path.join(controller, 'test-output', 'placement', 'held-lab.log');
-    await assertRunnerFreeOfLock(logFile);
-    assert.deepEqual(labLock.calls(), ['-w 90 9', '-n 8'],
-      'the machine-wide lock, waited for no longer than the shard budget, then the checkout ' +
+  test('a lab shard takes the machine-wide lock for its budget and records who holds it',
+    async (t) => {
+      const {start, parent, controller, sha, labLock} = labFixture(t);
+      const running = start([GATE_TEST], {runId: 'held',
+        holder: {purpose: 'test:cpu-heavy', expectedMs: 90 * SECOND}});
+      const logFile = path.join(controller, 'test-output', 'placement', 'held-lab.log');
+      await assertRunnerFreeOfLock(logFile);
+      assert.deepEqual(labLock.calls(), ['-w 90 9', '-n 8'],
+        'the machine-wide lock, waited for no longer than the shard budget, then the checkout ' +
         'lock inside it');
-    const shell = Number(/^placement-shell=(\d+)$/mu.exec(fs.readFileSync(logFile, 'utf8'))[1]);
-    const record = JSON.parse(fs.readFileSync(labLock.holder, 'utf8'));
-    assert.deepEqual(Object.keys(record), HOLDER_FIELDS, 'the holder record has all eight fields');
-    assert.deepEqual({...record, startedAt: null}, {project: 'lagrange',
-      agent: 'claude:placement-witness', controller: os.hostname(), purpose: 'test:cpu-heavy',
-      sha, startedAt: null, expectedMinutes: 2, pid: shell},
-    'written by the lab shell that holds the lock, from the shard\'s own estimate');
-    assert.match(record.startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u);
-    assert.equal(lockIsFree(labLock.lock), false, 'held while the shard runs');
-    await waitForNonEmptyFile(worktreeTap(parent, 'held', GATE_TEST));
-    running.stop();
-    assert.equal((await running.done).reason, 'interrupted');
-    assert.equal(fs.existsSync(labLock.holder), false, 'a stopped shard removes its record');
-    assert.equal(lockIsFree(labLock.lock), true, 'and frees the machine');
+      const shell = Number(/^placement-shell=(\d+)$/mu.exec(fs.readFileSync(logFile, 'utf8'))[1]);
+      const record = JSON.parse(fs.readFileSync(labLock.holder, 'utf8'));
+      assert.deepEqual(Object.keys(record), HOLDER_FIELDS, 'the holder record has all eight fields');
+      assert.deepEqual({...record, startedAt: null}, {project: 'lagrange',
+        agent: 'claude:placement-witness', controller: os.hostname(), purpose: 'test:cpu-heavy',
+        sha, startedAt: null, expectedMinutes: 2, pid: shell},
+      'written by the lab shell that holds the lock, from the shard\'s own estimate');
+      assert.match(record.startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u);
+      assert.equal(lockIsFree(labLock.lock), false, 'held while the shard runs');
+      await waitForNonEmptyFile(worktreeTap(parent, 'held', GATE_TEST));
+      running.stop();
+      assert.equal((await running.done).reason, 'interrupted');
+      assert.equal(fs.existsSync(labLock.holder), false, 'a stopped shard removes its record');
+      assert.equal(lockIsFree(labLock.lock), true, 'and frees the machine');
 
-    const long = await start([FAST_TEST], {runId: 'long',
-      holder: {purpose: 'test:ordinary', expectedMs: 10 * 60 * MINUTE}}).done;
-    assert.equal(long.status, 0, long.log + long.errors);
-    assert.equal(labLock.calls().at(-2), `-w ${LOCK_WAIT_CAP_SECONDS} 9`,
-      'a shard of hours still waits no longer than the lab\'s cap');
-    assert.equal(fs.existsSync(labLock.holder), false, 'a finished shard removes its record');
+      const long = await start([FAST_TEST], {runId: 'long',
+        holder: {purpose: 'test:ordinary', expectedMs: 10 * 60 * MINUTE}}).done;
+      assert.equal(long.status, 0, long.log + long.errors);
+      assert.equal(labLock.calls().at(-2), `-w ${LOCK_WAIT_CAP_SECONDS} 9`,
+        'a shard of hours still waits no longer than the lab\'s cap');
+      assert.equal(fs.existsSync(labLock.holder), false, 'a finished shard removes its record');
+    });
+
+  test('a lab shard finding the machine held waits its budget, then refuses naming the holder',
+    async (t) => {
+      const {start, node, machine, labLock} = labFixture(t);
+      fs.mkdirSync(labLock.dir, {recursive: true});
+      const other = await holdLock(t, labLock.lock);
+      const record = `${JSON.stringify({...OTHER_HOLDER, pid: other.pid})}\n`;
+      fs.writeFileSync(labLock.holder, record);
+      const startedAt = Date.now();
+      const busy = await start([FAST_TEST], {runId: 'busy',
+        holder: {purpose: 'test:ordinary', expectedMs: 1500}}).done;
+      assert.equal(busy.status, PLACEMENT_EXIT.BUSY, busy.log + busy.errors);
+      assert.equal(labLock.calls()[0], '-w 2 9', 'a budget under two seconds waits two');
+      assert.ok(Date.now() - startedAt >= 1900, 'it waited its budget before refusing');
+      assert.ok(busy.log.split('\n').includes(`machine-lock-busy=${record.trim()}`),
+        `and named who holds the machine: ${busy.log}`);
+      assert.equal(fs.readFileSync(labLock.holder, 'utf8'), record,
+        'the holder\'s own record is left exactly as it was');
+      assert.deepEqual(leftovers(node), {worktrees: 1,
+        refs: `${machine.repoHead} commit\trefs/lagrange-placement/old-run`,
+        files: ['old-run', 'old-run.bundle', 'old-run.files']},
+      'it left nothing of its own, and touched nothing of a run it never held the machine for');
+    });
+
+  test('discovery keeps a machine another agent holds out of placement before it is tried', () => {
+    const ready = {ready: true, missing: [], gaps: []};
+    const cap = (machineLock) => ({repoPath: '/srv/lagrange', cpuSampleMs: 260,
+      nodeVersion: 'v22.22.3', repo: {head: 'c'.repeat(40)}, machineLock});
+    const fleet = [
+      {name: '(controller)', controller: true, capability: {cpuSampleMs: 200}, readiness: ready},
+      {name: 'held', capability: cap({state: 'busy', holder: OTHER_HOLDER}), readiness: ready},
+      {name: 'stale', capability: cap({state: 'stale-record', holder: OTHER_HOLDER,
+        holderPidAlive: false}), readiness: ready},
+      {name: 'free', capability: cap({state: 'free', holder: null}), readiness: ready},
+    ];
+    const nodes = Object.fromEntries(fleet.filter((entry) => !entry.controller)
+      .map((entry) => [entry.name, {name: entry.name, ssh: `peer@${entry.name}`}]));
+    assert.deepEqual(placementMachines(fleet, {nodes}).map((machine) => machine.name),
+      ['stale', 'free'], 'a held machine is skipped; a stale record is evidence, not a lock');
   });
 
-test('a lab shard finding the machine held waits its budget, then refuses naming the holder',
-  async (t) => {
-    const {start, node, machine, labLock} = labFixture(t);
-    fs.mkdirSync(labLock.dir, {recursive: true});
-    const other = await holdLock(t, labLock.lock);
-    const record = `${JSON.stringify({...OTHER_HOLDER, pid: other.pid})}\n`;
-    fs.writeFileSync(labLock.holder, record);
-    const startedAt = Date.now();
-    const busy = await start([FAST_TEST], {runId: 'busy',
-      holder: {purpose: 'test:ordinary', expectedMs: 1500}}).done;
-    assert.equal(busy.status, PLACEMENT_EXIT.BUSY, busy.log + busy.errors);
-    assert.equal(labLock.calls()[0], '-w 2 9', 'a budget under two seconds waits two');
-    assert.ok(Date.now() - startedAt >= 1900, 'it waited its budget before refusing');
-    assert.ok(busy.log.split('\n').includes(`machine-lock-busy=${record.trim()}`),
-      `and named who holds the machine: ${busy.log}`);
-    assert.equal(fs.readFileSync(labLock.holder, 'utf8'), record,
-      'the holder\'s own record is left exactly as it was');
-    assert.deepEqual(leftovers(node), {worktrees: 1,
-      refs: `${machine.repoHead} commit\trefs/lagrange-placement/old-run`,
-      files: ['old-run', 'old-run.bundle', 'old-run.files']},
-    'it left nothing of its own, and touched nothing of a run it never held the machine for');
-  });
-
-test('discovery keeps a machine another agent holds out of placement before it is tried', () => {
-  const ready = {ready: true, missing: [], gaps: []};
-  const cap = (machineLock) => ({repoPath: '/srv/lagrange', cpuSampleMs: 260,
-    nodeVersion: 'v22.22.3', repo: {head: 'c'.repeat(40)}, machineLock});
-  const fleet = [
-    {name: '(controller)', controller: true, capability: {cpuSampleMs: 200}, readiness: ready},
-    {name: 'held', capability: cap({state: 'busy', holder: OTHER_HOLDER}), readiness: ready},
-    {name: 'stale', capability: cap({state: 'stale-record', holder: OTHER_HOLDER,
-      holderPidAlive: false}), readiness: ready},
-    {name: 'free', capability: cap({state: 'free', holder: null}), readiness: ready},
-  ];
-  const nodes = Object.fromEntries(fleet.filter((entry) => !entry.controller)
-    .map((entry) => [entry.name, {name: entry.name, ssh: `peer@${entry.name}`}]));
-  assert.deepEqual(placementMachines(fleet, {nodes}).map((machine) => machine.name),
-    ['stale', 'free'], 'a held machine is skipped; a stale record is evidence, not a lock');
-});
-
-// Six one-minute files over the controller, `b` and a slow `c` that the
-// split leaves idle: `c` is the next ready host when `b` is found held.
-function busyFleetDeps(busyHosts) {
-  const tried = [];
-  const run = fakeDeps({
-    planCosts: (files) => files.map((file) => ({file, ms: MINUTE, jobs: 1, lane: 'ordinary'})),
-    discover: async () => ({machines: [lab('b', 1), lab('c', 4)], record: async () => {}}),
-    runRemote: (shard, options) => {
-      tried.push({name: shard.machine.name, files: [...shard.files], options});
-      const holder = busyHosts[shard.machine.name];
-      return {done: Promise.resolve(holder === undefined ?
-        {status: 0, log: shard.files.map((file) => `ok ${file} (1 assertions, 5ms)`).join('\n')} :
-        {status: PLACEMENT_EXIT.BUSY,
-          log: `placement-shell=1\nmachine-lock-busy=${holder ? JSON.stringify(holder) : ''}`})};
-    },
-  });
-  return {...run, tried};
-}
-
-test('a held lab host is reported, and its shard goes to the next ready host, then here',
-  async () => {
-    const six = MANY.slice(0, 6);
-    let run = busyFleetDeps({b: OTHER_HOLDER});
-    assert.equal(await runPlacedTestFiles(six, run.deps), 0);
-    assert.ok(run.calls.lines.includes(HOST_BUSY_LINE),
-      `a typed placement outcome naming the holder: ${run.calls.lines.join('\n')}`);
-    assert.deepEqual(run.tried.map((one) => one.name), ['b', 'c'],
-      'the held host once, then the next ready host');
-    assert.deepEqual(run.tried[1].files, run.tried[0].files, 'which takes its whole shard');
-    assert.deepEqual(run.tried[0].options.holder, {purpose: 'test:ordinary',
-      expectedMs: 3.5 * MINUTE}, 'each shard tells others its lanes and its own estimate');
-    assert.equal(run.calls.local.length, 1, 'the controller runs only its own shard');
-
-    run = busyFleetDeps({b: OTHER_HOLDER, c: null});
-    assert.equal(await runPlacedTestFiles(six, run.deps), 0);
-    assert.ok(run.calls.lines.includes('placement: host-busy c held-by (no holder record)'),
-      run.calls.lines.join('\n'));
-    assert.deepEqual(run.tried.map((one) => one.name), ['b', 'c'],
-      'no held host is tried again in the same invocation');
-    assert.deepEqual(run.calls.local.slice(1).flat().sort(), [...run.tried[0].files].sort(),
-      'with no ready host left, the controller runs the shard');
-  });
-
-test('a hand lab run on a held host reports it and never counts its files as passed',
-  async (t) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-test-busy-'));
-    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-    const {fleet} = fakeInventory();
-    const lines = [];
-    let given = null;
-    const status = await runLabTest({
-      plan: [{resourceClass: 'ordinary', files: [FAST_TEST], jobs: 4}],
-      commit: {sha: 'a'.repeat(40), gitRoot: root, release: () => {}},
-      on: 'alpha', root, write: (line) => lines.push(line),
-    }, {
-      discover: async () => ({fleet, machines: [{...lab('alpha', 1), cores: 12, memKiB: 1}]}),
-      commitAt: () => 'a'.repeat(40),
+  // Six one-minute files over the controller, `b` and a slow `c` that the
+  // split leaves idle: `c` is the next ready host when `b` is found held.
+  function busyFleetDeps(busyHosts) {
+    const tried = [];
+    const run = fakeDeps({
+      planCosts: (files) => files.map((file) => ({file, ms: MINUTE, jobs: 1, lane: 'ordinary'})),
+      discover: async () => ({machines: [lab('b', 1), lab('c', 4)], record: async () => {}}),
       runRemote: (shard, options) => {
-        given = options;
-        options.onLine(`machine-lock-busy=${JSON.stringify(OTHER_HOLDER)}`, 'out');
-        return {done: Promise.resolve({status: PLACEMENT_EXIT.BUSY, log: '', errors: ''})};
+        tried.push({name: shard.machine.name, files: [...shard.files], options});
+        const holder = busyHosts[shard.machine.name];
+        return {done: Promise.resolve(holder === undefined ?
+          {status: 0, log: shard.files.map((file) => `ok ${file} (1 assertions, 5ms)`).join('\n')} :
+          {status: PLACEMENT_EXIT.BUSY,
+            log: `placement-shell=1\nmachine-lock-busy=${holder ? JSON.stringify(holder) : ''}`})};
       },
     });
-    assert.ok(lines.includes('placement: host-busy alpha held-by codex:task-7 since ' +
+    return {...run, tried};
+  }
+
+  test('a held lab host is reported, and its shard goes to the next ready host, then here',
+    async () => {
+      const six = MANY.slice(0, 6);
+      let run = busyFleetDeps({b: OTHER_HOLDER});
+      assert.equal(await runPlacedTestFiles(six, run.deps), 0);
+      assert.ok(run.calls.lines.includes(HOST_BUSY_LINE),
+        `a typed placement outcome naming the holder: ${run.calls.lines.join('\n')}`);
+      assert.deepEqual(run.tried.map((one) => one.name), ['b', 'c'],
+        'the held host once, then the next ready host');
+      assert.deepEqual(run.tried[1].files, run.tried[0].files, 'which takes its whole shard');
+      assert.deepEqual(run.tried[0].options.holder, {purpose: 'test:ordinary',
+        expectedMs: 3.5 * MINUTE}, 'each shard tells others its lanes and its own estimate');
+      assert.equal(run.calls.local.length, 1, 'the controller runs only its own shard');
+
+      run = busyFleetDeps({b: OTHER_HOLDER, c: null});
+      assert.equal(await runPlacedTestFiles(six, run.deps), 0);
+      assert.ok(run.calls.lines.includes('placement: host-busy c held-by (no holder record)'),
+        run.calls.lines.join('\n'));
+      assert.deepEqual(run.tried.map((one) => one.name), ['b', 'c'],
+        'no held host is tried again in the same invocation');
+      assert.deepEqual(run.calls.local.slice(1).flat().sort(), [...run.tried[0].files].sort(),
+        'with no ready host left, the controller runs the shard');
+    });
+
+  test('a hand lab run on a held host reports it and never counts its files as passed',
+    async (t) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-test-busy-'));
+      t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+      const {fleet} = fakeInventory();
+      const lines = [];
+      let given = null;
+      const status = await runLabTest({
+        plan: [{resourceClass: 'ordinary', files: [FAST_TEST], jobs: 4}],
+        commit: {sha: 'a'.repeat(40), gitRoot: root, release: () => {}},
+        on: 'alpha', root, write: (line) => lines.push(line),
+      }, {
+        discover: async () => ({fleet, machines: [{...lab('alpha', 1), cores: 12, memKiB: 1}]}),
+        commitAt: () => 'a'.repeat(40),
+        runRemote: (shard, options) => {
+          given = options;
+          options.onLine(`machine-lock-busy=${JSON.stringify(OTHER_HOLDER)}`, 'out');
+          return {done: Promise.resolve({status: PLACEMENT_EXIT.BUSY, log: '', errors: ''})};
+        },
+      });
+      assert.ok(lines.includes('placement: host-busy alpha held-by codex:task-7 since ' +
       '2026-09-23T10:00:00Z'), lines.join('\n'));
-    assert.equal(status, 1, 'a file never run is never a pass');
-    assert.equal(given.holder.purpose, 'test:ordinary', 'the share names its lanes');
+      assert.equal(status, 1, 'a file never run is never a pass');
+      assert.equal(given.holder.purpose, 'test:ordinary', 'the share names its lanes');
+    });
+
+  // ---------------------------------------------------------------------------
+  // The hand verb: `lab test <profile> --lane <lane> [--on NAME] [--sha COMMIT]
+  // [--split]` sends the exact commit through the same shard path, streams each
+  // file's verdict as it lands, and prints the runner's own summary.
+
+  test('a lab shard streams its lines while it runs and relays its results ledger', async (t) => {
+    const {start, releaseGate} = labFixture(t);
+    const streamed = [];
+    let settled = false;
+    const shard = start([FAST_TEST, GATE_TEST], {runId: 'streamed',
+      results: RESULTS_FILE, onLine: (line, stream) => streamed.push({line, stream})});
+    shard.done.then(() => {
+      settled = true;
+    });
+    // Hooks run in the order they were added, after the fixture's removal: a
+    // failed witness stops its shard, and the gate file has nowhere to go.
+    t.after(() => shard.stop());
+    const fastVerdict = new RegExp(`^ok ${FAST_TEST} `, 'u');
+    for (let poll = 0; poll < 2400 && !streamed.some(({line}) => fastVerdict.test(line));
+      poll += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(streamed.some(({line}) => fastVerdict.test(line)), 'a file verdict was streamed');
+    assert.equal(settled, false, 'while its shard was still running');
+    releaseGate();
+    const outcome = await shard.done;
+    assert.equal(outcome.status, 0, outcome.log + outcome.errors);
+    const out = streamed.filter(({stream}) => stream === 'out').map(({line}) => line);
+    assert.deepEqual(out, outcome.log.split('\n').filter(Boolean),
+      'every line of the log was streamed, once, in order');
+    const relayed = out.filter((line) => line.startsWith('placement-results='))
+      .map((line) => line.slice('placement-results='.length));
+    assertLedgerCameBack(relayed, [FAST_TEST, GATE_TEST]);
   });
 
-// ---------------------------------------------------------------------------
-// The hand verb: `lab test <profile> --lane <lane> [--on NAME] [--sha COMMIT]
-// [--split]` sends the exact commit through the same shard path, streams each
-// file's verdict as it lands, and prints the runner's own summary.
+  test('a lab machine generates the placed commit\'s import graph before its files run',
+    async (t) => {
+      const {start, sha, env} = labFixture(t);
+      const ran = await start([FAST_TEST], {runId: 'graph'}).done;
+      assert.equal(ran.status, 0, ran.log + ran.errors);
+      assert.match(ran.errors, new RegExp(`^producer --refresh-import-graph-only at ${sha}$`, 'mu'),
+        'its own producer, in the worktree at the placed commit');
+      assert.match(ran.log, /^placement-prepared=import-graph$/mu);
+      assert.ok(ran.log.indexOf('placement-prepared=') < ran.log.indexOf('placement-pid='),
+        'before the runner starts');
+      env.PRODUCER_FAILS = '1';
+      const failed = await start([FAST_TEST], {runId: 'graph-failed'}).done;
+      assert.equal(failed.status, PLACEMENT_EXIT.SETUP, 'a graph it cannot make is a setup failure');
+      assert.match(failed.errors, /placement: the import graph could not be generated/u);
+      delete env.PRODUCER_FAILS;
+      env.PRODUCER_REWRITES = 'README.md';
+      const stale = await start([FAST_TEST], {runId: 'graph-stale'}).done;
+      assert.equal(stale.status, PLACEMENT_EXIT.SETUP,
+        'a producer that rewrites tracked metadata is a setup failure, as in the gate');
+      assert.match(stale.errors,
+        /placement: the commit's generated metadata is stale; regenerate and commit README\.md/u);
+      assert.doesNotMatch(stale.log, /placement-pid=/u, 'no runner started');
+    });
 
-test('a lab shard streams its lines while it runs and relays its results ledger', async (t) => {
-  const {start, releaseGate} = labFixture(t);
-  const streamed = [];
-  let settled = false;
-  const shard = start([FAST_TEST, GATE_TEST], {runId: 'streamed',
-    results: RESULTS_FILE, onLine: (line, stream) => streamed.push({line, stream})});
-  shard.done.then(() => {
-    settled = true;
-  });
-  // Hooks run in the order they were added, after the fixture's removal: a
-  // failed witness stops its shard, and the gate file has nowhere to go.
-  t.after(() => shard.stop());
-  const fastVerdict = new RegExp(`^ok ${FAST_TEST} `, 'u');
-  for (let poll = 0; poll < 2400 && !streamed.some(({line}) => fastVerdict.test(line));
-    poll += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  test('the change proof\'s sealed-graph precondition holds in a lab machine\'s checkout',
+    async (t) => {
+      const {start} = labFixture(t, {realProducer: true});
+      const ran = await start([SEALED_GRAPH_TEST, LINK_UNIVERSE_TEST], {runId: 'sealed'}).done;
+      assert.equal(ran.status, 0, ran.log + ran.errors);
+      assert.match(ran.log, new RegExp(`^ok ${SEALED_GRAPH_TEST} `, 'mu'));
+      assert.match(ran.log, /^placement-link=tools\/alloy-6\.2\.0$/mu, 'a model checker is linked');
+      assert.match(ran.log, new RegExp(`^ok ${LINK_UNIVERSE_TEST} `, 'mu'), 'and no candidate');
+    });
+
+  // The ledger in the throwaway worktree came back whole before it was
+  // removed: the commit's own records first, then the runner's record of every
+  // file the shard ran (the runner appends one per attempt).
+  function assertLedgerCameBack(records, files) {
+    const committed = RESULTS_TEXT.trim().split('\n');
+    assert.deepEqual(records.slice(0, committed.length), committed,
+      'the results ledger left in the throwaway worktree comes back before it is removed');
+    const ran = records.slice(committed.length).map((record) => JSON.parse(record));
+    for (const file of files) {
+      assert.ok(ran.some((record) => record.file === file && record.ok === true),
+        `with the runner's own record of ${file}: ${records.join('\n')}`);
+    }
   }
-  assert.ok(streamed.some(({line}) => fastVerdict.test(line)), 'a file verdict was streamed');
-  assert.equal(settled, false, 'while its shard was still running');
-  releaseGate();
-  const outcome = await shard.done;
-  assert.equal(outcome.status, 0, outcome.log + outcome.errors);
-  const out = streamed.filter(({stream}) => stream === 'out').map(({line}) => line);
-  assert.deepEqual(out, outcome.log.split('\n').filter(Boolean),
-    'every line of the log was streamed, once, in order');
-  const relayed = out.filter((line) => line.startsWith('placement-results='))
-    .map((line) => line.slice('placement-results='.length));
-  assertLedgerCameBack(relayed, [FAST_TEST, GATE_TEST]);
-});
 
-test('a lab machine generates the placed commit\'s import graph before its files run',
-  async (t) => {
-    const {start, sha, env} = labFixture(t);
-    const ran = await start([FAST_TEST], {runId: 'graph'}).done;
-    assert.equal(ran.status, 0, ran.log + ran.errors);
-    assert.match(ran.errors, new RegExp(`^producer --refresh-import-graph-only at ${sha}$`, 'mu'),
-      'its own producer, in the worktree at the placed commit');
-    assert.match(ran.log, /^placement-prepared=import-graph$/mu);
-    assert.ok(ran.log.indexOf('placement-prepared=') < ran.log.indexOf('placement-pid='),
-      'before the runner starts');
-    env.PRODUCER_FAILS = '1';
-    const failed = await start([FAST_TEST], {runId: 'graph-failed'}).done;
-    assert.equal(failed.status, PLACEMENT_EXIT.SETUP, 'a graph it cannot make is a setup failure');
-    assert.match(failed.errors, /placement: the import graph could not be generated/u);
-    delete env.PRODUCER_FAILS;
-    env.PRODUCER_REWRITES = 'README.md';
-    const stale = await start([FAST_TEST], {runId: 'graph-stale'}).done;
-    assert.equal(stale.status, PLACEMENT_EXIT.SETUP,
-      'a producer that rewrites tracked metadata is a setup failure, as in the gate');
-    assert.match(stale.errors,
-      /placement: the commit's generated metadata is stale; regenerate and commit README\.md/u);
-    assert.doesNotMatch(stale.log, /placement-pid=/u, 'no runner started');
-  });
-
-test('the change proof\'s sealed-graph precondition holds in a lab machine\'s checkout',
-  async (t) => {
-    const {start} = labFixture(t, {realProducer: true});
-    const ran = await start([SEALED_GRAPH_TEST, LINK_UNIVERSE_TEST], {runId: 'sealed'}).done;
-    assert.equal(ran.status, 0, ran.log + ran.errors);
-    assert.match(ran.log, new RegExp(`^ok ${SEALED_GRAPH_TEST} `, 'mu'));
-    assert.match(ran.log, /^placement-link=tools\/alloy-6\.2\.0$/mu, 'a model checker is linked');
-    assert.match(ran.log, new RegExp(`^ok ${LINK_UNIVERSE_TEST} `, 'mu'), 'and no candidate');
-  });
-
-// The ledger in the throwaway worktree came back whole before it was
-// removed: the commit's own records first, then the runner's record of every
-// file the shard ran (the runner appends one per attempt).
-function assertLedgerCameBack(records, files) {
-  const committed = RESULTS_TEXT.trim().split('\n');
-  assert.deepEqual(records.slice(0, committed.length), committed,
-    'the results ledger left in the throwaway worktree comes back before it is removed');
-  const ran = records.slice(committed.length).map((record) => JSON.parse(record));
-  for (const file of files) {
-    assert.ok(ran.some((record) => record.file === file && record.ok === true),
-      `with the runner's own record of ${file}: ${records.join('\n')}`);
-  }
-}
-
-test('a split lab run spreads its files by cost and merges what each ran', async (t) => {
-  const {controller, machine, sha, env} = labFixture(t);
-  fs.symlinkSync(path.join(process.cwd(), 'node_modules'),
-    path.join(controller, 'node_modules'));
-  const {fleet} = fakeInventory();
-  const lab = {...machine, controller: false, speed: 0.5, cores: 12, memKiB: 1024 * 1024,
-    avoid: []};
-  const lines = [];
-  const deps = {...labTestDeps({root: controller, env}),
-    discover: async () => ({fleet, machines: [lab]}), controllerHeadroom: () => ({fit: true})};
-  // Four minutes serial there finishes before here; a minute's share of the
-  // ordinary lane finishes here first.
-  const costs = [{file: FAST_TEST, ms: 4 * MINUTE, jobs: 1},
-    {file: OTHER_FAST_TEST, ms: 4 * MINUTE, jobs: 4}];
-  const plan = [
-    {resourceClass: LANE.ORDINARY, files: [OTHER_FAST_TEST], jobs: 4},
-    {resourceClass: LANE.EXCLUSIVE, files: [FAST_TEST], jobs: 1},
-  ];
-  const commit = labTestCommit({root: controller});
-  t.after(() => commit.release());
-  assert.equal(commit.sha, sha);
-  const status = await runLabTest({plan, commit, costs, split: true, root: controller,
-    write: (line) => lines.push(line)}, deps);
-  assert.equal(status, 0, lines.join('\n'));
-  assert.ok(lines.includes('lab test: lab: exclusive (1 files) cores=12 mem=1.0GiB speed x0.50 ' +
+  test('a split lab run spreads its files by cost and merges what each ran', async (t) => {
+    const {controller, machine, sha, env} = labFixture(t);
+    fs.symlinkSync(path.join(process.cwd(), 'node_modules'),
+      path.join(controller, 'node_modules'));
+    const {fleet} = fakeInventory();
+    const lab = {...machine, controller: false, speed: 0.5, cores: 12, memKiB: 1024 * 1024,
+      avoid: []};
+    const lines = [];
+    const deps = {...labTestDeps({root: controller, env}),
+      discover: async () => ({fleet, machines: [lab]}), controllerHeadroom: () => ({fit: true})};
+    // Four minutes serial there finishes before here; a minute's share of the
+    // ordinary lane finishes here first.
+    const costs = [{file: FAST_TEST, ms: 4 * MINUTE, jobs: 1},
+      {file: OTHER_FAST_TEST, ms: 4 * MINUTE, jobs: 4}];
+    const plan = [
+      {resourceClass: LANE.ORDINARY, files: [OTHER_FAST_TEST], jobs: 4},
+      {resourceClass: LANE.EXCLUSIVE, files: [FAST_TEST], jobs: 1},
+    ];
+    const commit = labTestCommit({root: controller});
+    t.after(() => commit.release());
+    assert.equal(commit.sha, sha);
+    const status = await runLabTest({plan, commit, costs, split: true, root: controller,
+      write: (line) => lines.push(line)}, deps);
+    assert.equal(status, 0, lines.join('\n'));
+    assert.ok(lines.includes('lab test: lab: exclusive (1 files) cores=12 mem=1.0GiB speed x0.50 ' +
   '~2.5 min'), lines.join('\n'));
-  assert.ok(lines.some((line) => line.startsWith(`[lab] ok ${FAST_TEST} `)), 'streamed there');
-  assert.ok(lines.some((line) => line.startsWith(`[(controller)] ok ${OTHER_FAST_TEST} `)),
-    'and here');
-  assert.ok(!lines.some((line) => line.includes('placement-results=')),
-    'the ledger is copied, not printed');
-  const merged = lines.at(-1);
-  assert.match(merged, /^# test-files total=2 pass=2 fail=0 assertions=\d+$/u,
-    'the local runner\'s own summary, merged over both machines');
-  const assertions = lines.filter((line) => /^\[[^\]]+\] ok /u.test(line))
-    .reduce((sum, line) => sum + Number(/\((\d+) assertions/u.exec(line)[1]), 0);
-  assert.equal(merged, `# test-files total=2 pass=2 fail=0 assertions=${assertions}`);
-  const copied = fs.readFileSync(path.join(controller, 'test-output', 'reports',
-    'test-results-lab.ndjson'), 'utf8');
-  assert.ok(copied.endsWith('\n'), 'copied back under the machine\'s name, whole');
-  assertLedgerCameBack(copied.trim().split('\n'), [FAST_TEST]);
-  commit.release();
-  assert.equal(fs.existsSync(commit.gitRoot), false, 'the planning checkout is gone');
+    assert.ok(lines.some((line) => line.startsWith(`[lab] ok ${FAST_TEST} `)), 'streamed there');
+    assert.ok(lines.some((line) => line.startsWith(`[(controller)] ok ${OTHER_FAST_TEST} `)),
+      'and here');
+    assert.ok(!lines.some((line) => line.includes('placement-results=')),
+      'the ledger is copied, not printed');
+    const merged = lines.at(-1);
+    assert.match(merged, /^# test-files total=2 pass=2 fail=0 assertions=\d+$/u,
+      'the local runner\'s own summary, merged over both machines');
+    const assertions = lines.filter((line) => /^\[[^\]]+\] ok /u.test(line))
+      .reduce((sum, line) => sum + Number(/\((\d+) assertions/u.exec(line)[1]), 0);
+    assert.equal(merged, `# test-files total=2 pass=2 fail=0 assertions=${assertions}`);
+    const copied = fs.readFileSync(path.join(controller, 'test-output', 'reports',
+      'test-results-lab.ndjson'), 'utf8');
+    assert.ok(copied.endsWith('\n'), 'copied back under the machine\'s name, whole');
+    assertLedgerCameBack(copied.trim().split('\n'), [FAST_TEST]);
+    commit.release();
+    assert.equal(fs.existsSync(commit.gitRoot), false, 'the planning checkout is gone');
 
-  // A controller whose tree is not exactly the commit takes no share, and
-  // a file only it could take is refused.
-  const other = {sha: 'f'.repeat(40), gitRoot: controller, release: () => {}};
-  const elsewhere = [];
-  const stubbed = {...deps, runRemote: () => ({done: Promise.resolve({status: 0, log: '',
-    errors: ''})})};
-  await runLabTest({plan, commit: other, costs, split: true, root: controller,
-    write: (line) => elsewhere.push(line)}, stubbed);
-  assert.ok(elsewhere.includes('lab test: skipped (controller): the controller runs its ' +
+    // A controller whose tree is not exactly the commit takes no share, and
+    // a file only it could take is refused.
+    const other = {sha: 'f'.repeat(40), gitRoot: controller, release: () => {}};
+    const elsewhere = [];
+    const stubbed = {...deps, runRemote: () => ({done: Promise.resolve({status: 0, log: '',
+      errors: ''})})};
+    await runLabTest({plan, commit: other, costs, split: true, root: controller,
+      write: (line) => elsewhere.push(line)}, stubbed);
+    assert.ok(elsewhere.includes('lab test: skipped (controller): the controller runs its ' +
   `lanes in this tree, which is not exactly ${'f'.repeat(40)}`), elsewhere.join('\n'));
-  await assert.rejects(runLabTest({plan, commit: other, split: true, root: controller,
-    costs: costs.map((cost) => ({...cost, ms: 20 * MINUTE})), write: () => {}}, stubbed),
-  /the controller runs its lanes in this tree, which is not exactly f{40}/u);
+    await assert.rejects(runLabTest({plan, commit: other, split: true, root: controller,
+      costs: costs.map((cost) => ({...cost, ms: 20 * MINUTE})), write: () => {}}, stubbed),
+    /the controller runs its lanes in this tree, which is not exactly f{40}/u);
+  });
 });
 
 test('a hand lab run sends only a commit, and a named one from any tree', (t) => {

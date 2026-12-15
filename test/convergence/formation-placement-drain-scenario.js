@@ -548,15 +548,23 @@ function isMessageGroupOperation(row) {
     row[COLUMN.PARTITION_ID] === INITIAL_MESSAGE_GROUP_ID;
 }
 
+const PLACEMENT_CLASS_CACHE = new Map();
+
 function placementClassOf(partitionId) {
+  const cached = PLACEMENT_CLASS_CACHE.get(partitionId);
+  if (cached !== undefined) return cached;
   const classification = classifySystemPartition({partitionId});
-  if (classification.operationLedger) return PLACEMENT_CLASS.LEDGER;
-  if (classification.priorityControlPlane) return PLACEMENT_CLASS.PRIORITY;
-  if (classification.formationLivenessDependency) {
-    return PLACEMENT_CLASS.FORMATION_DEPENDENCY;
+  let placementClass;
+  if (classification.operationLedger) placementClass = PLACEMENT_CLASS.LEDGER;
+  else if (classification.priorityControlPlane) placementClass = PLACEMENT_CLASS.PRIORITY;
+  else if (classification.formationLivenessDependency) {
+    placementClass = PLACEMENT_CLASS.FORMATION_DEPENDENCY;
+  } else {
+    placementClass = classification.systemTable ?
+      PLACEMENT_CLASS.SYSTEM : PLACEMENT_CLASS.USER;
   }
-  return classification.systemTable ?
-    PLACEMENT_CLASS.SYSTEM : PLACEMENT_CLASS.USER;
+  PLACEMENT_CLASS_CACHE.set(partitionId, placementClass);
+  return placementClass;
 }
 
 function readyNodeIds(world) {
@@ -571,47 +579,33 @@ function partitionLeaderOf(world, partitionId) {
     COLUMN.LEADER_NODE_ID] || null;
 }
 
-function isCopyPhase(row) {
-  return isUnresolved(row) &&
-    COPY_OPERATION_TYPES.has(row.type) &&
-    COPY_PHASE_STEPS.has(row.workflow_step);
-}
-
-// Unresolved copy-phase operations per copy source and per target. The copy
-// source of an operation is the partition's leader node when its CREATE was
-// sent (recorded at the replica runtime boundary), and the current leader
-// before that.
-function copyOccupancy(world, copySources, excludeOperationId = null) {
+function scanOperations(world, copySources, excludeOperationId = null) {
   const bySource = {};
   const byTarget = {};
+  const unresolved = new Map();
   for (const row of world.cache.getAll(TABLES.REPLICA_OPERATIONS)) {
     const operationId = row[COLUMN.OPERATION_ID];
-    if (operationId === excludeOperationId || !isCopyPhase(row)) continue;
-    const source = copySources.get(operationId) ||
-      partitionLeaderOf(world, row[COLUMN.PARTITION_ID]);
-    const target = row[COLUMN.TARGET_NODE_ID];
-    bySource[source] = (bySource[source] || 0) + 1;
-    byTarget[target] = (byTarget[target] || 0) + 1;
+    if (operationId === excludeOperationId || !isUnresolved(row)) continue;
+    const partitionId = row[COLUMN.PARTITION_ID];
+    const list = unresolved.get(partitionId);
+    if (list) list.push(operationId);
+    else unresolved.set(partitionId, [operationId]);
+    if (COPY_OPERATION_TYPES.has(row.type) && COPY_PHASE_STEPS.has(row.workflow_step)) {
+      const source = copySources.get(operationId) || partitionLeaderOf(world, partitionId);
+      const target = row[COLUMN.TARGET_NODE_ID];
+      bySource[source] = (bySource[source] || 0) + 1;
+      byTarget[target] = (byTarget[target] || 0) + 1;
+    }
   }
-  return {bySource, byTarget};
+  return {occupancy: {bySource, byTarget}, unresolved};
+}
+
+function copyOccupancy(world, copySources, excludeOperationId = null) {
+  return scanOperations(world, copySources, excludeOperationId).occupancy;
 }
 
 function unresolvedByPartition(world, excludeOperationId = null) {
-  const byPartition = new Map();
-  for (const row of world.cache.getAll(TABLES.REPLICA_OPERATIONS)) {
-    if (!isUnresolved(row) ||
-        row[COLUMN.OPERATION_ID] === excludeOperationId) {
-      continue;
-    }
-    const partitionId = row[COLUMN.PARTITION_ID];
-    let list = byPartition.get(partitionId);
-    if (!list) {
-      list = [];
-      byPartition.set(partitionId, list);
-    }
-    list.push(row[COLUMN.OPERATION_ID]);
-  }
-  return byPartition;
+  return scanOperations(world, new Map(), excludeOperationId).unresolved;
 }
 
 function isVoterRow(row) {
@@ -1027,22 +1021,21 @@ function observeLedger(world, driver, tracker, copySources) {
   const where = () => ({round: driver.roundCounter.number,
     step: tracker.current()});
   const sample = () => {
-    const occupancy = copyOccupancy(world, copySources);
-    for (const [nodeId, count] of Object.entries(occupancy.bySource)) {
-      ledger.maxBySource[nodeId] =
-        Math.max(ledger.maxBySource[nodeId] || 0, count);
+    const {occupancy, unresolved} = scanOperations(world, copySources);
+    const {bySource, byTarget} = occupancy;
+    for (const [nodeId, count] of Object.entries(bySource)) {
+      ledger.maxBySource[nodeId] = Math.max(ledger.maxBySource[nodeId] || 0, count);
     }
-    for (const [nodeId, count] of Object.entries(occupancy.byTarget)) {
-      ledger.maxByTarget[nodeId] =
-        Math.max(ledger.maxByTarget[nodeId] || 0, count);
+    for (const [nodeId, count] of Object.entries(byTarget)) {
+      ledger.maxByTarget[nodeId] = Math.max(ledger.maxByTarget[nodeId] || 0, count);
     }
     for (const over of [
-      ...exceedances(occupancy.bySource, K_SRC, 'source'),
-      ...exceedances(occupancy.byTarget, K_TGT, 'target'),
+      ...exceedances(bySource, K_SRC, 'source'),
+      ...exceedances(byTarget, K_TGT, 'target'),
     ]) {
       ledger.capacityViolations.push({...over, ...where()});
     }
-    for (const [partitionId, operationIds] of unresolvedByPartition(world)) {
+    for (const [partitionId, operationIds] of unresolved) {
       if (operationIds.length > 1) {
         ledger.laneViolations.push({partitionId, operationIds, ...where()});
       }
@@ -1476,9 +1469,19 @@ function formatDrainReport(report) {
   return lines.join('\n');
 }
 
+const PLACEMENT_DRAIN_WORKER_URL = new URL(
+  './formation-placement-drain-worker.js',
+  import.meta.url,
+).href;
+
 function createPlacementDrainBatch(specs) {
   return createScenarioBatchRunner({
-    workerUrl: import.meta.url, workerFlag: PLACEMENT_DRAIN_WORKER_FLAG, specs,
+    workerUrl: PLACEMENT_DRAIN_WORKER_URL,
+    workerFlag: PLACEMENT_DRAIN_WORKER_FLAG,
+    specs,
+    prepareWorkerData: async () => ({
+      buildProvenance: await runtimeBuildProvenance(),
+    }),
   });
 }
 
