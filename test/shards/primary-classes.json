@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2737,
+    "unit": 2738,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-d960fc8e",
+  "censusSize": 3126,
+  "digest": "fnv1a32-0aa5cd50",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2716,6 +2716,7 @@
     "test/scripts/fallback-branch-census-launch-coordinators.test.js": "unit",
     "test/scripts/fallback-branch-census.test.js": "unit",
     "test/scripts/formation-health.test.js": "unit",
+    "test/scripts/fresh-cone-execution-admission.test.js": "unit",
     "test/scripts/gen-solve-commands-index.test.js": "unit",
     "test/scripts/generate-source-owner-index.test.js": "unit",
     "test/scripts/git-invocation-owner.test.js": "unit",

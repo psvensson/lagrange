@@ -782,6 +782,12 @@ export function runLocalCorpus(root, head, {stateDir, run = spawnSync, now = Dat
     {root, head, stateDir, run, now, status, attempt, base, startedAt: current.startedAt}), true);
 }
 
+function writeUnrecordedCorpusState(stateDir, state, info, now) {
+  writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.UNRECORDED,
+    cleanupPending: true, reason: LOCAL_CORPUS_TEXT.PROOF_NOT_RECORDED, signal: null,
+    errorCode: null, ...info, finishedAt: now()});
+  return info.status || 1;
+}
 function finishLocalCorpus({root, head, stateDir, run, now, status, attempt, base, startedAt}) {
   const state = readLocalCorpusRecords(stateDir).find((entry) => entry.sha === head);
   if (state?.state !== LOCAL_CORPUS_STATE.RUNNING || state.supersededBy) return status;
@@ -790,35 +796,29 @@ function finishLocalCorpus({root, head, stateDir, run, now, status, attempt, bas
   }
   const report = `${base}${LOCAL_CORPUS_SUFFIX.REPORT}`;
   const failedFile = failedAssertionFile(attempt.runs, head);
+  if (attempt.authorityRefused && !failedFile) {
+    return writeUnrecordedCorpusState(stateDir, state,
+      {report, status, receipt: attempt.authorityRefusal}, now);
+  }
   if (status !== 0 || failedFile) {
-    const gated = attempt.gated ?? {status, signal: null, error: null};
-    const failed = failedExecutionState(gated, failedFile, `${base}${LOCAL_CORPUS_SUFFIX.LOG}`);
-    writeLocalCorpusState(stateDir, {...state, ...failed,
-      report, status, finishedAt: now(), cleanupPending: true});
+    const failed = failedExecutionState(attempt.gated ?? {status, signal: null, error: null},
+      failedFile, `${base}${LOCAL_CORPUS_SUFFIX.LOG}`);
+    writeLocalCorpusState(stateDir,
+      {...state, ...failed, report, status, finishedAt: now(), cleanupPending: true});
     return status || 1;
   }
-  const recorded = run(process.execPath,
-    [PROOF_AUTHORITY_SCRIPT, PROOF_RECORD_COMMAND, CORPUS_PROOF_ID, head,
-      PROOF_REPORT_FLAG, report],
-    {cwd: root, encoding: UTF8, timeout: RECORD_TIMEOUT_MS});
+  const recorded = run(process.execPath, [PROOF_AUTHORITY_SCRIPT, PROOF_RECORD_COMMAND,
+    CORPUS_PROOF_ID, head, PROOF_REPORT_FLAG, report],
+  {cwd: root, encoding: UTF8, timeout: RECORD_TIMEOUT_MS});
   if (recorded?.status !== 0) {
-    writeLocalCorpusState(stateDir, {
-      ...state,
-      state: LOCAL_CORPUS_STATE.UNRECORDED,
-      cleanupPending: true, report,
-      status: recorded?.status ?? 1,
-      reason: LOCAL_CORPUS_TEXT.PROOF_NOT_RECORDED,
-      signal: recorded?.signal ?? null, errorCode: recorded?.error?.code ?? null,
-      receipt: String(recorded?.stderr || recorded?.stdout || RECEIPT_NO_REASON).trim(),
-      finishedAt: now(),
-    });
-    return recorded?.status || 1;
+    const receipt = String(recorded?.stderr || recorded?.stdout || RECEIPT_NO_REASON).trim();
+    return writeUnrecordedCorpusState(stateDir, state, {report, status: recorded?.status ?? 1,
+      signal: recorded?.signal ?? null, errorCode: recorded?.error?.code ?? null, receipt}, now);
   }
-  writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.GREEN,
-    finishedAt: now(), receipt: CORPUS_PROOF_ID, cleanupPending: true});
+  writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.GREEN, finishedAt: now(),
+    receipt: CORPUS_PROOF_ID, cleanupPending: true});
   return 0;
 }
-
 /**
  * Name every running local corpus whose process is gone lost. Signals
  * nothing: done at the start of every publish, before anything is known about

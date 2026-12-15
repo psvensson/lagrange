@@ -44,7 +44,8 @@ import {
   buildExecutionReport, executionReportProblems,
 } from '../../scripts/test-execution-report.js';
 import {
-  FAILING_TEST, FIXTURE_FILES, PASSING_TEST, candidateCheckout, commitAll, testOf, writeFiles,
+  FAILING_TEST, FIXTURE_FILES, PASSING_TEST, candidateCheckout, commitAll,
+  passingConeSectionsRunner, testOf, writeFiles,
 } from './push-gate-change-proof-fixture.js';
 
 const UTF8 = 'utf8';
@@ -244,7 +245,8 @@ test('gate-closure placement relay stays proof machinery while non-closure night
   }
 });
 
-test('a complete known plan runs in full even when it covers most of the corpus', () => {
+test('a complete known plan runs in full even when it covers most of the corpus', (t) => {
+  const candidate = candidateCheckout(t);
   const tests = Array.from({length: CORPUS_SIZE - 1}, (_, index) =>
     ({path: `test/x/${index}.test.js`, reasons: ['subsystem']}));
   const plan = planOf({tests, selectedCount: tests.length - SPINE_COUNT});
@@ -253,13 +255,15 @@ test('a complete known plan runs in full even when it covers most of the corpus'
   const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'broad-plan-'));
   try {
     const status = runDecision(plan, decision, {
+      head: () => candidate.sha,
+      checkoutRoot: candidate.root,
       reportRoot,
       runDuplication: () => assert.fail('known source changes defer duplication'),
       runFull: () => assert.fail('known breadth alone must never start the full corpus'),
-      runCone: (files) => {
+      runCone: passingConeSectionsRunner(candidate, (files) => {
         assert.deepEqual(files, tests.map((entry) => entry.path));
         return 0;
-      },
+      }),
       record: () => assert.fail('integration does not record corpus qualification'),
       writeScope: (scope) => assert.equal(scope.fullCorpus, false),
     });
@@ -909,7 +913,8 @@ test('only a tree that is the commit may mint its receipt', () => {
 
 // The seam the whole reuse rests on: a cone proof proves no corpus, so it must
 // never mint a corpus receipt, and neither may a red full-corpus run.
-test('an empty full-corpus run cannot publish a scope or ask for a receipt', () => {
+test('an empty full-corpus run cannot publish a scope or ask for a receipt', (t) => {
+  const candidate = candidateCheckout(t);
   const plan = {changedPaths: [ORDINARY_SOURCE], tests: [{path: 'test/a.test.js'}]};
   const recordedFor = [];
   const scopes = [];
@@ -921,10 +926,11 @@ test('an empty full-corpus run cannot publish a scope or ask for a receipt', () 
   const scopeBefore = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-report-'));
-  const runners = (mode, status) => ({
-    head: () => PROVED_SHA,
+  const runners = (mode, status, {useCandidate = false} = {}) => ({
+    head: () => (useCandidate ? candidate.sha : PROVED_SHA),
+    ...(useCandidate ? {checkoutRoot: candidate.root} : {}),
     record: (sha) => recordedFor.push([mode, sha]),
-    runCone: () => status,
+    runCone: useCandidate && status === 0 ? passingConeSectionsRunner(candidate) : () => status,
     runFull: () => status,
     runDuplication: () => 0,
     writeScope: (scope) => scopes.push(scope),
@@ -932,7 +938,7 @@ test('an empty full-corpus run cannot publish a scope or ask for a receipt', () 
   });
 
   assert.equal(runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF},
-    runners('cone', 0)), 0);
+    runners('cone', 0, {useCandidate: true})), 0);
   assert.deepEqual(recordedFor, [],
     'a cone proof proves no corpus and records nothing');
 
@@ -948,7 +954,7 @@ test('an empty full-corpus run cannot publish a scope or ask for a receipt', () 
   // a failed full-corpus run must never claim fullCorpus: true in proof-scope.json.
   assert.deepEqual(scopes.map((scope) => scope.fullCorpus),
     [false]);
-  assert.deepEqual(scopes.map((scope) => scope.head), [PROVED_SHA]);
+  assert.deepEqual(scopes.map((scope) => scope.head), [candidate.sha]);
   const scopeAfter = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   assert.equal(scopeAfter, scopeBefore,
@@ -1060,29 +1066,35 @@ test('push-gate never skips owed tests from common-dir land-proof and writes pro
   assert.equal(fs.existsSync(scopeFile), false,
     'failing push-gate decision must clear stale scope and write no proof-scope.json');
 
-  // Passing runDecision writes proof-scope.json, and unexecuted planned tests fail report validation.
-  const passedStatus = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => PROVED_SHA,
-    runCone: () => 0,
-    record: () => {},
-    reportRoot: scratch,
-  });
-  assert.equal(passedStatus, 0);
+  // A zero exit without execution sections must refuse fresh-cone admission.
+  const unexecutedCandidate = candidateCheckout(t);
+  assert.equal(runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => unexecutedCandidate.sha, checkoutRoot: unexecutedCandidate.root, record: () => {},
+    reportRoot: scratch, runCone: () => 0,
+  }), 1, 'fresh cone with exit 0 and no sections must be refused');
+  assert.equal(fs.existsSync(scopeFile), false,
+    'refused unexecuted cone must not write proof-scope.json');
+  const report = JSON.parse(fs.readFileSync(
+    path.join(scratch, 'test-output/reports/execution-report.json'), UTF8));
+  const emptyProblems = executionReportProblems(report, {
+    sha: report.candidate.sha, tree: report.candidate.tree,
+  }).problems.map((entry) => entry.code);
+  assert.ok(emptyProblems.includes('execution-report-planned-file-not-executed'),
+    String(emptyProblems));
+
+  // Passing runDecision with genuine execution sections writes proof-scope.json.
+  const candidate = candidateCheckout(t);
+  assert.equal(runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => candidate.sha, checkoutRoot: candidate.root, record: () => {},
+    reportRoot: scratch, runCone: passingConeSectionsRunner(candidate),
+  }), 0);
   const scope = JSON.parse(fs.readFileSync(scopeFile, UTF8));
-  assert.equal(scope.sha, PROVED_SHA);
+  assert.equal(scope.sha, candidate.sha);
   assert.equal(scope.fullCorpus, false);
   const realScopeAfter = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   assert.equal(realScopeAfter, realScopeBefore,
     'reportRoot-scoped default clear/write must never touch repo-root proof-scope.json');
-  const report = JSON.parse(fs.readFileSync(
-    path.join(scratch, 'test-output/reports/execution-report.json'), UTF8));
-  const emptyProblems = executionReportProblems(report, {
-    sha: report.candidate.sha,
-    tree: report.candidate.tree,
-  }).problems.map((entry) => entry.code);
-  assert.ok(emptyProblems.includes('execution-report-planned-file-not-executed'),
-    String(emptyProblems));
   const validReport = buildExecutionReport({
     candidate: {sha: PROVED_SHA, tree: '1'.repeat(40), clean: true, identity: null},
     producer: {kind: 'push-gate', id: 'witness'},
@@ -1105,6 +1117,7 @@ test('push-gate never skips owed tests from common-dir land-proof and writes pro
 });
 
 test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails closed on E2E failure, and skips inert diffs', (t) => {
+  const candidate = candidateCheckout(t);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-tier1-e2e-'));
   t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
   const events = [];
@@ -1117,12 +1130,13 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
     runLiveE2e: true,
   };
   const passStatus = runDecision(nonInertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => PROVED_SHA,
+    head: () => candidate.sha,
+    checkoutRoot: candidate.root,
     reportRoot: scratch,
-    runCone: () => {
+    runCone: passingConeSectionsRunner(candidate, () => {
       events.push('cone');
       return 0;
-    },
+    }),
     runLiveE2e: () => {
       events.push('live-e2e');
       return 0;
@@ -1138,9 +1152,10 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
   // Fail closed when live 3-node E2E fails: never write proof scope.
   const failScopes = [];
   const failStatus = runDecision(nonInertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => PROVED_SHA,
+    head: () => candidate.sha,
+    checkoutRoot: candidate.root,
     reportRoot: scratch,
-    runCone: () => 0,
+    runCone: passingConeSectionsRunner(candidate),
     runLiveE2e: () => 42,
     prepare: () => ({refusals: []}), writeScope: (scope) => failScopes.push(scope),
   });

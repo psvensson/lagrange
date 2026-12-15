@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url';
 
 import * as pushGate from '../../scripts/checks/push-gate-change-proof.js';
 import {runDecision} from '../../scripts/checks/push-gate-change-proof.js';
+import {candidateCheckout, passingConeSectionsRunner} from './push-gate-change-proof-fixture.js';
 import {proofMachineryChanges} from '../../scripts/checks/proof-machinery.js';
 import {PROOF_MODE} from '../../scripts/checks/change-selection-constants.js';
 import {
@@ -285,23 +286,25 @@ test('the dataset is provisioned by one owner: the gate holds no provisioning of
 // The gate's decision with its cone and the live three-node check.
 function gateRun(t, {prepare, runLiveE2e = true, tests = [NEEDS_DOCKER],
   changedPaths = ['src/x.js'], predecessor = undefined}) {
+  const candidate = candidateCheckout(t);
   const scratch = temporary(t, 'gate-prerequisites-');
   const events = [];
   const lines = [];
   const plan = {kind: 'SELECTED', inert: false, changedPaths,
     tests: tests.map((file) => ({path: file, reasons: ['direct-importer']})), runLiveE2e};
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => 'a'.repeat(40),
+    head: () => candidate.sha,
+    checkoutRoot: candidate.root,
     reportRoot: scratch,
     predecessor,
     runDuplication: () => {
       events.push('duplication');
       return 0;
     },
-    runCone: () => {
+    runCone: passingConeSectionsRunner(candidate, () => {
       events.push('cone');
       return 0;
-    },
+    }),
     runLiveE2e: () => {
       events.push('live-e2e');
       return 0;

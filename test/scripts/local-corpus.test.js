@@ -24,6 +24,7 @@ import {PROOF_MODE} from '../../scripts/checks/change-selection-constants.js';
 import {planTestPaths, writeProofScope} from '../../scripts/select-change-tests.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {candidateCheckout, passingConeSectionsRunner} from './push-gate-change-proof-fixture.js';
 import {
   SECTION_KIND, appendExecutionSection, executionReportProblems, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
@@ -78,16 +79,18 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
 
   // The scope the real gate writes, from a real decision over a real plan:
   // what the cone proved is not run again, and together they are the corpus.
+  const candidate = candidateCheckout(t);
   const dir = scratch(t, 'local-corpus-plan-');
   const plan = {kind: 'SELECTED', changedPaths: ['docs/change.md'],
     tests: corpus.slice(0, 3).map((file) => ({path: file}))};
   let ranCone = null;
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF, reasons: []}, {
-    head: () => HEAD,
-    runCone: (tests) => {
+    head: () => candidate.sha,
+    checkoutRoot: candidate.root,
+    runCone: passingConeSectionsRunner(candidate, (tests) => {
       ranCone = tests;
       return 0;
-    },
+    }),
     writeScope: (scope) => writeProofScope({...scope, scopeRoot: dir}),
     reportRoot: dir,
   });
@@ -96,7 +99,7 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   const written = JSON.parse(fs.readFileSync(scopeFile, 'utf8'));
   assert.deepEqual(written.testPaths, planTestPaths(plan), 'the gate names the files it proved');
   assert.deepEqual(written.testPaths, ranCone, 'which are the files it ran');
-  const {owed, files} = localCorpusPlan(process.cwd(), HEAD, {scopeFile});
+  const {owed, files} = localCorpusPlan(process.cwd(), candidate.sha, {scopeFile});
   assert.equal(owed, LOCAL_CORPUS_OWED.REST);
   assert.equal(files.length, corpus.length - 3);
   assert.ok(ranCone.every((file) => !files.includes(file)), 'the cone is not run twice');
@@ -479,22 +482,29 @@ test('corpus prerequisites preserve command results without overlapping', (t) =>
 });
 
 test('the local corpus records the whole-corpus receipt only when green', (t) => {
+  const candidate = candidateCheckout(t);
+  const sha = candidate.sha;
+  const plannedFiles = ['test/fx/passes.test.js'];
   const stateDir = path.join(scratch(t, 'local-corpus-run-'), 'state');
+  fs.mkdirSync(stateDir, {recursive: true});
+  fs.writeFileSync(path.join(stateDir, `${sha}.files`), `${plannedFiles.join('\n')}\n`);
+  const emitPassing = passingConeSectionsRunner(candidate);
   const run = ({gate = 0, record = 0, change = null} = {}) => {
-    writeState(stateDir, {sha: HEAD, state: 'running', worker: WORKER, pid: process.pid,
-      files: 5, startedAt: 1});
+    writeState(stateDir, {sha, state: 'running', worker: WORKER, pid: process.pid,
+      files: plannedFiles.length, startedAt: 1});
     const calls = [];
-    const status = runLocalCorpus('/main', HEAD, {stateDir, now: () => 99,
+    const status = runLocalCorpus(candidate.root, sha, {stateDir, now: () => 99,
       run: (command, args, options) => {
         calls.push({command, args, options});
         if (args[0] === THERMAL_SCRIPT) return {status: 0};
         if (args[0] === CORPUS_GATE) {
-          if (change) writeState(stateDir, {...stateOf(stateDir, HEAD), ...change});
+          if (change) writeState(stateDir, {...stateOf(stateDir, sha), ...change});
+          if (gate === 0) emitPassing(plannedFiles, {env: options.env});
           return {status: gate};
         }
         return {status: record, stderr: 'refused\n'};
       }});
-    return {status, calls, state: stateOf(stateDir, HEAD)};
+    return {status, calls, state: stateOf(stateDir, sha)};
   };
   const green = run();
   assert.equal(green.status, 0);
@@ -502,7 +512,7 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
     'no thermal spawn of its own: its runner gates every batch');
   const [gate, record] = green.calls;
   assert.deepEqual(gate.args.slice(0, 6),
-    [CORPUS_GATE, '--gate', HEAD, '--run', 'sh', '-c']);
+    [CORPUS_GATE, '--gate', sha, '--run', 'sh', '-c']);
   const corpusScript = '"$2" scripts/run-classified-test-files.js --stdin < "$1"; ' +
     'status=$?; LAGRANGE_EXECUTION_REPORT= npm run -s test:convergence-probes || ' +
     'echo "local corpus: convergence probes red (observed, never the verdict)"; ' +
@@ -510,13 +520,13 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
   assert.equal(gate.args[6], corpusScript, 'the rest of the corpus, in a fresh exact ' +
     'checkout, with this very node; the convergence probes observed after, never the verdict');
   assert.deepEqual(gate.args.slice(-2),
-    [path.join(stateDir, `${HEAD}.files`), process.execPath]);
-  assert.equal(gate.options.cwd, '/main');
-  assert.deepEqual(record.args, ['scripts/proof-authority.js', 'record', 'corpus-full-v1', HEAD,
-    '--report', path.join(stateDir, `${HEAD}.report.json`)],
+    [path.join(stateDir, `${sha}.files`), process.execPath]);
+  assert.equal(gate.options.cwd, candidate.root);
+  assert.deepEqual(record.args, ['scripts/proof-authority.js', 'record', 'corpus-full-v1', sha,
+    '--report', path.join(stateDir, `${sha}.report.json`)],
   'recorded only from the execution report this run wrote');
-  assert.equal(gate.options.env.LAGRANGE_EXECUTION_REPORT,
-    path.join(stateDir, `${HEAD}.sections.ndjson`), 'the runner writes its sections');
+  assert.match(gate.options.env.LAGRANGE_EXECUTION_REPORT, /sections\.ndjson$/u,
+    'the runner writes its sections');
   assert.deepEqual({state: green.state.state, receipt: green.state.receipt},
     {state: 'green', receipt: 'corpus-full-v1'});
 
@@ -533,7 +543,7 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
     {state: 'lost', reason: 'the machine stayed too hot to run it (thermal-headroom-exhausted)'},
     'the runner\'s refusal is lost, never red: no verdict was reached');
 
-  fs.writeFileSync(path.join(stateDir, `${HEAD}.log`),
+  fs.writeFileSync(path.join(stateDir, `${sha}.log`),
     'controller-reservation: controller-reservation-active - still reserved by publication: publish abc\n' +
     '# controller-reservation-active: 5 file(s) not run: a.test.js\n');
   const reserved = run({gate: THERMAL_REFUSAL_STATUS});
@@ -542,7 +552,7 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
     {state: 'lost',
       reason: 'the controller was reserved by a higher-priority job (controller-reservation-active)'},
     'exit 75 with controller-reservation marker is distinct from thermal exhaustion');
-  fs.rmSync(path.join(stateDir, `${HEAD}.log`), {force: true});
+  fs.rmSync(path.join(stateDir, `${sha}.log`), {force: true});
 
   const unrecorded = run({record: 1});
   assert.equal(unrecorded.status, 1, 'a refused proof receipt returns non-zero');

@@ -80,7 +80,14 @@ const DETAIL = Object.freeze({
   NO_IDENTITY: 'none',
   UNNAMED_COMMAND: 'command',
   UNKNOWN_HEAD: 'unknown',
+  MALFORMED_SECTION: 'malformed execution section',
+  SECTION_NOT_OBJECT: 'section line is not a JSON object',
+  SECTION_INVALID_RECORD: 'section record missing valid runId or kind',
 });
+const VALID_RUN_SECTION_KINDS = new Set([
+  SECTION_KIND.START, SECTION_KIND.FILE, SECTION_KIND.END,
+]);
+const MALFORMED_SECTION_PREFIX = 'malformed-section-line-';
 
 // How a proof contract treats a file that failed and then passed on its one
 // standalone retry. REFUSE: no receipt. ADMIT_QUALIFIED: a receipt that
@@ -104,6 +111,7 @@ const EXECUTION_PROBLEM = Object.freeze({
   RUN_FAILED: 'execution-report-run-failed',
   RUN_TRUNCATED: 'execution-report-run-truncated',
   RUN_OTHER_CHECKOUT: 'execution-report-run-other-checkout',
+  SECTION_MALFORMED: 'execution-report-section-malformed',
   PLANNED_FILE_FAILED: 'execution-report-planned-file-failed',
   PLANNED_FILE_NOT_EXECUTED: 'execution-report-planned-file-not-executed',
   ZERO_ASSERTION_PASS: 'execution-report-zero-assertion-pass',
@@ -202,23 +210,40 @@ function fileResultRecord(first, retry = null) {
   return {file: first.file, ok: decisive.ok, assertions: decisive.assertions, attempts};
 }
 
-function readSectionLines(file) {
+function parseSectionEntry(line, lineNumber) {
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch (error) {
+    return {malformed: {line: lineNumber, detail: error.message}};
+  }
+  if (!isPlainObject(parsed)) {
+    return {malformed: {line: lineNumber, detail: DETAIL.SECTION_NOT_OBJECT}};
+  }
+  if (parsed.kind === SECTION_KIND.GATE) return {section: parsed};
+  if (!isNonEmptyString(parsed.runId) || !VALID_RUN_SECTION_KINDS.has(parsed.kind)) {
+    return {malformed: {line: lineNumber, detail: DETAIL.SECTION_INVALID_RECORD}};
+  }
+  return {section: parsed};
+}
+
+function parseSectionLines(file) {
   let text;
   try {
     text = fs.readFileSync(file, UTF8);
   } catch {
-    return [];
+    return {sections: [], malformed: []};
   }
   const sections = [];
-  for (const line of text.split(NEWLINE)) {
-    if (line.trim() === '') continue;
-    try {
-      sections.push(JSON.parse(line));
-    } catch {
-      // A half-written line is not a section; its run then has no end.
-    }
+  const malformed = [];
+  const lines = text.split(NEWLINE);
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].trim() === '') continue;
+    const outcome = parseSectionEntry(lines[index], index + 1);
+    if (outcome.malformed) malformed.push(outcome.malformed);
+    else sections.push(outcome.section);
   }
-  return sections;
+  return {sections, malformed};
 }
 
 function sectionFields(section, run) {
@@ -237,26 +262,27 @@ function sectionFields(section, run) {
   return {};
 }
 
-/**
- * Pair every runner's start with its end. A start without an end stays,
- * marked incomplete: it is the evidence of a truncated run, and the files it
- * settled before it was cut short stay with it.
- * @param {string} file
- * @return {Object[]}
- */
+// Pair every runner's start with its end; keep truncated runs and malformed
+// section records so admission never silently drops corrupted lines.
 function readExecutionRuns(file) {
   const runs = new Map();
-  for (const section of readSectionLines(file)) {
-    if (typeof section?.runId !== 'string') continue;
+  const {sections, malformed} = parseSectionLines(file);
+  for (const section of sections) {
+    if (section.kind === SECTION_KIND.GATE) continue;
     const run = runs.get(section.runId) || {runId: section.runId, complete: false};
     Object.assign(run, sectionFields(section, run));
     runs.set(section.runId, run);
+  }
+  for (const entry of malformed) {
+    const runId = `${MALFORMED_SECTION_PREFIX}${entry.line}`;
+    runs.set(runId, {runId, complete: false, malformedSection: true, line: entry.line,
+      detail: entry.detail});
   }
   return [...runs.values()];
 }
 
 function readGateSections(file) {
-  return readSectionLines(file).filter((section) => section?.kind === SECTION_KIND.GATE);
+  return parseSectionLines(file).sections.filter((section) => section.kind === SECTION_KIND.GATE);
 }
 
 /**
@@ -416,26 +442,30 @@ function runCheckoutProblem(run, sha) {
     `${run.runId} ran in ${checkout?.head ?? DETAIL.UNKNOWN_HEAD} (clean=${checkout?.clean})`)];
 }
 
+function singleRunProblems(run, sha, continuation) {
+  if (run?.malformedSection === true) {
+    return continuation.forgivenRuns.has(run?.runId) ? [] : [
+      problem(EXECUTION_PROBLEM.SECTION_MALFORMED,
+        `${run.runId}: ${run.detail ?? DETAIL.MALFORMED_SECTION}`),
+    ];
+  }
+  const problems = continuation.allowedPriorRuns.has(run?.runId) ? [] :
+    runCheckoutProblem(run, sha);
+  const forgiven = continuation.forgivenRuns.has(run?.runId);
+  if (run?.complete !== true) {
+    if (!forgiven) problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
+    return problems;
+  }
+  if (run.exitStatus !== 0 && !forgiven) {
+    problems.push(problem(EXECUTION_PROBLEM.RUN_FAILED, `${run.runId} exited ${run.exitStatus}`));
+  }
+  return problems;
+}
+
 // Every run, complete or cut short, forgiven or not, is checked for where it
 // ran: a forgiven run is forgiven its failure, never its identity.
 function runProblems(runs, sha, continuation) {
-  const problems = [];
-  for (const run of runs) {
-    if (!continuation.allowedPriorRuns.has(run?.runId)) {
-      problems.push(...runCheckoutProblem(run, sha));
-    }
-    if (run?.complete !== true) {
-      if (!continuation.forgivenRuns.has(run?.runId)) {
-        problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
-      }
-      continue;
-    }
-    if (run.exitStatus !== 0 && !continuation.forgivenRuns.has(run.runId)) {
-      problems.push(problem(EXECUTION_PROBLEM.RUN_FAILED,
-        `${run.runId} exited ${run.exitStatus}`));
-    }
-  }
-  return problems;
+  return runs.flatMap((run) => singleRunProblems(run, sha, continuation));
 }
 
 function attemptsOf(result) {
@@ -750,39 +780,14 @@ function receiptExecutionStructureProblems({execution, outcome, contract} = {}) 
 }
 
 export {
-  AUTOMATIC_RERUN_MAX_FILES,
-  CONTINUATION_COMMAND_LABEL,
-  CONTINUATION_OUTCOME,
-  CONTINUATION_REFUSAL,
-  CONTINUATION_TRIGGER,
-  DELTA_CONTINUATION_COMMAND_LABEL,
-  EXECUTION_PROBLEM,
-  EXECUTION_REPORT_PATH,
-  EXECUTION_REPORT_SCHEMA,
-  EXECUTION_SECTIONS_ENV,
-  EXECUTION_SECTIONS_PATH,
-  RETRY_FAILED_ONCE_ENABLED,
-  RETRY_FAILED_ONCE_ENV,
-  RETRY_POLICY,
-  SECTION_KIND,
-  TAP_ASSERTIONS_FAILED,
-  TEST_EXECUTION_OBLIGATION,
-  appendExecutionSection,
-  buildExecutionReport,
-  citesContractProof,
-  continuationPlan,
-  describeCheckout,
-  executionReportProblems,
-  fileResultRecord,
-  hasProducerIdentity,
-  isHexDigest,
-  isNonEmptyString,
-  openExecutionSections,
-  outstandingObligations,
-  readExecutionReport,
-  readExecutionRuns,
-  readGateSections,
-  receiptExecutionStructureProblems,
-  receiptIdentityProblems,
+  AUTOMATIC_RERUN_MAX_FILES, CONTINUATION_COMMAND_LABEL, CONTINUATION_OUTCOME,
+  CONTINUATION_REFUSAL, CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL,
+  EXECUTION_PROBLEM, EXECUTION_REPORT_PATH, EXECUTION_REPORT_SCHEMA, EXECUTION_SECTIONS_ENV,
+  EXECUTION_SECTIONS_PATH, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, RETRY_POLICY,
+  SECTION_KIND, TAP_ASSERTIONS_FAILED, TEST_EXECUTION_OBLIGATION, appendExecutionSection,
+  buildExecutionReport, citesContractProof, continuationPlan, describeCheckout,
+  executionReportProblems, fileResultRecord, hasProducerIdentity, isHexDigest, isNonEmptyString,
+  openExecutionSections, outstandingObligations, readExecutionReport, readExecutionRuns,
+  readGateSections, receiptExecutionStructureProblems, receiptIdentityProblems,
   writeExecutionReport,
 };

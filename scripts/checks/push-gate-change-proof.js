@@ -66,8 +66,8 @@ import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
-  TEST_EXECUTION_OBLIGATION, buildExecutionReport, describeCheckout, openExecutionSections,
-  readExecutionRuns, writeExecutionReport,
+  RETRY_POLICY, TEST_EXECUTION_OBLIGATION, buildExecutionReport, describeCheckout,
+  executionReportProblems, openExecutionSections, readExecutionRuns, writeExecutionReport,
 } from '../test-execution-report.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -132,6 +132,11 @@ const LIVE_E2E_NONE = 'none (inert)';
 const stringTrim = Function.call.bind(String.prototype.trim);
 const DEFAULT_HEAD = 'HEAD';
 const HEAD_REVISION_ARGUMENTS = Object.freeze(['rev-parse', DEFAULT_HEAD]);
+const TREE_OF_SUFFIX = '^{tree}';
+const REV_PARSE_COMMAND = 'rev-parse';
+const PROBLEM_LIST_SEPARATOR = ', ';
+const PROBLEM_DISPLAY_LIMIT = 10;
+const CONE_VALIDATION_PREFIX = 'cone execution report refused: ';
 const TEXT_ENCODING = 'utf8';
 const LABEL_BECAUSE = 'because:';
 const TESTS_SUFFIX = ' test(s)';
@@ -491,6 +496,33 @@ export function runDecision(plan, decision, runners = {}) {
   return EXIT_SUCCESS;
 }
 
+function subjectTreeOf(checkoutRoot, sha) {
+  const tree = spawnGit([REV_PARSE_COMMAND, `${sha}${TREE_OF_SUFFIX}`], {
+    cwd: checkoutRoot, encoding: TEXT_ENCODING, env: gitProcessEnvironment(),
+  });
+  return tree?.status === EXIT_SUCCESS ? stringTrim(String(tree.stdout)) : null;
+}
+
+function validateConeExecution({checkoutRoot, sha, report, requiredFiles, allowDelta}) {
+  const {problems} = executionReportProblems(report, {
+    sha,
+    tree: subjectTreeOf(checkoutRoot, sha),
+    retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+    requiredFiles,
+    allowDelta,
+  });
+  if (problems.length > 0) {
+    const shown = problems.slice(0, PROBLEM_DISPLAY_LIMIT);
+    const omitted = problems.length - shown.length;
+    const summary = arrayJoin(
+      arrayMap(shown, (entry) => `${entry.code} (${entry.detail})`),
+      PROBLEM_LIST_SEPARATOR,
+    );
+    const suffix = omitted > 0 ? ` (+${omitted} more)` : EMPTY_TEXT;
+    throw new Error(`${CONE_VALIDATION_PREFIX}${summary}${suffix}`);
+  }
+}
+
 /**
  * Run the gate's tests with the runner's execution sections on, and write the
  * execution report a receipt is recorded from: the checkout taken before
@@ -516,12 +548,22 @@ export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, pl
     else if (continued) composed = continuedReportInput(input, continued, sha);
     const report = buildExecutionReport(composed);
     writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), report);
-    if (fullCorpus && status === EXIT_SUCCESS) {
-      validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
+    if (status === EXIT_SUCCESS) {
+      if (fullCorpus) {
+        validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
+      } else {
+        validateConeExecution({
+          checkoutRoot,
+          sha,
+          report,
+          requiredFiles: composed.planned,
+          allowDelta: Boolean(deltaContinued || report.deltaContinuation),
+        });
+      }
     }
   } catch (error) {
     process.stderr.write(`${LOG_PREFIX} ${LABEL_REPORT_UNWRITTEN} ${error.message}${NEWLINE}`);
-    if (fullCorpus && status === EXIT_SUCCESS) return EXIT_FAILURE;
+    if (status === EXIT_SUCCESS) return EXIT_FAILURE;
   }
   return status;
 }

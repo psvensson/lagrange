@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 185,
-    "test-infrastructure": 197,
+    "test-infrastructure": 198,
     "transactions": 19,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-9c5b671f",
+  "censusSize": 3126,
+  "digest": "fnv1a32-72fb822f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-453ed31f",
+  "observationDigest": "fnv1a32-80e187b3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2735,6 +2735,7 @@
     "test/scripts/fallback-branch-census-launch-coordinators.test.js": "test-infrastructure",
     "test/scripts/fallback-branch-census.test.js": "test-infrastructure",
     "test/scripts/formation-health.test.js": "test-infrastructure",
+    "test/scripts/fresh-cone-execution-admission.test.js": "test-infrastructure",
     "test/scripts/gen-solve-commands-index.test.js": "test-infrastructure",
     "test/scripts/generate-source-owner-index.test.js": "test-infrastructure",
     "test/scripts/git-invocation-owner.test.js": "test-infrastructure",
@@ -34360,6 +34361,66 @@
         "PATH"
       ]
     },
+    "test/scripts/fresh-cone-execution-admission.test.js": {
+      "files": [
+        ".gitignore",
+        ".taprc",
+        "CHANGELOG.md",
+        "dependency-cruiser.config.cjs",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/helper-import-closure.js",
+        "scripts/checks/impact-proof-cone-constants.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-machine-factor.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/shards/impact-contracts.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "examples/service-data-affinity",
+        "scripts",
+        "scripts/checks",
+        "scripts/lab",
+        "solve/quests",
+        "src",
+        "src/test-helpers"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "XDG_CONFIG_HOME"
+      ]
+    },
     "test/scripts/gen-solve-commands-index.test.js": {
       "files": [
         "docs/steering/generated/solve-commands.md",
@@ -36409,6 +36470,7 @@
     },
     "test/scripts/selected-obligation-prerequisites.test.js": {
       "files": [
+        ".gitignore",
         ".taprc",
         "CHANGELOG.md",
         "dependency-cruiser.config.cjs",

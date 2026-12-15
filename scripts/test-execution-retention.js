@@ -544,33 +544,30 @@ function beginRetention({directory, sha, tree, unit, checkoutRoot, env, now, pre
 }
 
 function retainGreenConeEvidence({directory, reportFile, report, state, now}) {
-  if (report === null || typeof report !== 'object' || !Array.isArray(report.runs)) return;
-  if (report.candidate?.clean !== true) return;
-  const {problems} = executionReportProblems(report, {
-    sha: state.sha, tree: state.tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
-    allowDelta: true,
-  });
-  if (problems.length > 0) return;
+  if (report === null || typeof report !== 'object' || !Array.isArray(report.runs) ||
+      report.candidate?.clean !== true) return false;
+  const {problems} = executionReportProblems(report, {sha: state.sha, tree: state.tree,
+    retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, requiredFiles: state.planned, allowDelta: true});
+  if (problems.length > 0) return false;
   const text = fs.readFileSync(reportFile, UTF8);
   const greenParent = greenConeParent(directory);
   const greenDirectory = path.join(greenParent, path.basename(directory));
   fs.mkdirSync(greenDirectory, {recursive: true});
   fs.writeFileSync(path.join(greenDirectory, RETENTION_FILE.REPORT), text, UTF8);
-  writeState(greenDirectory, {
-    sha: state.sha, tree: state.tree, label: state.label, planned: [...state.planned],
-    retainedAt: now, envelope: state.envelope, reportDigest: digestOf(text),
-  });
+  writeState(greenDirectory, {sha: state.sha, tree: state.tree, label: state.label,
+    planned: [...state.planned], retainedAt: now, envelope: state.envelope,
+    reportDigest: digestOf(text)});
   pruneRetained(greenParent);
+  return true;
 }
 
 function settleRetention({directory, allowDelta = false, outputsRoot, reportFile, state, status,
   continued, log, now}) {
   const sections = path.join(directory, RETENTION_FILE.SECTIONS);
   const report = readExecutionReport(reportFile);
-  if (allowDelta && status === EXIT_SUCCESS) {
+  const greenRetained = !(allowDelta && status === EXIT_SUCCESS) ||
     retainGreenConeEvidence({directory, reportFile, report, state, now});
-  }
-  if (status === EXIT_SUCCESS && !continued) {
+  if (status === EXIT_SUCCESS && !continued && greenRetained) {
     fs.rmSync(directory, {recursive: true, force: true});
     return;
   }
@@ -621,9 +618,10 @@ function roundEnvironment(env) {
   return round;
 }
 
-function admittedStatus(status, {reportFile, sha, tree, log, allowDelta = false}) {
+function admittedStatus(status, {reportFile, sha, tree, log, requiredFiles = [],
+  allowDelta = false}) {
   const {problems} = executionReportProblems(readExecutionReport(reportFile),
-    {sha, tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowDelta});
+    {sha, tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, requiredFiles, allowDelta});
   if (problems.length === 0) return status;
   log(`${LOG_PREFIX} ${RETENTION_TEXT.AUTHORITY_REFUSED}${arrayJoin(problems.map((entry) =>
     `${entry.code} (${entry.detail})`), FILE_SEPARATOR)}${NEWLINE}`);
@@ -668,7 +666,8 @@ function continueRetained(ops, reportedRun, unit, directory, verdict, retained) 
   const status = admittedStatus(reportedRun({checkoutRoot, reportRoot: ops.reportRoot,
     fullCorpus: unit.fullCorpus, plan, sha, sectionsFile, continued, deltaContinued},
   (runEnv) => runCone(files, {env: roundEnvironment(runEnv)})),
-  {reportFile: ops.reportFile, sha, tree: retained.state.tree, log, allowDelta: isDeltaFollowUp});
+  {reportFile: ops.reportFile, sha, tree: retained.state.tree, log,
+    requiredFiles: unit.planned, allowDelta: isDeltaFollowUp});
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
   settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
     reportFile: ops.reportFile, state, status, continued: continued ?? deltaContinued, log,
@@ -710,7 +709,8 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
     checkoutRoot, reportRoot: ops.reportRoot, fullCorpus: unit.fullCorpus, plan, sha,
     sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS), deltaContinued,
   }, (runEnv) => runCone(files, {env: roundEnvironment(runEnv)})), {
-    reportFile: ops.reportFile, sha, tree: toTree, log, allowDelta: true,
+    reportFile: ops.reportFile, sha, tree: toTree, log,
+    requiredFiles: unit.planned, allowDelta: true,
   });
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
   settleOrSay({
@@ -720,22 +720,22 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
   return status;
 }
 
+function admitFreshStatus(rawStatus, ops, unit, tree) {
+  return rawStatus === EXIT_SUCCESS ? admittedStatus(rawStatus, {reportFile: ops.reportFile,
+    sha: ops.sha, tree, log: ops.log, requiredFiles: unit.planned, allowDelta: false}) : rawStatus;
+}
+
 function runUnitWhole(ops, reportedRun, unit, directory, env) {
   const {checkoutRoot, reportRoot, plan, sha, log} = ops;
+  const tree = subjectTree(checkoutRoot, sha);
   const input = {checkoutRoot, reportRoot, fullCorpus: unit.fullCorpus, plan, sha};
-  if (directory === null) return reportedRun(input, unit.run);
-  const state = beginRetention({
-    directory, sha, tree: subjectTree(checkoutRoot, sha), unit, checkoutRoot, env,
-    now: ops.now(), prepared: ops.prepared,
-  });
-  const status = reportedRun({
-    ...input,
-    sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS),
-  }, unit.run);
-  settleOrSay({
-    directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
-    reportFile: ops.reportFile, state, status, continued: null, log, now: ops.now(),
-  });
+  if (directory === null) return admitFreshStatus(reportedRun(input, unit.run), ops, unit, tree);
+  const state = beginRetention({directory, sha, tree, unit, checkoutRoot, env,
+    now: ops.now(), prepared: ops.prepared});
+  const status = admitFreshStatus(reportedRun({...input,
+    sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS)}, unit.run), ops, unit, tree);
+  settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
+    reportFile: ops.reportFile, state, status, continued: null, log, now: ops.now()});
   return status;
 }
 

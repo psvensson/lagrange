@@ -411,7 +411,8 @@ test('(c) dirty working tree on C2 refuses delta continuation and runs full plan
   writeFile(fx.root, SRC_B,
     'import {shared} from \'../utils/shared.js\';\nexport const beta = shared + 1;\n');
   const c2 = fx.commit('narrow fix');
-  // Uncommitted mutation in working tree!
+  // Uncommitted mutation in working tree: refuses delta continuation, runs the
+  // full plan, and refuses exact-candidate cone admission (candidate-not-clean).
   writeFile(fx.root, SRC_A, 'export const alpha = 999;\n');
   const lines = [];
   assert.equal(runDecision(makePlan([SRC_B]), CONE_DECISION, {
@@ -419,7 +420,7 @@ test('(c) dirty working tree on C2 refuses delta continuation and runs full plan
     runDuplication: () => 0, waitForLoad: () => QUIET_HOST, writeScope: () => {},
     record: () => {}, runLiveE2e: () => 0, log: (line) => lines.push(line),
     runCone: makeRunCone(fx.root, c2.sha, c2.tree, calls),
-  }), 0);
+  }), 1);
   assert.deepEqual(calls, [[...ALL_TESTS], [...ALL_TESTS]]);
   assert.match(lines.join(''), /continuation not used \(tree-changed\)/u);
 });
