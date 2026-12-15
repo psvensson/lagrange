@@ -13,6 +13,7 @@ import {buildInventory as buildPriorityRecoveryInventory} from
 import {listJavaScriptFiles, sha256} from
   '../../scripts/global-owner-debt-inventory/helpers.js';
 import {METRIC_REPORTS, OWNER_DEBT_METRIC_IDS} from '../../scripts/metric-report-constants.js';
+import {fileSizeCheckArgs} from '../../scripts/check-fast-static.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, ensureMetricReports,
   finishMetricMeasurement, readCurrentMetricReport,
@@ -604,4 +605,75 @@ test('tampered shared mirror is rejected fail-closed and never written to local 
   const restored = readCurrentMetricReport(siblingRoot, 'complexity');
   assert.ok(restored, 'live execution replaces tampered mirror with verified seal');
   assert.equal(restored.count, validReport.count, 'live recomputation matches true count');
+});
+
+test('TE-7: provenance-sealed duplication report transfer reuses verified reports and rejects tampering fail-closed', (t) => {
+  const {primaryRoot, siblingRoot} = createSiblingWorktreeFixture(t);
+  const env = {...process.env, LAGRANGE_METRIC_NO_SHARED_CACHE: '1'};
+  const produced = spawnSync(process.execPath, ['scripts/check-duplication.js'], {
+    cwd: primaryRoot, encoding: 'utf8', env,
+  });
+  assert.equal(produced.status, 0, produced.stdout + produced.stderr);
+
+  // Transfer both provenance-sealed duplication reports (simulating CI artifact upload -> download).
+  for (const id of ['duplicationSource', 'duplicationTest']) {
+    const rel = METRIC_REPORTS[id].reportPath;
+    const src = path.join(primaryRoot, rel);
+    const dst = path.join(siblingRoot, rel);
+    fs.mkdirSync(path.dirname(dst), {recursive: true});
+    fs.copyFileSync(src, dst);
+  }
+
+  // Positive control: analysis consumes transferred reports via --from-report and ensureMetricReports
+  // without recomputing (inodes stay identical).
+  const beforeInodes = ['duplicationSource', 'duplicationTest'].map((id) =>
+    fs.statSync(path.join(siblingRoot, METRIC_REPORTS[id].reportPath)).ino);
+  const verified = spawnSync(process.execPath, ['scripts/check-duplication.js', FROM_REPORT_FLAG], {
+    cwd: siblingRoot, encoding: 'utf8', env,
+  });
+  assert.equal(verified.status, 0, verified.stdout + verified.stderr);
+  ensureMetricReports(siblingRoot, ['duplicationSource', 'duplicationTest']);
+  const afterInodes = ['duplicationSource', 'duplicationTest'].map((id) =>
+    fs.statSync(path.join(siblingRoot, METRIC_REPORTS[id].reportPath)).ino);
+  assert.deepEqual(afterInodes, beforeInodes,
+    'transferred provenance-sealed duplication reports are reused without recomputation');
+
+  // Negative control: tampering with either transferred duplication report fails --from-report closed.
+  const srcDupPath = path.join(siblingRoot, METRIC_REPORTS.duplicationSource.reportPath);
+  const original = JSON.parse(fs.readFileSync(srcDupPath, 'utf8'));
+  const tampered = structuredClone(original);
+  tampered.statistics.total.clones = 999;
+  tampered.statistics.total.duplicatedLines = 9999;
+  fs.writeFileSync(srcDupPath, JSON.stringify(tampered));
+  assert.equal(readCurrentMetricReport(siblingRoot, 'duplicationSource'), null,
+    'tampered duplication report fails provenance verification');
+  const refused = spawnSync(process.execPath, ['scripts/check-duplication.js', FROM_REPORT_FLAG], {
+    cwd: siblingRoot, encoding: 'utf8', env,
+  });
+  assert.notEqual(refused.status, 0, 'tampered duplication report must fail --from-report closed');
+  assert.match(refused.stderr + refused.stdout, /missing or stale metric report/u);
+});
+
+test('TE-7: check-fast-static reuses fresh verified local file-size report via --from-report and falls back when absent or tampered', (t) => {
+  const root = createMetricFixture();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const range = {base: 'HEAD'};
+  const changedJs = ['src/a.js'];
+
+  // Without a local file-size report, falls back to explicit changed paths (no write).
+  assert.deepEqual(fileSizeCheckArgs(range, changedJs, {targetRoot: root}),
+    ['--base', 'HEAD', 'src/a.js']);
+
+  // After whole-tree audit:file-size seals the local report, reuses it via --from-report.
+  runMetricProducer(root, 'check-file-size-thresholds.js');
+  assert.deepEqual(fileSizeCheckArgs(range, changedJs, {targetRoot: root}),
+    [FROM_REPORT_FLAG, '--base', 'HEAD']);
+
+  // Tampering with the local file-size report rejects reuse fail-closed and runs live check.
+  const reportFile = path.join(root, METRIC_REPORTS.fileSize.reportPath);
+  const parsed = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+  parsed.sourceEntries = [{scope: 'source', path: 'src/forged.js', lines: 9999, threshold: 800}];
+  fs.writeFileSync(reportFile, JSON.stringify(parsed));
+  assert.deepEqual(fileSizeCheckArgs(range, changedJs, {targetRoot: root}),
+    ['--base', 'HEAD', 'src/a.js']);
 });

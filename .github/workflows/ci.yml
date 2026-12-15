@@ -79,11 +79,13 @@ jobs:
     concurrency:
       group: ci-gate-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # The proof range and generated import-graph digest, handed to `analysis`
+    # The proof range, generated import-graph digest, and whether the gate
+    # produced provenance-sealed duplication reports, handed to `analysis`
     # so both jobs judge the exact same range and validated metadata.
     outputs:
       base: ${{ steps.range.outputs.base }}
       import_graph_sha256: ${{ steps.metadata.outputs.import_graph_sha256 }}
+      duplication_reports_present: ${{ steps.duplication_reports.outputs.present }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -274,6 +276,32 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      # Transfer provenance-sealed duplication reports when the gate ran
+      # check-duplication (full corpus, package/lockfile, or duplication
+      # contract edits) so `analysis` consumes them via --from-report without
+      # recomputing jscpd.
+      - name: Check sealed duplication reports
+        id: duplication_reports
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ -f test-output/analysis/jscpd-src-scripts/jscpd-report.json ] && \
+             [ -f test-output/analysis/jscpd-test/jscpd-report.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the sealed duplication reports
+        if: github.event_name != 'pull_request' && steps.duplication_reports.outputs.present == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-duplication-reports
+          path: |
+            test-output/analysis/jscpd-src-scripts/jscpd-report.json
+            test-output/analysis/jscpd-test/jscpd-report.json
+          retention-days: 1
+          if-no-files-found: error
+
       # Hand the generated, seal-verified import graph to `analysis` so it avoids
       # re-cruising all 3,000+ JS modules on the exact same commit. Verified in
       # `analysis` by exact SHA-256 and live checkout/seal checks; any missing or
@@ -415,6 +443,20 @@ jobs:
           npm run test:complexity:from-report
           npm run test:unused:ratchet:from-report
           npm run audit:file-size:from-report
+
+      # When the gate produced provenance-sealed duplication reports, download
+      # and verify them before test:owner-debt:prepare so ensureMetricReports
+      # reuses them without re-running jscpd; any tampering fails closed here.
+      - name: Download the gate's sealed duplication reports
+        if: needs.gate.outputs.duplication_reports_present == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gate-duplication-reports
+          path: test-output/analysis
+
+      - name: Verify the gate's sealed duplication reports
+        if: needs.gate.outputs.duplication_reports_present == 'true'
+        run: npm run test:duplication:from-report
 
       - name: Whole-repository structural analysis
         # Its own bound, tighter than the job's install-inclusive one.

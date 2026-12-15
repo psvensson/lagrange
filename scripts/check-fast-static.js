@@ -30,6 +30,7 @@
 // stops blocking every unrelated change.
 
 import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
@@ -40,6 +41,8 @@ import {
   javaScriptPaths,
   resolvedCheckRange,
 } from './checks/changed-paths.js';
+import {METRIC_REPORTS} from './metric-report-constants.js';
+import {FROM_REPORT_FLAG, readReusableMetricReport} from './metric-report-provenance.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UTF8 = 'utf8';
@@ -125,8 +128,26 @@ function runNpm(script, extraArgs = []) {
   };
 }
 
+const METRIC_ID_FILE_SIZE = 'fileSize';
+
+function hasVerifiedLocalMetricReport(targetRoot, id) {
+  const descriptor = METRIC_REPORTS[id];
+  if (!descriptor) return false;
+  const localPath = path.join(targetRoot, descriptor.reportPath);
+  if (!fs.existsSync(localPath)) return false;
+  return readReusableMetricReport(targetRoot, id) !== null;
+}
+
+export function fileSizeCheckArgs(range, paths, {targetRoot = root} = {}) {
+  const base = range.base || HEAD_LABEL;
+  if (hasVerifiedLocalMetricReport(targetRoot, METRIC_ID_FILE_SIZE)) {
+    return [FROM_REPORT_FLAG, BASE_FLAG, base];
+  }
+  return [BASE_FLAG, base, ...paths];
+}
+
 function runFileSizeCheck(range, paths) {
-  return runNpm(FILE_SIZE_CHECK, [BASE_FLAG, range.base || HEAD_LABEL, ...paths]);
+  return runNpm(FILE_SIZE_CHECK, fileSizeCheckArgs(range, paths));
 }
 
 function runEslint(paths) {

@@ -28,7 +28,7 @@
   "censusSize": 3126,
   "digest": "fnv1a32-72fb822f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-c7aead9f",
+  "observationDigest": "fnv1a32-bbee8075",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -33424,7 +33424,15 @@
     },
     "test/scripts/check-fast-static.test.js": {
       "files": [
+        "package.json",
         "test/scripts/check-fast-static.test.js"
+      ],
+      "env": [
+        "LANG",
+        "LC_ALL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "TZ"
       ]
     },
     "test/scripts/check-file-size-thresholds.test.js": {
@@ -35204,6 +35212,7 @@
         "package.json",
         "scripts/baselines/unused-exports-ratchet-baseline.json",
         "scripts/check-complexity.js",
+        "scripts/check-duplication.js",
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/file-size-change-ratchet.js",
         "scripts/generate-global-owner-debt-inventory.js",
@@ -35213,6 +35222,7 @@
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/changes/priority-recovery-owner-inventory/inventory.json",
         "src/index.js",
+        "test/scripts/check-fast-static.test.js",
         "test/scripts/metric-report-fixture.js",
         "test/shards/impact-graph-seal.json"
       ],
