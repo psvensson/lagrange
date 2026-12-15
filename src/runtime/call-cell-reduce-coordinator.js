@@ -23,9 +23,12 @@ import {createEphemeralReduceStore, isAuthorizedEphemeralToken}
 import {
   PARTIAL_ENTRY_SHAPE,
   admitAndOrderContributions,
+  admitPreValidatedSlotRows,
+  attachAdmittedPartialsMetadata,
   buildAdmittedContribution,
   entryAdmissionFailureReason,
   invalidPartialResult,
+  isAuthenticPreValidatedSlot,
   normalizeEntryGroupKey,
   parseWitnessSlotEntries,
 } from './call-cell-reduce-partial-admission.js';
@@ -568,7 +571,10 @@ function createCallCellReduceCoordinator(options) {
     assertPublishSlotArgs(
       invocationId, publishedSlotId, replicaId, partialJson, computedAt, options);
     if (isEphemeralCall(invocationId, options)) {
-      ephemeral.publishPartial(invocationId, publishedSlotId, replicaId, partialJson, computedAt);
+      ephemeral.publishPartial(
+        invocationId, publishedSlotId, replicaId, partialJson, computedAt,
+        options?.preValidatedSlot ?? null,
+      );
       return;
     }
     const partialLit = sqlLiteral(partialJson);
@@ -592,7 +598,12 @@ function createCallCellReduceCoordinator(options) {
     }
   }
 
-  function parsePartialRows(row, limit, byteLimit) {
+  function parsePartialRows(row, limit, byteLimit, preValidated = null) {
+    if (isAuthenticPreValidatedSlot(preValidated, row.partial_json)) {
+      return admitPreValidatedSlotRows(
+        row, byteLimit, preValidated, config.activeAttempt, CALL_CELL_REDUCE_INCOMPLETE_REASON,
+      );
+    }
     const byteLength = Buffer.byteLength(String(row.partial_json), UTF8_ENCODING);
     if (byteLength > byteLimit) {
       return invalidPartialResult(byteLength, CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED);
@@ -643,11 +654,18 @@ function createCallCellReduceCoordinator(options) {
       reason === CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED;
   }
 
-  function gateCompletePartialSet(slotRows, slotIds, limit, atMs, byteLimit) {
+  function gateCompletePartialSet(
+    slotRows, slotIds, limit, atMs, byteLimit, readPreValidated = null,
+  ) {
     const rowsBySlotId = new Map(slotRows.map((row) => [Number(row.slot_id), row]));
     const slotStates = slotIds.map((expectedSlotId) => {
       const row = rowsBySlotId.get(expectedSlotId);
-      const partial = row ? parsePartialRows(row, limit, byteLimit) : {valid: false, byteLength: 0};
+      const preValidated = row && readPreValidated ?
+        readPreValidated(expectedSlotId, row.partial_json) :
+        null;
+      const partial = row ?
+        parsePartialRows(row, limit, byteLimit, preValidated) :
+        {valid: false, byteLength: 0};
       return {row, partial};
     });
     const failure = [
@@ -665,11 +683,11 @@ function createCallCellReduceCoordinator(options) {
     ].find(([failed]) => failed);
     if (failure) return {complete: false, reason: failure[1]};
     try {
-      const {partials, uniqueCountBySlot} = admitAndOrderContributions(
+      const {admittedMetadata, partials, uniqueCountBySlot} = admitAndOrderContributions(
         slotStates, limit, CALL_CELL_REDUCE_INCOMPLETE_REASON,
       );
       const witness = buildResultSnapshotWitness(slotStates, uniqueCountBySlot);
-      return {complete: true, partials, witness};
+      return attachAdmittedPartialsMetadata({complete: true, partials, witness}, admittedMetadata);
     } catch (error) {
       if (!isMergeIncompleteReason(error?.message)) throw error;
       return {complete: false, reason: error.message};
@@ -700,9 +718,12 @@ function createCallCellReduceCoordinator(options) {
     const slotIds = normalizeExpectedSlotIds(expectedSlotIds, config);
     const ephemeralOptions = coordinationOptions ??
       (typeof byteLimit === 'object' && byteLimit !== null ? byteLimit : undefined);
+    const readPreValidated = isEphemeralCall(invocationId, ephemeralOptions) ?
+      (slotId, partialJson) => ephemeral.readPreValidatedSlot(invocationId, slotId, partialJson) :
+      null;
     const gate = gateCompletePartialSet(
       await readSlotRows(invocationId, PHASE.RESOLVE_PARTIALS, ephemeralOptions),
-      slotIds, limit, nowMs(), effectiveByteLimit,
+      slotIds, limit, nowMs(), effectiveByteLimit, readPreValidated,
     );
     if (!gate.complete) throw createReduceIncompleteFailure(gate.reason, invocationId);
     return gate;

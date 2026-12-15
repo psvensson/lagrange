@@ -32,6 +32,7 @@ import {
   createCallRoutingFailure,
 } from './call-cell-routing-contract.js';
 import {
+  SelectorSyntaxMemo,
   normalizeCallSelectorInvocationParameters,
   parseSelectorStatementAst,
 } from './call-selector-parameter-contract.js';
@@ -86,6 +87,8 @@ function createCallCellBatchExecutor({
   partitionsProvider,
   sqlParser,
 }) {
+  const syntaxMemo = new SelectorSyntaxMemo();
+
   /**
    * Parse and validate the declared statement is SELECT-only against a
    * single named table.
@@ -96,7 +99,7 @@ function createCallCellBatchExecutor({
    *   non-SELECT type, or missing table.
    */
   function parseDeclaredStatement(statement) {
-    return parseSelectorStatementAst(sqlParser, statement).ast;
+    return parseSelectorStatementAst(sqlParser, statement, syntaxMemo).ast;
   }
 
   function resolveRequestParameters(request) {
@@ -106,6 +109,7 @@ function createCallCellBatchExecutor({
         argumentsJson: request.argumentsJson,
         parameterSchema: request.parameterSchema,
         statement: request.statement,
+        syntaxMemo,
       });
     }
     const directParams = Array.isArray(request.parameters) ?

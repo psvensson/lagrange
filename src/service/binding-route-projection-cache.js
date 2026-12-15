@@ -2,9 +2,10 @@
  * Owner-held, cache-version-fenced derived routing projections over
  * SystemTableCache.
  *
- * Each RequestBindingRouteResolver owns one BindingRouteProjectionCache
- * instance whose WeakMap tables are keyed by cache identity and fenced by
- * authoritative table mutation versions: SERVICE_BINDINGS for tenant buckets,
+ * Each RequestBindingRouteResolver and CallBindingRouteResolver owns one
+ * BindingRouteProjectionCache instance whose WeakMap tables are keyed by cache
+ * identity and fenced by authoritative table mutation versions:
+ * SERVICE_BINDINGS for tenant buckets and call-name indexes,
  * (SERVICE_BINDINGS, SERVICE_DEFINITIONS) for active definition matches, and
  * SERVICES for ready runtime actuals. Any mutation to service_bindings,
  * service_definitions, or services advances its table mutation version
@@ -85,6 +86,48 @@ function groupBindingRowsByBucket(cache) {
   return rawRowsByBucket;
 }
 
+function groupBindingsBySourceName(bindings) {
+  const listsByName = new Map();
+  for (const binding of bindings) {
+    const name = binding?.declaration?.source?.name;
+    if (typeof name !== 'string' || name.length === 0) {
+      continue;
+    }
+    let list = listsByName.get(name);
+    if (!list) {
+      list = [];
+      listsByName.set(name, list);
+    }
+    list.push(binding);
+  }
+  const bucketsByName = new Map();
+  for (const [name, list] of listsByName.entries()) {
+    bucketsByName.set(name, objectFreeze({
+      bindings: objectFreeze(list),
+      corrupt: false,
+      corruptCause: null,
+    }));
+  }
+  return bucketsByName;
+}
+
+function filterBindingsBySourceNameDirect(bindings, name) {
+  const matched = [];
+  for (const binding of bindings) {
+    if (binding?.declaration?.source?.name === name) {
+      matched.push(binding);
+    }
+  }
+  if (matched.length === 0) {
+    return EMPTY_BINDING_BUCKET;
+  }
+  return objectFreeze({
+    bindings: objectFreeze(matched),
+    corrupt: false,
+    corruptCause: null,
+  });
+}
+
 function scanTenantBindingsDirect(cache, sourceKind, tenantId) {
   const rows = cache.getAll(SYSTEM_TABLE_NAME.SERVICE_BINDINGS) || EMPTY_LIST;
   const matchingRows = [];
@@ -151,6 +194,7 @@ class BindingRouteProjectionCache {
     if (!state || state.version !== version) {
       state = {
         byBucket: new Map(),
+        byBucketName: new Map(),
         rawRowsByBucket: groupBindingRowsByBucket(cache),
         version,
       };
@@ -168,6 +212,34 @@ class BindingRouteProjectionCache {
     projected = projectBindingRows(rawRows);
     state.byBucket.set(bucketKey, projected);
     return projected;
+  }
+
+  lookupNamedTenantBindings(cache, sourceKind, tenantId, name) {
+    const bucket = this.lookupTenantBindings(cache, sourceKind, tenantId);
+    if (bucket.corrupt || bucket.bindings.length === 0) {
+      return bucket;
+    }
+    if (typeof name !== 'string' || name.length === 0) {
+      return EMPTY_BINDING_BUCKET;
+    }
+    const version = readTableMutationVersion(
+      cache,
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+    );
+    if (version === null) {
+      return filterBindingsBySourceNameDirect(bucket.bindings, name);
+    }
+    const state = this._bindingsByCache.get(cache);
+    if (!state || state.version !== version) {
+      return filterBindingsBySourceNameDirect(bucket.bindings, name);
+    }
+    const bucketKey = makeBucketKey(sourceKind, tenantId);
+    let byName = state.byBucketName.get(bucketKey);
+    if (!byName) {
+      byName = groupBindingsBySourceName(bucket.bindings);
+      state.byBucketName.set(bucketKey, byName);
+    }
+    return byName.get(name) || EMPTY_BINDING_BUCKET;
   }
 
   lookupDefinitionMatch(cache, candidate, sourceKind, evaluateMatch) {

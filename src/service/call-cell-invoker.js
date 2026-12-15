@@ -12,7 +12,7 @@ import {
   createCallInvocationIdentity,
   createCallRoutingFailure,
   createScopedDirectCallInvocationId,
-  normalizeEmittedPartialEntries,
+  normalizeEmittedPartialEntriesWithCanonicalWire,
   recordInvocationExecutionStarted,
 } from './call-cell-routing-contract.js';
 import {recordInvokerExecutionCustody} from './call-nested-invocation-custody.js';
@@ -28,8 +28,8 @@ import {
   normalizeCallSelectorInvocationParameters,
 } from './call-selector-parameter-contract.js';
 import {
-  encodeCanonicalPartialValue,
-} from './call-canonical-partial-codec.js';
+  getAdmittedPartialsMetadata, serializeCanonicalPartialEntries,
+} from '../runtime/call-cell-reduce-partial-admission.js';
 import {
   createPagedShardProgressTracker,
   executePagedShardSlot,
@@ -408,21 +408,23 @@ class CallCellInvoker {
   }
 
   async _publishShardPartials(request, delivery, telemetry) {
-    const entries = normalizeEmittedPartialEntries(delivery.partials, {
+    const normalized = normalizeEmittedPartialEntriesWithCanonicalWire(delivery.partials, {
       invocationId: request.invocationId,
       shardId: request.shard?.partitionId,
       slotId: request.slotId,
     });
     const replicaId = resolveDeliveryReplicaId(delivery, request.resolution);
-    const partialJson = encodeCanonicalPartialValue(entries);
-    if (telemetry) telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
-    const coordArgs = request.coordinationOptions ? [request.coordinationOptions] : [];
+    const {byteLength, partialJson, preValidatedSlot} = serializeCanonicalPartialEntries(
+      normalized.entries, normalized.canonicalValueJsons,
+    );
+    if (telemetry) telemetry.bytesEmittedAsPartials += byteLength;
+    const opts = request.coordinationOptions;
+    const leaseArgs = opts ? [opts] : [];
+    const publishArgs = opts ? [{...opts, preValidatedSlot}] : [];
     await this._reduceCoordinator.acquireReduceLease(
-      request.invocationId, replicaId, request.slotId, ...coordArgs,
-    );
+      request.invocationId, replicaId, request.slotId, ...leaseArgs);
     await this._reduceCoordinator.publishPartial(
-      request.invocationId, request.slotId, replicaId, partialJson, this._now(), ...coordArgs,
-    );
+      request.invocationId, request.slotId, replicaId, partialJson, this._now(), ...publishArgs);
     return replicaId;
   }
 
@@ -655,9 +657,8 @@ class CallCellInvoker {
     if (!isFusedSingleShard) return this._executeReducePhase(reduceParams);
     const slotOutcome = dispatchOutcome.settled[0]?.value;
     return consumeVerifiedFusedReduceResult({
-      fusedReduce: slotOutcome?.fusedReduce,
-      partials: reduceParams.partials,
-      shardReplicaId: slotOutcome?.replicaId,
+      admittedMetadata: reduceParams.admittedMetadata, fusedReduce: slotOutcome?.fusedReduce,
+      partials: reduceParams.partials, shardReplicaId: slotOutcome?.replicaId,
     });
   }
 
@@ -748,17 +749,16 @@ class CallCellInvoker {
       this._throwForUnadmittedShards(
         dispatchOutcome, invocationId, deadlineMs, shardPhaseStartedAt, request.signal,
       );
-      const {partials, witness} = await this._resolveCompletePartials(
-        invocationId, slotIds, coordinationOptions,
-      );
+      const resolvedSet = await this._resolveCompletePartials(
+        invocationId, slotIds, coordinationOptions);
+      const {partials, witness} = resolvedSet;
       const reduceStartedAt = this._now();
       const resultJson = await this._resolveFinalReduceResult(
         isFusedSingleShard, dispatchOutcome, {
-          argumentsJson, callerServiceId, coordinationOptions, deadlineMs,
-          invocationId, name, normalizedParams, partials, reduceLeaseSlotId,
-          resolution, securityContext, signal: request.signal,
-        },
-      );
+          admittedMetadata: getAdmittedPartialsMetadata(resolvedSet), argumentsJson,
+          callerServiceId, coordinationOptions, deadlineMs, invocationId, name, normalizedParams,
+          partials, reduceLeaseSlotId, resolution, securityContext, signal: request.signal,
+        });
       const finalWitness = request._admissionMeta ?
         await this._directCallReplay.recordCompleted(
           invocationId, request._admissionMeta, resultJson, witness,
