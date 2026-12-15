@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs';
+import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
 import {RaftRsDurableStore} from '../raft/raft-rs-durable-store.js';
 import {
   CallCellValueError,
@@ -13,6 +14,7 @@ import {
 import {
   CUSTODY_STATE,
   POLICY_DOMAIN,
+  isIncarnationAdmissible,
 } from '../storage/retained-read-view-custody.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
@@ -51,6 +53,84 @@ const CLOSE_ERR_HANDLE_STILL_OPEN = 'readerDb remained open after close';
 const CLOSE_ERR_RETURNED_FALSE = 'closeReader returned false';
 const CURSOR_MISSING_MSG =
   'Subsequent page reads (pageIndex > 0) require a valid pageCursor';
+const DECIMAL_DIGITS = /^\d+$/u;
+const ZERO_BIGINT = 0n;
+const READ_VIEW_BARRIER_REASON = Object.freeze({
+  INVALID_READ_BARRIER: 'INVALID_READ_BARRIER',
+  STALE_READ_VIEW_BELOW_BARRIER: 'STALE_READ_VIEW_BELOW_BARRIER',
+});
+const INVALID_READ_BARRIER_MSG =
+  'INVALID_READ_BARRIER: readBarrier must be a settled CORE_OK ReadIndex barrier for this partition';
+const STALE_READ_VIEW_BELOW_BARRIER_MSG =
+  'STALE_READ_VIEW_BELOW_BARRIER: pinned SQLite WAL snapshot is behind certified ReadIndex barrier';
+
+function parseBarrierBigInt(value) {
+  if (typeof value === 'bigint') return value >= ZERO_BIGINT ? value : null;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
+  }
+  if (typeof value === 'string' && DECIMAL_DIGITS.test(value)) {
+    return BigInt(value);
+  }
+  return null;
+}
+
+function barrierMatchesPartition(readBarrier, partitionId) {
+  return typeof partitionId !== 'string' || partitionId.length === 0 ||
+    readBarrier.groupId === partitionId;
+}
+
+function parseValidatedBarrierPositions(readBarrier, partitionId) {
+  if (typeof readBarrier !== 'object' ||
+      readBarrier.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK ||
+      !barrierMatchesPartition(readBarrier, partitionId)) {
+    return null;
+  }
+  const readIndex = parseBarrierBigInt(readBarrier.readIndex);
+  const appliedIndex = parseBarrierBigInt(readBarrier.appliedIndex);
+  const term = parseBarrierBigInt(readBarrier.term);
+  if (readIndex === null || appliedIndex === null || term === null || appliedIndex < readIndex) {
+    return null;
+  }
+  return {readIndex: Number(readIndex), appliedIndex: Number(appliedIndex), term: Number(term)};
+}
+
+function validateReadBarrier(readBarrier, partitionId) {
+  if (readBarrier === undefined || readBarrier === null) return null;
+  const positions = parseValidatedBarrierPositions(readBarrier, partitionId);
+  if (positions === null) {
+    throw createPagedRoutingError(
+      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
+      INVALID_READ_BARRIER_MSG,
+      {subReason: READ_VIEW_BARRIER_REASON.INVALID_READ_BARRIER},
+    );
+  }
+  return Object.freeze({
+    ...positions,
+    replicaIdentity: readBarrier.replicaIdentity ?? null,
+    groupId: readBarrier.groupId ?? partitionId ?? null,
+    lifecycleIncarnation: readBarrier.lifecycleIncarnation ?? null,
+    runtimeGeneration: readBarrier.runtimeGeneration ?? null,
+  });
+}
+
+function assertPinnedSnapshotMeetsBarrier(snapshotMeta, readBarrier, incarnation) {
+  if (readBarrier === null || readBarrier === undefined) return;
+  const snapApplied = parseBarrierBigInt(snapshotMeta?.snapshotAppliedIndex);
+  const snapTerm = parseBarrierBigInt(snapshotMeta?.snapshotTerm);
+  const barrierIndex = parseBarrierBigInt(readBarrier.readIndex);
+  const barrierTerm = parseBarrierBigInt(readBarrier.term);
+  if (!isIncarnationAdmissible(incarnation) ||
+      snapApplied === null || snapTerm === null ||
+      barrierIndex === null || barrierTerm === null ||
+      snapApplied < barrierIndex || snapTerm < barrierTerm) {
+    throw createPagedRoutingError(
+      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
+      STALE_READ_VIEW_BELOW_BARRIER_MSG,
+      {subReason: READ_VIEW_BARRIER_REASON.STALE_READ_VIEW_BELOW_BARRIER},
+    );
+  }
+}
 
 function readWalFileSizeBytes(dbPath) {
   if (typeof dbPath !== 'string' || dbPath.length === 0) {
@@ -224,6 +304,7 @@ function closeReaderHandle(readerDb, view, customCloseReader) {
 
 function openPinnedWalReader({
   acquireReader, incarnation, onOpenedReader, options, partitionId,
+  readBarrier = null,
 }) {
   const dbPath = incarnation.dbPath;
   const readerDb = acquireReader(incarnation);
@@ -240,6 +321,7 @@ function openPinnedWalReader({
     readerDb,
     snapshotMeta,
   });
+  assertPinnedSnapshotMeetsBarrier(snapshotMeta, readBarrier, incarnation);
   return {readerDb, snapshotMeta};
 }
 
@@ -313,14 +395,16 @@ function toPagedCellBatch(rows, pageRowBound) {
 }
 
 function buildViewRecord({
-  attemptId, bindingVersionId, createdAtMs, deadlineMs, hostNodeId, incarnation,
-  invocationId, keyColumns, nativeHandleBytes, partitionId, partitionService,
-  partitionVersion, readViewId, readerDb, snapshotBufferBytes, snapshotMeta, snapshotRows,
+  attemptId, bindingVersionId, certifiedReadBarrier = null, createdAtMs,
+  deadlineMs, hostNodeId, incarnation, invocationId, keyColumns,
+  nativeHandleBytes, partitionId, partitionService, partitionVersion,
+  readViewId, readerDb, snapshotBufferBytes, snapshotMeta, snapshotRows,
 }) {
   return {
     attemptId,
     attributedWalBytes: 0,
     bindingVersionId,
+    certifiedReadBarrier,
     checkpointGeneration: incarnation.checkpointGeneration,
     closeAttempts: 0,
     consistencyScope: PAGED_CONSISTENCY_SCOPE,
@@ -371,6 +455,7 @@ function applyOpenedSnapshotToView(viewRecord, opened) {
 export {
   DEFAULT_NATIVE_HANDLE_OVERHEAD_BYTES,
   NO_INVALIDATION_REASON,
+  READ_VIEW_BARRIER_REASON,
   applyOpenedSnapshotToView,
   buildViewRecord,
   closeReaderHandle,
@@ -382,4 +467,5 @@ export {
   resolvePrevTuple,
   rollbackReaderTransaction,
   toPagedCellBatch,
+  validateReadBarrier,
 };

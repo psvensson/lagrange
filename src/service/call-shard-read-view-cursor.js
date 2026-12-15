@@ -137,6 +137,9 @@ function createPagedRoutingError(pagedCode, message, options = {}) {
   );
   error.pagedCode = pagedCode;
   error.reason = pagedCode;
+  if (typeof options.subReason === 'string' && options.subReason.length > 0) {
+    error.subReason = options.subReason;
+  }
   error.wholeAttemptDiscard = options.wholeAttemptDiscard ?? true;
   return error;
 }

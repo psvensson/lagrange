@@ -480,6 +480,36 @@ export class ControllableConsensusPort {
       }),
       // The fake holds no committed configuration; a test that needs one
       // answers through committedMembershipHandler.
+      [RAFT_OPERATION.READ_INDEX]: (request) => {
+        if (this.readIndexHandler) {
+          return turnFromForeignAnswer(this.readIndexHandler(request));
+        }
+        if (this.role !== RAFT_ROLE.LEADER) {
+          return settledTurn(deepFreeze({
+            outcome: RAFT_OPERATION_OUTCOME.CORE_REFUSED,
+            reason: 'read-index-not-leader',
+            phase: 'read-index',
+            retryable: true,
+            recoveryRequired: false,
+          }));
+        }
+        return settledTurn(deepFreeze({
+          outcome: RAFT_OPERATION_OUTCOME.CORE_OK,
+          readIndex: this.committedIndex,
+          appliedIndex: this.committedIndex,
+          term: this.term,
+          replicaIdentity: this.replicaIdentity ??
+            this.request?.[RAFT_OPERATION_PORT_REQUEST.PEER_ID] ?? null,
+          groupId: this.groupId ??
+            this.request?.[RAFT_OPERATION_PORT_REQUEST.GROUP_ID] ?? null,
+          confState: {
+            voters: [], learners: [], votersOutgoing: [], learnersNext: [], autoLeave: false,
+          },
+          membershipGenerationIndex: this.membershipGenerationIndex,
+          lifecycleIncarnation: this.lifecycleIncarnation,
+          runtimeGeneration: this.runtimeGeneration,
+        }));
+      },
       readCommittedMembership: (request) => this.committedMembershipHandler ?
         this.committedMembershipHandler(request) : deepFreeze({
           kind: COMMITTED_MEMBERSHIP_ANSWER_KIND.REFUSED,

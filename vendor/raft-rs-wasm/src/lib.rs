@@ -23,7 +23,7 @@ use console_error_panic_hook::set_once as set_panic_hook;
 use protobuf::Message as PbMessage;
 use raft::prelude::*;
 use raft::storage::MemStorage;
-use raft::{Config, GetEntriesContext, RawNode, StateRole, INVALID_ID};
+use raft::{Config, GetEntriesContext, RawNode, ReadOnlyOption, StateRole, INVALID_ID};
 use raft_proto::ConfChangeI;
 
 use slog::o;
@@ -193,6 +193,20 @@ struct JsConfStateIn {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct JsReadStateOut {
+    index: String,
+    request_ctx: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsReadIndexOut {
+    term: String,
+    committed: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct JsReadyOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     hard_state: Option<JsHardStateOut>,
@@ -206,6 +220,8 @@ struct JsReadyOut {
     messages: Vec<JsMessageOut>,
     #[serde(default)]
     persisted_messages: Vec<JsMessageOut>,
+    #[serde(default)]
+    read_states: Vec<JsReadStateOut>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<JsSnapshotOut>,
     must_sync: bool,
@@ -222,6 +238,8 @@ struct JsPollReadyFastOut {
     messages: Vec<JsMessageOut>,
     #[serde(default)]
     persisted_messages: Vec<JsMessageOut>,
+    #[serde(default)]
+    read_states: Vec<JsReadStateOut>,
 }
 
 #[derive(Serialize)]
@@ -499,6 +517,7 @@ pub fn create_node(opts: JsValue) -> Result<u32, JsValue> {
         heartbeat_tick: opts.heartbeat_tick as usize,
         pre_vote: opts.pre_vote,
         check_quorum: opts.check_quorum,
+        read_only_option: ReadOnlyOption::Safe,
         applied,
         max_size_per_msg: DEFAULT_MAX_SIZE_PER_MSG,
         max_inflight_msgs,
@@ -694,6 +713,7 @@ pub fn take_ready(handle: u32) -> Result<JsValue, JsValue> {
                 committed_entries: vec![],
                 messages: vec![],
                 persisted_messages: vec![],
+                read_states: vec![],
                 snapshot: None,
                 must_sync: false,
             };
@@ -718,7 +738,6 @@ fn poll_ready_inner(n: &mut NodeCtx) -> Result<JsValue, JsValue> {
         && rd.entries().is_empty()
         && rd.hs().is_none()
         && rd.committed_entries().is_empty()
-        && rd.read_states().is_empty()
         && n.removed_leader_messages.is_empty()
         && !rd.must_sync();
     if can_fast_advance {
@@ -726,6 +745,7 @@ fn poll_ready_inner(n: &mut NodeCtx) -> Result<JsValue, JsValue> {
             lead: ss.leader_id.to_string(),
             raft_state: ss.raft_state as u32,
         });
+        let raw_read_states = rd.take_read_states();
         let mut raw_messages = rd.take_messages();
         let raw_persisted = rd.take_persisted_messages();
         let mut light = n.rn.advance_append(rd);
@@ -746,12 +766,17 @@ fn poll_ready_inner(n: &mut NodeCtx) -> Result<JsValue, JsValue> {
             .iter()
             .map(message_to_json)
             .collect::<Result<Vec<JsMessageOut>, JsValue>>()?;
+        let read_states = raw_read_states
+            .iter()
+            .map(read_state_to_json)
+            .collect();
         let out = JsPollReadyFastOut {
             fast_advanced: true,
             has_more_ready: n.rn.has_ready(),
             soft_state,
             messages,
             persisted_messages,
+            read_states,
         };
         return swb::to_value(&out).map_err(|e| jserr(&format!("serde: {e}")));
     }
@@ -1215,6 +1240,35 @@ pub fn propose_batch(handle: u32, entries: Array) -> Result<(), JsValue> {
     })
 }
 
+// FORK: quorum-backed ReadIndex primitive (ReadOnlyOption::Safe).
+// Refuses empty contexts, non-leaders (no follower forwarding in Increment 1),
+// leaders that have not committed an entry in their current term, and leaders
+// with an active leadership transfer before invoking RawNode::read_index.
+#[wasm_bindgen]
+pub fn read_index(handle: u32, rctx: Uint8Array) -> Result<JsValue, JsValue> {
+    if rctx.length() == 0 {
+        return Err(jserr("read_index: empty context"));
+    }
+    let bytes = uint8_to_vec(&rctx);
+    with_node(handle, |n| {
+        if n.rn.raft.state != StateRole::Leader {
+            return Err(jserr("read_index: not leader"));
+        }
+        if !n.rn.raft.commit_to_current_term() {
+            return Err(jserr("read_index: current term not committed"));
+        }
+        if n.rn.raft.lead_transferee.is_some() {
+            return Err(jserr("read_index: leadership transfer in progress"));
+        }
+        n.rn.read_index(bytes);
+        let out = JsReadIndexOut {
+            term: n.rn.raft.term.to_string(),
+            committed: n.rn.raft.raft_log.committed.to_string(),
+        };
+        swb::to_value(&out).map_err(|e| jserr(&format!("serde: {e}")))
+    })
+}
+
 // ------------------------------
 // Helpers
 // ------------------------------
@@ -1464,6 +1518,12 @@ fn ready_to_json(rd: &Ready) -> Result<JsReadyOut, JsValue> {
         .map(message_to_json)
         .collect::<Result<Vec<JsMessageOut>, JsValue>>()?;
 
+    let read_states = rd
+        .read_states()
+        .iter()
+        .map(read_state_to_json)
+        .collect();
+
     let snapshot = {
         let s = rd.snapshot();
         if s.get_metadata().get_index() > 0 {
@@ -1480,9 +1540,17 @@ fn ready_to_json(rd: &Ready) -> Result<JsReadyOut, JsValue> {
         committed_entries,
         messages,
         persisted_messages,
+        read_states,
         snapshot,
         must_sync: rd.must_sync(),
     })
+}
+
+fn read_state_to_json(rs: &ReadState) -> JsReadStateOut {
+    JsReadStateOut {
+        index: rs.index.to_string(),
+        request_ctx: B64.encode(&rs.request_ctx),
+    }
 }
 
 fn entry_to_json(e: &Entry) -> Result<JsEntryOut, JsValue> {

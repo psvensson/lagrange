@@ -25,7 +25,7 @@ const PORT_OPERATIONS = Object.freeze([
   'campaign', 'close', 'configureTick', 'observeCurrentAuthority',
   'probePeerProgress', 'propose', 'proposeBatch',
   'proposeConfChange', 'proposeMembershipTransition',
-  'readCommittedMembership', 'readStatus',
+  'readCommittedMembership', 'readIndex', 'readStatus',
   'startScheduling', 'step',
   'stopScheduling', 'subscribe', 'tick', 'transferLeadership',
 ]);

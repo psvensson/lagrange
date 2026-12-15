@@ -708,13 +708,11 @@ function createRaftRsOperationPort(request) {
       return executeTurn({type: 'tick'});
     },
     campaign: () => executeTurn({type: 'campaign'}),
-    // A status read never waits (the runtime's readStatusNow): returns the
-    // owner's last settled immutable observation without entering the core.
     readStatus: () => execute({type: RUNTIME_COMMAND.READ_STATUS}).result,
-    // The core as it is at this call, read and never driven (the runtime's
-    // observeCurrentAuthority): no turn, nothing queued, nothing awaited.
     [RAFT_OPERATION.OBSERVE_CURRENT_AUTHORITY]: () =>
       dispatch(() => dispatcher.observeCurrentAuthority()).result,
+    [RAFT_OPERATION.READ_INDEX]: (readRequest) =>
+      executeTurn({type: RUNTIME_COMMAND.READ_INDEX, request: readRequest}),
     // The committed configuration as frozen data ({purpose} is a
     // COMMITTED_MEMBERSHIP_READ_PURPOSE; a bootstrap read by default).
     [RAFT_OPERATION.READ_COMMITTED_MEMBERSHIP]: (readRequest) => {

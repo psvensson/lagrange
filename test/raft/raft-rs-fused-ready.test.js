@@ -10,11 +10,12 @@
 //      check-quorum step-down or follower learning leader at same term) still
 //      sets `readyChanged = true` and emits ROLE, LEADER_CHANGE, and
 //      STATUS_CHANGED.
-//   4. Storage-bearing (`entries`, `hardState`, `snapshot`), apply-bearing
-//      (`committedEntries`), and `readStates` Readies NEVER fast-advance
-//      (return `{fastAdvanced: false, ready}`, retain `pending_ready`, refuse
+//   4. Storage-bearing (`entries`, `hardState`, `snapshot`) and apply-bearing
+//      (`committedEntries`) Readies NEVER fast-advance (return
+//      `{fastAdvanced: false, ready}`, retain `pending_ready`, refuse
 //      concurrent `poll_ready`/`tick_and_poll_ready`, and preserve
-//      PERSIST -> COMMITTED -> SEND).
+//      PERSIST -> COMMITTED -> SEND), while storage-empty `readStates` Readies
+//      fast-advance in 1 crossing carrying `readStates` (Fork Fix #11).
 //   5. `!persistenceAdmitted` (`USER_TRANSACTION_OPEN`) defers before
 //      `poll_ready` so the Ready stays whole in the core until `ROLLBACK`.
 
@@ -357,21 +358,15 @@ function assertSlowSoloReadies(core, track) {
   core.advance_apply(solo);
   drainRaw(core, solo);
 
-  core.step(solo, {
-    msgType: RAFT_RS_MESSAGE_TYPE.READ_INDEX,
-    from: '1',
-    to: '1',
-    entries: [{entryType: 0, data: Buffer.from('read-ctx').toString('base64')}],
-  });
+  const ctxBytes = new Uint8Array(Buffer.from('read-ctx'));
+  const readIdxMeta = core.read_index(solo, ctxBytes);
+  assert.equal(readIdxMeta.term, core.status(solo).term);
   const readStatePoll = core.poll_ready(solo);
-  assert.equal(readStatePoll.fastAdvanced, false,
-    'ReadState-bearing Ready NEVER fast-advances even with empty entries/hardState/snapshot');
-  assert.equal(readStatePoll.ready.entries.length, 0);
-  assert.equal(readStatePoll.ready.committedEntries.length, 0);
-  assert.equal(readStatePoll.ready.hardState, undefined);
-  assert.equal(readStatePoll.ready.snapshot, undefined);
-  core.advance_append(solo);
-  core.advance_apply(solo);
+  assert.equal(readStatePoll.fastAdvanced, true,
+    'storage-empty ReadState-bearing Ready fast-advances in 1 crossing (Fork Fix #11)');
+  assert.equal(readStatePoll.readStates.length, 1);
+  assert.equal(readStatePoll.readStates[0].requestCtx, Buffer.from(ctxBytes).toString('base64'));
+  assert.equal(readStatePoll.readStates[0].index, readIdxMeta.committed);
   drainRaw(core, solo);
 }
 
@@ -458,8 +453,8 @@ function assertSlowCommittedReady(core, track) {
   core.advance_apply(n2);
 }
 
-test('storage-bearing (entries, hardState, snapshot), apply-bearing (committedEntries), ' +
-  'and readStates Readies NEVER fast-advance and guard pending_ready', () => {
+test('storage-bearing (entries, hardState, snapshot) and apply-bearing (committedEntries) ' +
+  'Readies NEVER fast-advance, while storage-empty readStates fast-advance with readStates', () => {
   const core = loadRaftRsCore();
   const handles = [];
   const track = (h) => {
