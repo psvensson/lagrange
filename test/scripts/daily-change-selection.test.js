@@ -910,4 +910,39 @@ test('TE-6: requiresLiveMovieLensE2e fails closed on missing/unsealed import gra
     root: REPO_ROOT,
     changedPaths: ['mystery/unclassifiable.foo'],
   }), true, 'unclassifiable path fails closed to runLiveE2e = true');
+
+  // Dynamically spawned runtime workers and their transitive imports MUST trigger live E2E.
+  for (const workerFile of [
+    'src/runtime/wasi-component-cell-worker.js',
+    'src/runtime/component-export-resolution.js',
+    'src/runtime/wasi-component-derivation-worker.js',
+    'src/threading/service-worker.js',
+  ]) {
+    assert.equal(selectDailyProofPlan({
+      root: REPO_ROOT,
+      changedPaths: [workerFile],
+    }).runLiveE2e, true, `${workerFile} must trigger live E2E`);
+    assert.equal(selectDailyProofPlan({
+      root: REPO_ROOT,
+      changedPaths: ['test/query/distributed-sql-baseline-gaps.test.js', workerFile],
+    }).runLiveE2e, true, `mixed edit with ${workerFile} must trigger live E2E`);
+  }
+});
+
+test('TE-1: primary-classes.json change selects test-primary-classification.test.js without false-positive observers', () => {
+  const plan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['test/shards/primary-classes.json'],
+  });
+  assert.equal(plan.kind, SELECTION_PRECISE);
+  const selected = new Set(plan.tests.map((entry) => entry.path));
+  assert.ok(
+    selected.has('test/scripts/test-primary-classification.test.js'),
+    'primary-classes.json change must select test/scripts/test-primary-classification.test.js',
+  );
+  assert.equal(
+    selected.has('test/active-gate/active-gate-authoritative-repair-convergence.test.js'),
+    false,
+    'unrelated active-gate test must not falsely observe test/shards/primary-classes.json',
+  );
 });

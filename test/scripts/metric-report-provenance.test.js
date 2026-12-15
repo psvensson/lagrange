@@ -15,6 +15,9 @@ import {listJavaScriptFiles, sha256} from
 import {METRIC_REPORTS, OWNER_DEBT_METRIC_IDS} from '../../scripts/metric-report-constants.js';
 import {fileSizeCheckArgs} from '../../scripts/check-fast-static.js';
 import {
+  normalizePosixPath, targetCoveredByDescriptor, tryConsumeVerifiedLocalReport,
+} from '../../scripts/check-scoped-ratchets.js';
+import {
   FROM_REPORT_FLAG, beginMetricMeasurement, ensureMetricReports,
   finishMetricMeasurement, readCurrentMetricReport,
 } from '../../scripts/metric-report-provenance.js';
@@ -676,4 +679,51 @@ test('TE-7: check-fast-static reuses fresh verified local file-size report via -
   fs.writeFileSync(reportFile, JSON.stringify(parsed));
   assert.deepEqual(fileSizeCheckArgs(range, changedJs, {targetRoot: root}),
     ['--base', 'HEAD', 'src/a.js']);
+});
+
+test('TE-7: check-scoped-ratchets canonicalizes paths, rejects root escapes/nonexistent targets, and checks scanCompleteness', (t) => {
+  const root = createMetricFixture();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  runMetricProducer(root, 'check-complexity.js');
+
+  assert.equal(normalizePosixPath('src/../scripts/foo.js'), 'scripts/foo.js');
+  assert.equal(targetCoveredByDescriptor('src/../scripts/foo.js', ['src/', 'test/']), false);
+  assert.equal(targetCoveredByDescriptor('..', ['src/', 'test/']), false);
+  assert.equal(targetCoveredByDescriptor('../src/subject.js', ['src/', 'test/']), false);
+  assert.equal(targetCoveredByDescriptor('/src/subject.js', ['src/', 'test/']), false);
+  assert.equal(targetCoveredByDescriptor('./src/subject.js', ['src/', 'test/']), true);
+
+  const logs = [];
+  const log = (line) => logs.push(line);
+  assert.equal(
+    tryConsumeVerifiedLocalReport('complexity', ['src/subject.js'], {root, log}),
+    true,
+    'existing covered target with fresh complete complexity report is reused',
+  );
+  assert.equal(logs.length, 1);
+  assert.equal(
+    tryConsumeVerifiedLocalReport('complexity', ['src/does-not-exist.js'], {root, log}),
+    false,
+    'nonexistent target must fall through to live ESLint',
+  );
+  assert.equal(
+    tryConsumeVerifiedLocalReport('complexity', ['src/../scripts/foo.js'], {root, log}),
+    false,
+    'traversal outside descriptor targets must fall through to live ESLint',
+  );
+
+  // Incomplete scanCompleteness in a freshly-sealed report must not be reused.
+  const reportFile = path.join(root, METRIC_REPORTS.complexity.reportPath);
+  const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+  const measurement = beginMetricMeasurement('complexity', {root});
+  const incomplete = finishMetricMeasurement(measurement, {
+    ...report,
+    scanCompleteness: {...report.scanCompleteness, complete: false, failedFiles: 1},
+  });
+  fs.writeFileSync(reportFile, JSON.stringify(incomplete));
+  assert.equal(
+    tryConsumeVerifiedLocalReport('complexity', ['src/subject.js'], {root, log}),
+    false,
+    'report with incomplete scanCompleteness must not be reused',
+  );
 });

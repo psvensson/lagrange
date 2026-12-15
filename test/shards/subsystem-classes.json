@@ -28,7 +28,7 @@
   "censusSize": 3126,
   "digest": "fnv1a32-72fb822f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-bbee8075",
+  "observationDigest": "fnv1a32-67b2224c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -33926,6 +33926,11 @@
         "src/index.js",
         "src/partition/partition-routing-completeness.js",
         "src/query/sql-query-engine.js",
+        "src/runtime/component-export-resolution.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
+        "test/active-gate/active-gate-authoritative-repair-convergence.test.js",
         "test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js",
         "test/distributed/harness/cluster.js",
         "test/distributed/harness/scenario-host-topology.js",
@@ -33938,7 +33943,9 @@
         "test/query/torn-partition-map-routing-completeness.test.js",
         "test/query/tx-metadata-pgwire-and-result-representation.test.js",
         "test/release/project-hardening-contracts.test.js",
+        "test/scripts/test-primary-classification.test.js",
         "test/shards/impact-contracts.json",
+        "test/shards/primary-classes.json",
         "test/transaction/queryable-core-j4-locking-read-journey.test.js",
         "test/transaction/transaction-support.test.js"
       ],
@@ -34004,6 +34011,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/scripts/change-selection-taxonomy.test.js",
         "test/shards/impact-contracts.json"
@@ -34284,6 +34294,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -34418,6 +34431,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -34752,6 +34768,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/shards/convergence-probes.txt",
@@ -35061,6 +35080,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -35211,6 +35233,7 @@
         "package-lock.json",
         "package.json",
         "scripts/baselines/unused-exports-ratchet-baseline.json",
+        "scripts/check-cognitive-complexity.js",
         "scripts/check-complexity.js",
         "scripts/check-duplication.js",
         "scripts/check-file-size-thresholds.js",
@@ -35881,6 +35904,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/impact-contracts.json"
       ],
@@ -36004,6 +36030,9 @@
         "src/constants/entrypoint.js",
         "src/index.js",
         "src/raft/raft-rs-binding-owner.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "src/utils/canonical-json-data.js",
         "src/utils/certification-evidence-record.js",
         "test/distributed/harness/scenario-certification.js",
@@ -36542,6 +36571,9 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/index.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-derivation-worker.js",
+        "src/threading/service-worker.js",
         "test/address/address-manager.test.js",
         "test/compatibility/pgwire-client-compat.test.js",
         "test/distributed/harness/__tests__/distributed-failure-analyzer-load-metrics-fallback.test.js",
@@ -36851,7 +36883,8 @@
     "test/scripts/test-primary-classification.test.js": {
       "files": [
         "test/bootstrap/fresh-join-via-non-seed-node.integration.test.js",
-        "test/packaging/sea-bundle-smoke.test.js"
+        "test/packaging/sea-bundle-smoke.test.js",
+        "test/shards/primary-classes.json"
       ]
     },
     "test/scripts/test-resource-classification.test.js": {

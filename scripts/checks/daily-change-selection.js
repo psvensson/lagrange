@@ -102,9 +102,18 @@ const IMPACT_WITNESS_PROBLEM = 'impact witness is not a classified test';
 const PROBLEM_SEPARATOR = '; ';
 const SUBSYSTEM_PROOF_OWED = 'its subsystem-wide proof is owed to nightly or release';
 const PATH_LIST_SEPARATOR = ', ';
-const LIVE_E2E_ENTRYPOINTS = Object.freeze([
+const LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS = Object.freeze([
   'examples/service-data-affinity/run-movielens-3node-e2e.js',
   'src/index.js',
+]);
+const LIVE_E2E_WORKER_ENTRYPOINTS = Object.freeze([
+  'src/runtime/wasi-component-cell-worker.js',
+  'src/runtime/wasi-component-derivation-worker.js',
+  'src/threading/service-worker.js',
+]);
+const LIVE_E2E_ENTRYPOINTS = Object.freeze([
+  ...LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS,
+  ...LIVE_E2E_WORKER_ENTRYPOINTS,
 ]);
 const LIVE_E2E_STATIC_PREFIXES = Object.freeze([
   'examples/service-data-affinity/',
@@ -471,8 +480,8 @@ function buildForwardDependencyMap(importers) {
 function liveE2eDependencyClosure(importers) {
   if (!importers || typeof importers !== 'object' || Array.isArray(importers)) return null;
   const forward = buildForwardDependencyMap(importers);
-  for (let index = 0; index < LIVE_E2E_ENTRYPOINTS.length; index += 1) {
-    if (!orderedStringMapHas(forward, LIVE_E2E_ENTRYPOINTS[index])) return null;
+  for (let index = 0; index < LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS.length; index += 1) {
+    if (!orderedStringMapHas(forward, LIVE_E2E_REQUIRED_GRAPH_ENTRYPOINTS[index])) return null;
   }
   const closure = createOrderedStringSet(LIVE_E2E_ENTRYPOINTS);
   const frontier = [...LIVE_E2E_ENTRYPOINTS];

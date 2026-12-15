@@ -14,6 +14,7 @@ import {
 } from '../../scripts/checks/test-primary-classification.js';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
+const COMMITTED_MANIFEST_PATH = 'test/shards/primary-classes.json';
 
 function makeTree(layout) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'primary-class-test-'));
@@ -56,6 +57,7 @@ test('live census covers every *.test.js in the repository', () => {
 });
 
 test('committed manifest verifies clean against the live census', () => {
+  assert.equal(fs.existsSync(path.join(root, COMMITTED_MANIFEST_PATH)), true);
   const loaded = loadManifest(root);
   assert.equal(loaded.ok, true, loaded.problems.join('; '));
   assert.deepEqual(verifyManifest(root, loaded.manifest), []);
