@@ -344,6 +344,7 @@ test('gap-actionable classification covers exactly the acting states', (t) => {
     S.DISPATCH_HANDOFF,
     S.NO_ELIGIBLE_TARGET,
     S.RETRY_SUPPRESSED,
+    S.TRANSPORT_CONGESTED,
   ]) {
     t.equal(isUserTableLeaderCureGapActionable({state}), true, state);
   }
@@ -914,5 +915,16 @@ test('tables in active split/merge transitions and un-cutover child epochs never
   t.equal(settled2.state, S.DISPATCH_HANDOFF);
   t.equal(settled2.target.nodeId, NODE_2);
   t.equal(childStub.transfers.length, 1);
+  t.end();
+});
+
+test('transport-congested elective user-table cure defers cleanly with TRANSPORT_CONGESTED and ' +
+  'remains actionable until congestion clears', (t) => {
+  const decision = evaluateUserTableLeaderPlacementCure(baseEvidence({transportCongested: true}));
+  t.equal(decision.state, S.TRANSPORT_CONGESTED);
+  t.equal(isUserTableLeaderCureGapActionable(decision), true);
+  const cleared = evaluateUserTableLeaderPlacementCure(baseEvidence({transportCongested: false}));
+  t.equal(cleared.state, S.DISPATCH_HANDOFF);
+  t.equal(cleared.target.nodeId, NODE_2);
   t.end();
 });

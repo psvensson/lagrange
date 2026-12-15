@@ -1,10 +1,11 @@
 // Public entry: LEADER_PLACEMENT_STABILITY_CONFIG, SYSTEM_HANDOFF_DISPOSITION,
 //   createLeaderPlacementCureHistory, countSystemLeadersByHost,
 //   computeSystemTargetMaxPerHost, isNodePressureCongested,
-//   isNodeTransportDegraded, isTargetInBounceCooldown,
-//   observeLeaderTenureBounce, pruneExpiredLeaderPlacementHistory,
-//   readLastDispatchAtMs, recordLeaderHandoffDispatch,
-//   recordObservedSystemPartitionLeaders, selectSystemTableHandoffCandidate.
+//   isNodeTransportDegraded, isPartitionElectiveHandoffTransportCongested,
+//   isTargetInBounceCooldown, observeLeaderTenureBounce,
+//   pruneExpiredLeaderPlacementHistory, readLastDispatchAtMs,
+//   recordLeaderHandoffDispatch, recordObservedSystemPartitionLeaders,
+//   selectSystemTableHandoffCandidate.
 // Required collaborators: decodeResourceSample, STATE, normalizeWindowConfig.
 // Durable authority / commit point: none - pure health-aware selection and
 //   bounded in-memory hysteresis layered over committed partition/service/node rows.
@@ -17,6 +18,7 @@
 //   test/rebalancer/user-table-leader-placement-cure.test.js.
 import {decodeResourceSample} from '../diagnostics/placement-resource-sample.js';
 import {STATE} from '../constants/states.js';
+import {TRANSPORT_DEFAULT} from '../constants/transport.js';
 import {normalizeWindowConfig} from './replica-placement-adaptive-budget.js';
 
 const CANONICAL_WINDOW_CONFIG = normalizeWindowConfig();
@@ -46,6 +48,7 @@ const LEADER_PLACEMENT_STABILITY_CONFIG = Object.freeze({
 const SYSTEM_HANDOFF_DISPOSITION = Object.freeze({
   RETAINED: 'retained',
   COOLDOWN_SUPPRESSED: 'cooldown_suppressed',
+  TRANSPORT_CONGESTED: 'transport_congested',
   NO_TARGET: 'no_target',
   DISPATCH: 'dispatch',
 });
@@ -279,7 +282,82 @@ function hasRecentUnrecoveredAckTimeout(connection, nowMs) {
     connection.lastAckAt > connection.lastAckTimeoutAt);
 }
 
+function resolveTransportHighWaterBytes(messageRouter) {
+  const configured = messageRouter?.serviceResponseWriter?.highWaterBytes;
+  return Number.isFinite(configured) && configured > ZERO ?
+    configured :
+    TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES;
+}
+
+function readPeerSocketBufferedBytes(connection) {
+  const amount = connection?.ws?.bufferedAmount;
+  return Number.isFinite(amount) && amount > ZERO ? amount : ZERO;
+}
+
+function isPeerOutboundQueueBackpressured(outboundQueue) {
+  if (!outboundQueue || !Array.isArray(outboundQueue.pending) ||
+      outboundQueue.pending.length === ZERO) {
+    return false;
+  }
+  const maxPending = Number.isFinite(outboundQueue.maxPending) && outboundQueue.maxPending > ZERO ?
+    outboundQueue.maxPending : ZERO;
+  const maxConcurrent = Number.isFinite(outboundQueue.maxConcurrent) &&
+      outboundQueue.maxConcurrent > ZERO ?
+    outboundQueue.maxConcurrent : ZERO;
+  return (maxPending > ZERO && outboundQueue.pending.length >= maxPending) ||
+    (maxConcurrent > ZERO && outboundQueue.inFlight >= maxConcurrent);
+}
+
+function isPeerConnectionBackpressured(messageRouter, connection, highWaterBytes) {
+  if (!connection) return false;
+  if (readPeerSocketBufferedBytes(connection) >= highWaterBytes) return true;
+  if (!connection.ws) return false;
+  const depth = messageRouter.serviceResponseWriter?.getQueueDepth?.(connection.ws) || ZERO;
+  return depth > ZERO;
+}
+
+function hasLargePendingConsensusBatch(messageRouter, nodeId, highWaterBytes) {
+  const pendingBatch = messageRouter.consensusDelivery?.pendingBatches?.get?.(nodeId);
+  return Number.isFinite(pendingBatch?.byteLength) && pendingBatch.byteLength >= highWaterBytes;
+}
+
+function isNodeSocketBackpressured(messageRouter, nodeId) {
+  if (!messageRouter || !nodeId) return false;
+  const highWaterBytes = resolveTransportHighWaterBytes(messageRouter);
+  const connection = messageRouter.nodeConnections?.get?.(nodeId);
+  if (isPeerConnectionBackpressured(messageRouter, connection, highWaterBytes)) return true;
+  if (hasLargePendingConsensusBatch(messageRouter, nodeId, highWaterBytes)) return true;
+  return isPeerOutboundQueueBackpressured(messageRouter.outboundQueues?.get?.(nodeId));
+}
+
+function isRouterBulkTransferActive(messageRouter) {
+  const stats = messageRouter?.bulkChannelRegistry?.getStats?.();
+  if (!stats) return false;
+  return (Number.isFinite(stats.inFlightBytes) && stats.inFlightBytes > ZERO) ||
+    (Number.isFinite(stats.pendingRequests) && stats.pendingRequests > ZERO);
+}
+
+function isRouterOutboundTransportCongested(messageRouter) {
+  if (!messageRouter) return false;
+  if (isRouterBulkTransferActive(messageRouter)) return true;
+  if (messageRouter.getOutboundPressureSummary?.()?.backpressured === true) return true;
+  const writerStats = messageRouter.serviceResponseWriter?.getStats?.();
+  const highWaterBytes = resolveTransportHighWaterBytes(messageRouter);
+  return Number.isFinite(writerStats?.totalQueuedBytes) &&
+    writerStats.totalQueuedBytes >= highWaterBytes;
+}
+
+function isPartitionElectiveHandoffTransportCongested(messageRouter, voterNodeIds = []) {
+  if (isRouterOutboundTransportCongested(messageRouter)) return true;
+  if (!Array.isArray(voterNodeIds)) return false;
+  for (const voterNodeId of voterNodeIds) {
+    if (isNodeSocketBackpressured(messageRouter, voterNodeId)) return true;
+  }
+  return false;
+}
+
 function isNodeTransportDegraded(messageRouter, nodeId, nowMs) {
+  if (isNodeSocketBackpressured(messageRouter, nodeId)) return true;
   const connection = messageRouter?.nodeConnections?.get?.(nodeId);
   if (!connection) return false;
   if (connection.state && connection.state !== STATE.CONNECTED) return true;
@@ -422,6 +500,12 @@ function selectSystemTableHandoffCandidate({
   ) {
     return Object.freeze({disposition: SYSTEM_HANDOFF_DISPOSITION.RETAINED, target: null});
   }
+  if (evidence.transportCongested === true) {
+    return Object.freeze({
+      disposition: SYSTEM_HANDOFF_DISPOSITION.TRANSPORT_CONGESTED,
+      target: null,
+    });
+  }
   const underTarget = eligibleHandoffFollowers.filter((follower) =>
     isUnderTargetHost(leaderCountsByHost, ownLeaderCount, targetMaxPerHost, follower.nodeId),
   );
@@ -471,6 +555,7 @@ export {
   createLeaderPlacementCureHistory,
   isNodePressureCongested,
   isNodeTransportDegraded,
+  isPartitionElectiveHandoffTransportCongested,
   isTargetInBounceCooldown,
   observeLeaderTenureBounce,
   pruneExpiredLeaderPlacementHistory,

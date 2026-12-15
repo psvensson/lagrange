@@ -15,12 +15,15 @@ import {
   countSystemLeadersByHost,
   createLeaderPlacementCureHistory,
   isNodePressureCongested,
+  isNodeTransportDegraded,
+  isPartitionElectiveHandoffTransportCongested,
   observeLeaderTenureBounce,
   pruneExpiredLeaderPlacementHistory,
   recordLeaderHandoffDispatch,
   recordObservedSystemPartitionLeaders,
   selectSystemTableHandoffCandidate,
 } from '../../src/rebalancer/leader-placement-cure-stability.js';
+import {TRANSPORT_DEFAULT} from '../../src/constants/transport.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 import {
@@ -866,5 +869,144 @@ test('controlled transient-disturbance witness: real native Raft check_quorum st
       cluster.dispose();
     }
   }
+  t.end();
+});
+
+test('voter-link buffer, queue, and bulk congestion defer elective spread handoff while ' +
+  'leaving mandatory failover unaffected and resuming cleanly once cleared', async (t) => {
+  const highWater = TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES;
+  const healthyWs = {bufferedAmount: 0};
+  const congestedWs = {bufferedAmount: highWater};
+  const baseRouter = {
+    bulkChannelRegistry: {getStats: () => ({inFlightBytes: 0, pendingRequests: 0})},
+    consensusDelivery: {pendingBatches: new Map()},
+    getOutboundPressureSummary: () => ({backpressured: false}),
+    nodeConnections: new Map([
+      [NODE_2, {ackTimeoutStreak: 0, missedPings: 0, state: 'connected', ws: healthyWs}],
+      [NODE_3, {ackTimeoutStreak: 0, missedPings: 0, state: 'connected', ws: healthyWs}],
+    ]),
+    outboundQueues: new Map(),
+    serviceResponseWriter: {
+      getQueueDepth: () => 0,
+      getStats: () => ({totalQueuedBytes: 0}),
+      highWaterBytes: highWater,
+    },
+  };
+
+  // Baseline: healthy router & voter sockets are neither degraded nor congested.
+  t.equal(isNodeTransportDegraded(baseRouter, NODE_2, NOW_MS), false);
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), false);
+
+  // 1. Peer socket bufferedAmount >= highWater marks peer degraded AND partition congested.
+  baseRouter.nodeConnections.get(NODE_3).ws = congestedWs;
+  t.equal(isNodeTransportDegraded(baseRouter, NODE_3, NOW_MS), true);
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+  baseRouter.nodeConnections.get(NODE_3).ws = healthyWs;
+
+  // 2. ServiceResponseWriter queued frames on a voter socket mark link congested.
+  baseRouter.serviceResponseWriter.getQueueDepth = (ws) => (ws === healthyWs ? 1 : 0);
+  t.equal(isNodeTransportDegraded(baseRouter, NODE_2, NOW_MS), true);
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+  baseRouter.serviceResponseWriter.getQueueDepth = () => 0;
+
+  // 3. Large pending consensus batch on a voter link marks link congested.
+  baseRouter.consensusDelivery.pendingBatches.set(NODE_3, {byteLength: highWater});
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+  baseRouter.consensusDelivery.pendingBatches.clear();
+
+  // 4. Saturated outboundQueue on a voter marks link congested.
+  baseRouter.outboundQueues.set(NODE_3, {
+    inFlight: 32, maxConcurrent: 32, maxPending: 64, pending: [{}],
+  });
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+  baseRouter.outboundQueues.clear();
+
+  // 5. Active bulkChannelRegistry transfer defers elective spread even with empty sockets.
+  baseRouter.bulkChannelRegistry = {
+    getStats: () => ({inFlightBytes: 512 * 1024, pendingRequests: 1}),
+  };
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+  baseRouter.bulkChannelRegistry = {getStats: () => ({inFlightBytes: 0, pendingRequests: 0})};
+
+  // 6. Router-wide outbound backpressure defers elective spread.
+  baseRouter.getOutboundPressureSummary = () => ({backpressured: true});
+  t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+  baseRouter.getOutboundPressureSummary = () => ({backpressured: false});
+
+  // 7. Revalidation aborts an elective transfer if congestion appears right before admission.
+  const nonPriorityIds = sortedNonPrioritySystemPartitionIds();
+  const leaderMap = new Map(
+    nonPriorityIds.map((id, idx) => [id, idx < 15 ? NODE_1 : (idx < 25 ? NODE_2 : NODE_3)]),
+  );
+  const state = buildClusterState(leaderMap);
+  const coordN1 = buildCoordinatorForNode(state, NODE_1, {
+    nodeConnections: baseRouter.nodeConnections,
+  });
+  coordN1.messageRouter = baseRouter;
+  const originals = new Map();
+  let abortedByRevalidation = false;
+  for (const [replicaId, svc] of coordN1.servicesMap.entries()) {
+    const origTransfer = svc.requestLeadershipTransfer.bind(svc);
+    originals.set(replicaId, origTransfer);
+    svc.requestLeadershipTransfer = (request, admitExecution) => {
+      // Inject voter-link buffer congestion right at transfer admission time.
+      baseRouter.nodeConnections.get(NODE_3).ws = congestedWs;
+      const admitted = admitExecution();
+      if (!admitted) abortedByRevalidation = true;
+      return origTransfer(request, () => admitted);
+    };
+  }
+  await reconcileCoordinatorPartitionLeaderPlacementCure(coordN1); // pass 1: census
+  await reconcileCoordinatorPartitionLeaderPlacementCure(coordN1); // pass 2: dispatch -> revalidation abort
+  t.equal(abortedByRevalidation, true, 'revalidation aborts elective handoff when congestion starts');
+  t.equal(coordN1.transfers.length, 0, 'zero elective transfers executed while congested');
+
+  // Confirm mandatory failover (native Raft election) is completely unaffected by congestion.
+  const clock = new VirtualTimeSource({startMs: NOW_MS});
+  const failoverQueue = [];
+  const failoverCluster = new PartitionNodeCluster({
+    partitionId: 'failover-p1',
+    replicaIds: ['failover-p1-r1', 'failover-p1-r2', 'failover-p1-r3'],
+    substrateFor: () => ({timeSource: clock}),
+    sendFor: (_from, address, envelope) => {
+      const to = failoverCluster.replicaIdOf(address);
+      if (to === 'failover-p1-r1') return DELIVERED_TO_PEER;
+      failoverQueue.push({to, envelope});
+      return DELIVERED_TO_PEER;
+    },
+  });
+  try {
+    // Even while elective spread reports TRANSPORT_CONGESTED, mandatory Raft election proceeds.
+    t.equal(isPartitionElectiveHandoffTransportCongested(baseRouter, [NODE_2, NODE_3]), true);
+    for (const replicaId of ['failover-p1-r1', 'failover-p1-r2', 'failover-p1-r3']) {
+      failoverCluster.node(replicaId).startScheduling();
+    }
+    await turnChainValue(failoverCluster.node('failover-p1-r2').campaign());
+    for (let elapsed = 0; elapsed < 200; elapsed += 20) {
+      clock.advance(20);
+      for (let round = 0; round < 20 && failoverQueue.length > 0; round += 1) {
+        const batch = failoverQueue.splice(0, failoverQueue.length);
+        for (const item of batch) {
+          turnChainValue(failoverCluster.node(item.to).step(item.envelope));
+        }
+      }
+    }
+    t.equal(
+      failoverCluster.node('failover-p1-r2').readStatus().role,
+      RAFT_ROLE.LEADER,
+      'mandatory failover election succeeds regardless of elective congestion gate',
+    );
+  } finally {
+    failoverCluster.dispose();
+  }
+
+  // Clear congestion & verify elective spread resumes cleanly.
+  baseRouter.nodeConnections.get(NODE_3).ws = healthyWs;
+  for (const [replicaId, origTransfer] of originals.entries()) {
+    coordN1.servicesMap.get(replicaId).requestLeadershipTransfer = origTransfer;
+  }
+  coordN1.advanceNowBy(LEADER_PLACEMENT_STABILITY_CONFIG.PENDING_HANDOFF_RESERVATION_MS + 100);
+  const resumed = await reconcileCoordinatorPartitionLeaderPlacementCure(coordN1);
+  t.ok(resumed.dispatchedCount > 0, 'elective spread resumes once voter-link congestion clears');
   t.end();
 });
