@@ -641,14 +641,21 @@ function deltaForgivenRunIds({
   return forgiven;
 }
 
+const hasDeclaredRuns = (runs, runIds) => {
+  const present = new Set(listOf(runs).map((run) => run?.runId));
+  return [...runIds].every((id) => present.has(id));
+};
+const hasValidDeclaredRuns = (report, parsed) => parsed !== null && isNames(report.planned) &&
+  Array.isArray(report.runs) && report.runs.every(isWellFormedRun) &&
+  hasDeclaredRuns(report.runs, parsed.runIds);
+
 function deltaContinuationOf(report, {sha, inSubject, allowDelta}) {
   if (allowDelta !== true) {
     return {...NO_CONTINUATION, problems: [{code: DELTA_NOT_RECEIPTABLE_CODE,
       detail: CONTINUATION_DETAIL.DELTA_NOT_RECEIPTABLE}]};
   }
   const parsed = parseDeltaDeclaration(report.deltaContinuation, sha);
-  if (parsed === null || !isNames(report.planned) || !Array.isArray(report.runs) ||
-      !report.runs.every(isWellFormedRun)) {
+  if (!hasValidDeclaredRuns(report, parsed)) {
     return {...NO_CONTINUATION, problems: [refusal(CONTINUATION_DETAIL.DELTA_MALFORMED)]};
   }
   const isAllowedPrior = (run) => isCleanPriorCheckout(run, parsed.commits);
@@ -689,8 +696,7 @@ function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
   }
   if (report.continuation === undefined) return NO_CONTINUATION;
   const declared = declaredContinuation(report.continuation);
-  if (declared === null || !isNames(report.planned) || !Array.isArray(report.runs) ||
-      !report.runs.every(isWellFormedRun)) {
+  if (!hasValidDeclaredRuns(report, declared)) {
     return {...NO_CONTINUATION, problems: [refusal(CONTINUATION_DETAIL.MALFORMED)]};
   }
   const prior = report.runs.filter((run) => !declared.runIds.has(run?.runId));
@@ -728,7 +734,6 @@ function upsertSettledResult(settled, next) {
 const deltaRunSide = (run, continuation, inSubject) =>
   (continuation.runIds.has(run?.runId) && inSubject(run) ? CONTINUATION_SIDE.LATER :
     (continuation.allowedPriorRuns.has(run?.runId) ? CONTINUATION_SIDE.EARLIER : null));
-
 function collectDeltaExecuted(runs, continuation, inSubject, byFile) {
   const executed = new Map();
   for (const run of runs) {
@@ -743,29 +748,27 @@ function collectDeltaExecuted(runs, continuation, inSubject, byFile) {
   }
   return executed;
 }
-
 function deltaMergedEntries(runs, continuation, inSubject, merge) {
   const byFile = new Map();
   for (const [file, {earlier, result}] of continuation.reusedByFile) {
     byFile.set(file, earlier.length > 0 ? merge(file, earlier, [result]) : merge(file, [result]));
   }
-  for (const [file, {earlier, later}] of collectDeltaExecuted(runs, continuation, inSubject,
-    byFile)) {
+  const executed = collectDeltaExecuted(runs, continuation, inSubject, byFile);
+  for (const [file, {earlier, later}] of executed) {
     byFile.set(file, merge(file, earlier, later, !continuation.invalidatedFiles.has(file)));
   }
   return byFile;
 }
-
 const hasValidContinuationShape = (report, sha) =>
   !(report.continuation !== undefined && report.deltaContinuation !== undefined) &&
-  (report.continuation === undefined || declaredContinuation(report.continuation) !== null) &&
+  (report.continuation === undefined ||
+    hasValidDeclaredRuns(report, declaredContinuation(report.continuation))) &&
   (report.deltaContinuation === undefined ||
-    parseDeltaDeclaration(report.deltaContinuation, sha) !== null);
-
+    hasValidDeclaredRuns(report, parseDeltaDeclaration(report.deltaContinuation, sha)));
 function deltaContinuationPlan(report, {sha, inSubject, allowDelta, outstanding}) {
   const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
   if (allowDelta !== true) return refuse(CONTINUATION_REFUSAL.DELTA_RECEIPT_REQUIRED);
-  if (parseDeltaDeclaration(report.deltaContinuation, sha) === null) {
+  if (!hasValidDeclaredRuns(report, parseDeltaDeclaration(report.deltaContinuation, sha))) {
     return refuse(CONTINUATION_REFUSAL.UNREADABLE);
   }
   const allowedCommits = allowedDeltaCommits(report.deltaContinuation);
@@ -775,7 +778,7 @@ function deltaContinuationPlan(report, {sha, inSubject, allowDelta, outstanding}
   if (owed.obligations.length > 0) return refuse(CONTINUATION_REFUSAL.OBLIGATION_OUTSTANDING);
   const files = outstanding(report, {sha});
   if (files.files.length === 0) return refuse(CONTINUATION_REFUSAL.COMPLETE);
-  const spent = deltaSpentBudget(report, files.failed, inSubject);
+  const spent = deltaSpentBudget(report, [...files.failed, ...files.interrupted], inSubject);
   return {
     outcome: files.failed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ?
       CONTINUATION_OUTCOME.INVESTIGATE : CONTINUATION_OUTCOME.CONTINUE,

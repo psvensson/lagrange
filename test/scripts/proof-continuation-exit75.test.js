@@ -932,3 +932,171 @@ test('conflicting evidence (duplicate fail+pass or zero-assertion+pass in one ru
     sha: shaM, tree: treeM, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowDelta: true,
   }).problems.some((p) => p.detail.includes(`cannot prove prior pass for reused file: ${REPORT_FILE_C}`)));
 });
+
+// ---- 11. B1, S1, and S2 verifier regression witnesses ----
+
+test('(B1) narrowed C2 dropping an unexecuted file from C1 exitStatus:75 refuses delta with tree-changed up front', (t) => {
+  const fx = deltaFixture(t);
+  const calls = [];
+  // C1 exits 75 with planned [A, B, C], results [pass(A)], leaving [B, C] unexecuted.
+  assert.equal(runDecision(makeConePlan(ALL_DELTA_TESTS, [SRC_B]), CONE_DECISION, {
+    head: () => fx.c1.sha, checkoutRoot: fx.root, reportRoot: fx.root,
+    runDuplication: () => 0, waitForLoad: () => QUIET_HOST, writeScope: () => {},
+    record: () => {}, runLiveE2e: () => 0, log: () => {},
+    runCone: (files, {env}) => {
+      calls.push([...files]);
+      emitRunSection(env[EXECUTION_SECTIONS_ENV], {
+        sha: fx.c1.sha, tree: fx.c1.tree, root: fx.root, runId: 'c1-75-narrow',
+        planned: files, results: [passingResult(TEST_A)], exitStatus: 75,
+      });
+      return 75;
+    },
+  }), 75);
+
+  // Direct evaluateCandidateDelta check when C2 narrows planned to [A, B] (drops unexecuted C).
+  const c1Report = readReport(fx.root);
+  writeFile(fx.root, SRC_B, 'export const b = 2;\n');
+  const c2 = fx.commit('narrowed cone drops unexecuted C');
+  const verdict = evaluateCandidateDelta({
+    root: fx.root, priorReport: c1Report, priorSha: fx.c1.sha, priorTree: fx.c1.tree,
+    toSha: c2.sha, planned: [TEST_A, TEST_B], continuationOwners: [],
+  });
+  assert.equal(verdict.outcome, CONTINUATION_OUTCOME.REFUSED);
+  assert.equal(verdict.reason, CONTINUATION_REFUSAL.TREE_CHANGED);
+
+  // End-to-end runDecision also refuses delta up front (runs [A, B] whole rather than failing admission).
+  const lines = [];
+  assert.equal(runDecision(makeConePlan([TEST_A, TEST_B], [SRC_B]), CONE_DECISION, {
+    head: () => c2.sha, checkoutRoot: fx.root, reportRoot: fx.root,
+    runDuplication: () => 0, waitForLoad: () => QUIET_HOST, writeScope: () => {},
+    record: () => {}, runLiveE2e: () => 0, log: (line) => lines.push(line),
+    runCone: (files, {env}) => {
+      calls.push([...files]);
+      emitRunSection(env[EXECUTION_SECTIONS_ENV], {
+        sha: c2.sha, tree: c2.tree, root: fx.root, runId: 'c2-whole',
+        planned: files, results: files.map((file) => passingResult(file)), exitStatus: 0,
+      });
+      return 0;
+    },
+  }), 0, lines.join(''));
+  assert.deepEqual(calls, [[...ALL_DELTA_TESTS], [TEST_A, TEST_B]]);
+  assert.match(lines.join(''), /continuation not used \(tree-changed\)/u);
+});
+
+test('(S1) ghost runId in continuation.rounds or deltaContinuation.rounds is strictly refused without forgiving truncated rounds', () => {
+  const planned = [REPORT_FILE_A, REPORT_FILE_B];
+  // Same-SHA: truncated round-1 followed by ghost round {"runs": ["ghost"]} MUST be refused!
+  const sameShaGhost = buildExecutionReport({
+    candidate: {...SUBJECT, clean: true, identity: null},
+    producer: {kind: 'test-fixture', id: 'ghost-round'},
+    commands: [
+      {label: 'full-corpus', argv: ['node'], exitStatus: 75,
+        obligation: 'test-execution', runs: ['run-1']},
+      {label: 'continuation', argv: ['node'], exitStatus: 1,
+        obligation: 'test-execution', runs: ['round-1']},
+    ],
+    planned,
+    runs: [
+      {runId: 'run-1', complete: true, checkout: {...SUBJECT_CHECKOUT},
+        argv: planned, planned, exitStatus: 75, results: [passingResult(REPORT_FILE_A)]},
+      {runId: 'round-1', complete: false, checkout: {...SUBJECT_CHECKOUT},
+        argv: [REPORT_FILE_B], planned: [REPORT_FILE_B],
+        settled: [passingResult(REPORT_FILE_B)]},
+    ],
+    continuation: {
+      files: [REPORT_FILE_B],
+      rounds: [
+        {runs: ['round-1'], trigger: 'automatic'},
+        {runs: ['ghost'], trigger: 'automatic'},
+      ],
+      of: 'e'.repeat(64),
+    },
+  });
+  const sameShaChecked = executionReportProblems(sameShaGhost, {
+    ...SUBJECT, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  const sameShaCodes = sameShaChecked.problems.map((p) => p.code);
+  assert.ok(sameShaCodes.includes(EXECUTION_PROBLEM.CONTINUATION_REFUSED), sameShaCodes.join());
+  assert.ok(sameShaCodes.includes(EXECUTION_PROBLEM.RUN_TRUNCATED), sameShaCodes.join());
+  assert.ok(sameShaCodes.includes(EXECUTION_PROBLEM.RUN_FAILED), sameShaCodes.join());
+  assert.ok(sameShaCodes.includes(EXECUTION_PROBLEM.COMMAND_FAILED), sameShaCodes.join());
+  assert.deepEqual(continuationPlan(sameShaGhost, {...SUBJECT, planned}), {
+    outcome: CONTINUATION_OUTCOME.REFUSED, reason: CONTINUATION_REFUSAL.UNREADABLE,
+  });
+
+  // Delta continuation: truncated delta-1 followed by ghost round MUST be refused!
+  const priorSha = '1'.repeat(40);
+  const priorTree = '2'.repeat(40);
+  const deltaGhost = buildExecutionReport({
+    candidate: {...SUBJECT, clean: true, identity: null},
+    producer: {kind: 'test-fixture', id: 'delta-ghost-round'},
+    commands: [
+      {label: 'cone', argv: ['node'], exitStatus: 75, obligation: 'test-execution', runs: ['r1']},
+      {label: 'delta-continuation', argv: ['node'], exitStatus: 1,
+        obligation: 'test-execution', runs: ['d1']},
+    ],
+    planned,
+    runs: [
+      {runId: 'r1', complete: true, checkout: {head: priorSha, tree: priorTree, clean: true},
+        argv: planned, planned, exitStatus: 75, results: [passingResult(REPORT_FILE_A)]},
+      {runId: 'd1', complete: false, checkout: {...SUBJECT_CHECKOUT},
+        argv: [REPORT_FILE_B], planned: [REPORT_FILE_B],
+        settled: [passingResult(REPORT_FILE_B)]},
+    ],
+    deltaContinuation: {
+      fromSha: priorSha, fromTree: priorTree, priorCommits: [{sha: priorSha, tree: priorTree}],
+      of: 'e'.repeat(64), changedPaths: [REPORT_FILE_B], invalidatedFiles: [REPORT_FILE_B],
+      reusedFiles: [{
+        file: REPORT_FILE_A, fromSha: priorSha, fromTree: priorTree, runId: 'r1',
+        dependencyDigest: 'a'.repeat(64),
+      }],
+      executedFiles: [REPORT_FILE_B],
+      rounds: [
+        {runs: ['d1'], trigger: 'automatic'},
+        {runs: ['ghost-delta'], trigger: 'automatic'},
+      ],
+    },
+  });
+  const deltaChecked = executionReportProblems(deltaGhost, {
+    ...SUBJECT, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowDelta: true,
+  });
+  const deltaCodes = deltaChecked.problems.map((p) => p.code);
+  assert.ok(deltaCodes.includes(EXECUTION_PROBLEM.CONTINUATION_REFUSED), deltaCodes.join());
+  assert.ok(deltaCodes.includes(EXECUTION_PROBLEM.RUN_TRUNCATED), deltaCodes.join());
+  assert.ok(deltaCodes.includes(EXECUTION_PROBLEM.COMMAND_FAILED), deltaCodes.join());
+  assert.deepEqual(continuationPlan(deltaGhost, {...SUBJECT, planned, allowDelta: true}), {
+    outcome: CONTINUATION_OUTCOME.REFUSED, reason: CONTINUATION_REFUSAL.UNREADABLE,
+  });
+});
+
+test('(S2) spent automatic retry budget is preserved when a follow-up round is cut short before settling', () => {
+  const planned = [REPORT_FILE_A, REPORT_FILE_B];
+  const report = buildExecutionReport({
+    candidate: {...SUBJECT, clean: true, identity: null},
+    producer: {kind: 'test-fixture', id: 'spent-cut-short'},
+    commands: [
+      {label: 'full-corpus', argv: ['node'], exitStatus: 1,
+        obligation: 'test-execution', runs: ['r0']},
+      {label: 'continuation', argv: ['node'], exitStatus: 1,
+        obligation: 'test-execution', runs: ['r1']},
+    ],
+    planned,
+    runs: [
+      {runId: 'r0', complete: true, checkout: {...SUBJECT_CHECKOUT},
+        argv: planned, planned, exitStatus: 1,
+        results: [passingResult(REPORT_FILE_A), failedResult(REPORT_FILE_B, 2, {retried: true})]},
+      {runId: 'r1', complete: false, checkout: {...SUBJECT_CHECKOUT},
+        argv: [REPORT_FILE_B], planned: [REPORT_FILE_B]},
+    ],
+    continuation: {
+      files: [REPORT_FILE_B],
+      rounds: [{runs: ['r1'], trigger: 'explicit', reason: 'operator retry cut short'}],
+      of: 'e'.repeat(64),
+    },
+  });
+  const plan = continuationPlan(report, {...SUBJECT, planned});
+  assert.equal(plan.outcome, CONTINUATION_OUTCOME.INVESTIGATE,
+    'CUT_SHORT in r1 must not erase r0 spent automatic retry budget');
+  assert.deepEqual(plan.interrupted, [REPORT_FILE_B]);
+  assert.deepEqual(plan.spent, [REPORT_FILE_B]);
+});

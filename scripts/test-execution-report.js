@@ -547,7 +547,7 @@ function continuationPlan(report, {sha, tree, planned, allowDelta = false}) {
   if (owed.obligations.length > 0) return refuse(CONTINUATION_REFUSAL.OBLIGATION_OUTSTANDING);
   const outstanding = outstandingObligations(report, {sha});
   if (outstanding.files.length === 0) return refuse(CONTINUATION_REFUSAL.COMPLETE);
-  const spent = spentBudget(report, outstanding.failed, inSubject);
+  const spent = spentBudget(report, [...outstanding.failed, ...outstanding.interrupted], inSubject);
   return {
     outcome: outstanding.failed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ?
       CONTINUATION_OUTCOME.INVESTIGATE : CONTINUATION_OUTCOME.CONTINUE,
