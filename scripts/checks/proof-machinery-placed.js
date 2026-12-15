@@ -52,6 +52,7 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const stringSplit = Function.call.bind(String.prototype.split);
 const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringTrim = Function.call.bind(String.prototype.trim);
+const regExpTest = Function.call.bind(RegExp.prototype.test);
 const DRIVER_FILE_PREFIX = 'predecessor-driver-';
 const DRIVER_FILE_SUFFIX = '.mjs';
 const LIST_FILE_PREFIX = 'predecessor-files-';
@@ -65,6 +66,11 @@ const REPORT_MODULE = 'scripts/test-execution-report.js';
 const DISPATCH_GATE_MODULE = 'scripts/test-dispatch-gate.js';
 const ADMIT_FILE_TOKEN = 'dispatchGate.admitFile';
 const ADMIT_BOUNDS_CHECK_TOKEN = 'nextFileIndex >= fileCount';
+const SERIAL_REMOTE_LANE_CAP = 1;
+const TAP_RESULTS_DIR = '.tap/test-results';
+const TAP_RESULT_EXT = '.tap';
+const TAP_GREEN_LINE = /^ok /mu;
+const TAP_RED_LINE = /^not ok /mu;
 const PREDECESSOR_ARCHIVE_PATHS = Object.freeze(['package.json', 'scripts', 'src']);
 const OPTIONAL_ARCHIVE_PATHS = Object.freeze([
   'examples/service-data-affinity',
@@ -243,6 +249,30 @@ function predecessorNeedsSerialCap(predDir) {
     !stringIncludes(source, ADMIT_BOUNDS_CHECK_TOKEN);
 }
 
+function hasGreenTapResult(resultsRoots, file) {
+  for (let index = 0; index < resultsRoots.length; index += 1) {
+    const tapPath = path.join(resultsRoots[index], TAP_RESULTS_DIR, file + TAP_RESULT_EXT);
+    if (!fs.existsSync(tapPath)) continue;
+    const output = fs.readFileSync(tapPath, UTF8);
+    return regExpTest(TAP_GREEN_LINE, output) && !regExpTest(TAP_RED_LINE, output);
+  }
+  return false;
+}
+
+function withRemoteSerialCap(discover, serialCap) {
+  if (!serialCap) return discover;
+  const capOne = (machine) => (machine.controller ? machine :
+    {...machine, laneJobsCap: SERIAL_REMOTE_LANE_CAP});
+  return async (sha) => {
+    const fleet = await discover(sha);
+    return {
+      ...fleet,
+      machines: arrayMap(fleet.machines ?? [], capOne),
+      held: arrayMap(fleet.held ?? [], capOne),
+    };
+  };
+}
+
 export async function runPredecessorStagedPlacedFiles(files, {
   base, predDir, root, sha, env = process.env,
   write = (line) => process.stdout.write(`${line}${NEWLINE}`),
@@ -291,18 +321,20 @@ export async function runPredecessorStagedPlacedFiles(files, {
       prepared.requires,
     ),
     runLocal,
-    lastGreen: () => false,
+    lastGreen: (file) => hasGreenTapResult(runner.lastResultsRoots(root), file),
     predecessor,
   });
+  const merged = {
+    ...baseDeps,
+    commitAt: () => sha,
+    runLocalChild,
+    appendExecutionSection: report.appendExecutionSection,
+    write,
+    ...placement,
+  };
+  merged.discover = withRemoteSerialCap(merged.discover, predecessor.serialCap);
   try {
-    return await runPlacedTestFiles(files, {
-      ...baseDeps,
-      commitAt: () => sha,
-      runLocalChild,
-      appendExecutionSection: report.appendExecutionSection,
-      write,
-      ...placement,
-    });
+    return await runPlacedTestFiles(files, merged);
   } catch (error) {
     if (!(error instanceof requirements.PlacementRefusal)) throw error;
     return prerequisites.reportRefusals((text) => process.stdout.write(text), error.refusals);

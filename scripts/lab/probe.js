@@ -1371,7 +1371,7 @@ function assignByCost(costs, machines, setupMs) {
 }
 
 function jobsOn(machine, cost) {
-  const cap = machine.controller ? (machine.laneJobsCap ?? null) : remoteWorkerJobsCap(machine);
+  const cap = machine.laneJobsCap ?? (machine.controller ? null : remoteWorkerJobsCap(machine));
   return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 

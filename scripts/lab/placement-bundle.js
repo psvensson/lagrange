@@ -45,9 +45,9 @@ function safeName(name) {
 function bundleRefForCommit(root, commitSha, prefix, headSha, machineName, createdRefs) {
   if (commitSha === headSha) return GIT_REF_HEAD;
   bundleRefSeq += 1;
-  const candidateRef = `${PLACEMENT_CANDIDATE_REF_PREFIX}${prefix}${DASH}${process.pid}` +
-    `${DASH}${bundleRefSeq}${DASH}${safeName(machineName)}` +
-    `${DASH}${commitSha.slice(0, PLACEMENT_RUN_SHA_CHARACTERS)}`;
+  const candidateRef = `${PLACEMENT_CANDIDATE_REF_PREFIX}` +
+    `${commitSha.slice(0, PLACEMENT_RUN_SHA_CHARACTERS)}${DASH}${prefix}${DASH}${process.pid}` +
+    `${DASH}${bundleRefSeq}${DASH}${safeName(machineName)}`;
   const updated = gitAt(root, [GIT_CMD_UPDATE_REF, candidateRef, commitSha]);
   if (updated.status !== 0) throw new Error(`${ERROR_PREFIX.UPDATE_REF}${updated.status}`);
   createdRefs.push(candidateRef);

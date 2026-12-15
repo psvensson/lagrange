@@ -42,6 +42,7 @@ import {
   predecessorExecutionClosureIdentical,
 } from './proof-machinery-execution-closure.js';
 import {
+  buildPlacementContinuation,
   effectiveControllerAloneMs,
   isLargeTestBatch,
   isSingleHostAllowed,
@@ -470,12 +471,15 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say
   const env = {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections};
   const status = executePredecessorTests(predecessor, tests,
     {checkoutRoot, checkout, sha, tree, env, say});
+  const runs = report.readExecutionRuns(sections);
+  const continuation = buildPlacementContinuation(runs, tests, status);
   const execution = report.buildExecutionReport({
     candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
     producer: {kind: REPORT_PRODUCER.kind, id: `${REPORT_PRODUCER.idPrefix}${process.pid}`},
     commands: [{label: REPORT_LABEL, argv: process.argv, exitStatus: status}],
     planned: tests,
-    runs: report.readExecutionRuns(sections),
+    runs,
+    ...(continuation === null ? {} : {continuation}),
   });
   report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
   return report.executionReportProblems(execution, {sha,

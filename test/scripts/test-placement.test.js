@@ -672,7 +672,11 @@ test('an interrupted placed run stops every machine at once', async (t) => {
         return local;
       },
     });
-  `], {cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'], env: gitProcessEnvironment()});
+  `], {cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'], env: (() => {
+    const childEnv = gitProcessEnvironment();
+    delete childEnv.LAGRANGE_PLACEMENT_CHILD;
+    return childEnv;
+  })()});
   t.after(() => child.kill('SIGKILL'));
   let out = '';
   child.stdout.on('data', (chunk) => {

@@ -18,6 +18,8 @@
 //    hosts, allowing remaining healthy lab hosts to pick up unfinished files
 //    instead of dumping large work back onto the controller.
 
+import {createHash} from 'node:crypto';
+
 import {LANE_JOBS_CAP_ENV} from '../checks/test-resource-classification-constants.js';
 import {resolveThermalConcurrency} from '../checks/thermal-watchdog.js';
 import {readThermalHeadroom} from '../checks/wait-for-thermal-headroom.js';
@@ -91,6 +93,10 @@ const CUSTODY_REPORT_KIND = Object.freeze({
 });
 const WORKER_STARTED_LINE = /^(?:placement-pid=\d+|# test-files planned=\d+)/u;
 const MIN_DISTRIBUTABLE_FILES = 2;
+const SHA256_ALGORITHM = 'sha256';
+const HEX_DIGEST = 'hex';
+const CONTINUATION_EXPLICIT_TRIGGER = 'explicit';
+const CONTINUATION_EXPLICIT_REASON = 'placed-shard-recovery';
 
 function isPlacementChild(env = process.env) {
   return env?.[PLACEMENT_CHILD_ENV] === PLACEMENT_CHILD_VALUE;
@@ -544,6 +550,100 @@ function buildControllerAccounting(controllerShard, controllerStatus, controller
   }];
 }
 
+function isPassingSettledResult(result) {
+  return Boolean(result && result.ok === true && Number(result.assertions) > 0);
+}
+
+function settledResultsOfRun(run) {
+  if (run?.complete === true) return Array.isArray(run.results) ? run.results : [];
+  return Array.isArray(run?.settled) ? run.settled : [];
+}
+
+function failingOrUnsettledFilesOfRun(run) {
+  const passed = new Set();
+  const failed = new Set();
+  for (const result of settledResultsOfRun(run)) {
+    if (typeof result?.file !== 'string') continue;
+    if (isPassingSettledResult(result)) passed.add(result.file);
+    else failed.add(result.file);
+  }
+  for (const file of Array.isArray(run?.planned) ? run.planned : []) {
+    if (!passed.has(file)) failed.add(file);
+  }
+  return failed;
+}
+
+/**
+ * When a placed execution finished green (status 0) after earlier remote runs
+ * exited non-zero (host-environment misses verified on controller or thermal
+ * aborts absorbed by peers), build the honest explicit continuation declaration
+ * referencing those exact clearing runs so predecessor admission validates
+ * every prior failure and every clearing pass without forging any record.
+ * @param {Object[]} runs
+ * @param {string[]} planned
+ * @param {number} status
+ * @return {{of: string, files: string[], rounds: Array<{trigger: string, runs: string[]}>}|null}
+ */
+function collectFailingFiles(failedRuns) {
+  const failingFiles = new Set();
+  for (const run of failedRuns) {
+    for (const file of failingOrUnsettledFilesOfRun(run)) failingFiles.add(file);
+  }
+  return failingFiles;
+}
+
+function collectOutstandingFiles(prior, planned) {
+  const priorPassed = new Set();
+  const priorBad = new Set();
+  for (const run of prior) {
+    if (run?.complete !== true) {
+      for (const file of Array.isArray(run?.planned) ? run.planned : []) priorBad.add(file);
+    }
+    for (const result of settledResultsOfRun(run)) {
+      if (typeof result?.file !== 'string') continue;
+      if (isPassingSettledResult(result)) {
+        priorPassed.add(result.file);
+        priorBad.delete(result.file);
+      } else {
+        priorBad.add(result.file);
+      }
+    }
+  }
+  return planned.filter((file) => !priorPassed.has(file) || priorBad.has(file)).sort();
+}
+
+function isClearingRun(run, failingFiles) {
+  return run?.complete === true && run.exitStatus === 0 &&
+    Array.isArray(run.planned) && run.planned.length > 0 &&
+    run.planned.every((file) => failingFiles.has(file));
+}
+
+function buildPlacementContinuation(runs, planned, status) {
+  if (status !== 0 || !Array.isArray(runs) || runs.length < 2) return null;
+  const failedRuns = runs.filter((run) => run?.complete !== true || run.exitStatus !== 0);
+  if (failedRuns.length === 0) return null;
+  const failingFiles = collectFailingFiles(failedRuns);
+  const later = failingFiles.size > 0 ?
+    runs.filter((run) => isClearingRun(run, failingFiles)) : [];
+  if (later.length === 0) return null;
+  const laterIds = new Set(later.map((run) => run.runId));
+  const prior = runs.filter((run) => !laterIds.has(run?.runId));
+  const files = collectOutstandingFiles(prior, planned);
+  if (files.length === 0) return null;
+  const of = createHash(SHA256_ALGORITHM)
+    .update(JSON.stringify({planned, priorRuns: prior.map((run) => run?.runId)}))
+    .digest(HEX_DIGEST);
+  return {
+    of,
+    files,
+    rounds: [{
+      trigger: CONTINUATION_EXPLICIT_TRIGGER,
+      reason: CONTINUATION_EXPLICIT_REASON,
+      runs: later.map((run) => run.runId),
+    }],
+  };
+}
+
 export {
   ALLOW_SINGLE_HOST_ENV,
   CONTROLLER_RESERVE_MIN_HOSTS,
@@ -559,6 +659,7 @@ export {
   assertShardedCensusAllowed,
   assertSingleHostLabTestAllowed,
   buildControllerAccounting,
+  buildPlacementContinuation,
   classifyShardCustody,
   effectiveControllerAloneMs,
   formatHostAccountingLines,

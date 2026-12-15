@@ -970,3 +970,110 @@ test('runContinuousQueue re-checks file bounds after async admitFile wait so con
   assert.equal(out.results.length, 1);
   assert.equal(out.refusal, null);
 });
+
+test('buildPlacementContinuation admits cleared remote misses and thermal aborts through executionReportProblems and refuses uncleared failures', async () => {
+  const {buildPlacementContinuation} = await import('../../scripts/lab/placement-policy.js');
+  const sha = 'a'.repeat(40);
+  const tree = 'b'.repeat(40);
+  const checkout = {head: sha, tree, clean: true};
+  const planned = ['test/a.test.js', 'test/b.test.js', 'test/c.test.js', 'test/d.test.js'];
+  const pass = (file) => ({file, ok: true, assertions: 2, attempts: [{ok: true, assertions: 2}]});
+  const fail = (file) => ({file, ok: false, assertions: 1, attempts: [{ok: false, assertions: 1}]});
+
+  // Case 1: remote miss (exit 1) + thermal abort (exit 75) cleared by peer + controller runs.
+  const runs = [
+    {runId: 'remote-miss', complete: true, exitStatus: 1, checkout,
+      planned: ['test/a.test.js', 'test/b.test.js'],
+      results: [pass('test/a.test.js'), fail('test/b.test.js')]},
+    {runId: 'remote-hot', complete: true, exitStatus: 75, checkout,
+      planned: ['test/c.test.js', 'test/d.test.js'],
+      results: [pass('test/c.test.js')]},
+    {runId: 'peer-redistributed', complete: true, exitStatus: 0, checkout,
+      planned: ['test/d.test.js'],
+      results: [pass('test/d.test.js')]},
+    {runId: 'controller-rerun', complete: true, exitStatus: 0, checkout,
+      planned: ['test/b.test.js'],
+      results: [pass('test/b.test.js')]},
+  ];
+  const continuation = buildPlacementContinuation(runs, planned, 0);
+  assert.ok(continuation, 'produces explicit continuation for cleared non-zero remote runs');
+  const report = buildExecutionReport({
+    candidate: {sha, tree, clean: true, identity: null},
+    producer: {kind: 'test', id: 'test-1'},
+    commands: [{label: 'predecessor', argv: ['node'], exitStatus: 0}],
+    planned,
+    runs,
+    continuation,
+  });
+  assert.deepEqual(
+    executionReportProblems(report, {
+      sha, tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, requiredFiles: planned,
+    }).problems,
+    [],
+    'executionReportProblems admits cleared remote misses and thermal aborts',
+  );
+
+  // Case 2: status !== 0 (uncleared failure) returns null and is refused.
+  assert.equal(buildPlacementContinuation(runs, planned, 1), null);
+});
+
+test('remote machine laneJobsCap=1 scales placement load estimation and deadlines for serial predecessor shards', async () => {
+  const {placeTestFiles} = await import('../../scripts/lab/probe.js');
+  const costs = Array.from({length: 6}, (_, i) => ({
+    file: `test/serial-${i}.test.js`, ms: 60_000, jobs: 2, lane: 'ordinary', requires: [],
+  }));
+  const twoWorker = {...lab('host-a', 1), cores: 8, memKiB: 16 * 1024 * 1024};
+  const oneWorker = {...twoWorker, laneJobsCap: 1};
+  const [shardTwo] = placeTestFiles(costs, [twoWorker], {setupMs: 0});
+  const [shardOne] = placeTestFiles(costs, [oneWorker], {setupMs: 0});
+  assert.equal(shardOne.loadMs, shardTwo.loadMs * 2,
+    'laneJobsCap=1 doubles estimated wall time (and deadline) vs jobs=2');
+});
+
+test('runPredecessorStagedPlacedFiles records remote-only misses via lastGreen without throwing on unexported runner helpers', async (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-pred-lastgreen-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  fs.copyFileSync(path.join(REPO_ROOT, 'package.json'), path.join(scratch, 'package.json'));
+  fs.copyFileSync(path.join(REPO_ROOT, 'package-lock.json'), path.join(scratch, 'package-lock.json'));
+  const testDest = path.join(scratch, REMOTE_PASS_TEST);
+  fs.mkdirSync(path.dirname(testDest), {recursive: true});
+  fs.writeFileSync(testDest, 'import test from \'node:test\'; test(\'ok\', () => {});\n');
+  const tapDir = path.join(scratch, '.tap/test-results', path.dirname(REMOTE_PASS_TEST));
+  fs.mkdirSync(tapDir, {recursive: true});
+  fs.writeFileSync(
+    path.join(scratch, '.tap/test-results', `${REMOTE_PASS_TEST}.tap`),
+    `ok 1 - ${REMOTE_PASS_TEST}\n# time=5ms\n`,
+  );
+  const {runPredecessorStagedPlacedFiles} = await import('../../scripts/checks/proof-machinery-placed.js');
+  const recorded = [];
+  const status = await runPredecessorStagedPlacedFiles([REMOTE_PASS_TEST], {
+    base: 'a'.repeat(40),
+    predDir: REPO_ROOT,
+    root: scratch,
+    sha: 'b'.repeat(40),
+    env: {},
+    write: () => {},
+    placement: {
+      planCosts: (list) => list.map((file) => ({
+        file, ms: PLACEMENT_MIN_PLAN_MS, jobs: 1, lane: 'ordinary', requires: [],
+      })),
+      checkBase: () => 'a'.repeat(40),
+      controllerHeadroom: () => ({fit: false, reason: 'force-remote'}),
+      discover: async () => ({
+        machines: [{...lab('remote-miss-host', 1), gapsKey: 'k1'}],
+        held: [],
+        record: async (host, gapsKey, misses) => recorded.push({host, gapsKey, misses}),
+      }),
+      runRemote: (shard) => ({
+        done: Promise.resolve({
+          status: 1,
+          log: shard.files.map((file) => `not ok ${file} (1 assertions, 5ms)`).join('\n'),
+        }),
+      }),
+      runLocal: () => 0,
+      runLocalChild: () => ({done: Promise.resolve(0)}),
+    },
+  });
+  assert.equal(status, 0);
+  assert.deepEqual(recorded, [{host: 'remote-miss-host', gapsKey: 'k1', misses: [REMOTE_PASS_TEST]}]);
+});
