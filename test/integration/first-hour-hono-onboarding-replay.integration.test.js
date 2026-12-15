@@ -4,7 +4,7 @@
  * Exercises the exact documented developer journey from an empty directory
  * through the real CLI (`src/sea-entry.js`), real ComponentizeJS build (~13.3 MiB
  * WASM component), real single-node source server over live authenticated
- * PG-wire (bounded 1 MiB chunked `PUBLISH SERVICE ARTIFACT $1`), receipt-only
+ * PG-wire (bounded 256 KiB chunked `PUBLISH SERVICE ARTIFACT $1`), receipt-only
  * `service deploy` with server-derived non-default tenant (`postgres`) identity,
  * achieved readiness via `service inspect`, real authenticated Basic HTTP
  * invocation, live v0.1.0 -> v0.1.1 update at the same endpoint, negative wire
@@ -42,6 +42,8 @@ import {
 import {PG_ERROR_CODE} from '../../src/runtime/pgwire-protocol-constants.js';
 import {normalizeExternalServiceManifest} from
   '../../src/service/external-service-manifest.js';
+import {ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES} from
+  '../../src/service/artifact-payload-store-contract.js';
 import {createPortAllocator} from '../../src/test-helpers/port-allocator.js';
 import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 
@@ -60,7 +62,6 @@ const CLI_TIMEOUT_MS = scaleByMachineFactor(120_000);
 const SERVER_SHUTDOWN_TIMEOUT_MS = 15_000;
 const MIN_REAL_COMPONENT_BYTES = 1_048_576;
 const OVERSIZED_PGWIRE_BYTES = 17 * 1024 * 1024;
-const ONE_MIB = 1024 * 1024;
 
 const SERVICE_NAME = 'amounts';
 const VERSION_V1 = '0.1.0';
@@ -375,7 +376,7 @@ async function prepareReceiptOnlyDir(targetDir, sourceProjectDir) {
 }
 
 describe('first-hour Hono onboarding empty-directory replay', () => {
-  it('scaffolds, builds, publishes in bounded 1 MiB chunks, deploys v0.1.0 ' +
+  it('scaffolds, builds, publishes in bounded 256 KiB chunks, deploys v0.1.0 ' +
     'and updates to v0.1.1 over live PG-wire + Basic HTTP, and removes cleanly',
   {timeout: TEST_TIMEOUT_MS},
   async (t) => {
@@ -404,7 +405,9 @@ describe('first-hour Hono onboarding empty-directory replay', () => {
         v1WasmSize > MIN_REAL_COMPONENT_BYTES,
         `expected real >1 MiB Hono component, got ${v1WasmSize} bytes`,
       );
-      const expectedV1Chunks = Math.ceil(v1WasmSize / ONE_MIB);
+      const expectedV1Chunks = Math.ceil(
+        v1WasmSize / ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+      );
       assert.ok(expectedV1Chunks >= 2, `expected multi-chunk upload, got ${expectedV1Chunks}`);
 
       // Save v0.1.0 .lagrange build output before applying v0.1.1 edits.

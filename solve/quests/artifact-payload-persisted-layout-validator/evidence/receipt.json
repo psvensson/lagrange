@@ -1,0 +1,40 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "verifier": "subagent:d456f155-3832-4bed-8968-48b4e318606b",
+  "candidateCommit": "41ba15c5cff2f179b7440e152fcfe341bca4a6cc",
+  "productionFileDigests": {
+    "src/service/artifact-payload-store-contract.js": "871c985a9ef98e4556aeecd992487739778ab5287810154fbdc87f39ccb4242c",
+    "src/service/artifact-payload-store.js": "5984466b661e0d6f901066c55abc15c04ee453735bdacc54e1916ff6b924c7df"
+  },
+  "testFileDigests": {
+    "test/service/artifact-payload-persisted-layout.test.js": "b75c924f9830b0b453bcd0b7d75abe4ecd83d6782bf3049b0dcc9c83c9f949cb",
+    "test/integration/artifact-payload-durability.integration.test.js": "22b5fb048fd4ce185e43f2e05850a679a235226b959bf38ca99c8ed2c0e7ac5b",
+    "test/integration/first-hour-hono-onboarding-replay.integration.test.js": "8aafecb0c09cdcfa43ff4fbcd644ed862fa4228b5481b1ffefc53e33ca9b8d0a",
+    "test/transport/package-deployment-congestion-handoff.test.js": "bbc7873416fc5c52601df1bc4266847571772ac9e1ae34f13e73e35799690d34"
+  },
+  "receipts": [
+    {
+      "id": "v045-persisted-layout-red-on-baseline",
+      "passed": true,
+      "summary": "Reproduced on clean HEAD 41ba15c5cff2f179b7440e152fcfe341bca4a6cc using the Appendix A probe against v0.4.5 (9e176795ea91807c12f60d754b3c494dcbb94485): 262144 bytes passed; 262145, 524288, 1048576, and 1048577 bytes all failed cold load with artifact_payload_size_mismatch and same-digest put retry with artifact_payload_conflicting_payload while old reader, warm reuse, and fresh 256 KiB round trip succeeded."
+    },
+    {
+      "id": "single-layout-validator-verified-green",
+      "passed": true,
+      "summary": "Single store-owned layout validator (resolvePayloadChunkLayout in src/service/artifact-payload-store-contract.js) keeps 256 KiB for all new writes while verifying format-revision-1 (256 KiB and 1 MiB) sealed records, preserving same-digest idempotency across old/new publish clients, validating complete layout, per-chunk digests, total size, extra-chunk absence, and final digest, refusing layout mixing in abandoned/in-flight UPLOADING rows while allowing reclaim recovery, and preserving malformed/conflicting row refusals. Appendix A passes 5/5 sizes (cold=true, warm=true, retry=true, freshOK=true); artifact-payload-persisted-layout.test.js + artifact-payload-store.test.js 242/242 pass; owner-fact/parameterized/retry/seal-absence/congestion 597/597 pass; CLI service-pipeline-command.test.js 12/12 pass; ESLint 0 errors, complexity 1532/1532, unused-exports 1281/1281, file-size 18/21 src & 21/21 test, audit:shards pass."
+    },
+    {
+      "id": "public-publish-cold-activation-full-stop-verified",
+      "passed": true,
+      "summary": "test/integration/artifact-payload-durability.integration.test.js 6/6 pass: real >10 MiB ComponentizeJS WASI component published via publishArtifactThroughLifecycleSql to disposable on-disk SQLite, full stop (DB closed), reopened read-only on fresh empty-cache node owner, cold-activated and invoked in WasiComponentCellRuntime for both 256 KiB and persisted 1 MiB sealed records across old and new publish clients. test/integration/first-hour-hono-onboarding-replay.integration.test.js 1/1 pass: live >13.26 MiB Hono WASM component published in 51 bounded 256 KiB chunks over live PG-wire, replayed idempotently (v1ReplayAlreadySealed=true), deployed, invoked over Basic HTTP, updated to v0.1.1 (13.27 MiB, 51 chunks), invoked, and removed cleanly. test/transport/package-deployment-congestion-handoff.test.js 3/3 pass."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "verifier": "subagent:d456f155-3832-4bed-8968-48b4e318606b",
+      "verdict": "approve",
+      "summary": "Independent read-only review (subagent:d456f155-3832-4bed-8968-48b4e318606b) initially rejected 1 missing Number.isSafeInteger(request.chunkCount) guard in validateBeginRequest, then re-reviewed the repair and approved the complete candidate (all 6 production/test SHA-256 digests verified, 249/249 unit/congestion + 393/393 store/owner-fact + 26/26 lifecycle + 12/12 CLI + 6/6 durability full-stop tests, ESLint/complexity/file-size/unused-exports/shards/impact-contracts/quest-log-append-only clean, plus prior commit 41ba15c5c approved)."
+    }
+  ]
+}

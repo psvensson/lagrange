@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3085,
+    "ordinary": 3086,
     "cpu-heavy": 6,
     "external-toolchain": 38,
     "exclusive": 4
   },
-  "censusSize": 3133,
-  "digest": "fnv1a32-24c5db74",
+  "censusSize": 3134,
+  "digest": "fnv1a32-be13dc04",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2833,6 +2833,7 @@
     "test/service/adapters/adapter-conformance.test.js": "ordinary",
     "test/service/artifact-payload-internalization.test.js": "ordinary",
     "test/service/artifact-payload-parameterized-write-and-transient.test.js": "ordinary",
+    "test/service/artifact-payload-persisted-layout.test.js": "ordinary",
     "test/service/artifact-payload-publish-client-retry.test.js": "ordinary",
     "test/service/artifact-payload-seal-follower-absence.test.js": "ordinary",
     "test/service/artifact-payload-store-owner-fact-read.test.js": "ordinary",

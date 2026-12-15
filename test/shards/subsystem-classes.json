@@ -16,7 +16,7 @@
     "query-sql": 265,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 197,
+    "services-runtime": 198,
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
@@ -25,10 +25,10 @@
     "transport-messaging": 129,
     "wasm-toolchain": 75
   },
-  "censusSize": 3133,
-  "digest": "fnv1a32-9ef2845b",
+  "censusSize": 3134,
+  "digest": "fnv1a32-b5211242",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-5f4df0dd",
+  "observationDigest": "fnv1a32-a00fe04f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2853,6 +2853,7 @@
     "test/service/adapters/adapter-conformance.test.js": "services-runtime",
     "test/service/artifact-payload-internalization.test.js": "services-runtime",
     "test/service/artifact-payload-parameterized-write-and-transient.test.js": "services-runtime",
+    "test/service/artifact-payload-persisted-layout.test.js": "services-runtime",
     "test/service/artifact-payload-publish-client-retry.test.js": "services-runtime",
     "test/service/artifact-payload-seal-follower-absence.test.js": "services-runtime",
     "test/service/artifact-payload-store-owner-fact-read.test.js": "services-runtime",
@@ -14438,6 +14439,7 @@
     "test/integration/first-hour-hono-onboarding-replay.integration.test.js": {
       "files": [
         "src/sea-entry.js",
+        "src/service/artifact-payload-store-contract.js",
         "src/service/external-service-manifest.js"
       ]
     },
@@ -37295,6 +37297,13 @@
       ]
     },
     "test/service/artifact-payload-parameterized-write-and-transient.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/service/artifact-payload-store.js"
+      ]
+    },
+    "test/service/artifact-payload-persisted-layout.test.js": {
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
         "src/bootstrap/system-table-schemas-constants.js",

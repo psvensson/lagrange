@@ -1,0 +1,41 @@
+{
+  "schema": "solve-quest/2",
+  "id": "artifact-payload-persisted-layout-validator",
+  "class": "fix",
+  "statement": "Preserve 256 KiB chunk sizing for all new artifact payload writes while unifying persisted chunk-layout validation in a single store-owned layout validator that verifies earlier format-revision-1 (1 MiB) and current (256 KiB) sealed records, preserves same-digest idempotency for valid sealed payloads across old and new publish clients where supported, validates complete layout geometry, per-chunk digests, total size, extra-chunk absence, and final digest, refuses mixing chunk layouts in in-flight/abandoned uploads while allowing reclaim recovery, preserves malformed and conflicting row refusals, and verifies the public publish path and cold activation after a full stop with a real >256 KiB service on disposable data while retaining the congestion test.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/artifact-payload-persisted-layout-validator/evidence/receipt.json",
+      "requiredReceipts": [
+        "v045-persisted-layout-red-on-baseline",
+        "single-layout-validator-verified-green",
+        "public-publish-cold-activation-full-stop-verified",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "keep-256kib-new-writes",
+      "statement": "All new writes (putPayload, beginStagedPayload, putStagedChunk, sealStagedPayload, publishArtifactThroughLifecycleSql) keep ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES = 256 KiB so Raft AppendEntries frames remain below the transport high-water mark and the congestion test stays green."
+    },
+    {
+      "id": "single-store-owned-layout-validator",
+      "statement": "One store-owned layout validator resolves and validates stored chunk layouts deterministically without dual-source fallback reads, verifying complete layout geometry, canonical base64, per-chunk digests, total size, extra-chunk absence, and final assembled SHA-256 digest."
+    },
+    {
+      "id": "no-mixed-upload-layouts-and-preserve-refusals",
+      "statement": "In-flight and abandoned UPLOADING rows never mix chunk layouts across writes; cross-layout begin/chunk/seal on an UPLOADING row fails closed while reclaimAbandonedUploads cleans up abandoned uploads cleanly. Malformed and conflicting rows continue to fail closed typed."
+    },
+    {
+      "id": "real-service-full-stop-cold-activation",
+      "statement": "Exercise the public publish path and cold activation after a full stop on disposable storage with a real >256 KiB WASM service, covering old and new publish clients where supported and retaining test/transport/package-deployment-congestion-handoff.test.js."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity"
+  ],
+  "sealedAt": "41ba15c5cff2f179b7440e152fcfe341bca4a6cc"
+}

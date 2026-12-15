@@ -4,6 +4,8 @@
  */
 
 import {createHash} from 'node:crypto';
+import {ARTIFACT_PAYLOAD_STATE} from
+  '../bootstrap/system-table-artifact-schema-definitions.js';
 import {
   extractTransientWriteRetryAfterMs,
   isTransientWriteFailure,
@@ -17,10 +19,17 @@ const ARTIFACT_PAYLOAD_KIB = 1024;
 // ~1.34 MiB wire) stays strictly below SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES
 // (1.75 MiB) so concurrent BACKGROUND control-plane writes (service_revisions,
 // service_packages) and user SQL RPCs are never backpressured by artifact
-// replication. Pre-GA 0.x clusters use this single canonical chunk layout
-// (rolling upgrades across 0.x chunk sizes are explicitly unsupported).
+// replication. All new writes use 256 KiB; the store's single layout validator
+// also verifies earlier format-revision-1 (1 MiB) sealed records and preserves
+// same-digest idempotency without mixing chunk layouts into any upload.
 const ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES =
   256 * ARTIFACT_PAYLOAD_KIB;
+const ARTIFACT_PAYLOAD_ONE_MIB_CHUNK_SIZE_BYTES =
+  ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
+const ARTIFACT_PAYLOAD_SUPPORTED_SEALED_CHUNK_SIZES_BYTES = Object.freeze([
+  ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+  ARTIFACT_PAYLOAD_ONE_MIB_CHUNK_SIZE_BYTES,
+]);
 const ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES =
   256 * ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
 const ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS = 32;
@@ -191,6 +200,31 @@ function buildChunkLayout(buffer, chunkSizeBytes) {
   return chunks;
 }
 
+function resolveSupportedSealedChunkSizes(chunkSizeBytes) {
+  return chunkSizeBytes === ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES ?
+    ARTIFACT_PAYLOAD_SUPPORTED_SEALED_CHUNK_SIZES_BYTES :
+    Object.freeze([chunkSizeBytes]);
+}
+
+function resolvePayloadChunkLayout(totalSize, chunkCount, allowedChunkSizesBytes) {
+  const parsedTotalSize = parseNonNegativeInt(totalSize);
+  const parsedChunkCount = parseNonNegativeInt(chunkCount);
+  if (parsedTotalSize === null || parsedTotalSize < 1 ||
+      parsedChunkCount === null || parsedChunkCount < 1) {
+    return null;
+  }
+  for (const candidateChunkSize of allowedChunkSizesBytes) {
+    if (Math.ceil(parsedTotalSize / candidateChunkSize) === parsedChunkCount) {
+      return Object.freeze({
+        chunkCount: parsedChunkCount,
+        chunkSizeBytes: candidateChunkSize,
+        totalSize: parsedTotalSize,
+      });
+    }
+  }
+  return null;
+}
+
 function expectedChunkSize(totalSize, chunkCount, chunkSizeBytes, chunkNumber) {
   return chunkNumber < chunkCount - 1 ?
     chunkSizeBytes :
@@ -230,10 +264,14 @@ function decodeCanonicalBase64(chunkBytes, chunkSize, chunkNumber, payloadDigest
   return decoded;
 }
 
-function payloadIdentityConflicts(row, identity) {
+function payloadCoreIdentityConflicts(row, identity) {
   return row.artifact_digest !== identity.artifactDigest ||
     row.media_type !== identity.mediaType ||
-    Number(row.total_size) !== identity.totalSize ||
+    Number(row.total_size) !== identity.totalSize;
+}
+
+function payloadIdentityConflicts(row, identity) {
+  return payloadCoreIdentityConflicts(row, identity) ||
     Number(row.chunk_count) !== identity.chunkCount;
 }
 
@@ -278,7 +316,12 @@ function requireMediaType(mediaType) {
   return mediaType;
 }
 
-function validateBeginRequest(request, chunkSizeBytes, maxPayloadBytes) {
+function validateBeginRequest(
+  request,
+  chunkSizeBytes,
+  maxPayloadBytes,
+  supportedChunkSizesBytes = resolveSupportedSealedChunkSizes(chunkSizeBytes),
+) {
   if (!isDigestString(request.payloadDigest) ||
       !isDigestString(request.artifactDigest)) {
     failTyped(
@@ -298,18 +341,23 @@ function validateBeginRequest(request, chunkSizeBytes, maxPayloadBytes) {
       {maxPayloadBytes, totalSize},
     );
   }
-  const expectedCount = Math.ceil(totalSize / chunkSizeBytes);
-  if (!Number.isSafeInteger(request.chunkCount) ||
-      request.chunkCount !== expectedCount) {
+  const expectedWriteChunkCount = Math.ceil(totalSize / chunkSizeBytes);
+  const matchedLayout = Number.isSafeInteger(request.chunkCount) ?
+    resolvePayloadChunkLayout(
+      totalSize, request.chunkCount, supportedChunkSizesBytes,
+    ) :
+    null;
+  if (!matchedLayout) {
     failTyped(
       ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
       ARTIFACT_PAYLOAD_MESSAGE.CHUNK_COUNT_INVALID,
-      {chunkCount: request.chunkCount, expectedChunkCount: expectedCount},
+      {chunkCount: request.chunkCount, expectedChunkCount: expectedWriteChunkCount},
     );
   }
   return {
     artifactDigest: request.artifactDigest,
     chunkCount: request.chunkCount,
+    expectedWriteChunkCount,
     mediaType,
     payloadDigest: request.payloadDigest,
     totalSize,
@@ -526,6 +574,126 @@ function requireVerifiedChunkBytes(chunkRow, chunkNumber, payloadDigest, layout)
   return decoded;
 }
 
+function assertWriteLayoutChunkCount(identity) {
+  if (identity.chunkCount !== identity.expectedWriteChunkCount) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_COUNT_INVALID,
+      {
+        chunkCount: identity.chunkCount,
+        expectedChunkCount: identity.expectedWriteChunkCount,
+      },
+    );
+  }
+}
+
+function assertSealedRowSealMatches(payloadRow, request, supportedChunkSizesBytes) {
+  if (!resolvePayloadChunkLayout(
+    payloadRow.total_size, payloadRow.chunk_count, supportedChunkSizesBytes,
+  )) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_SIZE_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_SIZE_MISMATCH,
+      {
+        expectedChunkCount: Number(payloadRow.chunk_count),
+        payloadDigest: request.payloadDigest,
+        totalSize: Number(payloadRow.total_size),
+      },
+    );
+  }
+  if (request.chunkCount !== undefined && !resolvePayloadChunkLayout(
+    payloadRow.total_size, request.chunkCount, supportedChunkSizesBytes,
+  )) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {payloadDigest: request.payloadDigest},
+    );
+  }
+}
+
+function assertSealRowMatches(payloadRow, request, supportedChunkSizesBytes) {
+  const coreMismatch =
+    payloadRow.artifact_digest !== request.artifactDigest ||
+    (request.totalSize !== undefined &&
+      Number(payloadRow.total_size) !== request.totalSize) ||
+    (request.mediaType !== undefined &&
+      payloadRow.media_type !== request.mediaType);
+  if (coreMismatch) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {payloadDigest: request.payloadDigest},
+    );
+  }
+  if (payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED) {
+    assertSealedRowSealMatches(payloadRow, request, supportedChunkSizesBytes);
+    return;
+  }
+  if (request.chunkCount !== undefined &&
+      Number(payloadRow.chunk_count) !== request.chunkCount) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {payloadDigest: request.payloadDigest},
+    );
+  }
+}
+
+function assertChunkRowFitsPayload(
+  payloadRow,
+  chunk,
+  writeChunkSizeBytes,
+  supportedChunkSizesBytes,
+) {
+  if (payloadRow.artifact_digest !== chunk.artifactDigest) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {artifactDigest: chunk.artifactDigest, payloadDigest: chunk.payloadDigest},
+    );
+  }
+  const allowedChunkSizes = payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED ?
+    supportedChunkSizesBytes :
+    [writeChunkSizeBytes];
+  const layout = resolvePayloadChunkLayout(
+    payloadRow.total_size, payloadRow.chunk_count, allowedChunkSizes,
+  );
+  if (!layout) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {payloadDigest: chunk.payloadDigest},
+    );
+  }
+  if (chunk.chunkNumber >= layout.chunkCount) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_NUMBER_INVALID,
+      {
+        chunkCount: layout.chunkCount,
+        chunkNumber: chunk.chunkNumber,
+        payloadDigest: chunk.payloadDigest,
+      },
+    );
+  }
+  const expectedSize = expectedChunkSize(
+    layout.totalSize, layout.chunkCount, layout.chunkSizeBytes, chunk.chunkNumber,
+  );
+  if (chunk.chunkSize !== expectedSize) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_MISMATCH,
+      {
+        chunkNumber: chunk.chunkNumber,
+        chunkSize: chunk.chunkSize,
+        expectedSize,
+        payloadDigest: chunk.payloadDigest,
+      },
+    );
+  }
+}
+
 export {
   ARTIFACT_PAYLOAD_BASE64_ENCODING,
   ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
@@ -535,6 +703,9 @@ export {
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ARTIFACT_PAYLOAD_MESSAGE,
   ArtifactPayloadStoreError,
+  assertChunkRowFitsPayload,
+  assertSealRowMatches,
+  assertWriteLayoutChunkCount,
   buildChunkLayout,
   expectedChunkSize,
   failTransientWriteIfRetryable,
@@ -543,9 +714,12 @@ export {
   newestSealedFirst,
   oldestUploadingFirst,
   parseNonNegativeInt,
+  payloadCoreIdentityConflicts,
   payloadIdentityConflicts,
   projectPayloadRow,
   requireVerifiedChunkBytes,
+  resolvePayloadChunkLayout,
+  resolveSupportedSealedChunkSizes,
   sha256DigestOf,
   sqlLiteral,
   validateBeginRequest,

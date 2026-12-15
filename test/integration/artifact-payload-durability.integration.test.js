@@ -151,6 +151,9 @@ const SECURITY_CONTEXT = Object.freeze({
   tenantId: 'tenant-a',
 });
 const TOP_N = 1;
+const PRIOR_FORMAT_V1_CHUNK_SIZE_BYTES = 1024 * 1024;
+const FULL_STOP_DB_FILE = 'persisted-artifact-store.sqlite';
+const FULL_STOP_PRIOR_DB_FILE = 'persisted-prior-v1-artifact-store.sqlite';
 const EMIT_BUDGET = 8;
 const RUN_ARGUMENTS_JSON = JSON.stringify({topN: TOP_N});
 const COLUMN_NAME = Object.freeze({ID: 'id', LABEL: 'label', SCORE: 'score'});
@@ -333,8 +336,8 @@ function createCatalogGateway(timeline) {
 // Real-schema SQLite behind the store's executeInternal contract ($n
 // placeholders in, opaque participant failures out), with the guarded
 // seal UPDATE recorded on the shared timeline.
-function createStoreDatabase(timeline) {
-  const database = new Database(':memory:');
+function createStoreDatabase(timeline, dbFilePath = ':memory:') {
+  const database = new Database(dbFilePath);
   for (const schema of [
     ARTIFACT_PAYLOADS_SCHEMA,
     ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
@@ -366,6 +369,18 @@ function createStoreDatabase(timeline) {
     }
   };
   return {database, executeInternal};
+}
+
+function reopenReadOnlyStoreDatabase(dbFilePath) {
+  const database = new Database(dbFilePath, {readonly: true});
+  const readSql = async (sql) => database.prepare(sql).all();
+  const store = createArtifactPayloadStore({
+    executeInternal: async () => {
+      throw new Error('unexpected write during cold read-only recovery');
+    },
+    readLeaderRows: createCaughtUpLeaderReader(async (_table, sql) => readSql(sql)),
+  });
+  return {database, store};
 }
 
 // One node's production owner composition: a fresh resolver with its
@@ -625,5 +640,141 @@ describe('artifact payload durability across nodes', () => {
       await listCacheFiles(fixture.cacheDir.TAMPERED), [],
       'a failed verification never populates the node cache',
     );
+  });
+
+  it('recovers and cold-activates a >256 KiB real service after a full stop ' +
+    'for both 256 KiB and persisted 1 MiB sealed records across old/new publish clients',
+  async () => {
+    assert.ok(
+      fixture.componentBytes.length > PRIOR_FORMAT_V1_CHUNK_SIZE_BYTES,
+      `expected real >1 MiB component, got ${fixture.componentBytes.length} bytes`,
+    );
+    const verifyColdActivation = async (dbFilePath, expectedChunks, cacheName) => {
+      const reopened = reopenReadOnlyStoreDatabase(dbFilePath);
+      try {
+        const lookup = await reopened.store.findSealedPayloadByArtifactDigest(
+          fixture.artifactDigest,
+        );
+        assert.equal(lookup.found, true);
+        assert.equal(lookup.payload.chunkCount, expectedChunks);
+        const coldOwner = composeNodeOwner(
+          fixture.catalogOwner, path.join(fixture.tempRoot, cacheName), reopened.store,
+        );
+        const loaded = await coldOwner.loadComponentArtifact(fixture.loadTarget);
+        assert.ok(Buffer.from(loaded.bytes).equals(fixture.componentBytes));
+        const runtime = new WasiComponentCellRuntime();
+        await runtime.start(Object.freeze({
+          budgets: CELL_BUDGETS,
+          bytes: new Uint8Array(loaded.bytes),
+          capabilities: [],
+          exportName: RUN_EXPORT,
+          serviceId: `${SERVICE_ID}-${cacheName}`,
+          world: WORLD_NAME,
+        }));
+        try {
+          const outcome = await runtime.invoke(
+            `${SERVICE_ID}-${cacheName}`,
+            [RUN_ROW_VALUES.map(typedRunRow), RUN_ARGUMENTS_JSON],
+            () => [], () => {}, () => {},
+            {
+              callContext: {emitBudget: EMIT_BUDGET, nestedCallBudget: 0, onCallBounded: false},
+              exportName: RUN_EXPORT,
+            },
+          );
+          assert.deepEqual(JSON.parse(outcome.value).kept, EXPECTED_KEPT);
+        } finally {
+          await runtime.stop(`${SERVICE_ID}-${cacheName}`);
+        }
+      } finally {
+        reopened.database.close();
+      }
+    };
+
+    // 1. Public publish path at 256 KiB -> full stop -> cold activation.
+    const newDbPath = path.join(fixture.tempRoot, FULL_STOP_DB_FILE);
+    const newDb = createStoreDatabase([], newDbPath);
+    const newStore = createArtifactPayloadStore({
+      executeInternal: newDb.executeInternal,
+      readLeaderRows: createCaughtUpLeaderReader(selectRowsThrough(newDb.executeInternal)),
+    });
+    const newOwner = composeNodeOwner(
+      fixture.catalogOwner, path.join(fixture.tempRoot, 'cache-new-publish'), newStore,
+    );
+    const executeOn = (owner) => async (_statement, parameters) => {
+      const res = await owner.execute(
+        SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+        JSON.parse(parameters[0]),
+        SECURITY_CONTEXT,
+      );
+      assert.equal(res.success, true, JSON.stringify(res));
+      return res;
+    };
+    const publishedNew = await publishArtifactThroughLifecycleSql({
+      artifactDigest: fixture.artifactDigest,
+      bytes: fixture.componentBytes,
+      execute: executeOn(newOwner),
+      manifest: serviceManifest(fixture.artifactDigest),
+      mediaType: WASM_MEDIA_TYPE,
+    });
+    const expectedNewChunks = Math.ceil(
+      fixture.componentBytes.length / ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+    );
+    assert.equal(publishedNew.chunkCount, expectedNewChunks);
+    // Old 1 MiB publish client replays idempotently against already-sealed 256 KiB record.
+    const oldReplayOnNew = await publishArtifactThroughLifecycleSql({
+      artifactDigest: fixture.artifactDigest,
+      bytes: fixture.componentBytes,
+      chunkSizeBytes: PRIOR_FORMAT_V1_CHUNK_SIZE_BYTES,
+      execute: executeOn(newOwner),
+      manifest: serviceManifest(fixture.artifactDigest),
+      mediaType: WASM_MEDIA_TYPE,
+    });
+    assert.equal(oldReplayOnNew.alreadySealed, true);
+    newDb.database.close();
+    await verifyColdActivation(newDbPath, expectedNewChunks, 'cold-new-256k');
+
+    // 2. Prior v0.4.5 (1 MiB) sealed disk record -> full stop -> candidate cold activation.
+    const priorDbPath = path.join(fixture.tempRoot, FULL_STOP_PRIOR_DB_FILE);
+    const priorDb = createStoreDatabase([], priorDbPath);
+    const priorStore = createArtifactPayloadStore({
+      chunkSizeBytes: PRIOR_FORMAT_V1_CHUNK_SIZE_BYTES,
+      executeInternal: priorDb.executeInternal,
+      readLeaderRows: createCaughtUpLeaderReader(selectRowsThrough(priorDb.executeInternal)),
+    });
+    const priorOwner = composeNodeOwner(
+      fixture.catalogOwner, path.join(fixture.tempRoot, 'cache-prior-publish'), priorStore,
+    );
+    const publishedPrior = await publishArtifactThroughLifecycleSql({
+      artifactDigest: fixture.artifactDigest,
+      bytes: fixture.componentBytes,
+      chunkSizeBytes: PRIOR_FORMAT_V1_CHUNK_SIZE_BYTES,
+      execute: executeOn(priorOwner),
+      manifest: serviceManifest(fixture.artifactDigest),
+      mediaType: WASM_MEDIA_TYPE,
+    });
+    const expectedPriorChunks = Math.ceil(
+      fixture.componentBytes.length / PRIOR_FORMAT_V1_CHUNK_SIZE_BYTES,
+    );
+    assert.equal(publishedPrior.chunkCount, expectedPriorChunks);
+    // Candidate 256 KiB store replays idempotently against the persisted 1 MiB record.
+    const candidateOverPrior = createArtifactPayloadStore({
+      executeInternal: priorDb.executeInternal,
+      readLeaderRows: createCaughtUpLeaderReader(selectRowsThrough(priorDb.executeInternal)),
+    });
+    const candidateOwner = composeNodeOwner(
+      fixture.catalogOwner, path.join(fixture.tempRoot, 'cache-candidate-replay'),
+      candidateOverPrior,
+    );
+    const newReplayOnPrior = await publishArtifactThroughLifecycleSql({
+      artifactDigest: fixture.artifactDigest,
+      bytes: fixture.componentBytes,
+      execute: executeOn(candidateOwner),
+      manifest: serviceManifest(fixture.artifactDigest),
+      mediaType: WASM_MEDIA_TYPE,
+    });
+    assert.equal(newReplayOnPrior.alreadySealed, true);
+    assert.equal(newReplayOnPrior.chunkCount, expectedPriorChunks);
+    priorDb.database.close();
+    await verifyColdActivation(priorDbPath, expectedPriorChunks, 'cold-prior-1m');
   });
 });
