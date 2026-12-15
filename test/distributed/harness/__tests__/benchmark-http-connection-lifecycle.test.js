@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import diagnosticsChannel from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 
 import {test} from '../../../../src/test-helpers/tap.js';
 import {
@@ -473,6 +475,189 @@ test('negative control: genuine mid-flight transport reset surfaces TERMINAL_FAI
     await sharedClient.end();
     await server.close();
     fs.rmSync(evidenceDir, {recursive: true, force: true});
+  }
+});
+
+test('regression: repeated keep-alive reuse with default idleSocketTimeoutMs does not leak close listeners or emit MaxListenersExceededWarning', async () => {
+  const server = await startTrackedHttpServer({
+    keepAliveTimeoutMs: LONG_KEEPALIVE_MS,
+    async onRequest(req, res) {
+      await readJsonRequestBody(req);
+      res.writeHead(200, {'content-type': 'application/json', 'keep-alive': 'timeout=5'});
+      res.end(JSON.stringify({ok: true}));
+    },
+  });
+  const warnings = [];
+  const onWarning = (warning) => arrayPush(warnings, warning);
+  let observedSocket = null;
+  const onClientReq = ({request}) => {
+    request.once('socket', (sock) => {
+      if (!observedSocket) observedSocket = sock;
+    });
+  };
+  process.on('warning', onWarning);
+  diagnosticsChannel.subscribe('http.client.request.created', onClientReq);
+  const client = createHttpServiceClient({host: LOCALHOST, port: server.port});
+  try {
+    let closeListenersAfterFirst = null;
+    for (let i = 1; i <= 15; i += 1) {
+      const res = await client.postJson(RISK_DECISION_PATH, {seq: i});
+      assert.equal(res.statusCode, 200);
+      if (i === 1) {
+        assert.ok(observedSocket, 'captured underlying keep-alive client socket');
+        closeListenersAfterFirst = observedSocket.listenerCount('close');
+      }
+    }
+    assert.equal(server.getConnectionCount(), 1, 'all 15 requests reused one keep-alive socket');
+    const maxListenerWarnings = arrayFilter(
+      warnings, (w) => w?.name === 'MaxListenersExceededWarning',
+    );
+    assert.equal(maxListenerWarnings.length, 0, 'zero MaxListenersExceededWarning emitted');
+    const closeListenersAfterFifteen = observedSocket.listenerCount('close');
+    assert.equal(
+      closeListenersAfterFifteen, closeListenersAfterFirst,
+      'close listener count on reused keep-alive socket remains constant and bounded',
+    );
+    const retired = await client.retireIdleSockets();
+    assert.equal(retired.retiredSockets, 1);
+  } finally {
+    process.removeListener('warning', onWarning);
+    diagnosticsChannel.unsubscribe('http.client.request.created', onClientReq);
+    await client.end();
+    await server.close();
+  }
+});
+
+test('regression: multi-request trace failing on request #2 does not destroy reused keep-alive socket S1 owned by a healthy concurrent sibling, and mid-connect retirement fails closed', async () => {
+  let siblingOnS1Arrived = null;
+  let releaseSiblingOnS1 = null;
+  const siblingArrivedPromise = new Promise((resolve) => {
+    siblingOnS1Arrived = resolve;
+  });
+  const siblingGatePromise = new Promise((resolve) => {
+    releaseSiblingOnS1 = resolve;
+  });
+  const serverSockets = [];
+  const server = await startTrackedHttpServer({
+    keepAliveTimeoutMs: LONG_KEEPALIVE_MS,
+    async onRequest(req, res) {
+      const body = await readJsonRequestBody(req);
+      if (body?.tag === 'trace-a-req1') {
+        arrayPush(serverSockets, req.socket);
+        res.writeHead(200, {'content-type': 'application/json', 'keep-alive': 'timeout=5'});
+        res.end(JSON.stringify({ok: true, step: 1}));
+        return;
+      }
+      if (body?.tag === 'sibling-reusing-s1') {
+        assert.equal(
+          req.socket, serverSockets[0],
+          'healthy sibling must reuse the exact keep-alive socket S1 from trace A request #1',
+        );
+        siblingOnS1Arrived();
+        await siblingGatePromise;
+        res.writeHead(200, {'content-type': 'application/json', 'keep-alive': 'timeout=5'});
+        res.end(JSON.stringify({ok: true, step: 'sibling'}));
+        return;
+      }
+      if (body?.tag === 'trace-a-req2-drop') {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(404).end();
+    },
+  });
+  const registry = createBenchmarkConnectionRegistry();
+  const factory = createTrackedHttpServiceClientFactory(
+    (opts) => createHttpServiceClient({...opts, idleSocketTimeoutMs: null}),
+    registry,
+  );
+  const sharedClient = factory({
+    host: LOCALHOST, port: server.port, logicalEndpoint: '10.0.0.2:5432',
+  });
+  try {
+    await sharedClient.connect();
+    let releaseReq2Start = null;
+    const req2StartPromise = new Promise((resolve) => {
+      releaseReq2Start = resolve;
+    });
+    const outcomeAdapter = createBenchmarkOutcomeAdapter({
+      async executeTransaction(op) {
+        if (op.kind === 'two-step-trace') {
+          await sharedClient.postJson(RISK_DECISION_PATH, {tag: 'trace-a-req1'});
+          await req2StartPromise;
+          await sharedClient.postJson(RISK_DECISION_PATH, {tag: 'trace-a-req2-drop'});
+          return {done: true};
+        }
+        const res = await sharedClient.postJson(RISK_DECISION_PATH, {tag: op.tag});
+        return res.json;
+      },
+    }, registry);
+
+    // Start trace A: request #1 succeeds on S1, returning S1 to freeSockets, then pauses before req #2
+    const traceAPromise = outcomeAdapter.executeTransaction({
+      opId: 'measurement:10:1', kind: 'two-step-trace',
+    });
+    // Wait briefly for req #1 to complete and return S1 to freeSockets
+    await sleepMs(SMALL_PAUSE_MS);
+    assert.equal(server.getConnectionCount(), 1);
+
+    // Start healthy sibling B: reuses S1 and waits on server gate
+    const siblingBPromise = outcomeAdapter.executeTransaction({
+      opId: 'measurement:11:1', kind: 'sibling', tag: 'sibling-reusing-s1',
+    });
+    await siblingArrivedPromise;
+    assert.equal(server.getConnectionCount(), 1, 'sibling B reused S1 without opening a new socket');
+
+    // Now let trace A send request #2 (opens S2 and hits mid-flight socket reset)
+    releaseReq2Start();
+    let traceAError = null;
+    try {
+      await traceAPromise;
+    } catch (err) {
+      traceAError = err;
+    }
+    assert.ok(traceAError, 'trace A request #2 must fail with transport reset');
+    assert.equal(
+      registry.destroyed, 1,
+      'only failed request #2 is counted as destroyed (completed request #1 is skipped)',
+    );
+
+    // Release sibling B on S1: must complete cleanly without collateral socket hang up
+    releaseSiblingOnS1();
+    const siblingResult = await siblingBPromise;
+    assert.equal(siblingResult.outcome, OPERATION_OUTCOME.COMMITTED);
+    assert.equal(siblingResult.result.step, 'sibling');
+
+    // Also verify mid-connect unsettled HTTP client fails closed and mock without retireIdleSockets reports 0
+    let releaseConnect = null;
+    const connectGate = new Promise((resolve) => {
+      releaseConnect = resolve;
+    });
+    const connectRegistry = createBenchmarkConnectionRegistry();
+    const pendingConnectFactory = createTrackedHttpServiceClientFactory(() => ({
+      connect: () => connectGate,
+      requestJson: async () => ({statusCode: 200, json: {}}),
+      end: async () => {},
+      destroy: () => {},
+    }), connectRegistry);
+    const pendingClient = pendingConnectFactory({host: LOCALHOST, port: 19999});
+    const connectPromise = pendingClient.connect();
+    await assert.rejects(
+      () => connectRegistry.retireIdleHttpConnections(),
+      isRetireInFlightFault,
+      'retireIdleHttpConnections fails closed while HTTP client connect() is still unsettled',
+    );
+    releaseConnect();
+    await connectPromise;
+    const mockRetire = await connectRegistry.retireIdleHttpConnections();
+    assert.deepEqual(
+      mockRetire, {retiredClients: 0, retiredSockets: 0, timedOutSockets: 0},
+      'mock HTTP client without retireIdleSockets does not increment retiredClients',
+    );
+    await pendingClient.end();
+  } finally {
+    await sharedClient.end();
+    await server.close();
   }
 });
 

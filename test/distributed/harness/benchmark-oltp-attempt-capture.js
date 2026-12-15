@@ -282,8 +282,7 @@ function assertNoUnsettledHttpRequests(registry, httpConnections) {
 async function retireRegistryIdleHttpConnections(registry, options = {}) {
   const httpConnections = [];
   for (const connection of registry.connections) {
-    if (connection.family === WIRE_FAMILY.HTTP_SERVICE &&
-        connection.inner && !connection.destroyed) {
+    if (connection.family === WIRE_FAMILY.HTTP_SERVICE) {
       arrayPush(httpConnections, connection);
     }
   }
@@ -292,6 +291,8 @@ async function retireRegistryIdleHttpConnections(registry, options = {}) {
   let retiredSockets = 0;
   let timedOutSockets = 0;
   for (const connection of httpConnections) {
+    if (!connection.inner || connection.destroyed) continue;
+    if (typeof connection.inner.retireIdleSockets !== 'function') continue;
     const receipt = await connection.retireIdleSockets(options);
     retiredClients += 1;
     retiredSockets += receipt.retiredSockets;
@@ -687,9 +688,14 @@ function sendTrackedHttpRequest(connection, verb, pathText, bodyObj, headers) {
   if (!trace || inner?.supportsRequestScopedDestroy !== true) {
     return inner.requestJson(verb, pathText, bodyObj, headers);
   }
+  let entry = null;
   const hooks = {
     onRequestStart(destroyRequestSocket) {
-      trace.requestDestructors.add({connection, destroy: destroyRequestSocket, destroyed: false});
+      entry = {connection, destroy: destroyRequestSocket, completed: false, destroyed: false};
+      trace.requestDestructors.add(entry);
+    },
+    onRequestComplete() {
+      if (entry) entry.completed = true;
     },
   };
   return inner.requestJson(verb, pathText, bodyObj, headers, hooks);
@@ -723,7 +729,14 @@ function createTrackedHttpServiceClientFactory(baseFactory, registry) {
       }
     };
     return {
-      connect: () => connection.ensureOpen(TRANSACTION_CONTROL.BEGIN),
+      async connect() {
+        connection.inFlightCount += 1;
+        try {
+          return await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
+        } finally {
+          connection.inFlightCount = Math.max(0, connection.inFlightCount - 1);
+        }
+      },
       requestJson: (method, pathText, body, headers) => traceHttp(method, pathText, body, headers),
       getJson: (pathText, headers) => traceHttp('GET', pathText, null, headers),
       postJson: (pathText, body, headers) => traceHttp('POST', pathText, body, headers),
@@ -751,13 +764,15 @@ function destroyTraceConnections(trace) {
   const handledConnections = new Set();
   for (const entry of trace.requestDestructors) {
     handledConnections.add(entry.connection);
-    if (entry.destroyed) continue;
+    if (entry.completed || entry.destroyed) continue;
     entry.destroyed = true;
     entry.connection.registry.destroyed += 1;
     safeCallDestroy(entry.destroy, entry.connection.registry);
   }
   for (const connection of trace.connections) {
-    if (!handledConnections.has(connection)) connection.destroy();
+    if (handledConnections.has(connection)) continue;
+    if (connection.inner?.supportsRequestScopedDestroy === true) continue;
+    connection.destroy();
   }
 }
 

@@ -109,43 +109,55 @@ function parseHttpResponseBody(method, pathText, res, chunks) {
   }
 }
 
-function destroyClientRequestSocket(req) {
+function destroyClientRequestSocket(req, isCompleted) {
+  if (typeof isCompleted === 'function' && isCompleted()) return;
   const sock = req.socket;
-  if (sock && !sock.destroyed) sock.destroy();
+  if (sock && !sock.destroyed && sock._httpMessage === req) sock.destroy();
   if (!req.destroyed) req.destroy();
+}
+
+function detachCloseListener(socket, onClose) {
+  if (socket && typeof socket.removeListener === 'function') {
+    socket.removeListener('close', onClose);
+  }
 }
 
 function createIdleTimerController(agent, idleSocketTimeoutMs) {
   const idleTimers = new Map();
   let stopped = false;
   const clear = (socket) => {
-    const timer = mapGet(idleTimers, socket);
-    if (!timer) return;
-    clearTimeout(timer);
+    const entry = mapGet(idleTimers, socket);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    detachCloseListener(socket, entry.onClose);
     idleTimers.delete(socket);
   };
   const clearAll = () => {
     stopped = true;
-    for (const timer of idleTimers.values()) clearTimeout(timer);
+    for (const [socket, entry] of idleTimers.entries()) {
+      clearTimeout(entry.timer);
+      detachCloseListener(socket, entry.onClose);
+    }
     idleTimers.clear();
   };
   const schedule = (socket) => {
     if (stopped || idleSocketTimeoutMs === null || !socket || socket.destroyed) return;
+    if (arrayIncludes(activeAgentSockets(agent), socket)) return;
+    if (!arrayIncludes(listAgentPoolEntries(agent.freeSockets), socket)) return;
     clear(socket);
+    const onClose = () => clear(socket);
     const timer = setTimeout(() => {
-      idleTimers.delete(socket);
+      clear(socket);
       if (stopped || socket.destroyed) return;
       if (arrayIncludes(activeAgentSockets(agent), socket)) return;
       if (arrayIncludes(listAgentPoolEntries(agent.freeSockets), socket)) socket.destroy();
     }, idleSocketTimeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
-    mapSet(idleTimers, socket, timer);
+    if (typeof socket.once === 'function') socket.once('close', onClose);
+    mapSet(idleTimers, socket, {timer, onClose});
   };
   if (idleSocketTimeoutMs !== null) {
-    agent.on('free', (socket) => {
-      schedule(socket);
-      if (socket && typeof socket.once === 'function') socket.once('close', () => clear(socket));
-    });
+    agent.on('free', (socket) => schedule(socket));
   }
   return {clear, clearAll};
 }
@@ -184,6 +196,7 @@ function createHttpServiceClient(options = {}) {
       const payloadText = serializePayload(bodyObj);
       const headers = buildRequestHeaders(basicAuth, payloadText, extraHeaders);
       let settled = false;
+      let completedCleanly = false;
       let req = null;
       const finish = (err, value) => {
         if (settled) return;
@@ -199,6 +212,10 @@ function createHttpServiceClient(options = {}) {
         res.on('data', (chunk) => arrayPush(chunks, chunk));
         res.on('error', (err) => finish(err, null));
         res.on('end', () => {
+          completedCleanly = true;
+          if (typeof requestHooks?.onRequestComplete === 'function') {
+            requestHooks.onRequestComplete();
+          }
           const parsed = parseHttpResponseBody(method, pathText, res, chunks);
           finish(parsed.error, parsed.value);
         });
@@ -206,7 +223,7 @@ function createHttpServiceClient(options = {}) {
       inFlightRequests.add(req);
       req.on('socket', (socket) => idleTimers.clear(socket));
       if (typeof requestHooks?.onRequestStart === 'function') {
-        requestHooks.onRequestStart(() => destroyClientRequestSocket(req));
+        requestHooks.onRequestStart(() => destroyClientRequestSocket(req, () => completedCleanly));
       }
       req.on('timeout', () => req.destroy(Object.assign(
         new Error(`HTTP timeout to ${host}:${port}${pathText}`), {code: 'ETIMEDOUT'},
