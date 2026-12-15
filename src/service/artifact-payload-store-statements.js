@@ -59,13 +59,12 @@ const SELECT_CHUNK_SQL =
 // The chunks of one payload are read as owner facts in single-chunk ranges
 // of CHUNK_READ_BATCH_SIZE row(s) ($2 inclusive, $3 exclusive); the last range
 // has no upper bound, so a row beyond chunk_count is still seen.
-// Each chunk is already 1 MiB raw (~1.33 MiB base64 JSON); batching multiple
-// chunks into a single SERVICE_RESPONSE frame over the primary control-plane
-// WebSocket (e.g. 8 chunks = ~10.67 MiB) exceeds the 5,000 ms control-plane
-// query timeout and head-of-line blocks Raft heartbeats, SWIM pings, and ACKs
-// on constrained links (~2 MB/s observed on 2.4 GHz lab Wi-Fi). Single-chunk
-// batches bound each control-plane response to ~1.33 MiB and let control
-// traffic interleave between chunks.
+// Each chunk is 256 KiB raw (~350 KiB base64 JSON); batching multiple chunks
+// into a single SERVICE_RESPONSE frame over the primary control-plane WebSocket
+// head-of-line blocks Raft heartbeats, SWIM pings, and ACKs on constrained
+// links (~2 MB/s observed on 2.4 GHz lab Wi-Fi). Single-chunk batches bound
+// each control-plane response to ~350 KiB and let control traffic interleave
+// cleanly between chunks.
 const CHUNK_RANGE_COLUMNS =
   'SELECT chunk_number, chunk_digest, chunk_size, chunk_bytes_base64 ' +
   `FROM ${CHUNK_TABLE} WHERE payload_digest = $1 AND chunk_number >= $2`;

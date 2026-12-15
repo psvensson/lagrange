@@ -3,7 +3,7 @@
  * `PUBLISH SERVICE ARTIFACT $1` (begin -> chunk[0..N-1] -> seal).
  *
  * Every RPC payload stays strictly bounded beneath MAX_LIFECYCLE_PAYLOAD_BYTES
- * (2 MiB, with 1 MiB raw chunks encoding to ~1.34 MiB base64 JSON).
+ * (2 MiB, with 256 KiB raw chunks encoding to ~350 KiB base64 JSON).
  */
 
 import {createHash} from 'node:crypto';

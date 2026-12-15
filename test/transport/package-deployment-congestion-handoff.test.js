@@ -57,9 +57,12 @@ const NODE_2 = 'node-2';
 const NODE_3 = 'node-3';
 const NODES = [NODE_1, NODE_2, NODE_3];
 const ONE_MIB = 1024 * 1024;
-// 256 KiB raw WASM chunk -> ~349 KiB base64 -> ~380 KiB serialized JSON
-// AppendEntries payload (production ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES).
-const PRODUCTION_ARTIFACT_CHUNK_ENVELOPE_BYTES = 380_000;
+// 256 KiB raw WASM chunk -> ~350 KiB JSON proposal -> ~467 KiB double-base64
+// CONSENSUS_ENVELOPE wire frame (measured via encodeProposal + raft-rs-wasm).
+const PRODUCTION_ARTIFACT_CHUNK_ENVELOPE_BYTES = 467_062;
+// Worst-case raft-rs multi-entry catch-up MsgAppend at DEFAULT_MAX_SIZE_PER_MSG
+// (1 MiB raw proposal bytes -> ~1.34 MiB double-base64 wire frame).
+const CATCHUP_MAX_MSG_APPEND_WIRE_BYTES = 1_405_000;
 // Legacy 1 MiB raw WASM chunk -> ~1.89 MB serialized JSON AppendEntries payload
 // (used to verify oversized single-frame forward progress on idle sockets).
 const OVERSIZED_ARTIFACT_CHUNK_ENVELOPE_BYTES = 1_890_000;
@@ -387,7 +390,7 @@ async () => {
     });
     const conn = attachPeer(router, NODE_2, wsN3ToN2);
 
-    // 1. Replicate a burst of 6x ~380 KiB production 256-KiB-chunk artifact_payload_chunks
+    // 1. Replicate a burst of 6x ~467 KiB production 256-KiB-chunk artifact_payload_chunks
     //    AppendEntries frames toward slower N2.
     const burstOutcomes = [];
     for (let chunkIndex = 0; chunkIndex < 6; chunkIndex += 1) {
@@ -403,10 +406,10 @@ async () => {
     const refusedInBurst = burstOutcomes.filter((o) =>
       !isDeliveredTransportDeliveryOutcome(deliveryTransportOf(o)));
 
-    // Only 1 large ~380 KiB frame occupies the primary socket at a time (> 256 KiB high-water,
-    // strictly < 1 MiB SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES)!
+    // Only 1 large ~467 KiB frame occupies the primary socket at a time (> 256 KiB high-water,
+    // strictly < 1.75 MiB SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES)!
     assert.equal(admittedInBurst.length, 1,
-      `at most 1 large ~380 KiB consensus frame admitted at once (actual=${admittedInBurst.length})`);
+      `at most 1 large ~467 KiB consensus frame admitted at once (actual=${admittedInBurst.length})`);
     assert.equal(refusedInBurst.length, 5,
       'excess large consensus frames refused cleanly for Raft retry');
     for (const refused of refusedInBurst) {
@@ -416,11 +419,11 @@ async () => {
     }
     assert.ok(
       wsN3ToN2.peakBufferedAmount < TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
-      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) must stay strictly below 1 MiB ` +
+      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) must stay strictly below 1.75 MiB ` +
       `BACKGROUND high-water (${TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES})`,
     );
 
-    // 2. While chunk 0 (~380 KiB) is still draining on N3 -> N2:
+    // 2. While chunk 0 (~467 KiB) is still draining on N3 -> N2:
     //    (a) BACKGROUND SERVICE_MESSAGE (e.g. service_revisions-p1 catalog write during
     //        service installation) MUST NOT hit ROUTER_OUTBOUND_QUEUE_BACKPRESSURED!
     const backgroundMsgPromise = router.sendMessage(
@@ -434,7 +437,7 @@ async () => {
       {deliveryPriority: 'background'},
     );
 
-    //    (b) BACKGROUND SERVICE_RESPONSE MUST write immediately without queueing behind 1 MiB.
+    //    (b) BACKGROUND SERVICE_RESPONSE MUST write immediately without queueing behind 1.75 MiB.
     router.sendRaw(
       wsN3ToN2,
       buildParticipantReleaseResponse('bg-service-revision-resp-1'),
@@ -443,7 +446,7 @@ async () => {
     assert.equal(
       router.serviceResponseWriter.getQueueDepth(wsN3ToN2),
       0,
-      'BACKGROUND service_revisions SERVICE_RESPONSE wrote immediately (bufferedAmount < 1 MiB)',
+      'BACKGROUND service_revisions SERVICE_RESPONSE wrote immediately (bufferedAmount < 1.75 MiB)',
     );
     assert.equal(
       wsN3ToN2.sentFrames.some(
@@ -558,10 +561,50 @@ async () => {
     const largeMax = TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES;
     assert.ok(
       wsN3ToN2.peakBufferedAmount <= largeMax,
-      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) never exceeded 1 MiB large-envelope cap (${largeMax})`,
+      `peak ws.bufferedAmount (${wsN3ToN2.peakBufferedAmount}) never exceeded 1.5 MiB large-envelope cap (${largeMax})`,
     );
     assert.equal(router.getStats().serviceResponseWriter.socketResets, 0,
       'zero slow-peer socket resets during paced artifact upload');
+
+    // 4. Worst-case raft-rs multi-entry follower catch-up MsgAppend at DEFAULT_MAX_SIZE_PER_MSG
+    //    (1 MiB raw proposal bytes -> ~1.34 MiB double-base64 wire frame) MUST ALSO stay strictly
+    //    below SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES (1.75 MiB) and leave BACKGROUND writes unblocked!
+    assert.equal(wsN3ToN2.bufferedAmount, 0, 'socket drained cleanly before catch-up check');
+    const catchupOut1 = await router.deliver(
+      `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
+      buildArtifactChunkAppendEntries(20, CATCHUP_MAX_MSG_APPEND_WIRE_BYTES),
+    );
+    const catchupOut2 = await router.deliver(
+      `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
+      buildArtifactChunkAppendEntries(21, CATCHUP_MAX_MSG_APPEND_WIRE_BYTES),
+    );
+    assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(catchupOut1)), true,
+      'single worst-case ~1.34 MiB catch-up MsgAppend admitted on idle socket');
+    assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(catchupOut2)), false,
+      'second catch-up MsgAppend refused while first drains');
+    assert.equal(deliveryTransportOf(catchupOut2).reasonCode,
+      CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED);
+    assert.ok(
+      wsN3ToN2.bufferedAmount < TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
+      `worst-case catch-up MsgAppend (${wsN3ToN2.bufferedAmount}) stays strictly below 1.75 MiB BACKGROUND high-water`,
+    );
+    const bgDuringCatchup = router.sendMessage(
+      conn,
+      `${NODE_2}/partition/service_revisions-p1-r2`,
+      'bg-service-revision-during-catchup',
+      {type: 'REMOTE_QUERY', partitionId: 'service_revisions-p1'},
+      NODE_2,
+      'corr-bg-catchup',
+      5000,
+      {deliveryPriority: 'background'},
+    );
+    for (let step = 0; step < 30 && wsN3ToN2.bufferedAmount > 0; step += 1) {
+      clock.advance(50);
+      wsN3ToN2.drain(50);
+    }
+    const bgCatchupAck = await bgDuringCatchup;
+    assert.equal(bgCatchupAck.acknowledged, true,
+      'BACKGROUND service_revisions write succeeds unimpeded during worst-case 1.34 MiB catch-up MsgAppend');
   } finally {
     await router.shutdown();
     resetRouterProcess();
@@ -595,7 +638,10 @@ test('elective leader-spread handoff of service_packages-p1 defers during voter-
 
   const state = buildSystemClusterState(leaderMap);
   const wsToN2 = {bufferedAmount: 0, readyState: WebSocket.OPEN};
-  const wsToN3 = {bufferedAmount: 1_900_000, readyState: WebSocket.OPEN};
+  const wsToN3 = {
+    bufferedAmount: TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES + 100_000,
+    readyState: WebSocket.OPEN,
+  };
   const bulkStats = {inFlightBytes: 0, pendingRequests: 0};
   const messageRouter = {
     bulkChannelRegistry: {getStats: () => bulkStats},
@@ -692,7 +738,7 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
     attachPeer(router, 'peer-a', wsPeerA);
     attachPeer(router, 'peer-b', wsPeerB);
 
-    // 1. Same-turn coalescing admits at most 1 large (~1.89 MB) frame per batch.
+    // 1. Same-turn coalescing admits at most 1 large (~467 KiB) frame per batch.
     const sameTurn1 = router.deliver(
       'peer-a/partition/artifact_payload_chunks-p1-r2',
       buildArtifactChunkAppendEntries(1),
@@ -706,9 +752,9 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
     assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(out2)), false);
     assert.equal(deliveryTransportOf(out2).reasonCode, CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED);
 
-    // 2. Small Raft heartbeats bypass the 4 MiB large-envelope cap and still use the
+    // 2. Small Raft heartbeats bypass the 1.5 MiB large-envelope cap and still use the
     //    full 8 MiB CONSENSUS_MAX_PEER_BUFFERED_BYTES headroom.
-    wsPeerA.bufferedAmount = 6 * ONE_MIB + 512 * 1024; // 6.5 MiB > 4 MiB large cap, < 8 MiB full cap
+    wsPeerA.bufferedAmount = 6 * ONE_MIB + 512 * 1024; // 6.5 MiB > 1.5 MiB large cap, < 8 MiB full cap
     const largeAt65Mib = await router.deliver(
       'peer-a/partition/artifact_payload_chunks-p1-r2',
       buildArtifactChunkAppendEntries(3),
@@ -797,9 +843,9 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
     assert.equal(wsPeerB.sentFrames[0].parsed.envelopes.length, 1, 'dedicated large frame first');
     assert.equal(wsPeerB.sentFrames[1].parsed.envelopes.length, 4, '4 small envelopes coalesced');
 
-    // 5. Finding #1b: small heartbeat + 1.89 MiB large in the same turn when socket fills
-    //    to 1 MiB — small heartbeat flushes FIRST in FIFO order and is NEVER aborted by
-    //    the large-envelope guard!
+    // 5. Finding #1b: small heartbeat + large chunk in the same turn when socket fills
+    //    to CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES (256 KiB) — small heartbeat flushes
+    //    FIRST in FIFO order and is NEVER aborted by the large-envelope guard!
     wsPeerB.bufferedAmount = TRANSPORT_DEFAULT.CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES;
     wsPeerB.sentFrames.length = 0;
     const hbBeforeLarge = router.deliver(
@@ -827,9 +873,9 @@ test('large consensus bounds enforce single large frame per batch, cross-peer to
     );
     assert.equal(wsPeerB.sentFrames.length, 1, 'only the flushed small heartbeat was written');
 
-    // 6. Finding #2: single oversized 1.89 MiB and 4.5 MiB envelopes above the 1 MiB
+    // 6. Finding #2: single oversized 1.89 MiB and 4.5 MiB envelopes above the 1.5 MiB
     //    large-envelope cap still succeed on an empty peer socket (no permanent wedge in
-    //    (1 MiB, 8 MiB]), while a 2nd large envelope is refused once buffered.
+    //    (1.5 MiB, 8 MiB]), while a 2nd large envelope is refused once buffered.
     wsPeerA.bufferedAmount = 0;
     wsPeerB.bufferedAmount = 0;
     wsPeerC.bufferedAmount = 0;

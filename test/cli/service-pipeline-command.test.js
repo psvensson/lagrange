@@ -423,7 +423,7 @@ async () => withProject(async (project) => {
   SUCCESS_EXIT_CODE);
   await markProjectBuilt(project);
   const wasmPath = path.join(project, '.lagrange', 'component.wasm');
-  // 1.5 MiB component -> 2 bounded 1 MiB chunks (1 MiB + 512 KiB).
+  // 1.5 MiB component -> 6 bounded 256 KiB chunks.
   const multiChunkBytes = Buffer.alloc(1_572_864, 0x5a);
   await writeFile(wasmPath, multiChunkBytes);
 
@@ -434,11 +434,15 @@ async () => withProject(async (project) => {
     ['publish', project],
     dependencies);
   assert.equal(exit, SUCCESS_EXIT_CODE, errors.join('\n'));
-  assert.equal(calls.length, 4, 'begin + 2 chunks + seal');
+  assert.equal(calls.length, 8, 'begin + 6 chunks + seal');
   assert.deepEqual(
     calls.map((c) => c.payload.action),
     [
       PUBLISH_ARTIFACT_ACTION.BEGIN,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
       PUBLISH_ARTIFACT_ACTION.CHUNK,
       PUBLISH_ARTIFACT_ACTION.CHUNK,
       PUBLISH_ARTIFACT_ACTION.SEAL,
@@ -453,10 +457,11 @@ async () => withProject(async (project) => {
       'every publish RPC stays under 2 MiB',
     );
   }
-  assert.equal(calls[0].payload.chunk_count, 2);
+  assert.equal(calls[0].payload.chunk_count, 6);
   assert.equal(calls[0].payload.total_size, multiChunkBytes.length);
-  assert.equal(calls[1].payload.chunk_size, 1_048_576);
-  assert.equal(calls[2].payload.chunk_size, 524_288);
+  for (let i = 1; i <= 6; i += 1) {
+    assert.equal(calls[i].payload.chunk_size, 262_144);
+  }
 
   const manifest = JSON.parse(await readFile(
     path.join(project, '.lagrange', 'deployment', 'manifest.json'), 'utf8'));
@@ -480,7 +485,7 @@ async () => withProject(async (project) => {
   assert.equal(summary.service, 'account-summary');
   assert.equal(summary.tenantId, 'postgres');
   assert.equal(summary.packageId, expectedPostgresPackageId);
-  assert.equal(summary.chunkCount, 2);
+  assert.equal(summary.chunkCount, 6);
   assert.equal(summary.receipt, receiptPath);
 
   // Deploy against a mismatched tenant fails closed with PACKAGE_ID_MISMATCH.

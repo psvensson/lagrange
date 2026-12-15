@@ -80,26 +80,32 @@ const TRANSPORT_DEFAULT = Object.freeze({
   // (pending application batches + ws.bufferedAmount + new encoded batch).
   CONSENSUS_MAX_PEER_BUFFERED_BYTES: 8 * BULK_CHANNEL_MIB,
   CONSENSUS_MAX_TOTAL_BUFFERED_BYTES: 32 * BULK_CHANNEL_MIB,
-  // Large consensus envelope pacing and headroom bounds. Bulk AppendEntries
-  // (such as ~370 KiB 256-KiB-chunk artifact_payload_chunks frames) stay
-  // strictly below SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES (1 MiB) by
-  // admitting at most one large in-flight frame above the 256 KiB high-water
-  // mark so BACKGROUND control-plane writes (service_revisions,
-  // service_packages), CRITICAL SERVICE_RESPONSE / SERVICE_MESSAGE RPCs
-  // (e.g. PARTICIPANT_RELEASE), and small Raft heartbeats retain dedicated
-  // primary-socket headroom. Single oversized frames on an idle socket
-  // (buffered == 0) still progress up to CONSENSUS_MAX_PEER_BUFFERED_BYTES.
+  // Large consensus envelope pacing and headroom bounds. A 256 KiB raw
+  // artifact_payload_chunks entry encodes to ~350 KiB JSON proposal and
+  // ~467 KiB double-base64 wire frame; even a worst-case raft-rs follower
+  // catch-up MsgAppend at DEFAULT_MAX_SIZE_PER_MSG (1 MiB raw) encodes to
+  // ~1.34 MiB on the wire. Admitting at most one large in-flight frame above
+  // the 256 KiB high-water mark with a 1.5 MiB per-peer large-envelope cap
+  // keeps primary-socket occupancy strictly below the 1.75 MiB
+  // SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES mark so BACKGROUND control-plane
+  // writes (service_revisions, service_packages), CRITICAL RPCs
+  // (PARTICIPANT_RELEASE), and small Raft heartbeats retain dedicated headroom.
+  // Single oversized frames on an idle socket (buffered == 0) still progress
+  // up to CONSENSUS_MAX_PEER_BUFFERED_BYTES.
   CONSENSUS_LARGE_ENVELOPE_THRESHOLD_BYTES: 256 * BULK_CHANNEL_KIB,
   CONSENSUS_LARGE_ENVELOPE_HIGH_WATER_BYTES: 256 * BULK_CHANNEL_KIB,
-  CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES: BULK_CHANNEL_MIB,
+  CONSENSUS_LARGE_ENVELOPE_MAX_PEER_BUFFERED_BYTES: 1536 * BULK_CHANNEL_KIB,
   CONSENSUS_LARGE_ENVELOPE_MAX_TOTAL_BUFFERED_BYTES: 8 * BULK_CHANNEL_MIB,
   // High-water mark and hard bounds for outbound SERVICE_RESPONSE frames on a
-  // peer socket. Keeping maxSocketBufferedBytes at 6 MiB leaves >= 2 MiB of
+  // peer socket. Setting highWaterBytes to 1.75 MiB (< 8 MiB / 4) leaves
+  // > 400 KiB of headroom above any single raft-rs DEFAULT_MAX_SIZE_PER_MSG
+  // (~1.34 MiB wire) catch-up batch, keeping maxSocketBufferedBytes at 6 MiB
+  // leaves >= 4.25 MiB of CRITICAL / READINESS headroom and >= 2 MiB of
   // dedicated per-peer Raft headroom below CONSENSUS_MAX_PEER_BUFFERED_BYTES
   // (8 MiB), keeping maxTotalSocketBufferedBytes at 24 MiB leaves >= 8 MiB of
   // dedicated cross-peer Raft headroom below CONSENSUS_MAX_TOTAL_BUFFERED_BYTES
-  // (32 MiB), and 1 MiB high-water + 4 MiB max frame = 5 MiB <= 6 MiB < 8 MiB.
-  SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES: BULK_CHANNEL_MIB,
+  // (32 MiB), and 1.75 MiB high-water + 4 MiB max frame = 5.75 MiB <= 6 MiB < 8 MiB.
+  SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES: 1792 * BULK_CHANNEL_KIB,
   SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES: 6 * BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_TOTAL_SOCKET_BUFFERED_BYTES: 24 * BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_FRAME_BYTES,
