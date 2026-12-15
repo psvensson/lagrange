@@ -53,6 +53,7 @@ test('every protocol operation of the port answers a named turn', async () => {
       proposeMembershipTransition:
         port[RAFT_OPERATION.PROPOSE_MEMBERSHIP_TRANSITION]({}),
       propose: port.propose('turn-answer-entry'),
+      readIndex: port[RAFT_OPERATION.READ_INDEX]({timeoutMs: 100}),
     };
     for (const [label, answer] of Object.entries(answers)) {
       assertTurn(answer, label);

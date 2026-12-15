@@ -30,6 +30,7 @@ import {checkPartitionWriteLockingReadConflict} from './partition-locking-read-w
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {readStateField} from '../utils/state-field-read.js';
 import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
+import {answerLinearizableLeaderRead} from './partition-linearizable-read.js';
 import {LEADER_READ_KIND, LEADER_READ_REQUEST_FIELD, LEADER_READ_REQUEST_MALFORMED, OWNER_FACT_UNAVAILABLE_REASON as LEADER_READ_REFUSAL, leaderReadOf, leaderReadWitnessRefusal} from '../control-plane/control-plane-owner-fact-read-contract.js';
 
 const READ_AUTHORITY_WITNESS_STATE = Object.freeze({
@@ -248,16 +249,11 @@ function resolveOwnPartitionVersion(service) {
   const version = Number(row.partition_version);
   return Number.isSafeInteger(version) && version > 0 ? version : null;
 }
-
 function buildStalePartitionEpochRejection(service, expectedVersion, extra) {
   service.logger.warn(PARTITION_SERVICE_LOG_MSG.STALE_PARTITION_EPOCH_REJECTED,
     {partitionId: service.partitionId, expectedVersion, ...extra});
-  return {
-    success: false,
-    error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
-    errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
-    partitionId: service.partitionId,
-  };
+  return {success: false, error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
+    errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH, partitionId: service.partitionId};
 }
 
 function writeRoutingRefusal(service, payload, isWriteOperation) {
@@ -462,7 +458,8 @@ function logRemoteQueryHandling(service, sql) {
 // applied an entry of its own term while a turn pends reports NOT_SETTLED,
 // which is not LEADER.
 function observeOwnAuthority(service) {
-  const observation = service.raft.observeCurrentAuthority();
+  const observation = service.raft?.observeCurrentAuthority instanceof Function ?
+    service.raft.observeCurrentAuthority() : null;
   return observation?.outcome === RAFT_OPERATION_OUTCOME.CORE_OK &&
     observation.groupId === service.partitionId &&
     observation.replicaIdentity === service.replicaId ? observation : null;
@@ -553,12 +550,18 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
   const read = leaderReadOf(payload[LEADER_READ_REQUEST_FIELD]);
   if (read === null) {
     return {success: false, error: LEADER_READ_REQUEST_MALFORMED,
-      failureCode: LEADER_READ_REQUEST_MALFORMED,
-      partitionId: service.partitionId};
+      failureCode: LEADER_READ_REQUEST_MALFORMED, partitionId: service.partitionId};
   }
-  if (isLocalReplicaExcludedFenced(service)) {
-    return excludedMemberFenceRefusalOf(service);
+  if (read.kind === LEADER_READ_KIND.LINEARIZABLE_READ) {
+    return answerLinearizableLeaderRead({
+      service, payload, sql, read,
+      defaultTimeoutMs: PARTITION_SERVICE_VALUE.LINEARIZABLE_READ_DEFAULT_TIMEOUT_MS,
+      executeRemoteQuery, logRemoteQueryHandling, observeOwnAuthority,
+      readAuthorityWitnessOf, leaderReadRefusal, remoteQueryAnswer,
+      remoteQueryFailure, storePositionOf,
+    });
   }
+  if (isLocalReplicaExcludedFenced(service)) return excludedMemberFenceRefusalOf(service);
   const before = observeOwnAuthority(service);
   const witness = readAuthorityWitnessOf(service, before, read);
   const refusal = leaderReadWitnessRefusal(witness,
@@ -567,14 +570,11 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
   logRemoteQueryHandling(service, sql);
   let result;
   try {
-    result = await executeRemoteQuery(service, payload,
-      read.kind === LEADER_READ_KIND.OWNER_FACT);
+    result = await executeRemoteQuery(service, payload, read.kind === LEADER_READ_KIND.OWNER_FACT);
   } catch (error) {
     return remoteQueryFailure(service, sql, error);
   }
-  if (isLocalReplicaExcludedFenced(service)) {
-    return excludedMemberFenceRefusalOf(service);
-  }
+  if (isLocalReplicaExcludedFenced(service)) return excludedMemberFenceRefusalOf(service);
   const after = leaderReadRefusalAfter(service, before);
   return after === null ?
     remoteQueryAnswer(service, result, witnessAtReadPosition(witness, read, result)) :

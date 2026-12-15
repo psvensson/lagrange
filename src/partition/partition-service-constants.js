@@ -696,6 +696,8 @@ const PARTITION_SERVICE_VALUE = Object.freeze({
   PENDING_REQUEST_SHUTDOWN_TIMEOUT_MS: TIME_MS.SECOND * 30,
   // ends-on: n/a misnamed (a 100-character SQL log truncation length, not a time)
   DEFAULT_QUERY_TIMEOUT_MS: NUM.HUNDRED,
+  // ends-on: the quorum-backed ReadIndex barrier settles or times out
+  LINEARIZABLE_READ_DEFAULT_TIMEOUT_MS: TIME_MS.SECOND * 30,
   SIZE_BYTES_DIVISOR: NUM.BYTES_PER_MIB,
   SIZE_MB_PRECISION: 2,
   // Raft timing: heartbeat should be much smaller than election timeout

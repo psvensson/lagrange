@@ -57,6 +57,8 @@ const RAFT_OPERATION = Object.freeze({
   // that must not rest on the status of the last completed core entry
   // (readStatus answers that one while a core turn is pending).
   OBSERVE_CURRENT_AUTHORITY: 'observeCurrentAuthority',
+  // Quorum-backed linearizable read barrier (ReadOnlyOption::Safe).
+  READ_INDEX: 'readIndex',
 });
 
 // A field of the current authority observation the core holds but a turn in
@@ -91,6 +93,22 @@ const RAFT_AUTHORITY_UNSETTLED_REASON = Object.freeze({
 // false).
 const RAFT_PROPOSAL_REFUSAL = Object.freeze({
   SUBMITTING_LEADERSHIP_ENDED: 'proposal-submitting-leadership-ended',
+});
+
+// Typed refusals of a quorum-backed ReadIndex request. Every unavailability
+// or authority loss is explicit; ReadIndex never falls back to local committed
+// reads or observeCurrentAuthority().
+const RAFT_READ_INDEX_REFUSAL = Object.freeze({
+  MALFORMED_REQUEST: 'read-index-malformed-request',
+  NOT_LEADER: 'read-index-not-leader',
+  AUTHORITY_LOST: 'read-index-authority-lost',
+  CURRENT_TERM_NOT_COMMITTED: 'read-index-current-term-not-committed',
+  TRANSFER_IN_PROGRESS: 'read-index-transfer-in-progress',
+  QUORUM_UNAVAILABLE: 'read-index-quorum-unavailable',
+  CANCELLED: 'read-index-cancelled',
+  INCARNATION_CHANGED: 'read-index-incarnation-changed',
+  GATE_CLOSED: 'read-index-gate-closed',
+  QUEUE_FULL: 'read-index-queue-full',
 });
 
 const RAFT_MEMBERSHIP_TRANSITION_STAGE = Object.freeze({
@@ -326,4 +344,5 @@ export {
   RAFT_OPERATION_OUTCOME,
   RAFT_PEER_PROGRESS_PROBE_REASON,
   RAFT_PROPOSAL_REFUSAL,
+  RAFT_READ_INDEX_REFUSAL,
 };

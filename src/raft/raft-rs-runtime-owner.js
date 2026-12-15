@@ -53,7 +53,8 @@ import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistenc
 import {deepFreeze} from './raft-operation-port.js';
 import {continueTurn, createLazyTurnTail, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
 import {continuePolledReadyCycle, isFailedReadyCycleResult, pollReadyCycle, runFusedTick} from './raft-rs-fused-ready.js';
-import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
+import {RAFT_OPERATION_OUTCOME, RAFT_READ_INDEX_REFUSAL} from './raft-operation-port-constants.js';
+import {createReadIndexState, executeReadIndexCommand, failAllReadIndexWaiters, reconcileReadIndexWaiters, recordReadyReadStates, startReadIndexCommand} from './raft-rs-read-index.js';
 import {proposeMembershipTransition} from './raft-rs-membership-transition-runtime.js';
 
 const {CORE_OK, CORE_REFUSED, CORE_FATAL, HOST_FAILURE} = RAFT_OPERATION_OUTCOME;
@@ -108,6 +109,7 @@ const TICK_PRIMITIVE = Object.freeze(['tick', Object.freeze([])]);
 // after it is reconstructed names its real role.
 function announceNoRole(group) {
   group.tenure = null;
+  failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.AUTHORITY_LOST, runtimeGeneration);
   const before = group.lastStatus;
   if (before === null) return;
   group.lastStatus = {...before, raftState: FOLLOWER_RAFT_STATE, lead: NO_LEADER};
@@ -162,6 +164,7 @@ function groupFailed(group, failed) {
     durableProgress: durableProgressOf(group),
   } : freshRecovery(group, failure, now);
   group.health = RECOVERY_REQUIRED;
+  failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.INCARNATION_CHANGED, runtimeGeneration);
   announceNoRole(group);
   if (runtimeHealth === HEALTHY) scheduleGroupRecovery(group, retryAfterMsOf(group));
   return failed;
@@ -448,6 +451,7 @@ function persistInitialBootstrapState(group) {
 function openGroupInCurrentRuntime(group, opening) {
   group.handle = null;
   group.statusObservation = NO_STATUS_OBSERVATION;
+  failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.INCARNATION_CHANGED, runtimeGeneration);
   const refused = openingParticipationRefusal(group, opening);
   if (refused !== null) return refused;
   if (opening.restore && opening.history !== RAFT_RS_OPENING_HISTORY.ESTABLISHED) {
@@ -546,6 +550,7 @@ function invalidateRuntimeGroups() {
     cancelOwnedResumptionTimer(group);
     cancelOwnedRecoveryTimer(group);
     group.health = RECOVERY_REQUIRED;
+    failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.INCARNATION_CHANGED, runtimeGeneration);
   }
 }
 
@@ -575,6 +580,7 @@ function openingForReplacement(group) {
       phase: RUNTIME_PHASE.DURABLE_RECORD_READ,
       retryable: false, recoveryRequired: true,
     }) : opening.result);
+    failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.GATE_CLOSED, runtimeGeneration);
     announceNoRole(group);
     return null;
   }
@@ -1258,7 +1264,11 @@ function finishDrained(group, expectedGeneration, announceOnDrain, state) {
   if (refused !== null) return settledTurn(refused);
   if (!announceOnDrain) return settledTurn(DRAINED_OK);
   const failed = finishAnnounceOnDrain(group, expectedGeneration, state);
-  return settledTurn(failed !== null ? failed : DRAINED_OK);
+  if (failed !== null) return settledTurn(failed);
+  reconcileReadIndexWaiters({
+    group, expectedGeneration, runtimeHealth, runtimeGeneration, invokeCoreAt,
+  });
+  return settledTurn(DRAINED_OK);
 }
 function processReadyCycle(group, expectedGeneration, ready, drainState) {
   if (drainState?.inbound === true) recordRaftInboundReady();
@@ -1275,6 +1285,7 @@ function processReadyCycle(group, expectedGeneration, ready, drainState) {
   } catch (error) {
     return {done: true, result: groupHostFailure(group, RUNTIME_PHASE.READY_PERSISTENCE, error)};
   }
+  recordReadyReadStates(group, ready, {runtimeHealth, runtimeGeneration});
   return {done: false, hasMoreReady: true, finished: finishReady(
     group, expectedGeneration, ready, drainState, coalesceCommitIndex)};
 }
@@ -1296,10 +1307,11 @@ function finishAnnounceOnDrain(group, expectedGeneration, state) {
 function drainReady(group, expectedGeneration, startCycles = 0,
   announceOnDrain = true, drainState = null) {
   const state = drainState ?? {readyChanged: true, steppedLeaderProgress: false};
+  const onFastReadStates = (g, p) =>
+    recordReadyReadStates(g, p, {runtimeHealth, runtimeGeneration});
   for (let cycles = startCycles; cycles < RAFT_RS_READY_DRAIN_MAX_CYCLES; cycles += 1) {
-    const cycle = pollReadyCycle({
-      group, expectedGeneration, state, persistenceAdmitted, invokeCoreAt, processReadyCycle,
-    });
+    const cycle = pollReadyCycle({group, expectedGeneration, state, persistenceAdmitted,
+      invokeCoreAt, processReadyCycle, onFastReadStates});
     if (cycle.drained) return finishDrained(group, expectedGeneration, announceOnDrain, state);
     if (cycle.done) return settledTurn(cycle.result);
     if (!cycle.finished.settled) {
@@ -1355,6 +1367,9 @@ function announce(group, expectedGeneration) {
   const observed = settleStatusObservation(group, expectedGeneration, now);
   if (!observed.ok) return observed;
   group.lastStatus = now;
+  reconcileReadIndexWaiters({
+    group, expectedGeneration, runtimeHealth, runtimeGeneration, rawStatus: now, invokeCoreAt,
+  });
   clearStalePendingSnapshots(group, now);
   announcePendingGateAndCatchUp(group, now, observed);
   announceAppliedProgress(group, expectedGeneration, observed);
@@ -1496,99 +1511,56 @@ function readStatusObserved(group) {
 }
 
 function campaignGroup(group, expectedGeneration) {
-  if (!group.gateOpen) {
-    return settledTurn(participationGateClosed());
-  }
+  if (!group.gateOpen) return settledTurn(participationGateClosed());
   const status = invokeCoreAt(group, expectedGeneration, 'status');
-  if (!status.ok) {
-    return settledTurn(status.result);
-  }
-  const conf = invokeCoreAt(
-    group, expectedGeneration, CORE_OPERATION.CONF_STATE);
-  if (!conf.ok) {
-    return settledTurn(conf.result);
-  }
+  if (!status.ok) return settledTurn(status.result);
+  const conf = invokeCoreAt(group, expectedGeneration, CORE_OPERATION.CONF_STATE);
+  if (!conf.ok) return settledTurn(conf.result);
   if (!conf.value.voters.includes(group.peerId) ||
-      conf.value.learners.includes(group.peerId) ||
-      status.value.promotable !== true) {
-    return settledTurn(outcome(CORE_REFUSED, {
-      reason: RUNTIME_REASON.NOT_ACTIVE_VOTER,
-      phase: RUNTIME_PHASE.CAMPAIGN_ELIGIBILITY,
-      retryable: false, recoveryRequired: false,
-    }));
+      conf.value.learners.includes(group.peerId) || status.value.promotable !== true) {
+    return settledTurn(outcome(CORE_REFUSED, {reason: RUNTIME_REASON.NOT_ACTIVE_VOTER,
+      phase: RUNTIME_PHASE.CAMPAIGN_ELIGIBILITY, retryable: false, recoveryRequired: false}));
   }
   const campaigned = invokeCoreAt(group, expectedGeneration, 'campaign');
-  return campaigned.ok ? drainReady(group, expectedGeneration) :
-    settledTurn(campaigned.result);
+  return campaigned.ok ? drainReady(group, expectedGeneration) : settledTurn(campaigned.result);
 }
-
 function probeRefusal(reason) {
-  return outcome(CORE_REFUSED, {
-    reason, phase: RUNTIME_PHASE.PROGRESS_PROBE,
-    retryable: false, recoveryRequired: false,
-  });
+  return outcome(CORE_REFUSED, {reason, phase: RUNTIME_PHASE.PROGRESS_PROBE,
+    retryable: false, recoveryRequired: false});
 }
-
-// The configured peer (other than this replica) whose reserved identity is
-// the probed replica; an unreserved id is no match. No address is resolved.
 function configuredPeerOf(group, confState, replicaIdentity) {
   return [...confState.voters, ...confState.learners].find((id) =>
-    id !== group.peerId &&
-    group.resolvePeerIdentity(id).replicaIdentity === replicaIdentity);
+    id !== group.peerId && group.resolvePeerIdentity(id).replicaIdentity === replicaIdentity);
 }
-
-// One heartbeat interval of the leader: raft-rs broadcasts its heartbeat on
-// the tick that completes the interval, and a peer's heartbeat response is
-// what makes the leader send it the append its matched index lacks. The
-// binding exposes no per-peer send, so this is the one core path to a probe.
 function driveOneHeartbeat(group, expectedGeneration) {
   const heartbeatTicks = (group.createdCoreTuning || tuningOf(group.timing)).heartbeatTick;
   for (let tick = 0; tick < heartbeatTicks; tick += 1) {
     const ticked = invokeCoreAt(group, expectedGeneration, 'tick');
-    if (!ticked.ok) {
-      return settledTurn(ticked.result);
-    }
+    if (!ticked.ok) return settledTurn(ticked.result);
     const hasReady = invokeCoreAt(group, expectedGeneration, 'has_ready');
-    if (!hasReady.ok) {
-      return settledTurn(hasReady.result);
-    }
-    if (hasReady.value) {
-      break;
-    }
+    if (!hasReady.ok) return settledTurn(hasReady.result);
+    if (hasReady.value) break;
   }
   return drainReady(group, expectedGeneration);
 }
-
-// The progress probe: a peer whose matched index already reaches the commit
-// index is observed; a peer behind it gets one heartbeat round through the
-// core; a replica outside the configuration, or a probe on a replica that is
-// not the leader, is a typed refusal (a non-leader must never tick here).
 function probePeerProgress(group, expectedGeneration, replicaIdentity) {
   const observed = readGroupObservation(group, expectedGeneration);
-  if (!observed.ok) {
-    return settledTurn(observed.result);
-  }
+  if (!observed.ok) return settledTurn(observed.result);
   const {status, confState} = observed.value;
   const peerId = configuredPeerOf(group, confState, replicaIdentity);
-  if (peerId === undefined) {
-    return settledTurn(probeRefusal(RUNTIME_REASON.NOT_A_PEER));
-  }
+  if (peerId === undefined) return settledTurn(probeRefusal(RUNTIME_REASON.NOT_A_PEER));
   if (ROLE[status.raftState] !== ROLE_LEADER) {
     return settledTurn(probeRefusal(RUNTIME_REASON.NOT_LEADER));
   }
-  const progress = (status.progress || []).find((item) =>
-    String(item?.id) === String(peerId));
+  const progress = (status.progress || []).find((item) => String(item?.id) === String(peerId));
   const matched = BigInt(progress?.matched ?? RAFT_RS_INITIAL_APPLIED);
   const matchIndex = Number(matched);
   if (matched >= BigInt(status.commit)) {
-    return settledTurn(outcome(CORE_OK, {
-      reason: RUNTIME_REASON.PROGRESS_OBSERVED, matchIndex,
-    }));
+    return settledTurn(outcome(CORE_OK, {reason: RUNTIME_REASON.PROGRESS_OBSERVED, matchIndex}));
   }
-  return continueTurn(driveOneHeartbeat(group, expectedGeneration),
-    (result) => settledTurn(result.outcome === CORE_OK ? outcome(CORE_OK, {
-      reason: RUNTIME_REASON.PROGRESS_PROBE_SENT, matchIndex,
-    }) : result));
+  return continueTurn(driveOneHeartbeat(group, expectedGeneration), (result) =>
+    settledTurn(result.outcome === CORE_OK ?
+      outcome(CORE_OK, {reason: RUNTIME_REASON.PROGRESS_PROBE_SENT, matchIndex}) : result));
 }
 
 // The leadership transfer: the core's status and configuration are read,
@@ -1670,6 +1642,11 @@ const COMMAND_OPERATION = Object.freeze({
         leaderReplicaIdOf: semanticLeaderIdentity, answerRefusedProposal,
         answerConfChangeRefusal: answerGroupConfChangeRefusal, drainReady,
       }),
+  [RUNTIME_COMMAND.READ_INDEX]: (group, command, generation) =>
+    startReadIndexCommand({
+      group, waiter: command.waiter, expectedGeneration: generation,
+      runtimeHealth, runtimeGeneration, invokeCoreAt, drainReady,
+    }),
 });
 const PROPOSE_CONF_CHANGE = 'propose-conf-change';
 const TICK_COMMAND = 'tick';
@@ -1710,6 +1687,8 @@ function executePrimitiveCommand(group, command, expectedGeneration, primitive) 
     return runFusedTick({
       group, expectedGeneration, persistenceAdmitted, invokeCoreAt,
       processReadyCycle, finishDrained, drainReady,
+      onFastReadStates: (target, polled) =>
+        recordReadyReadStates(target, polled, {runtimeHealth, runtimeGeneration}),
     });
   }
   if (command.type === PROPOSE_COMMAND && command.extraBatch?.length > 0) {
@@ -1780,7 +1759,10 @@ const INBOUND_SKIPPED = Object.freeze({done: false, stepped: false});
 const INBOUND_STEPPED = Object.freeze({done: false, stepped: true});
 function stepSingleInboundEnvelope(group, expectedGeneration, envelope) {
   if (refuseInboundStep(group, envelope, expectedGeneration) !== null) {
-    if (group.reseedHold !== null) return {done: true, stepped: false, result: group.reseedHold};
+    if (group.reseedHold !== null) {
+      failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.GATE_CLOSED, runtimeGeneration);
+      return {done: true, stepped: false, result: group.reseedHold};
+    }
     return (group.shapedStatus = UNSHAPED_STATUS), INBOUND_SKIPPED;
   }
   const snapFailure = acknowledgePendingSnapshot(group, expectedGeneration, envelope.message);
@@ -2029,6 +2011,12 @@ function executeCommand(group, command) {
     return continueTurn(readStatusNow(group), (status) =>
       settledTurn(answerCommittedMembershipCommand(group, status, command)));
   }
+  if (type === RUNTIME_COMMAND.READ_INDEX) {
+    return executeReadIndexCommand({
+      group, request: command.request, runtimeHealth,
+      getRuntimeGeneration: () => runtimeGeneration, enqueue, perform,
+    });
+  }
   if (runtimeHealth === REPLACING) return settleReplacingCommand(group, command, type);
   if (type === RUNTIME_COMMAND.PROPOSE_BATCH) return executeProposeBatch(group, command);
   if (type === PROPOSE_COMMAND && group.tail !== null) {
@@ -2043,6 +2031,7 @@ function executeCommand(group, command) {
 
 function releaseGroupDispatcher(group, enterCore) {
   group.closed = true;
+  failAllReadIndexWaiters(group, RAFT_READ_INDEX_REFUSAL.INCARNATION_CHANGED, runtimeGeneration);
   group.walCheckpoint?.close();
   clearInboundQueue(group);
   group.draining = false;
@@ -2154,7 +2143,7 @@ function createRuntimeDispatcher(request) {
     announcedAppliedRuntimeGeneration: null, announcedAppliedIndex: null,
     health: USABLE, pendingRuntimeResume: null, resumingRuntime: false, runtimeResumeTimer: null,
     recovery: null, recoveryTimer: null, reconstructing: false, tail: null,
-    queuedProposals: [], queuedTicks: 0, ...createInboundQueueState(),
+    queuedProposals: [], queuedTicks: 0, ...createInboundQueueState(), ...createReadIndexState(),
     draining: false, inboundDrainScheduled: false, inboundDrainTimer: null,
     inboundWakeDebt: INBOUND_WAKE_DEBT.NONE, inboundDrainDeadline: null,
     peerDelivery: new Map(), peerDeliveryEpoch: 0,
@@ -2215,6 +2204,8 @@ function createRuntimeDispatcher(request) {
     }),
     stop: Object.freeze(() => {
       group.closed = true;
+      failAllReadIndexWaiters(
+        group, RAFT_READ_INDEX_REFUSAL.INCARNATION_CHANGED, runtimeGeneration);
       group.walCheckpoint?.close();
       clearInboundQueue(group);
       group.draining = false;

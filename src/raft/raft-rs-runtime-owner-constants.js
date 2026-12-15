@@ -10,6 +10,7 @@ import {
   RAFT_EVENT,
   RAFT_LEADERSHIP_TRANSFER_REASON,
   RAFT_PEER_PROGRESS_PROBE_REASON,
+  RAFT_READ_INDEX_REFUSAL,
 } from './raft-operation-port-constants.js';
 import {
   RAFT_RS_PERSISTENCE_ADMISSION,
@@ -60,6 +61,7 @@ const CORE_OPERATION = Object.freeze({
   POLL_READY: 'poll_ready',
   TICK_AND_POLL_READY: 'tick_and_poll_ready',
   ADVANCE_APPEND: 'advance_append',
+  READ_INDEX: 'read_index',
 });
 const RUNTIME_COMMAND = Object.freeze({
   READ_STATUS: 'read-status',
@@ -77,6 +79,7 @@ const RUNTIME_COMMAND = Object.freeze({
   READ_COMMITTED_MEMBERSHIP: 'read-committed-membership',
   PROPOSE_MEMBERSHIP_TRANSITION: 'propose-membership-transition',
   PROPOSE_BATCH: 'propose-batch',
+  READ_INDEX: 'read-index',
 });
 const RUNTIME_EVENT = Object.freeze({
   TERM_CHANGE: RAFT_EVENT.TERM_CHANGE,
@@ -128,6 +131,7 @@ const RUNTIME_PHASE = Object.freeze({
   ADMISSION: 'admission',
   PROGRESS_PROBE: 'progress-probe',
   LEADERSHIP_TRANSFER: 'leadership-transfer',
+  READ_INDEX: 'read-index',
   // The bootstrap membership the port was handed failed the stamp validator
   // (absent, or invalid): the port does not open.
   STAMP_VALIDATION: 'bootstrap-stamp-validation',
@@ -172,6 +176,8 @@ const RUNTIME_REASON = Object.freeze({
   ...RAFT_PEER_PROGRESS_PROBE_REASON,
   // The leadership transfer's outcomes, owned by the port's contract.
   ...RAFT_LEADERSHIP_TRANSFER_REASON,
+  // Quorum-backed ReadIndex outcomes, owned by the port's contract.
+  ...RAFT_READ_INDEX_REFUSAL,
   CLOSED_WITHOUT_CORE_ENTRY: 'closed-without-core-entry',
   // A replica that must restore holds no durable record (owner decision O4);
   // the value is the committed-membership boundary's own.

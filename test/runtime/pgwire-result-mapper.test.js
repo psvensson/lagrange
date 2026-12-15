@@ -211,6 +211,8 @@ describe('resolveFailureSqlState', () => {
       OWNER_FACT_UNAVAILABLE_REASON.PUBLISHED_LEADER_UNUSABLE,
       OWNER_FACT_UNAVAILABLE_REASON.READ_FAILED,
       OWNER_FACT_UNAVAILABLE_REASON.UNEXPECTED_SERVING_REPLICA,
+      OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE,
+      OWNER_FACT_UNAVAILABLE_REASON.BELOW_READ_INDEX_BARRIER,
     ];
     for (const reason of transientOwnerFactReasons) {
       assert.equal(
@@ -231,6 +233,29 @@ describe('resolveFailureSqlState', () => {
         `participant failureCode ${reason}`,
       );
     }
+    assert.equal(
+      resolveFailureSqlState({
+        errorCode: null,
+        failureCode: OWNER_FACT_UNAVAILABLE_REASON.READ_CANCELLED,
+        error: OWNER_FACT_UNAVAILABLE_REASON.READ_CANCELLED,
+      }),
+      PG_ERROR_CODE.QUERY_CANCELED,
+      'top-level READ_CANCELLED maps to SQLSTATE 57014',
+    );
+    assert.equal(
+      resolveFailureSqlState({
+        errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+        participantFailures: [
+          {
+            partitionId: 'tables-p1',
+            errorCode: null,
+            failureCode: OWNER_FACT_UNAVAILABLE_REASON.READ_CANCELLED,
+          },
+        ],
+      }),
+      PG_ERROR_CODE.QUERY_CANCELED,
+      'participant READ_CANCELLED maps to SQLSTATE 57014',
+    );
     for (const invariantViolation of [
       OWNER_FACT_UNAVAILABLE_REASON.FLOOR_OTHER_PARTITION,
       OWNER_FACT_UNAVAILABLE_REASON.INCOMPLETE_ROW_SET,

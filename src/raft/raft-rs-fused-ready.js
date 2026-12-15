@@ -50,9 +50,14 @@ function isFailedReadyCycleResult(result) {
   return result !== null && result !== undefined && result.outcome !== CORE_OK;
 }
 
-function runPolledReadyCycle(group, polled, drainState, processTakenReady) {
+function runPolledReadyCycle(
+  group, polled, drainState, processTakenReady, onFastReadStates,
+) {
   if (!polled.fastAdvanced) return processTakenReady(polled.ready);
   recordFastAdvancedEmptyReady(group, polled, drainState);
+  if (polled.readStates?.length > 0 || polled.softState !== undefined) {
+    onFastReadStates?.(group, polled);
+  }
   return {
     done: false,
     hasMoreReady: polled.hasMoreReady === true,
@@ -68,20 +73,24 @@ function continuePolledReadyCycle(cycle, {onContinue, onDrained}) {
 }
 
 function pollReadyCycle({
-  group, expectedGeneration, state, persistenceAdmitted, invokeCoreAt, processReadyCycle,
+  group, expectedGeneration, state, persistenceAdmitted, invokeCoreAt,
+  processReadyCycle, onFastReadStates,
 }) {
   // Before poll_ready: a refused Ready stays whole in the core.
   if (!persistenceAdmitted(group)) return {done: true, result: READY_DEFERRED_OUTCOME};
   const polled = invokeCoreAt(group, expectedGeneration, CORE_OPERATION.POLL_READY);
   if (!polled.ok) return {done: true, result: polled.result};
   if (polled.value === null) return {done: true, drained: true};
-  return runPolledReadyCycle(group, polled.value, state,
-    (ready) => processReadyCycle(group, expectedGeneration, ready, state));
+  return runPolledReadyCycle(
+    group, polled.value, state,
+    (ready) => processReadyCycle(group, expectedGeneration, ready, state),
+    onFastReadStates,
+  );
 }
 
 function runFusedTick({
   group, expectedGeneration, persistenceAdmitted, invokeCoreAt,
-  processReadyCycle, finishDrained, drainReady,
+  processReadyCycle, finishDrained, drainReady, onFastReadStates,
 }) {
   if (!persistenceAdmitted(group)) {
     const ticked = invokeCoreAt(group, expectedGeneration, TICK_OPERATION);
@@ -96,8 +105,11 @@ function runFusedTick({
     return finishDrained(group, expectedGeneration, true, QUIET_TICK_STATE);
   }
   const state = {readyChanged: false, steppedLeaderProgress: false};
-  const cycle = runPolledReadyCycle(group, polled.value, state,
-    (ready) => processReadyCycle(group, expectedGeneration, ready, state));
+  const cycle = runPolledReadyCycle(
+    group, polled.value, state,
+    (ready) => processReadyCycle(group, expectedGeneration, ready, state),
+    onFastReadStates,
+  );
   if (cycle.done) return settledTurn(cycle.result);
   return continuePolledReadyCycle(cycle, {
     onContinue: () => drainReady(group, expectedGeneration, 1, true, state),

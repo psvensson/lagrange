@@ -9,6 +9,7 @@ import {
 } from '../storage/retained-read-view-custody.js';
 import {
   DEFAULT_NATIVE_HANDLE_OVERHEAD_BYTES,
+  READ_VIEW_BARRIER_REASON,
   openPinnedWalReader,
   readWalFileSizeBytes,
 } from './call-shard-read-view-accounting.js';
@@ -37,9 +38,13 @@ const VIEW_ERROR_MSG = Object.freeze({
   DEADLINE_BEFORE_VIEW: 'Invocation deadline expired before read-view acquisition',
   INCARNATION_ENDED:
     'Partition storage incarnation is ended or shut down for read-view acquisition',
+  INVALID_READ_BARRIER:
+    'INVALID_READ_BARRIER: readBarrier must be a settled CORE_OK ReadIndex barrier for this partition',
   MANAGER_SHUTDOWN: 'Shard read-view manager is shut down',
   MISSING_READ_VIEW_ID: 'Page index > 0 arrived without an admitted readViewId',
   PARTITION_GEN_CHANGED: 'Partition generation changed for retained read view',
+  STALE_READ_VIEW_BELOW_BARRIER:
+    'STALE_READ_VIEW_BELOW_BARRIER: pinned SQLite WAL snapshot is behind certified ReadIndex barrier',
   STORAGE_INCARNATION_CHANGED:
     'Partition storage incarnation changed for retained read view',
   VIEW_EXPIRED: 'Retained read view expired at deadline or max age',
@@ -172,7 +177,7 @@ function assertFileWalBudgets(dbPath, totals, limits) {
 
 function openFileSnapshotHandle({
   acquireReader, incarnation, partitionId, totals, limits, options,
-  onOpenedReader,
+  onOpenedReader, readBarrier = null,
 }) {
   const observedWalBytes = assertFileWalBudgets(
     incarnation.dbPath, totals, limits);
@@ -182,6 +187,7 @@ function openFileSnapshotHandle({
     onOpenedReader,
     options,
     partitionId,
+    readBarrier,
   });
   return {
     nativeHandleBytes: limits.nativeHandleOverheadBytes,
@@ -195,8 +201,15 @@ function openFileSnapshotHandle({
 
 async function openQuerySnapshotHandle({
   partitionService, statement, keyColumns, boundParameters, deadlineMs,
-  totals, limits,
+  totals, limits, readBarrier = null,
 }) {
+  if (readBarrier !== null && readBarrier !== undefined) {
+    throw createPagedRoutingError(
+      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
+      VIEW_ERROR_MSG.STALE_READ_VIEW_BELOW_BARRIER,
+      {subReason: READ_VIEW_BARRIER_REASON.STALE_READ_VIEW_BELOW_BARRIER},
+    );
+  }
   if (!partitionService.executeQuery) {
     throw createPagedRoutingError(
       PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,

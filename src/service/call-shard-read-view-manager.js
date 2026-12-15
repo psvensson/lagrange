@@ -22,6 +22,7 @@ import {
   recomputeRetainedByteTotals,
   resolvePrevTuple,
   toPagedCellBatch,
+  validateReadBarrier,
 } from './call-shard-read-view-accounting.js';
 import {
   PAGED_CONSISTENCY_SCOPE,
@@ -399,11 +400,22 @@ function createShardReadViewManager(options = {}) {
     }
   }
 
+  function resolveExpectedBarrierIdentity(partitionId, partitionService) {
+    const expectedPartitionId =
+      typeof partitionId === 'string' && partitionId.length > 0 ?
+        partitionId :
+        partitionService?.partitionId;
+    return {
+      expectedPartitionId,
+      expectedReplicaId: partitionService?.replicaId,
+    };
+  }
+
   async function acquireReadView({
     invocationId, attemptId = DEFAULT_ATTEMPT_ID, partitionId,
     partitionVersion = 1, bindingVersionId = null, hostNodeId = null,
     partitionService, deadlineMs, statement, keyColumns, boundParameters = [],
-    deferReaper = false,
+    deferReaper = false, readBarrier = null,
   }) {
     const nowMs = limits.nowProvider();
     const {totals: preTotals} = reapExpiredViewsInternal(nowMs);
@@ -413,13 +425,17 @@ function createShardReadViewManager(options = {}) {
       nowMs, partitionService,
       retainedCount: activeViews.size + unclosedViews.size + openingViews.size,
     });
+    const {expectedPartitionId, expectedReplicaId} =
+      resolveExpectedBarrierIdentity(partitionId, partitionService);
+    const certifiedReadBarrier = validateReadBarrier(
+      readBarrier, expectedPartitionId, expectedReplicaId);
     viewCounter += 1;
     const readViewId =
       `rv:${PAGED_CONSISTENCY_SCOPE}:${invocationId}:` +
       `${attemptId}:${partitionId}:${viewCounter}`;
     const viewRecord = buildViewRecord({
-      attemptId, bindingVersionId, createdAtMs: nowMs, deadlineMs, hostNodeId,
-      incarnation, invocationId, keyColumns,
+      attemptId, bindingVersionId, certifiedReadBarrier, createdAtMs: nowMs,
+      deadlineMs, hostNodeId, incarnation, invocationId, keyColumns,
       nativeHandleBytes: incarnation.dbPath ? limits.nativeHandleOverheadBytes : 0,
       partitionId, partitionService, partitionVersion, readViewId,
       readerDb: null, snapshotBufferBytes: 0, snapshotMeta: null, snapshotRows: null,
@@ -434,11 +450,11 @@ function createShardReadViewManager(options = {}) {
           incarnation, limits,
           onOpenedReader: (readerDb) =>
             attachOpenedReaderCustody(viewRecord, readerDb, incarnation),
-          options, partitionId, totals: preTotals,
+          options, partitionId, readBarrier: certifiedReadBarrier, totals: preTotals,
         }) :
         await openQuerySnapshotHandle({
           boundParameters, deadlineMs, keyColumns, limits,
-          partitionService, statement, totals: preTotals,
+          partitionService, readBarrier: certifiedReadBarrier, statement, totals: preTotals,
         });
     } catch (err) {
       settleOpeningFailure(viewRecord, partitionService, err);
@@ -537,6 +553,8 @@ function createShardReadViewManager(options = {}) {
     return Object.freeze({
       batch,
       pageMeta: Object.freeze({
+        ...(view.certifiedReadBarrier ?
+          {certifiedReadBarrier: view.certifiedReadBarrier} : {}),
         checkpointGeneration: view.checkpointGeneration,
         consistencyScope: PAGED_CONSISTENCY_SCOPE,
         hasMore,
