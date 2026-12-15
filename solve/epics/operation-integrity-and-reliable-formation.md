@@ -861,20 +861,40 @@ rebuild, or republish `v0.4.5`.
           Cell hot-path overhead (warm binding scans `41 -> 1`, selector AST
           parses `25 -> 1`, fused partial decode `0`, unforgeable ES private-
           field capabilities, durable keyed `wasm_operations` replay preserved).
-       8. **Physical home-lab qualification gate on `cf96ce115` (PASSED prior
+       8. **Persisted artifact payload layout validator (`artifact-payload-persisted-layout-validator`,
+          `prepared` at `38535c1e0`, independently `APPROVE`d by
+          `subagent:d456f155-3832-4bed-8968-48b4e318606b`):** kept `256 KiB`
+          for all new writes while unifying persisted chunk-layout validation in
+          one store-owned layout validator (`resolvePayloadChunkLayout` in
+          `src/service/artifact-payload-store-contract.js` /
+          `src/service/artifact-payload-store.js`) that verifies earlier
+          format-revision-1 (`1 MiB`) and current (`256 KiB`) sealed records,
+          preserves same-digest idempotency across old and new publish clients
+          where supported, refuses mixing chunk layouts in abandoned/in-flight
+          `UPLOADING` rows while allowing reclaim recovery, preserves malformed
+          and conflicting row refusals, and aligns `first-hour-hono-onboarding-replay.integration.test.js`
+          to `ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES`. Lab and GCP measurement
+          attribution remains at `cf96ce115`.
+       9. **Physical home-lab qualification gate on `cf96ce115` (executed prior
           to GCP push/provisioning):**
-          - **`fresh-formation-user-table-routability` CLOSED (3/3 consecutive
-            passes on `tv-dator`, `lenovo-laptop`, `adam-laptop`):**
-            `run1.json` (`170,961 ms`, sha256 `4f8fdbd4...`), `run2.json`
-            (`171,609 ms`, sha256 `77695243...`), `run3.json` (`177,248 ms`,
-            sha256 `742fda94...`); `9/9` containers matched HEAD `src/`
-            fingerprint `8263d2bf293da2ca`, all 8 predicates `(a)-(g)` +
+          - **`fresh-formation-user-table-routability` (`prepared` via Solver
+            `land`; 3/3 consecutive passes on `tv-dator`, `lenovo-laptop`,
+            `adam-laptop`):** `run1.json` (`170,961 ms`, sha256
+            `4f8fdbd4b46cecea84a4e4eedf2a21f4d02e3df9f75494eb9994ff57325188db`),
+            `run2.json` (`171,609 ms`, sha256
+            `77695243831ab68b483c57e078ab1759c79301279ed60b0c086b525a5fa7f802`),
+            `run3.json` (`177,248 ms`, sha256
+            `742fda94ea5f49a962e6c9828a01475058f51b39270e4c81b6cd431b84f2d0e5`);
+            all 3 run hashes and both predicate/config digests verified locally
+            against `solve/quests/fresh-formation-user-table-routability/evidence/receipt.json`;
+            `9/9` containers matched HEAD `src/` fingerprint
+            `8263d2bf293da2ca`, all 8 predicates `(a)-(g)` +
             `observation-integrity` met under unchanged preregistered bounds,
             `0` `learner_address_unresolvable`, `0` `CACHE_WAIT_TIMEOUT_MS`,
             `0` invariant breaches. Independently verified (`APPROVE`,
-            `subagent:166af1e9-cfc7-44a5-b728-c6effd573e68`), recorded in
-            `solve/quests/fresh-formation-user-table-routability/{evidence/receipt.json,log.ndjson}`
-            (`measureTestReceipt` -> `done: true`).
+            `subagent:166af1e9-cfc7-44a5-b728-c6effd573e68`), reconciled through
+            Solver `land` to `prepared` (Solver v2 publication-receipt closure
+            to `solved` is not yet activated).
           - **Matched 3-host Lab Scenario B v3 (`qual-v046-cf96ce115-scenario-b-v3`,
             `b0-lab-partitioned-v3`, `w4@10x200`):** PASS (`200/200` committed,
             `200/200` oracle-verified, `7.937/s`, `service_definitions_deployed`
@@ -883,64 +903,99 @@ rebuild, or republish `v0.4.5`.
             `w2@5x100`):** PASS (`97/100` committed, `1.867/s`, `3` `40001`
             conflict exhaustions, `0` product/transport/correctness/harness
             errors).
-          - **Matched 7-on-3 Lab `rolling-restart` (`rolling-restart-7on3.json`):**
-            completed 6/7 node restarts with all 48 partitions led and `0`
-            routing/transport/protocol regressions; hit the pre-existing `4/3`
-            voter over-target trim timeout (`artifact_payloads-p1`,
-            `inter_group_latencies-p1`, `message_groups-p1`,
-            `sql_transactions-p1` with 5 stale `syncing` operations), preserved
-            honestly as an open milestone `0.5` rolling-upgrade blocker.
-       9. **Explicitly user-authorized GCP comparative measurements on
-          `cf96ce115` (image `europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:bfa986cff7bf142db629f3a04f2da294e3928b1aebf5d51443806f1f0c7f5472`,
-          `contentIdentity: sha256:624a4645e808d83f67e08a3c78fcc246409a92505b5976545f5ac608d45965c0`;
-          Lagrange-only, exact matching topologies to banked TiDB; all VMs and
-          firewall rules torn down cleanly, `0` VMs running; research
-          observations only, NOT admitted comparative capacity claims):**
-          - **GCP Scenario A (`3+1` `e2-standard-4`, `50GB pd-ssd`,
-            `europe-north1-a`, `w2@5x100`):**
-            - Initial `smoke` attempt `gcp-046a4-lagrange-sa` (240s default
-              formation limit) settled all 46 RF3 partitions at 239.2s and
-              timed out on the write-readback probe with 253ms left (preserved
-              in `test-output/v046-gcp-cf96ce115/scenario-a/`).
-            - Matched `gcp-046a5-lagrange-sa` (identical `w2@5x100` workload,
-              `--formation-wait-seconds 420`): **COMPLETED** (`97/100`
-              committed, `1.704/s`, `3` `40001` conflict exhaustions, `0`
-              product/transport/correctness/harness errors, `correctness:
-              passed`). Improved vs v0.4.5 `gcp-045f-lagrange-sa-r001`
-              (`96/100`, open-loop `p50 25,579 ms`, `p95 41,002 ms`, `p99
-              41,372 ms`) to open-loop **`p50 18,947 ms` (-26%), `p95 36,922
-              ms` (-10%), `p99 37,472 ms` (-9%)**; execution latency `p50 763.9
-              ms`, `p95 2,974.3 ms`, `p99 3,900.6 ms` (`payment p50 467.2 ms /
-              p95 1,017.2 ms`, `order_status p50 29.4 ms`, `stock_level p50
-              59.6 ms`).
-          - **GCP Scenario B v3 7-Node Crossover (`7+1` `e2-standard-4`,
-            `100GB pd-ssd`, `europe-north1-a`, `b1-primary-v3` 1.0059 GiB /
-            1,245,184 rows, 54 partitions across 7/7 nodes,
-            `gcp-046b-sbv3-7node`):** **ALL 3 SWEEP POINTS COMPLETED (`448/448`
-            committed, `448/448` oracle-verified, `0` transport/product/harness
-            errors, `0` `destroyedAfterUnresolvedOrTransportFailure`,
-            `callCellTelemetryComplete: true`):**
-            - `r001` (`w8@10x64`): `64/64` committed, `1.891/s`, e2e `p50 9,186
-              ms` / exec `p50 1,329 ms` (vs banked TiDB `gcp-xover7-tidb-v858`
-              `10.00/s`, e2e `p50 43.2 ms`).
-            - `r002` (`w16@25x128`): `128/128` committed (up from v0.4.5
-              `126/128` with 2 keep-alive transport errors), `8.886/s`, e2e
-              `p50 4,241 ms` / exec `p50 1,251 ms` (vs banked TiDB `24.92/s`,
-              e2e `p50 30.9 ms`).
-            - `r003` (`w32@50x256`): **`256/256` committed** (first complete
-              7-node `w32@50x256` GCP run; v0.4.5 `gcp-045g-sbv3-7node-r003`
-              was interrupted), **`11.236/s`**, e2e `p50 6,008 ms` / exec `p50
-              1,634 ms` (vs banked TiDB `49.60/s`, e2e `p50 37.2 ms`).
-       10. **Remaining subsequent product development priorities:** (1) wire
-           ReadIndex Increment 2 into follower-local read paths and
-           `service-install-catalog-owner.js`, (2) narrow single-partition
-           mutation paths, (3) independently scalable key-addressed sharded
-           logical transaction custody under `TransactionCustodyBarrier`, (4)
-           lower fixed metadata consensus costs (dormant system-table census),
-           and (5) `0.5` basic backup/restore and rolling-upgrade trim closure
-           (physical metadata migration, broad `MessageGroupService`
-           replacement, and multi-group `tick_batch` remain unapproved /
-           deferred).
+          - **Matched 7-on-3 Lab `rolling-restart` (`rolling-restart-7on3.json`,
+            RED on convergence):** all `6/6` scheduled non-seed node restarts
+            completed cleanly (`test/distributed/scenarios/rolling-restart.js:566`
+            skips the seed node; `970/971 = 99.90%` load ops succeeded, `0`
+            routing/transport/protocol regressions); subsequent post-restart
+            `cluster.waitForConvergence` (`rolling-restart.js:595`) timed out
+            after `300,000 ms` with `5` stale `syncing` `REPLACE` operations
+            all targeting Restart #6 node `3fae2f75` (4 with
+            `create_admission_state=ACTIVE` leaving `4/3` voters on
+            `artifact_payloads-p1`, `inter_group_latencies-p1`,
+            `message_groups-p1`, and `sql_transactions-p1`, plus
+            `pl-partitions-p1-1503-0` timing out after `283,059 ms`).
+            Contrasted with the earlier `8896276db` PASS (`773.4 s`,
+            `816/818 = 99.75%`); same-version post-restart convergence stays
+            explicitly OPEN until the stalled `SYNCING -> ACTIVE/STOPPING`
+            transition is identified (kept separate from milestone `0.5`
+            cross-version rolling-upgrade support).
+       10. **Explicitly user-authorized GCP comparative measurements on
+           `cf96ce115` (image `europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:bfa986cff7bf142db629f3a04f2da294e3928b1aebf5d51443806f1f0c7f5472`,
+           `contentIdentity: sha256:624a4645e808d83f67e08a3c78fcc246409a92505b5976545f5ac608d45965c0`;
+           Lagrange-only, exact matching topologies to banked TiDB; all VMs and
+           firewall rules torn down cleanly, `0` VMs running; research
+           observations recorded in
+           `data/tidb-comparison/gcp-warm-session-measurements.json`, NOT
+           admitted comparative capacity claims):**
+           - **GCP Scenario A (`3+1` `e2-standard-4`, `50GB pd-ssd`,
+             `europe-north1-a`, `w2@5x100`):**
+             - Initial `smoke` attempt `gcp-046a4-lagrange-sa` (240s default
+               formation limit): **RED** (`readiness_exhausted`, preserved in
+               `test-output/v046-gcp-cf96ce115/scenario-a/`). Critical path:
+               seed readiness `70.67 s` (`29.4%`) + `lagrange-system-tables`
+               spread & 3-poll stabilization `154.59 s` (`64.4%`) = `93.9%` of
+               budget, settling all 46 RF3 partitions at `239.186 s` (`814 ms`
+               remaining -> `253 ms` `statement_timeout` after SSH/docker
+               launch on write/readback).
+             - Matched `gcp-046a5-lagrange-sa` (identical `w2@5x100` workload,
+               `--formation-wait-seconds 420`, formation `239.157 s`):
+               **COMPLETED** (`97/100` committed, `1.704/s`, `3` `40001`
+               conflict exhaustions, `0` product/transport/correctness/harness
+               errors, `correctness: passed`). All 3 exhausted `40001`
+               histories (`measurement:2:26`, `2:35`, `2:36`, 12/12 attempts)
+               verified 1-to-1 against concurrent Worker 1 writes on exact
+               `district(1,1)` / `district(1,2)` / `stock(1,64|90|76)` PK rows.
+               Improved vs v0.4.5 `gcp-045f-lagrange-sa-r001` (`96/100`,
+               open-loop `p50 25,579 ms`, `p95 41,002 ms`, `p99 41,372 ms`) to
+               open-loop **`p50 18,947 ms` (-26%), `p95 36,922 ms` (-10%), `p99
+               37,472 ms` (-9%)**; execution latency `p50 763.9 ms`, `p95
+               2,974.3 ms`, `p99 3,900.6 ms` (`payment p50 467.2 ms / p95
+               1,017.2 ms`, `order_status p50 29.4 ms`, `stock_level p50 59.6
+               ms`).
+           - **GCP Scenario B v3 7-Node Crossover (`7+1` `e2-standard-4`,
+             `100GB pd-ssd`, `europe-north1-a`, `b1-primary-v3` 1.0059 GiB /
+             1,245,184 rows, 54 partitions across 7/7 nodes, formation
+             `288.667 s`, dataset load `984.738 s`, `gcp-046b-sbv3-7node`):**
+             **ALL 3 SWEEP POINTS COMPLETED (`448/448` committed, `448/448`
+             oracle-verified, `0` transport/product/harness errors, `0`
+             `destroyedAfterUnresolvedOrTransportFailure`,
+             `callCellTelemetryComplete: true`)**, restoring `448/448`
+             completion after the interrupted `0.4.5-rc` sweep (`bc31330a0`),
+             while recording verified throughput/tail regressions relative to
+             both `bc31330a0` (`w8`) and the earlier Dec 12 `448/448` sweep on
+             `6378c4fa6` (`lagrange-b3-7n-20261212d`, `15.843/s` at `w32`,
+             formation `323.46 s`):
+             - `r001` (`w8@10x64`): `64/64` committed, `1.891/s` (**`-46.8%`**
+               vs `bc31330a0` `3.552/s`), e2e `p50 9,186.1 ms / p95 27,046.0
+               ms`, exec `p50 1,328.9 ms / p95 11,736.7 ms / p99 16,642.0 ms`
+               (vs banked TiDB `gcp-xover7-tidb-v858` `10.00/s`, e2e `p50 43.2
+               ms`).
+             - `r002` (`w16@25x128`): `128/128` committed (up from `bc31330a0`
+               `126/128` with 2 keep-alive transport errors), `8.886/s`
+               (`-3.0%` vs `bc31330a0` `9.156/s`), e2e `p50 4,241.4 ms`, exec
+               `p50 1,250.5 ms / p95 2,736.6 ms` (vs banked TiDB `24.92/s`,
+               e2e `p50 30.9 ms`).
+             - `r003` (`w32@50x256`): `256/256` committed (restored full
+               `448/448` sweep after `bc31330a0` halted before `r003`; Dec 12
+               `6378c4fa6` previously completed `448/448` at `15.843/s`),
+               `11.236/s` (**`-29.1%`** vs Dec 12 `6378c4fa6` `15.843/s`), e2e
+               `p50 6,008.4 ms`, exec `p50 1,633.6 ms / p95 3,873.1 ms` (vs
+               banked TiDB `49.60/s`, e2e `p50 37.2 ms`).
+       11. **Remaining subsequent product development priorities (kept off this
+           integration branch; measurement-driven next batch):** (1) run paired
+           local 7-logical-node lab A/B measurement before choosing the next
+           Scenario B/A optimization, (2) bind Call Cell read-view barriers to
+           actual recipient replica, storage incarnation, runtime generation,
+           membership, and route before enabling follower routing, and audit all
+           3 `PREFERRED` paths in `service-install-catalog-owner.js`, (3) narrow
+           single-partition mutation paths only where all effects stay local,
+           (4) define the smallest measurable sharded transaction-custody step
+           under `TransactionCustodyBarrier` and inventory dormant metadata
+           tables against `agpl-feature-map.md`, and (5) close same-version
+           post-restart `SYNCING` trim convergence and `0.5` basic
+           backup/restore + rolling-upgrade support (broad metadata migration
+           and replacement of `MessageGroupService` remain out of scope).
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d, Native Raft Increment 2a/2b & Adversarial Metadata
    Consensus Study (Increment 1a-1d landed on `main` through `6ddb30b93`, independently `APPROVE`d by
    `subagent:a3aa22a9`):**
