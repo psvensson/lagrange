@@ -30,8 +30,8 @@ import {
 import {
   AUTOMATIC_RERUN_MAX_FILES, AUTOMATIC_RERUNS_PER_FILE, CONTINUATION_OUTCOME, CONTINUATION_REFUSAL,
   DELTA_CONTINUATION_COMMAND_LABEL, allowedDeltaCommits, automaticRunIds, commandObligations,
-  deltaAutomaticRunIds, isCleanPriorCheckout, priorAttemptCounts, priorAutomaticReruns,
-  settledResultsOf,
+  deltaAutomaticRunIds, isCleanPriorCheckout, isPassingResult, isWellFormedRun, priorAttemptCounts,
+  priorAutomaticReruns, runFileResults,
 } from './test-execution-continuation.js';
 import {loadSafetySpine} from './select-change-tests.js';
 import {describeCheckout} from './test-execution-report.js';
@@ -252,13 +252,6 @@ function collectInvalidatedTests({changedPaths, dailyPlan, importers, manifest})
   return invalidated;
 }
 
-function priorCreditedResult(result, automatic) {
-  const attempts = Array.isArray(result?.attempts) ? result.attempts : [];
-  const first = attempts[0];
-  return automatic && attempts.length > 1 ?
-    {...result, ok: first?.ok === true, assertions: Number(first?.assertions) || 0} : result;
-}
-
 const isCleanRunOf = (run, sha, tree) =>
   run?.checkout?.head === sha && run?.checkout?.tree === tree && run?.checkout?.clean === true;
 
@@ -268,28 +261,35 @@ function activePriorRuns(runs, priorDelta, priorSha, priorTree) {
   return runs.filter((run) => deltaIds.has(run?.runId) && isCleanRunOf(run, priorSha, priorTree));
 }
 
-function applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed}) {
-  if (run.complete !== true) {
-    for (const file of listOf(run.planned)) {
+function applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed, unexecuted}) {
+  const inRun = runFileResults(run, automatic.has(run.runId));
+  for (const file of listOf(run.planned)) {
+    if (run.complete !== true) {
       passed.delete(file);
+      unexecuted.delete(file);
       failed.add(file);
+    } else if (!inRun.has(file) && !failed.has(file)) {
+      passed.delete(file);
+      unexecuted.add(file);
     }
   }
-  for (const result of settledResultsOf(run)) {
-    const credited = priorCreditedResult(result, automatic.has(run.runId));
-    if (credited?.ok === true && Number(credited.assertions) > 0) {
-      passed.set(result.file,
-        {file: result.file, fromSha: priorSha, fromTree: priorTree, runId: run.runId});
-      failed.delete(result.file);
-    } else if (result?.file) {
-      passed.delete(result.file);
-      failed.add(result.file);
+  for (const [file, credited] of inRun) {
+    unexecuted.delete(file);
+    if (isPassingResult(credited)) {
+      passed.set(file, {file, fromSha: priorSha, fromTree: priorTree, runId: run.runId});
+      failed.delete(file);
+    } else {
+      passed.delete(file);
+      failed.add(file);
     }
   }
 }
 
 function extractPriorOutcomes(priorReport, priorSha, priorTree) {
-  const runs = listOf(priorReport.runs);
+  if (!Array.isArray(priorReport?.runs) || !priorReport.runs.every(isWellFormedRun)) {
+    return {refusal: REFUSAL.UNREADABLE};
+  }
+  const runs = priorReport.runs;
   const priorDelta = priorReport.deltaContinuation ?? null;
   const allowedCommits = priorDelta ? allowedDeltaCommits(priorDelta) : new Map();
   allowedCommits.set(priorSha, priorTree);
@@ -300,6 +300,7 @@ function extractPriorOutcomes(priorReport, priorSha, priorTree) {
   if (owed.obligations.length > 0) return {refusal: REFUSAL.OBLIGATION_OUTSTANDING};
   const passed = new Map();
   const failed = new Set();
+  const unexecuted = new Set();
   const automatic = priorDelta ?
     deltaAutomaticRunIds(priorDelta.rounds ?? [], {countFirstRound: true}) :
     automaticRunIds(priorReport.continuation);
@@ -308,9 +309,9 @@ function extractPriorOutcomes(priorReport, priorSha, priorTree) {
       {file: entry.file, fromSha: entry.fromSha, fromTree: entry.fromTree, runId: entry.runId});
   }
   for (const run of activePriorRuns(runs, priorDelta, priorSha, priorTree)) {
-    applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed});
+    applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed, unexecuted});
   }
-  return {refusal: null, passed, failed, allowedCommits};
+  return {refusal: null, passed, failed, unexecuted, allowedCommits};
 }
 
 function collectReportRoundIds(report, target) {
@@ -325,10 +326,11 @@ function priorSpentFiles(runs, priorRoundIds, unchangedFailed, allowedCommits) {
   const counts = priorAttemptCounts(runs, inAllowed);
   const failedInRound = new Set(runs
     .filter((run) => priorRoundIds.has(run?.runId) && inAllowed(run))
-    .flatMap((run) => settledResultsOf(run)
-      .filter((result) => result?.ok !== true)
-      .map((result) => result?.file)));
-  return unchangedFailed.filter((file) => failedInRound.has(file) ||
+    .flatMap((run) => [...runFileResults(run).entries()]
+      .filter(([, result]) => !isPassingResult(result))
+      .map(([file]) => file)));
+  return unchangedFailed.filter((file) =>
+    ((counts.totalAttempts.get(file) ?? 0) > 1 && failedInRound.has(file)) ||
     priorAutomaticReruns(counts, file) >= AUTOMATIC_RERUNS_PER_FILE);
 }
 
@@ -494,14 +496,14 @@ function evaluateParentsDelta({root, parentEntries, runs, priorRoundIds, allowed
   };
 }
 
+const hasDroppedOutstanding = (prior, plannedSet) =>
+  [...prior.failed, ...prior.unexecuted].some((file) => !plannedSet.has(file));
+
 export function evaluateCandidateDelta({root, priorReport, priorSha, priorTree, toSha, planned,
   continuationOwners, requireSpine = false, git = spawnGit}) {
   const prior = extractPriorOutcomes(priorReport, priorSha, priorTree);
   if (prior.refusal !== null) return refuseDelta(prior.refusal);
-  const plannedSet = new Set(planned);
-  if ([...prior.failed].some((file) => !plannedSet.has(file))) {
-    return refuseDelta(REFUSAL.TREE_CHANGED);
-  }
+  if (hasDroppedOutstanding(prior, new Set(planned))) return refuseDelta(REFUSAL.TREE_CHANGED);
   const priorRoundIds = new Set();
   collectReportRoundIds(priorReport, priorRoundIds);
   return evaluateParentsDelta({
@@ -582,7 +584,7 @@ function validateParentReportEntry(entry, toSha, plannedSet) {
   }
   const prior = extractPriorOutcomes(priorReport, priorSha, priorTree);
   if (prior.refusal !== null) return {refusal: prior.refusal};
-  return [...prior.failed].some((file) => !plannedSet.has(file)) ?
+  return hasDroppedOutstanding(prior, plannedSet) ?
     {refusal: REFUSAL.TREE_CHANGED} :
     {refusal: null, entry: {priorSha, priorTree, priorReport, prior}};
 }
@@ -679,8 +681,9 @@ function unsettledStatusOf(retained, recoveredReport) {
   const report = recoveredReport(retained);
   const prior = report === null ? null :
     extractPriorOutcomes(report, retained.state.sha, retained.state.tree);
-  return prior === null || prior.refusal !== null ? {unsettled: true, failed: null} :
-    {unsettled: prior.failed.size > 0, failed: prior.failed};
+  if (prior === null || prior.refusal !== null) return {unsettled: true, failed: null};
+  const outstanding = new Set([...prior.failed, ...prior.unexecuted]);
+  return {unsettled: outstanding.size > 0, failed: outstanding};
 }
 
 const hasUnsharedFailure = (kept, other) => kept.failed === null || other.failed === null ||
