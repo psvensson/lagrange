@@ -16,7 +16,7 @@
     "query-sql": 264,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 196,
+    "services-runtime": 197,
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 185,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-9c5b671f",
+  "censusSize": 3126,
+  "digest": "fnv1a32-05cfe44f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-d85b0b84",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2856,6 +2856,7 @@
     "test/service/call-binding-route-resolver.test.js": "services-runtime",
     "test/service/call-cell-authority-custody-contracts.test.js": "services-runtime",
     "test/service/call-cell-batch-executor.test.js": "services-runtime",
+    "test/service/call-cell-hotpath-cleanup.test.js": "services-runtime",
     "test/service/call-cell-invoker-parallel.test.js": "services-runtime",
     "test/service/call-cell-invoker-total-duration.test.js": "services-runtime",
     "test/service/call-cell-invoker.test.js": "services-runtime",
@@ -37073,6 +37074,12 @@
         "src/runtime/call-cell-value-mapping.js",
         "src/service/call-cell-batch-executor.js",
         "src/service/call-cell-routing-contract.js"
+      ]
+    },
+    "test/service/call-cell-hotpath-cleanup.test.js": {
+      "files": [
+        "src/constants/unified-service-lifecycle.js",
+        "src/runtime/call-cell-ephemeral-reduce-store.js"
       ]
     },
     "test/service/call-cell-invoker-parallel.test.js": {

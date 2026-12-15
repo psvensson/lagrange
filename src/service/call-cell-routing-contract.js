@@ -512,59 +512,81 @@ function normalizeCallComponentResult(value) {
 // The emitted-partial wire contract for reduce coordination: every emit
 // carries a canonical finite-JSON partial value (or versioned envelope),
 // keyed by the guest's group key, under a runtime-owned delivery identity.
-function normalizeEmittedPartialEntries(partials, options = {}) {
-  const entries = Array.isArray(partials) ? partials : [];
+function decodeSingleEmittedPartial(entry, options) {
+  const key = entry?.key;
+  const partial = entry?.partial;
+  if (typeof key !== 'string' ||
+      !key.startsWith(CALL_CELL_PARTIAL_KEY_PREFIX) ||
+      typeof partial !== 'string') {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.INVALID_COMPONENT_RESULT,
+      CALL_CELL_CONTRACT_MESSAGE.EMITTED_PARTIAL_INVALID,
+    );
+  }
+  const rawGroupKey = key.slice(CALL_CELL_PARTIAL_KEY_PREFIX.length);
+  try {
+    return {
+      decodedWire: decodeCanonicalPartialWire(partial, options),
+      groupKey: decodeCanonicalGroupKey(rawGroupKey, options),
+    };
+  } catch (error) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.INVALID_COMPONENT_RESULT,
+      CALL_CELL_CONTRACT_MESSAGE.EMITTED_PARTIAL_INVALID,
+      {cause: error},
+    );
+  }
+}
+
+function buildNormalizedEmittedPartialEntry(decodedWire, groupKey, emissionOrdinal, ctx) {
+  if (!ctx.includeDeliveryMetadata) {
+    return Object.freeze({aggValue: decodedWire.value, groupKey});
+  }
+  return Object.freeze({
+    aggValue: decodedWire.value,
+    aggValueJson: decodedWire.canonicalValueJson,
+    attempt: ctx.attempt,
+    deliveryId:
+      `${ctx.invocationId}:attempt=${ctx.attempt}:slot=${ctx.slotId ?? 0}:` +
+      `shard=${ctx.shardId}:ord=${emissionOrdinal}`,
+    emissionOrdinal,
+    groupKey,
+    schema: decodedWire.schema,
+    shardId: ctx.shardId,
+    slotId: ctx.slotId,
+    v: decodedWire.v,
+  });
+}
+
+function normalizeEmittedPartialEntriesWithCanonicalWire(partials, options = {}) {
+  const sourceEntries = Array.isArray(partials) ? partials : [];
   const slotId = options.slotId ?? null;
   const shardId = options.shardId !== undefined && options.shardId !== null ?
     String(options.shardId) :
     (slotId !== null ? String(slotId) : '');
-  const invocationId = options.invocationId ?? '';
-  const attempt = options.attempt ?? 1;
-  return entries.map((entry, emissionOrdinal) => {
-    const key = entry?.key;
-    const partial = entry?.partial;
-    if (typeof key !== 'string' ||
-        !key.startsWith(CALL_CELL_PARTIAL_KEY_PREFIX) ||
-        typeof partial !== 'string') {
-      throw createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.INVALID_COMPONENT_RESULT,
-        CALL_CELL_CONTRACT_MESSAGE.EMITTED_PARTIAL_INVALID,
-      );
-    }
-    const rawGroupKey = key.slice(CALL_CELL_PARTIAL_KEY_PREFIX.length);
-    let groupKey;
-    let decodedWire;
-    try {
-      groupKey = decodeCanonicalGroupKey(rawGroupKey, options);
-      decodedWire = decodeCanonicalPartialWire(partial, options);
-    } catch (error) {
-      throw createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.INVALID_COMPONENT_RESULT,
-        CALL_CELL_CONTRACT_MESSAGE.EMITTED_PARTIAL_INVALID,
-        {cause: error},
-      );
-    }
-    const deliveryId =
-      `${invocationId}:attempt=${attempt}:slot=${slotId ?? 0}:` +
-      `shard=${shardId}:ord=${emissionOrdinal}`;
-    const normalized = {
-      aggValue: decodedWire.value,
-      groupKey,
-      ...(options.includeDeliveryMetadata === true ?
-        {
-          aggValueJson: decodedWire.canonicalValueJson,
-          attempt,
-          deliveryId,
-          emissionOrdinal,
-          schema: decodedWire.schema,
-          shardId,
-          slotId,
-          v: decodedWire.v,
-        } :
-        {}),
-    };
-    return Object.freeze(normalized);
-  });
+  const ctx = {
+    attempt: options.attempt ?? 1,
+    includeDeliveryMetadata: options.includeDeliveryMetadata === true,
+    invocationId: options.invocationId ?? '',
+    shardId,
+    slotId,
+  };
+  const entries = new Array(sourceEntries.length);
+  const canonicalValueJsons = new Array(sourceEntries.length);
+  for (let emissionOrdinal = 0; emissionOrdinal < sourceEntries.length; emissionOrdinal += 1) {
+    const {decodedWire, groupKey} = decodeSingleEmittedPartial(
+      sourceEntries[emissionOrdinal], options,
+    );
+    entries[emissionOrdinal] = buildNormalizedEmittedPartialEntry(
+      decodedWire, groupKey, emissionOrdinal, ctx,
+    );
+    canonicalValueJsons[emissionOrdinal] = decodedWire.canonicalValueJson;
+  }
+  return {canonicalValueJsons, entries};
+}
+
+function normalizeEmittedPartialEntries(partials, options = {}) {
+  return normalizeEmittedPartialEntriesWithCanonicalWire(partials, options).entries;
 }
 
 const EMPTY_ARGUMENTS_JSON = '{}';
@@ -620,6 +642,7 @@ export {
   normalizeCallArguments,
   normalizeCallComponentResult,
   normalizeEmittedPartialEntries,
+  normalizeEmittedPartialEntriesWithCanonicalWire,
   parseCallInvocationIdentity,
   parseNestedCallLineage,
   publicCallOutcomeOf,

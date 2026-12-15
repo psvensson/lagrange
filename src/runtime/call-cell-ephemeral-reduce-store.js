@@ -146,6 +146,7 @@ function reconcileExistingEntry(entry, slotIds, seededAt) {
   }
   entry.seededAt = seededAt;
   entry.resultRow.computed_at = seededAt;
+  entry.preValidatedBySlot.clear();
   for (const existing of entry.slots.values()) {
     existing.lease_expires_at = seededAt;
     existing.partial_json = EMPTY_PARTIAL_JSON;
@@ -186,6 +187,7 @@ function createEphemeralReduceStore({
     const slots = new Map();
     for (const slotId of slotIds) slots.set(slotId, createSeededSlotRow(slotId, seededAt));
     entries.set(invocationId, {
+      preValidatedBySlot: new Map(),
       seededAt,
       slots,
       resultRow: {
@@ -227,6 +229,7 @@ function createEphemeralReduceStore({
     if (row.replica_id !== replicaId) {
       row.partial_json = EMPTY_PARTIAL_JSON;
       row.computed_at = ZERO_TIMESTAMP;
+      entry.preValidatedBySlot.delete(slotId);
     }
     const leaseExpiresAt = atMs + leaseMs;
     row.replica_id = replicaId;
@@ -244,7 +247,14 @@ function createEphemeralReduceStore({
     if (row && row.replica_id === replicaId) row.lease_expires_at = ZERO_TIMESTAMP;
   }
 
-  function publishPartial(invocationId, slotId, replicaId, partialJson, computedAt) {
+  function publishPartial(
+    invocationId,
+    slotId,
+    replicaId,
+    partialJson,
+    computedAt,
+    preValidatedSlot = null,
+  ) {
     const entry = entries.get(invocationId);
     const row = entry?.slots.get(slotId);
     if (!entry || !row) throw createFailure(reasons.SLOT_UNAVAILABLE, invocationId);
@@ -254,9 +264,21 @@ function createEphemeralReduceStore({
         row.partial_json === partialJson) {
       row.partial_json = partialJson;
       row.computed_at = Math.trunc(computedAt);
+      if (preValidatedSlot && preValidatedSlot.partialJson === partialJson) {
+        entry.preValidatedBySlot.set(slotId, preValidatedSlot);
+      } else {
+        entry.preValidatedBySlot.delete(slotId);
+      }
       return;
     }
     throw createFailure(reasons.DELIVERY_CONFLICT, invocationId);
+  }
+
+  function readPreValidatedSlot(invocationId, slotId, partialJson) {
+    const preValidated = entries.get(invocationId)?.preValidatedBySlot.get(slotId);
+    return preValidated && preValidated.partialJson === partialJson ?
+      preValidated :
+      null;
   }
 
   function publishFinalSnapshot(invocationId, witness, computedAt) {
@@ -277,6 +299,7 @@ function createEphemeralReduceStore({
     acquireReduceLease,
     publishFinalSnapshot,
     publishPartial,
+    readPreValidatedSlot,
     readResultRow,
     readSlotRows,
     reclaimExpired,

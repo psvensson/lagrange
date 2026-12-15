@@ -785,8 +785,9 @@ function renderGuestCanonicalPartialCodecSource() {
 }
 
 export {
-  CANONICAL_PARTIAL_GOLDEN_VECTORS, DEFAULT_PARTIAL_SCHEMA_ID,
-  PARTIAL_CODEC_ERROR_CODE, PARTIAL_CODEC_VERSION, compareCanonicalStrings,
+  CANONICAL_PARTIAL_GOLDEN_VECTORS, DEFAULT_PARTIAL_CODEC_LIMITS,
+  DEFAULT_PARTIAL_SCHEMA_ID, PARTIAL_CODEC_ERROR_CODE, PARTIAL_CODEC_VERSION,
+  compareCanonicalStrings, createPartialCodecError,
   decodeCanonicalGroupKey, decodeCanonicalPartialEnvelope,
   decodeCanonicalPartialValue, decodeCanonicalPartialWire,
   encodeCanonicalGroupKey, encodeCanonicalPartialEnvelope,

@@ -16,6 +16,11 @@ import {
   createCallRoutingFailure,
   normalizeCallArguments,
 } from './call-cell-routing-contract.js';
+import {
+  SelectorSyntaxMemo,
+  resolveOrComputeSelectorAst,
+  resolveOwnerSyntaxMemo,
+} from './call-selector-syntax-memo.js';
 
 const HASH_ALGORITHM = 'sha256';
 const HASH_ENCODING = 'hex';
@@ -136,10 +141,11 @@ function deepFreeze(value) {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) {
     return value;
   }
+  Object.freeze(value);
   for (const child of Object.values(value)) {
     deepFreeze(child);
   }
-  return Object.freeze(value);
+  return value;
 }
 
 function canonicalize(value) {
@@ -300,9 +306,14 @@ function rawSlotsListFromSchema(rawSchema) {
   throw createSchemaError(SELECTOR_PARAM_MESSAGE.INVALID_SCHEMA);
 }
 
-function normalizeCallSelectorParameterSchema(rawSchema) {
+function normalizeCallSelectorParameterSchema(rawSchema, syntaxMemo = null) {
   if (rawSchema === undefined || rawSchema === null) {
     return undefined;
+  }
+  const memo = syntaxMemo instanceof SelectorSyntaxMemo ? syntaxMemo : null;
+  const cached = memo?.getSchemaMeta(rawSchema);
+  if (cached) {
+    return cached.schema;
   }
   const rawEntries = rawSlotsListFromSchema(rawSchema);
   const seenNames = new Set();
@@ -315,15 +326,17 @@ function normalizeCallSelectorParameterSchema(rawSchema) {
     seenNames.add(slot.name);
     normalizedSlots.push(slot);
   }
-  return deepFreeze(normalizedSlots);
+  const frozen = deepFreeze(normalizedSlots);
+  if (memo) {
+    const meta = {declaredNames: seenNames, digest: null, schema: frozen};
+    memo.setSchemaMeta(rawSchema, meta);
+    memo.setSchemaMeta(frozen, meta);
+  }
+  return frozen;
 }
 
-function inspectSelectorPlaceholders(statementText) {
-  if (typeof statementText !== 'string' || statementText.length === 0) {
-    throw createSchemaError(SELECTOR_PARAM_MESSAGE.STATEMENT_PARSE_FAILED);
-  }
-  const stripped = statementText.replace(
-    SQL_STRIP_LITERALS_AND_COMMENTS_PATTERN, ' ');
+function computeSelectorPlaceholders(statementText) {
+  const stripped = statementText.replace(SQL_STRIP_LITERALS_AND_COMMENTS_PATTERN, ' ');
   const dollarMatches = [...stripped.matchAll(DOLLAR_PLACEHOLDER_PATTERN)];
   const questionMatches = [...stripped.matchAll(QUESTION_PLACEHOLDER_PATTERN)];
   if (dollarMatches.length > 0 && questionMatches.length > 0) {
@@ -341,23 +354,29 @@ function inspectSelectorPlaceholders(statementText) {
       throw createSchemaError(SELECTOR_PARAM_MESSAGE.INVALID_PLACEHOLDERS);
     }
     return Object.freeze({
-      logicalCount: maxIndex,
-      mode: PLACEHOLDER_MODE.DOLLAR,
+      logicalCount: maxIndex, mode: PLACEHOLDER_MODE.DOLLAR,
       paramMapping: Object.freeze(paramMapping),
     });
   }
   if (questionMatches.length > 0) {
     return Object.freeze({
-      logicalCount: questionMatches.length,
-      mode: PLACEHOLDER_MODE.QUESTION,
-      paramMapping: null,
+      logicalCount: questionMatches.length, mode: PLACEHOLDER_MODE.QUESTION, paramMapping: null,
     });
   }
-  return Object.freeze({
-    logicalCount: 0,
-    mode: PLACEHOLDER_MODE.NONE,
-    paramMapping: null,
-  });
+  return Object.freeze({logicalCount: 0, mode: PLACEHOLDER_MODE.NONE, paramMapping: null});
+}
+
+function inspectSelectorPlaceholders(statementText, syntaxMemo = null) {
+  if (typeof statementText !== 'string' || statementText.length === 0) {
+    throw createSchemaError(SELECTOR_PARAM_MESSAGE.STATEMENT_PARSE_FAILED);
+  }
+  if (syntaxMemo instanceof SelectorSyntaxMemo) {
+    return syntaxMemo.getOrComputePlaceholderInfo(
+      statementText,
+      () => computeSelectorPlaceholders(statementText),
+    );
+  }
+  return computeSelectorPlaceholders(statementText);
 }
 
 function assertSelectorParameterCorrespondence(statementText, normalizedSchema) {
@@ -371,20 +390,10 @@ function assertSelectorParameterCorrespondence(statementText, normalizedSchema) 
   return info;
 }
 
-function parseSelectorStatementAst(sqlParser, statementText) {
-  let placeholderInfo;
-  try {
-    placeholderInfo = inspectSelectorPlaceholders(statementText);
-  } catch (error) {
-    throw createCallRoutingFailure(
-      CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID,
-      error.message,
-      {cause: error},
-    );
-  }
+function parseSelectorStatementAstDirect(sqlParser, statementText, isDollar) {
   let ast = null;
   try {
-    ast = placeholderInfo.mode === PLACEHOLDER_MODE.DOLLAR ?
+    ast = isDollar ?
       new SQLParser(statementText, {dialect: PARSER_DIALECT.POSTGRESQL}).parse() :
       sqlParser.parse(statementText);
   } catch (parseError) {
@@ -394,14 +403,36 @@ function parseSelectorStatementAst(sqlParser, statementText) {
       {cause: parseError},
     );
   }
-  if (String(ast?.type || '').toUpperCase() !== AST_TYPE_SELECT ||
-      !ast?.from?.name) {
+  if (String(ast?.type || '').toUpperCase() !== AST_TYPE_SELECT || !ast?.from?.name) {
     throw createCallRoutingFailure(
       CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID,
       SELECTOR_PARAM_MESSAGE.STATEMENT_NOT_SELECT,
     );
   }
-  return {ast, placeholderInfo};
+  return deepFreeze(ast);
+}
+
+function parseSelectorStatementAst(sqlParser, statementText, explicitMemo = null) {
+  const memo = resolveOwnerSyntaxMemo(sqlParser, explicitMemo);
+  let placeholderInfo;
+  try {
+    placeholderInfo = inspectSelectorPlaceholders(statementText, memo);
+  } catch (error) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID,
+      error.message,
+      {cause: error},
+    );
+  }
+  const parseFresh = () => Object.freeze({
+    ast: parseSelectorStatementAstDirect(
+      sqlParser,
+      statementText,
+      placeholderInfo.mode === PLACEHOLDER_MODE.DOLLAR,
+    ),
+    placeholderInfo,
+  });
+  return resolveOrComputeSelectorAst(sqlParser, memo, statementText, parseFresh);
 }
 
 function assertNoForbiddenAuthorityArguments(parsedArgs) {
@@ -526,13 +557,13 @@ function coerceSlotValue(slot, value) {
   return coerceTextSlotValue(slot, value);
 }
 
-function resolveBoundParametersForPlaceholders(slotBindValues, statement) {
+function resolveBoundParametersForPlaceholders(slotBindValues, statement, syntaxMemo = null) {
   if (typeof statement !== 'string' || statement.length === 0) {
     return Object.freeze([...slotBindValues]);
   }
   let info;
   try {
-    info = inspectSelectorPlaceholders(statement);
+    info = inspectSelectorPlaceholders(statement, syntaxMemo);
   } catch (error) {
     throw createCallRoutingFailure(
       CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID,
@@ -552,13 +583,26 @@ function resolveBoundParametersForPlaceholders(slotBindValues, statement) {
   return Object.freeze([...slotBindValues]);
 }
 
-function computeParameterSchemaDigest(parameterSchema) {
+function computeParameterSchemaDigest(parameterSchema, syntaxMemo = null) {
   if (!Array.isArray(parameterSchema)) return null;
+  const schemaMeta = syntaxMemo instanceof SelectorSyntaxMemo ?
+    syntaxMemo.getSchemaMeta(parameterSchema) :
+    null;
+  if (schemaMeta) {
+    if (schemaMeta.digest === null) {
+      schemaMeta.digest = sha256Hex(canonicalJson(parameterSchema));
+    }
+    return schemaMeta.digest;
+  }
   return sha256Hex(canonicalJson(parameterSchema));
 }
 
-function assertNoUnknownParameterKeys(parsedArgs, schema) {
-  const declaredNames = new Set(schema.map((slot) => slot.name));
+function assertNoUnknownParameterKeys(parsedArgs, schema, syntaxMemo = null) {
+  const declaredNames =
+    (syntaxMemo instanceof SelectorSyntaxMemo ?
+      syntaxMemo.getSchemaMeta(schema)?.declaredNames :
+      null) ||
+    new Set(schema.map((slot) => slot.name));
   for (const key of Object.keys(parsedArgs)) {
     if (key === CALL_SELECTOR_CALL_CONTEXT_KEY) continue;
     if (!declaredNames.has(key)) {
@@ -574,6 +618,7 @@ function normalizeCallSelectorInvocationParameters({
   argumentsJson,
   parameterSchema,
   statement,
+  syntaxMemo = null,
 } = {}) {
   const normalizedArgsJson = normalizeCallArguments(argumentsJson);
   const parsedArgs = JSON.parse(normalizedArgsJson);
@@ -582,7 +627,7 @@ function normalizeCallSelectorInvocationParameters({
 
   let schema;
   try {
-    schema = normalizeCallSelectorParameterSchema(parameterSchema);
+    schema = normalizeCallSelectorParameterSchema(parameterSchema, syntaxMemo);
   } catch (error) {
     throw createCallRoutingFailure(
       CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID,
@@ -593,7 +638,7 @@ function normalizeCallSelectorInvocationParameters({
 
   if (!Array.isArray(schema)) {
     if (typeof statement === 'string' && statement.length > 0) {
-      const info = inspectSelectorPlaceholders(statement);
+      const info = inspectSelectorPlaceholders(statement, syntaxMemo);
       if (info.logicalCount > 0) {
         throw createCallRoutingFailure(
           CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID,
@@ -610,7 +655,7 @@ function normalizeCallSelectorInvocationParameters({
     });
   }
 
-  assertNoUnknownParameterKeys(parsedArgs, schema);
+  assertNoUnknownParameterKeys(parsedArgs, schema, syntaxMemo);
 
   const logicalParameters = [];
   const slotBindValues = [];
@@ -629,8 +674,8 @@ function normalizeCallSelectorInvocationParameters({
   }
 
   const boundParameters = resolveBoundParametersForPlaceholders(
-    slotBindValues, statement);
-  const parameterSchemaDigest = computeParameterSchemaDigest(schema);
+    slotBindValues, statement, syntaxMemo);
+  const parameterSchemaDigest = computeParameterSchemaDigest(schema, syntaxMemo);
   const parametersJson = canonicalJson({
     boundParameters,
     logicalParameters,
@@ -713,6 +758,7 @@ export {
   CALL_SELECTOR_CALL_CONTEXT_KEY,
   CALL_SELECTOR_PARAM_TYPE,
   FORBIDDEN_AUTHORITY_PARAMETER_NAMES,
+  SelectorSyntaxMemo,
   assertDispatchedSelectorParameters,
   assertSelectorParameterCorrespondence,
   computeParameterSchemaDigest,

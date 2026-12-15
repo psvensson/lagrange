@@ -14,9 +14,8 @@
 import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
-  encodeCanonicalGroupKey,
-  encodeCanonicalPartialValue,
-} from './call-canonical-partial-codec.js';
+  encodeResolvedPartialsForReduce,
+} from '../runtime/call-cell-reduce-partial-admission.js';
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
@@ -547,7 +546,7 @@ async function releaseUnusedReduceLease(
 }
 
 function buildReduceDispatchRequest({
-  argumentsJson, callerServiceId, deadlineMs, name, normalizedParams,
+  admittedMetadata, argumentsJson, callerServiceId, deadlineMs, name, normalizedParams,
   partials, preferredHostOption, reduceInvocationId, reduceRoute,
   resolution, securityContext, signal,
 }, callCellBudgets) {
@@ -571,10 +570,7 @@ function buildReduceDispatchRequest({
         parametersDigest: normalizedParams.parametersDigest,
       } :
       {}),
-    partials: partials.map(([groupKey, aggValue]) => [
-      encodeCanonicalGroupKey(groupKey),
-      encodeCanonicalPartialValue(aggValue),
-    ]),
+    partials: encodeResolvedPartialsForReduce(partials, admittedMetadata),
     securityContext,
     ...(signal ? {signal} : {}),
   };

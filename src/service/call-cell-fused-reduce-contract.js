@@ -8,9 +8,7 @@
 import {createHash} from 'node:crypto';
 import {
   PARTIAL_CODEC_ERROR_CODE,
-  encodeCanonicalGroupKey,
   encodeCanonicalPartialValue,
-  validateCanonicalPartialValue,
 } from './call-canonical-partial-codec.js';
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
@@ -18,7 +16,7 @@ import {
   CallCellRoutingError,
   createCallRoutingFailure,
   normalizeCallComponentResult,
-  normalizeEmittedPartialEntries,
+  normalizeEmittedPartialEntriesWithCanonicalWire,
   parseCallInvocationIdentity,
 } from './call-cell-routing-contract.js';
 import {
@@ -32,8 +30,10 @@ import {
   PARTIAL_ENTRY_SHAPE,
   admitAndOrderContributions,
   buildAdmittedContribution,
+  encodeResolvedPartialsForReduce,
   entryAdmissionFailureReason,
   normalizeEntryGroupKey,
+  serializeCanonicalPartialEntries,
 } from '../runtime/call-cell-reduce-partial-admission.js';
 
 const CALL_CELL_REDUCE_MODE = Object.freeze({
@@ -233,16 +233,21 @@ function validateFusedReduceDeliveryOutcome(fusedReduce, pageMeta = null) {
   });
 }
 
-function computeResolvedPartialsDigest(partials) {
-  const canonicalPayload = encodeCanonicalPartialValue(
-    partials.map(([groupKey, aggValue]) => ({aggValue, groupKey})),
-  );
+function computeResolvedPartialsDigest(partials, admittedMetadata = null) {
+  const canonicalPayload = admittedMetadata ?
+    serializeCanonicalPartialEntries(
+      admittedMetadata.orderedContributions,
+      admittedMetadata.canonicalValueJsons,
+    ).partialJson :
+    encodeCanonicalPartialValue(
+      partials.map(([groupKey, aggValue]) => ({aggValue, groupKey})),
+    );
   return createHash(HASH_ALGORITHM)
     .update(canonicalPayload, BYTE_ENCODING)
     .digest(HASH_ENCODING);
 }
 
-function buildSingleShardContributions(entries, slotId) {
+function buildSingleShardContributions(entries, canonicalValueJsons, slotId) {
   const row = {slot_id: slotId};
   const contributions = [];
   for (let ordinal = 0; ordinal < entries.length; ordinal += 1) {
@@ -258,23 +263,13 @@ function buildSingleShardContributions(entries, slotId) {
       );
     }
     const groupKey = normalizeEntryGroupKey(entry[PARTIAL_ENTRY_SHAPE.KEY_FIELD]);
-    let aggValue;
-    let canonicalValueJson;
-    try {
-      aggValue = validateCanonicalPartialValue(entry[PARTIAL_ENTRY_SHAPE.VALUE_FIELD]);
-      canonicalValueJson = encodeCanonicalPartialValue(aggValue);
-    } catch (error) {
-      const reason = OVERFLOW_CODEC_CODES.has(error?.code) ?
-        CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED :
-        CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_INVALID;
-      throw createFusedReduceIncompleteFailure(
-        reason,
-        `${FUSED_REDUCE_MESSAGE.PARTIAL_ADMISSION_FAILED}: ${error?.message}`,
-        {invoked: true, preserveReplicaState: true},
-      );
-    }
     contributions.push(buildAdmittedContribution(
-      entry, row, ordinal, groupKey, aggValue, canonicalValueJson,
+      entry,
+      row,
+      ordinal,
+      groupKey,
+      entry[PARTIAL_ENTRY_SHAPE.VALUE_FIELD],
+      canonicalValueJsons[ordinal],
     ));
   }
   return {contributions, row};
@@ -296,9 +291,9 @@ function resolveErrorMessageOrDefault(error, defaultMessage) {
   return typeof text === 'string' && text.length > 0 ? text : defaultMessage;
 }
 
-function encodeNormalizedEntriesOrThrow(entries) {
+function encodeNormalizedEntriesOrThrow(entries, canonicalValueJsons) {
   try {
-    return encodeCanonicalPartialValue(entries);
+    return serializeCanonicalPartialEntries(entries, canonicalValueJsons);
   } catch (error) {
     if (OVERFLOW_CODEC_CODES.has(error?.code)) {
       throw createFusedReduceIncompleteFailure(
@@ -330,7 +325,7 @@ function rethrowAdmitContributionsError(error) {
 
 function normalizeFormattedPartialsOrThrow(formattedPartials, invocationId, partitionId, slotId) {
   try {
-    return normalizeEmittedPartialEntries(formattedPartials, {
+    return normalizeEmittedPartialEntriesWithCanonicalWire(formattedPartials, {
       invocationId,
       shardId: partitionId,
       slotId,
@@ -348,22 +343,25 @@ function admitSingleShardPartials({
 }) {
   const {baseInvocationId, slotOrdinal} = parseCallInvocationIdentity(invocationId);
   const slotId = slotOrdinal > 0 ? slotOrdinal : DEFAULT_SINGLE_SHARD_SLOT_ID;
-  const entries = normalizeFormattedPartialsOrThrow(
+  const {canonicalValueJsons, entries} = normalizeFormattedPartialsOrThrow(
     formattedPartials, baseInvocationId, partitionId, slotId,
   );
-  const partialJson = encodeNormalizedEntriesOrThrow(entries);
+  const {byteLength, partialJson} = encodeNormalizedEntriesOrThrow(
+    entries, canonicalValueJsons,
+  );
   const byteLimit = resolvePositiveLimitOrDefault(
     spec?.partialByteLimit, DEFAULT_FUSED_PARTIAL_BYTE_LIMIT,
   );
-  if (Buffer.byteLength(partialJson, BYTE_ENCODING) > byteLimit) {
+  if (byteLength > byteLimit) {
     throw createFusedReduceIncompleteFailure(
       CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED,
       FUSED_REDUCE_MESSAGE.PARTIAL_UNBOUNDED,
       {invoked: true, preserveReplicaState: true},
     );
   }
-  const parsedEntries = JSON.parse(partialJson);
-  const {contributions, row} = buildSingleShardContributions(parsedEntries, slotId);
+  const {contributions, row} = buildSingleShardContributions(
+    entries, canonicalValueJsons, slotId,
+  );
   const countLimit = resolvePositiveLimitOrDefault(
     spec?.partialLimit, Number.MAX_SAFE_INTEGER,
   );
@@ -373,7 +371,11 @@ function admitSingleShardPartials({
       countLimit,
       CALL_CELL_REDUCE_INCOMPLETE_REASON,
     );
-    return admitted.partials;
+    return {
+      admittedMetadata: admitted.admittedMetadata,
+      partialJson,
+      partials: admitted.partials,
+    };
   } catch (error) {
     rethrowAdmitContributionsError(error);
   }
@@ -405,17 +407,16 @@ function prepareFusedReduceInputs({
   userArgumentsJson = EMPTY_JSON_OBJECT,
 }) {
   validateRunOutcomeForFusedReduce(rawRunResult, pageMeta, route, spec);
-  const partials = admitSingleShardPartials({
+  const {admittedMetadata, partialJson, partials} = admitSingleShardPartials({
     formattedPartials,
     invocationId,
     partitionId,
     spec,
   });
-  const inputPartialsDigest = computeResolvedPartialsDigest(partials);
-  const encodedPartials = partials.map(([groupKey, aggValue]) => [
-    encodeCanonicalGroupKey(groupKey),
-    encodeCanonicalPartialValue(aggValue),
-  ]);
+  const inputPartialsDigest = createHash(HASH_ALGORITHM)
+    .update(partialJson, BYTE_ENCODING)
+    .digest(HASH_ENCODING);
+  const encodedPartials = encodeResolvedPartialsForReduce(partials, admittedMetadata);
   const args = typeof route?.handlerId === 'string' ?
     [route.handlerId, encodedPartials, userArgumentsJson] :
     [encodedPartials, userArgumentsJson];
@@ -429,6 +430,7 @@ function prepareFusedReduceInputs({
 }
 
 function consumeVerifiedFusedReduceResult({
+  admittedMetadata = null,
   fusedReduce,
   partials,
   shardReplicaId,
@@ -449,7 +451,7 @@ function consumeVerifiedFusedReduceResult({
       },
     );
   }
-  const expectedDigest = computeResolvedPartialsDigest(partials);
+  const expectedDigest = computeResolvedPartialsDigest(partials, admittedMetadata);
   if (fusedReduce.inputPartialsDigest !== expectedDigest) {
     throw createFusedReduceIncompleteFailure(
       CALL_CELL_REDUCE_INCOMPLETE_REASON.DELIVERY_CONFLICT,
