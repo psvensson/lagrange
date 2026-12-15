@@ -56,7 +56,7 @@ const TARGET_THRESHOLD = 12;
 // baseline violations.
 // 2026-12-10 (Wave 1 composition): tightened 1544 -> 1540 after removing 4
 // baseline identities and improving 3 across Tracks A, B, C, and D.
-const BASELINE_COUNT = 1533;
+const BASELINE_COUNT = 1532;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const WRITE_BASELINE_FLAG = '--write-baseline';

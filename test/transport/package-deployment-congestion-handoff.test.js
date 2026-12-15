@@ -366,6 +366,69 @@ function buildCoordinatorStub(state, nodeId, {messageRouter, onTransferAccepted 
   });
 }
 
+async function driveChunkDrainAndCaptureDelivery(router, ws, clock, totalChunks, responseId) {
+  let nextChunkToSend = 1;
+  let criticalRespDeliveredAtMs = null;
+  for (let step = 0; step < 80; step += 1) {
+    clock.advance(50);
+    ws.drain(50);
+    if (criticalRespDeliveredAtMs === null) {
+      const found = ws.deliveredFrames.find((f) => f.parsed.messageId === responseId);
+      if (found) criticalRespDeliveredAtMs = found.deliveredAtMs;
+    }
+    if (nextChunkToSend < totalChunks) {
+      const retryOutcome = await router.deliver(
+        `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
+        buildArtifactChunkAppendEntries(nextChunkToSend),
+      );
+      if (isDeliveredTransportDeliveryOutcome(deliveryTransportOf(retryOutcome))) {
+        nextChunkToSend += 1;
+      }
+    }
+    if (nextChunkToSend === totalChunks && ws.bufferedAmount === 0) break;
+  }
+  return {nextChunkToSend, criticalRespDeliveredAtMs};
+}
+
+async function verifyCatchupMsgAppendLeavesBackgroundUnblocked(router, conn, ws, clock) {
+  assert.equal(ws.bufferedAmount, 0, 'socket drained cleanly before catch-up check');
+  const catchupOut1 = await router.deliver(
+    `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
+    buildArtifactChunkAppendEntries(20, CATCHUP_MAX_MSG_APPEND_WIRE_BYTES),
+  );
+  const catchupOut2 = await router.deliver(
+    `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
+    buildArtifactChunkAppendEntries(21, CATCHUP_MAX_MSG_APPEND_WIRE_BYTES),
+  );
+  assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(catchupOut1)), true,
+    'single worst-case ~1.34 MiB catch-up MsgAppend admitted on idle socket');
+  assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(catchupOut2)), false,
+    'second catch-up MsgAppend refused while first drains');
+  assert.equal(deliveryTransportOf(catchupOut2).reasonCode,
+    CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED);
+  assert.ok(
+    ws.bufferedAmount < TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
+    `worst-case catch-up MsgAppend (${ws.bufferedAmount}) stays strictly below 1.75 MiB BACKGROUND high-water`,
+  );
+  const bgDuringCatchup = router.sendMessage(
+    conn,
+    `${NODE_2}/partition/service_revisions-p1-r2`,
+    'bg-service-revision-during-catchup',
+    {type: 'REMOTE_QUERY', partitionId: 'service_revisions-p1'},
+    NODE_2,
+    'corr-bg-catchup',
+    5000,
+    {deliveryPriority: 'background'},
+  );
+  for (let step = 0; step < 30 && ws.bufferedAmount > 0; step += 1) {
+    clock.advance(50);
+    ws.drain(50);
+  }
+  const bgCatchupAck = await bgDuringCatchup;
+  assert.equal(bgCatchupAck.acknowledged, true,
+    'BACKGROUND service_revisions write succeeds unimpeded during worst-case 1.34 MiB catch-up MsgAppend');
+}
+
 test('large artifact_payload_chunks consensus frames stay below BACKGROUND & CRITICAL headroom ' +
   'while service_revisions writes, PARTICIPANT_RELEASE RPCs, and Raft heartbeats succeed cleanly',
 async () => {
@@ -507,10 +570,8 @@ async () => {
     );
 
     // 3. Drive link drain over virtual time (2 MiB/s) and retry remaining 5 chunks.
-    let nextChunkToSend = 1;
     let backgroundMsgSettledAtMs = null;
     let criticalMsgSettledAtMs = null;
-    let criticalRespDeliveredAtMs = null;
     const backgroundMsgDone = backgroundMsgPromise.then((res) => {
       backgroundMsgSettledAtMs = clock.now();
       return res;
@@ -520,26 +581,8 @@ async () => {
       return res;
     });
 
-    for (let step = 0; step < 80; step += 1) {
-      clock.advance(50);
-      wsN3ToN2.drain(50);
-      if (criticalRespDeliveredAtMs === null) {
-        const found = wsN3ToN2.deliveredFrames.find(
-          (f) => f.parsed.messageId === 'crit-release-resp-1',
-        );
-        if (found) criticalRespDeliveredAtMs = found.deliveredAtMs;
-      }
-      if (nextChunkToSend < 6) {
-        const retryOutcome = await router.deliver(
-          `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
-          buildArtifactChunkAppendEntries(nextChunkToSend),
-        );
-        if (isDeliveredTransportDeliveryOutcome(deliveryTransportOf(retryOutcome))) {
-          nextChunkToSend += 1;
-        }
-      }
-      if (nextChunkToSend === 6 && wsN3ToN2.bufferedAmount === 0) break;
-    }
+    const {nextChunkToSend, criticalRespDeliveredAtMs} =
+      await driveChunkDrainAndCaptureDelivery(router, wsN3ToN2, clock, 6, 'crit-release-resp-1');
 
     const [bgAckResult, ackResult] = await Promise.all([backgroundMsgDone, criticalMsgDone]);
     assert.equal(bgAckResult.acknowledged, true, 'BACKGROUND SERVICE_MESSAGE acknowledged');
@@ -569,42 +612,7 @@ async () => {
     // 4. Worst-case raft-rs multi-entry follower catch-up MsgAppend at DEFAULT_MAX_SIZE_PER_MSG
     //    (1 MiB raw proposal bytes -> ~1.34 MiB double-base64 wire frame) MUST ALSO stay strictly
     //    below SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES (1.75 MiB) and leave BACKGROUND writes unblocked!
-    assert.equal(wsN3ToN2.bufferedAmount, 0, 'socket drained cleanly before catch-up check');
-    const catchupOut1 = await router.deliver(
-      `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
-      buildArtifactChunkAppendEntries(20, CATCHUP_MAX_MSG_APPEND_WIRE_BYTES),
-    );
-    const catchupOut2 = await router.deliver(
-      `${NODE_2}/partition/artifact_payload_chunks-p1-r2`,
-      buildArtifactChunkAppendEntries(21, CATCHUP_MAX_MSG_APPEND_WIRE_BYTES),
-    );
-    assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(catchupOut1)), true,
-      'single worst-case ~1.34 MiB catch-up MsgAppend admitted on idle socket');
-    assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(catchupOut2)), false,
-      'second catch-up MsgAppend refused while first drains');
-    assert.equal(deliveryTransportOf(catchupOut2).reasonCode,
-      CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED);
-    assert.ok(
-      wsN3ToN2.bufferedAmount < TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
-      `worst-case catch-up MsgAppend (${wsN3ToN2.bufferedAmount}) stays strictly below 1.75 MiB BACKGROUND high-water`,
-    );
-    const bgDuringCatchup = router.sendMessage(
-      conn,
-      `${NODE_2}/partition/service_revisions-p1-r2`,
-      'bg-service-revision-during-catchup',
-      {type: 'REMOTE_QUERY', partitionId: 'service_revisions-p1'},
-      NODE_2,
-      'corr-bg-catchup',
-      5000,
-      {deliveryPriority: 'background'},
-    );
-    for (let step = 0; step < 30 && wsN3ToN2.bufferedAmount > 0; step += 1) {
-      clock.advance(50);
-      wsN3ToN2.drain(50);
-    }
-    const bgCatchupAck = await bgDuringCatchup;
-    assert.equal(bgCatchupAck.acknowledged, true,
-      'BACKGROUND service_revisions write succeeds unimpeded during worst-case 1.34 MiB catch-up MsgAppend');
+    await verifyCatchupMsgAppendLeavesBackgroundUnblocked(router, conn, wsN3ToN2, clock);
   } finally {
     await router.shutdown();
     resetRouterProcess();

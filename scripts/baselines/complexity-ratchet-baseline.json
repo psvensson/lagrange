@@ -681,7 +681,6 @@
   "src/query/query-executor-write-retry-routing.js::Method 'collectDeprioritizedLeaderRecoveryNodeIds'#1": 20,
   "src/query/query-executor-write-retry-routing.js::Method 'getLeaderRecoveryCandidates'#1": 22,
   "src/query/runtime-runner.js::Async function 'run'#1": 18,
-  "src/query/sql-locking-read-execution.js::Async function 'executeLockingReadReservations'#1": 13,
   "src/query/sql-parser-expression-methods.js::Method 'convertAggregate'#1": 13,
   "src/query/sql-parser-expression-methods.js::Method 'convertFunction'#1": 18,
   "src/query/sql-parser-source-text.js::Function 'isFunctionCallOrderByKeyword'#1": 14,
