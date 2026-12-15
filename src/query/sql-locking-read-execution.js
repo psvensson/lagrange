@@ -46,6 +46,11 @@ import {PG_ERROR_CODE} from '../runtime/pgwire-protocol-constants.js';
 
 const LOCAL_LOG_QUERY_MATCHING_PK_ROWS_FAILED =
   'locking read query matching pk rows failed';
+const CANDIDATE_PARTITION_ID_FIELDS = Object.freeze([
+  'partition_id',
+  'partitionId',
+  'id',
+]);
 
 /**
  * Determine whether a parsed AST is a locking read (SELECT ... FOR UPDATE).
@@ -88,7 +93,10 @@ function extractRowPkValues(row, pkColumns) {
  */
 function partitionIdOfCandidate(candidate) {
   if (typeof candidate === 'object' && candidate !== null) {
-    return candidate.partition_id || candidate.id || LOCKING_READ_UNKNOWN_PARTITION;
+    for (const field of CANDIDATE_PARTITION_ID_FIELDS) {
+      if (candidate[field]) return candidate[field];
+    }
+    return LOCKING_READ_UNKNOWN_PARTITION;
   }
   return candidate || LOCKING_READ_UNKNOWN_PARTITION;
 }
@@ -273,7 +281,7 @@ function checkLocalStagedWriteConflicts(
 function assertLockingReadPartitionsComplete(engine, target) {
   const tablePartitions = engine.getTablePartitions?.(target.tableName) || [];
   assertCompleteTablePartitionMap(target.tableName, target.tableInfo, tablePartitions);
-  return tablePartitions.map((p) => p.partition_id);
+  return tablePartitions.map(partitionIdOfCandidate);
 }
 
 export async function executeLockingReadReservations(options) {

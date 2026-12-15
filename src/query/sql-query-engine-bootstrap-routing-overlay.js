@@ -538,11 +538,18 @@ class SQLQueryEngineBootstrapRoutingOverlay extends SQLQueryEnginePartitionRouti
    * @param {Array<Object>} serviceRows
    * @return {boolean}
    */
+  hasValidRecoveryOverlayInputs(partitionId, tableName, serviceRows) {
+    return Boolean(
+      partitionId &&
+      tableName &&
+      this.isSystemTable(tableName) &&
+      Array.isArray(serviceRows) &&
+      serviceRows.length > 0,
+    );
+  }
+
   installRecoveryRoutingOverlayEntry(partitionId, tableName, serviceRows) {
-    if (!partitionId || !tableName) {
-      return false;
-    }
-    if (!Array.isArray(serviceRows) || serviceRows.length === 0) {
+    if (!this.hasValidRecoveryOverlayInputs(partitionId, tableName, serviceRows)) {
       return false;
     }
     const cachedLeaderNodeId =

@@ -27,6 +27,7 @@ const DISCOVERY_BOUND_FIELD = Object.freeze({
   END: 'partition_key_end',
   START_CAMEL: 'partitionKeyStart',
   END_CAMEL: 'partitionKeyEnd',
+  KEY_RANGE: 'keyRange',
   RANGE_START: 'start',
   RANGE_END: 'end',
 });
@@ -243,18 +244,46 @@ function collectServicesFromContainer(container, result) {
   if (container.partitionId) result.push(container);
 }
 
-function extractExplicitBound(svc, snakeField, camelField, rangeField) {
+function collectOwnDefinedBoundValues(svc, snakeField, camelField, rangeField) {
+  const values = [];
   if (Object.hasOwn(svc, snakeField) && svc[snakeField] !== undefined) {
-    return {present: true, value: svc[snakeField]};
+    values.push(svc[snakeField]);
   }
   if (Object.hasOwn(svc, camelField) && svc[camelField] !== undefined) {
-    return {present: true, value: svc[camelField]};
+    values.push(svc[camelField]);
   }
-  if (svc.keyRange && typeof svc.keyRange === LOCAL_STR_OBJECT &&
-      Object.hasOwn(svc.keyRange, rangeField) && svc.keyRange[rangeField] !== undefined) {
-    return {present: true, value: svc.keyRange[rangeField]};
+  if (Object.hasOwn(svc, DISCOVERY_BOUND_FIELD.KEY_RANGE)) {
+    const keyRange = svc[DISCOVERY_BOUND_FIELD.KEY_RANGE];
+    if (keyRange && typeof keyRange === LOCAL_STR_OBJECT &&
+        Object.hasOwn(keyRange, rangeField) && keyRange[rangeField] !== undefined) {
+      values.push(keyRange[rangeField]);
+    }
   }
-  return {present: false, value: undefined};
+  return values;
+}
+
+function hasConflictingRawBounds(values) {
+  if (values.length <= 1) return false;
+  const first = values[0];
+  return values.some((val) => !Object.is(val, first));
+}
+
+function extractExplicitBound(svc, snakeField, camelField, rangeField) {
+  const values = collectOwnDefinedBoundValues(svc, snakeField, camelField, rangeField);
+  if (values.length === 0) {
+    return {present: false, conflict: false, value: undefined};
+  }
+  return {
+    present: true,
+    conflict: hasConflictingRawBounds(values),
+    value: values[0],
+  };
+}
+
+function stripRedundantBoundAliases(descriptor) {
+  delete descriptor.partitionKeyStart;
+  delete descriptor.partitionKeyEnd;
+  delete descriptor.keyRange;
 }
 
 function toPartitionDescriptor(svc) {
@@ -280,6 +309,9 @@ function toPartitionDescriptor(svc) {
     table_id: tableId,
     table_name: tableName,
   };
+  if (!startBound.conflict && !endBound.conflict) {
+    stripRedundantBoundAliases(descriptor);
+  }
   if (startBound.present) {
     descriptor.partition_key_start = startBound.value;
   } else {

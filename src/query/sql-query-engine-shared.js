@@ -212,6 +212,7 @@ const OVERLAY_BOUND_FIELD = Object.freeze({
   END: 'partition_key_end',
   START_CAMEL: 'partitionKeyStart',
   END_CAMEL: 'partitionKeyEnd',
+  KEY_RANGE: 'keyRange',
   RANGE_START: 'start',
   RANGE_END: 'end',
   TABLE_NAME: 'table_name',
@@ -286,7 +287,8 @@ function hasExplicitOverlayBound(partition, snakeField, camelField, rangeField) 
   if (!partition || typeof partition !== LOCAL_STR_OBJECT) return false;
   if (Object.hasOwn(partition, snakeField) && partition[snakeField] !== undefined) return true;
   if (Object.hasOwn(partition, camelField) && partition[camelField] !== undefined) return true;
-  const keyRange = partition.keyRange;
+  if (!Object.hasOwn(partition, OVERLAY_BOUND_FIELD.KEY_RANGE)) return false;
+  const keyRange = partition[OVERLAY_BOUND_FIELD.KEY_RANGE];
   return Boolean(
     keyRange && typeof keyRange === LOCAL_STR_OBJECT &&
     Object.hasOwn(keyRange, rangeField) && keyRange[rangeField] !== undefined,

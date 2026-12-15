@@ -135,6 +135,7 @@ documentClass: generated
 - [partition-replica-membership-constants.js](partition-replica-membership-constants.js) - What a replica's own committed configuration says about one voter (quest replace-source-removal-owner, amendment-1... (importers: many)
 - [partition-replication-error.js](partition-replication-error.js) - No leading comment; first export: REPLICATION_FAILURE_REASON. (importers: many)
 - [partition-retained-store-observation.js](partition-retained-store-observation.js) - Read-only SQLite mechanics shared by the existing retained application stores. (importers: many)
+- [partition-routing-completeness-validators.js](partition-routing-completeness-validators.js) - Internal structural, identity, version, boundary-alias, key-type, and composite-tuple validators for... (importers: one)
 - [partition-routing-completeness.js](partition-routing-completeness.js) - Single canonical owner for evaluating whether a table's visible partition map completely and contiguously covers the... (importers: many)
 - [partition-routing-key-fence.js](partition-routing-key-fence.js) - Partition-boundary routing-key column and primary-key check for routed writes. (importers: few)
 - [partition-row-key-generation-history.js](partition-row-key-generation-history.js) - The committed row-key and PK-prefix-span generation history of one partition service, as the participant session... (importers: few)

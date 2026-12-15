@@ -786,3 +786,291 @@ test('end-to-end SELECT pruning, INSERT/UPDATE/DELETE, SELECT ... FOR UPDATE, an
     );
   }
 });
+
+test('negative controls (B1-B5): prototype keyRange, alias conflicts, symmetric table identity, composite/key-type uniformity, and recovery overlay guard', () => {
+  // B1: Prototype-inherited keyRange must be ignored (missing_boundary_fields).
+  const protoKeyRangePartition = Object.assign(
+    Object.create({keyRange: {start: null, end: null}}),
+    {partition_id: 'p1'},
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [protoKeyRangePartition]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.MISSING_BOUNDARY_FIELDS,
+  );
+
+  // B1: Conflicting boundary representations across snake_case, camelCase, and keyRange fail closed.
+  const conflictingBoundCases = [
+    [
+      'snake null vs keyRange finite',
+      {
+        partition_id: 'p1',
+        partition_key_start: null,
+        partition_key_end: null,
+        keyRange: {start: 10, end: 20},
+        partition_key_type: 'INTEGER',
+      },
+    ],
+    [
+      'snake null vs camelCase finite',
+      {
+        partition_id: 'p1',
+        partition_key_start: null,
+        partitionKeyStart: 10,
+        partition_key_end: null,
+        partition_key_type: 'INTEGER',
+      },
+    ],
+    [
+      'own undefined snake does not hide conflicting camelCase vs keyRange',
+      {
+        partition_id: 'p1',
+        partition_key_start: undefined,
+        partitionKeyStart: 10,
+        keyRange: {start: 20, end: null},
+        partition_key_end: null,
+        partition_key_type: 'INTEGER',
+      },
+    ],
+  ];
+  for (const [label, badPart] of conflictingBoundCases) {
+    const res = evaluateTablePartitionMapCompleteness(null, [badPart]);
+    assert.equal(res.complete, false, label);
+    assert.equal(res.reason, PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING, label);
+  }
+
+  // B1 positive: own undefined snake with consistent defined camelCase alias succeeds.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [{
+      partition_id: 'p1',
+      partition_key_start: undefined,
+      partitionKeyStart: null,
+      partition_key_end: null,
+    }]).complete,
+    true,
+  );
+
+  // B2: Own undefined snake_case does NOT shadow defined camelCase activePartitionVersion.
+  const staleViaCamel = evaluateTablePartitionMapCompleteness(
+    {table_name: 'orders', active_partition_version: undefined, activePartitionVersion: 2},
+    [{
+      partition_id: 'orders-p1',
+      table_name: 'orders',
+      partition_key_start: null,
+      partition_key_end: null,
+      partition_version: 1,
+    }],
+    {tableName: 'orders'},
+  );
+  assert.equal(staleViaCamel.complete, false);
+  assert.equal(staleViaCamel.reason, PARTITION_MAP_INCOMPLETE_REASON.STALE_PARTITION_VERSION);
+
+  // B2: Conflicting snake_case vs camelCase aliases fail closed across version, table_name, key_type, count, partition_id.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [{
+      partition_id: 'p1',
+      partition_key_start: null,
+      partition_key_end: null,
+      partition_version: 2,
+      partitionVersion: 1,
+    }]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_VERSION,
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [{
+      partition_id: 'p1',
+      partition_key_start: null,
+      partition_key_end: null,
+      table_name: 'orders',
+      tableName: 'evil',
+    }]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.TABLE_IDENTITY_MISMATCH,
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [{
+      partition_id: 'p1',
+      partition_key_start: null,
+      partition_key_end: null,
+      partition_key_type: 'INTEGER',
+      partitionKeyType: 'TEXT',
+    }]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      {partition_count: 1, partitionCount: 2},
+      [{partition_id: 'p1', partition_key_start: null, partition_key_end: null}],
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_COUNT,
+  );
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [{
+      partition_id: 'p1',
+      partitionId: 'p2',
+      partition_key_start: null,
+      partition_key_end: null,
+    }]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_PARTITION_DESCRIPTOR,
+  );
+
+  // B3: Symmetric table_id-only tableInfo rejects wrong partition table_name.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      {table_id: 'orders'},
+      [{
+        partition_id: 'p1',
+        table_name: 'WRONG_TABLE',
+        partition_key_start: null,
+        partition_key_end: null,
+      }],
+      {tableName: 'orders'},
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.TABLE_IDENTITY_MISMATCH,
+  );
+  // B3: Matching table_id must NEVER mask an explicitly wrong table_name when tableInfo is null.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      null,
+      [{
+        partition_id: 'p1',
+        table_name: 'WRONG',
+        table_id: 'orders',
+        partition_key_start: null,
+        partition_key_end: null,
+      }],
+      {tableName: 'orders'},
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.TABLE_IDENTITY_MISMATCH,
+  );
+
+  // B4: Explicit tableInfo partition_key_type conflicting with composite primaryKey fails closed.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      {table_name: 'comp', primaryKey: ['a', 'b'], partition_key_type: 'INTEGER'},
+      [{partition_id: 'p1', table_name: 'comp', partition_key_start: null, partition_key_end: null}],
+      {tableName: 'comp'},
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+
+  // B4: Mixed sibling key types (INTEGER vs REAL) fail closed.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [
+      {partition_id: 'p1', partition_key_start: null, partition_key_end: 100, partition_key_type: 'INTEGER'},
+      {partition_id: 'p2', partition_key_start: 100, partition_key_end: null, partition_key_type: 'REAL'},
+    ]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+
+  // B4: Composite boundary arity mismatch vs declared PK columns fails closed.
+  const compositeTableInfo = {
+    table_name: 'events',
+    primaryKey: ['account_id', 'seq'],
+    partition_key_type: 'COMPOSITE',
+    schema: {
+      columns: [
+        {name: 'account_id', type: 'TEXT', primaryKey: true},
+        {name: 'seq', type: 'INTEGER', primaryKey: true},
+      ],
+      primaryKey: ['account_id', 'seq'],
+    },
+  };
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      compositeTableInfo,
+      [
+        {partition_id: 'p1', table_name: 'events', partition_key_start: null, partition_key_end: JSON.stringify(['acc-1'])},
+        {partition_id: 'p2', table_name: 'events', partition_key_start: JSON.stringify(['acc-1']), partition_key_end: null},
+      ],
+      {tableName: 'events'},
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+
+  // B4: Composite inconsistent arity across sibling boundaries (no tableInfo) fails closed.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [
+      {partition_id: 'p1', partition_key_start: null, partition_key_end: ['a', 1], partition_key_type: 'COMPOSITE'},
+      {partition_id: 'p2', partition_key_start: ['a', 1], partition_key_end: ['b', 2, 3], partition_key_type: 'COMPOSITE'},
+      {partition_id: 'p3', partition_key_start: ['b', 2, 3], partition_key_end: null, partition_key_type: 'COMPOSITE'},
+    ]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+
+  // B4: Composite element type mismatch vs declared schema column type fails closed.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(
+      compositeTableInfo,
+      [
+        {partition_id: 'p1', table_name: 'events', partition_key_start: null, partition_key_end: JSON.stringify(['acc-1', 'not-int'])},
+        {partition_id: 'p2', table_name: 'events', partition_key_start: JSON.stringify(['acc-1', 'not-int']), partition_key_end: null},
+      ],
+      {tableName: 'events'},
+    ).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+
+  // B4: Composite mixed element type at same tuple position across sibling boundaries (no schema) fails closed.
+  assert.equal(
+    evaluateTablePartitionMapCompleteness(null, [
+      {partition_id: 'p1', partition_key_start: null, partition_key_end: ['a', 1], partition_key_type: 'COMPOSITE'},
+      {partition_id: 'p2', partition_key_start: ['a', 1], partition_key_end: ['b', 'two'], partition_key_type: 'COMPOSITE'},
+      {partition_id: 'p3', partition_key_start: ['b', 'two'], partition_key_end: null, partition_key_type: 'COMPOSITE'},
+    ]).reason,
+    PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING,
+  );
+
+  // B5: installRecoveryRoutingOverlayEntry refuses non-system user tables (never fabricates null/null bounds).
+  const overlayCache = new SystemTableCache();
+  const overlayEngine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache: overlayCache,
+    messageRouter: {
+      deliver: async () => buildDeliveryEnvelope({acknowledged: true}, {success: true, rows: []}),
+    },
+  });
+  const userRecoveryInstalled = overlayEngine.installRecoveryRoutingOverlayEntry(
+    'user_orders-p1',
+    'user_orders',
+    [makeServiceRow('user_orders-p1')],
+  );
+  assert.equal(userRecoveryInstalled, false);
+  assert.equal(overlayEngine.getBootstrapRoutingOverlayPartition('user_orders-p1'), null);
+
+  // S2: GSI discovery ignores prototype-inherited keyRange and preserves conflicting own bounds so completeness fails closed.
+  const protoSvc = Object.assign(
+    Object.create({keyRange: {start: null, end: null}}),
+    {partition_id: 'users-p1', table_name: 'users'},
+  );
+  assert.throws(
+    () => discoverPartitionsForTargets(
+      {
+        sqlQueryEngine: {
+          getTableInfo: () => ({table_name: 'users', partition_count: 1}),
+          getTablePartitions: () => [protoSvc],
+        },
+      },
+      {partitionRows: []},
+      ['users'],
+    ),
+    (err) => assertUnavailableError(err, PARTITION_MAP_INCOMPLETE_REASON.MISSING_BOUNDARY_FIELDS),
+  );
+  assert.throws(
+    () => discoverPartitionsForTargets(
+      {
+        sqlQueryEngine: {
+          getTableInfo: () => ({table_name: 'users', partition_count: 1, partition_key_type: 'INTEGER'}),
+          getTablePartitions: () => [{
+            partition_id: 'users-p1',
+            table_name: 'users',
+            partition_key_start: null,
+            partition_key_end: null,
+            keyRange: {start: 10, end: 20},
+          }],
+        },
+      },
+      {partitionRows: []},
+      ['users'],
+    ),
+    (err) => assertUnavailableError(err, PARTITION_MAP_INCOMPLETE_REASON.INVALID_BOUNDARY_ENCODING),
+  );
+});
