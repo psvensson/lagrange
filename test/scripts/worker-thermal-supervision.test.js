@@ -630,6 +630,26 @@ test('each retry requires fresh admission before it moves the retained failure',
     thermal.THERMAL_REFUSAL);
 });
 
+test('two workers awaiting native admission cannot claim past the last file', async (t) => {
+  const {sources} = fixture(t);
+  const gate = dispatchGateFromEnv(WORKER, {thermalSources: sources, write() {}});
+  const files = ['a', 'b', 'c'];
+  const started = [];
+  const settled = [];
+  const queue = await runContinuousQueue(files, {
+    jobs: 2, dispatchGate: gate, onSettled: (result) => settled.push(result.file),
+    runFile: async (file) => {
+      started.push(file);
+      return {file, ok: true};
+    },
+  });
+  assert.deepEqual(started, files);
+  assert.deepEqual(settled, files);
+  assert.deepEqual(queue.results, files.map((file) => ({file, ok: true})));
+  assert.deepEqual(queue.notRun, []);
+  assert.equal(queue.refusal, null);
+});
+
 test('a hot claim invalidates active siblings before they can report a result', async (t) => {
   const {sources, cpu, write} = fixture(t);
   const gate = dispatchGateFromEnv(WORKER, {thermalSources: sources, write() {}});
