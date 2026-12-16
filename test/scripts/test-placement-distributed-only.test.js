@@ -265,11 +265,16 @@ test('PROOF_MACHINERY_RULES covers every newly added placement and runner-format
   for (const file of [
     'scripts/test-output-format.js',
     'scripts/test-execution-report-constants.js',
+    'scripts/test-execution-continuation-guards.js',
+    'scripts/lab/host-pacing.js',
+    'scripts/lab/controller-affinity.js',
     'scripts/lab/placement-policy.js',
+    'scripts/lab/placement-redistribution.js',
     'scripts/lab/placement-bundle.js',
     'scripts/lab/placement-predecessor-script.js',
     'scripts/lab/placement-worker.js',
     'scripts/checks/proof-machinery-placed.js',
+    'scripts/checks/process-group-supervisor.js',
   ]) {
     assert.ok(
       proofMachineryChanges([file]).length > 0,
@@ -317,7 +322,7 @@ test('two concurrent failing hosts serialize cleanly onto one healthy peer witho
     },
   });
   assert.equal(status, 0);
-  assert.equal(coolRuns, 3, 'cool-peer ran its own shard plus both moved shards');
+  assert.equal(coolRuns, 2, 'cool-peer ran its own shard plus one coalesced moved batch');
   assert.equal(maxCoolConcurrent, 1, 'at most one shard ran on cool-peer at any instant');
 });
 
@@ -442,10 +447,14 @@ test('predecessor-staged remote placement executes ONLY base machinery against a
   for (const relPath of [
     'scripts/test-output-format.js',
     'scripts/test-execution-report-constants.js',
+    'scripts/lab/host-pacing.js',
+    'scripts/lab/controller-affinity.js',
     'scripts/lab/placement-bundle.js',
     'scripts/lab/placement-policy.js',
+    'scripts/lab/placement-redistribution.js',
     'scripts/lab/placement-predecessor-script.js',
     'scripts/lab/placement-execution-report-relay.js',
+    'scripts/lab/process.js',
     'scripts/lab/probe.js',
     'scripts/checks/proof-machinery-placed.js',
   ]) {

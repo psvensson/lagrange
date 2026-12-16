@@ -77,8 +77,11 @@ function createRelayFixture(t) {
   const candidateFiles = [
     'scripts/lab/probe.js',
     'scripts/lab/process.js',
+    'scripts/lab/host-pacing.js',
+    'scripts/lab/controller-affinity.js',
     'scripts/lab/placement-bundle.js',
     'scripts/lab/placement-policy.js',
+    'scripts/lab/placement-redistribution.js',
     'scripts/lab/placement-predecessor-script.js',
     'scripts/lab/placement-worker.js',
     'scripts/lab/placement-execution-report-relay.js',

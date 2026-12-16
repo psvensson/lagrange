@@ -5,6 +5,7 @@ import {
   THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT, THERMAL_SOURCE,
 } from '../checks/wait-for-thermal-headroom.js';
 import {WORKER_THERMAL_MODE, WORKER_THERMAL_MODE_ENV} from '../test-dispatch-gate.js';
+import {effectiveHostLaneCap} from './host-pacing.js';
 
 const CHILD_EVENT = Object.freeze({CLOSE: 'close', ERROR: 'error', EXIT: 'exit', DATA: 'data'});
 const BROKEN_PIPE_ERRORS = Object.freeze(['EPIPE', 'ERR_STREAM_DESTROYED']);
@@ -61,6 +62,7 @@ const PLACEMENT_IONICE_LAUNCH_PREFIX =
   `  setsid ${PLACEMENT_NICE_PREFIX} ionice -c ${PLACEMENT_IONICE_CLASS} ` +
   `-n ${PLACEMENT_IONICE_PRIORITY} `;
 const PLACEMENT_NICE_LAUNCH_PREFIX = `  setsid ${PLACEMENT_NICE_PREFIX} `;
+const PLACEMENT_PACE_EXPANSION = '${pace_prefix:+$pace_prefix }';
 const PLACEMENT_SHELL_ELSE = 'else';
 const PLACEMENT_SHELL_FI = 'fi';
 const SSH_CONTROL_ISOLATION_ARGS = Object.freeze([
@@ -274,7 +276,7 @@ const CHECK_PREPARATION = '  if [ "$status" != 0 ]; then ' +
 
 // SSH placement requires an explicit, usable PID namespace at the exact
 // checkout. Local loopback fixtures use the ordinary controller contract.
-export function placementPreparationLines(remote, graph, setupExit) {
+export function placementPreparationLines(remote, graph, setupExit, paced = false) {
   const preflight = remote ? [
     `if [ ! -r ${SUPERVISOR} ] || ! ${PID_NAMESPACE} /usr/bin/true; then`,
     `  echo "thermal: ${THERMAL_REFUSAL} - worker containment unavailable"`,
@@ -287,15 +289,17 @@ export function placementPreparationLines(remote, graph, setupExit) {
     ...placementThermalModeScriptLines(),
     ...preflight,
     `if [ -f ${graph.PRODUCER} ]; then`,
-    ...placementRunnerLaunchLines(`${node} ${graph.PRODUCER} ${graph.FLAG}${quiet}${REDIRECT}`),
+    ...placementRunnerLaunchLines(`${node} ${graph.PRODUCER} ${graph.FLAG}${quiet}${REDIRECT}`,
+      paced),
     WAIT_FOR_PREPARATION,
     `  if [ "$status" = ${THERMAL_REFUSAL_EXIT} ]; then exit "$status"; fi`,
     CHECK_PREPARATION + `exit ${setupExit}; fi`,
   ];
 }
 
-export function classifiedWorkerLaunchLines(remote) {
-  return placementRunnerLaunchLines((remote ? REMOTE_NODE : LOCAL_NODE) + RUNNER + REDIRECT);
+export function classifiedWorkerLaunchLines(remote, paced = false) {
+  return placementRunnerLaunchLines((remote ? REMOTE_NODE : LOCAL_NODE) + RUNNER + REDIRECT,
+    paced);
 }
 
 export function workerThermalModeFor(machine) {
@@ -306,9 +310,9 @@ export function workerThermalModeFor(machine) {
 
 export function remoteWorkerJobsCap(machine) {
   if (workerThermalModeFor(machine) === WORKER_THERMAL_MODE.PACED_UNMEASURABLE) {
-    return PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP;
+    return effectiveHostLaneCap(PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP, machine?.policy);
   }
-  return remoteLaneJobsCap(machine.cores, machine.memKiB);
+  return effectiveHostLaneCap(remoteLaneJobsCap(machine.cores, machine.memKiB), machine?.policy);
 }
 
 function placementThermalModeScriptLines() {
@@ -333,14 +337,15 @@ export function sshControlIsolationArgs() {
   return SSH_CONTROL_ISOLATION_ARGS;
 }
 
-export function placementRunnerLaunchLines(runnerCommand) {
+export function placementRunnerLaunchLines(runnerCommand, paced = false) {
   // Defer a cancellation between fork and the assignment of $!.
+  const command = paced ? `${PLACEMENT_PACE_EXPANSION}${runnerCommand}` : runnerCommand;
   return [
     HOLD_INTERRUPT,
     PLACEMENT_IONICE_PROBE,
-    `${PLACEMENT_IONICE_LAUNCH_PREFIX}${runnerCommand}`,
+    `${PLACEMENT_IONICE_LAUNCH_PREFIX}${command}`,
     PLACEMENT_SHELL_ELSE,
-    `${PLACEMENT_NICE_LAUNCH_PREFIX}${runnerCommand}`,
+    `${PLACEMENT_NICE_LAUNCH_PREFIX}${command}`,
     PLACEMENT_SHELL_FI,
     OWN_PID,
   ];

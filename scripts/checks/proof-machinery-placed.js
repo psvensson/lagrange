@@ -25,6 +25,8 @@ import {
   resolveControllerThermalCap,
   withControllerThermalLaneCap,
 } from '../lab/placement-policy.js';
+import {detectEfficiencyCores, wrapWithCpuAffinity} from '../lab/controller-affinity.js';
+import {LANE_JOBS_CAP_ENV} from './test-resource-classification-constants.js';
 import {assertExactPredecessorBaseSha} from '../lab/placement-predecessor-script.js';
 import {placementDeps, runPlacedTestFiles} from '../lab/probe.js';
 import {applyPlacementNiceLevel, killGroup} from '../lab/process.js';
@@ -86,7 +88,10 @@ const CLI_FLAG = Object.freeze({
 });
 const STDIO_INHERIT = 'inherit';
 const STDIO_IGNORE = 'ignore';
-const CHILD_EVENT = Object.freeze({ERROR: 'error', EXIT: 'exit'});
+const STDIO_PIPE = 'pipe';
+const STREAM_OUT = 'out';
+const STREAM_ERR = 'err';
+const CHILD_EVENT = Object.freeze({ERROR: 'error', EXIT: 'exit', CLOSE: 'close', DATA: 'data'});
 const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
 const PLACEMENT_LOCAL = 'local';
 
@@ -159,29 +164,65 @@ function writeLocalShardInputs(root, files) {
   return {driverFile, listFile};
 }
 
-function localChildEnv(env) {
-  return withControllerThermalLaneCap({
+function localChildEnv(env, laneJobsCap = null) {
+  const base = {
     ...env,
     [PLACEMENT_ENV]: PLACEMENT_LOCAL,
     [PLACEMENT_CHILD_ENV]: PLACEMENT_CHILD_VALUE,
+  };
+  if (Number.isInteger(laneJobsCap) && laneJobsCap > 0) {
+    return {...base, [LANE_JOBS_CAP_ENV]: String(laneJobsCap)};
+  }
+  return withControllerThermalLaneCap(base);
+}
+
+function streamChildLines(stream, channel, onLine) {
+  let pending = '';
+  stream.setEncoding(UTF8);
+  stream.on(CHILD_EVENT.DATA, (chunk) => {
+    pending += chunk;
+    const parts = stringSplit(pending, LINE_SPLIT);
+    pending = parts.pop() ?? '';
+    for (let index = 0; index < parts.length; index += 1) onLine(channel, parts[index]);
+  });
+  stream.on(CHILD_EVENT.CLOSE, () => {
+    if (pending.length > 0) onLine(channel, pending);
   });
 }
 
-function spawnPredecessorLocalChild({predDir, root, files, env}) {
+function closeOf(child) {
+  return new Promise((resolve) => {
+    child.on(CHILD_EVENT.ERROR, () => resolve(null));
+    child.on(CHILD_EVENT.CLOSE, (code) => resolve(code));
+  });
+}
+
+function spawnPredecessorLocalChild({
+  predDir, root, files, env, laneJobsCap = null, pinEfficiencyCores = false, onLine = null,
+}) {
   const {driverFile, listFile} = writeLocalShardInputs(root, files);
-  const child = spawn(process.execPath, [driverFile, predDir, root, listFile], {
+  const rawArgs = [driverFile, predDir, root, listFile];
+  const launch = pinEfficiencyCores ?
+    wrapWithCpuAffinity(process.execPath, rawArgs, detectEfficiencyCores()) :
+    {executable: process.execPath, argv: rawArgs};
+  const out = onLine ? STDIO_PIPE : STDIO_INHERIT;
+  const child = spawn(launch.executable, launch.argv, {
     cwd: root,
-    env: localChildEnv(env),
-    stdio: [STDIO_IGNORE, STDIO_INHERIT, STDIO_INHERIT],
+    env: localChildEnv(env, laneJobsCap),
+    stdio: [STDIO_IGNORE, out, out],
     detached: true,
   });
   applyPlacementNiceLevel(child);
+  if (onLine) {
+    streamChildLines(child.stdout, STREAM_OUT, onLine);
+    streamChildLines(child.stderr, STREAM_ERR, onLine);
+  }
   const cleanup = () => {
     fs.rmSync(driverFile, {force: true});
     fs.rmSync(listFile, {force: true});
   };
   return {
-    done: exitOf(child).then((status) => {
+    done: (onLine ? closeOf(child) : exitOf(child)).then((status) => {
       cleanup();
       return status ?? EXIT_FAILURE;
     }),
@@ -298,14 +339,19 @@ export async function runPredecessorStagedPlacedFiles(files, {
       prerequisites.reportRefusals((text) => process.stdout.write(text), refused) :
       runPredecessorLocalSync({predDir, root, files: planned, env});
   };
-  const runLocalChild = (planned) => {
+  const runLocalChild = (planned, childOptions = {}) => {
     const refused = prerequisites.refusalsFor(prepared.refusals, planned);
     if (refused.length > 0) {
       return {done: Promise.resolve(
         prerequisites.reportRefusals((text) => process.stdout.write(text), refused),
       )};
     }
-    return spawnPredecessorLocalChild({predDir, root, files: planned, env});
+    return spawnPredecessorLocalChild({
+      predDir, root, files: planned, env,
+      laneJobsCap: childOptions.laneJobsCap ?? null,
+      pinEfficiencyCores: Boolean(childOptions.pinEfficiencyCores),
+      onLine: childOptions.onLine ?? null,
+    });
   };
   const controllerCap = resolveControllerThermalCap({env});
   const baseDeps = placementDeps({

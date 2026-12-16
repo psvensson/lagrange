@@ -80,7 +80,7 @@ export function predecessorStagingLines(predecessor, setupExit) {
  * @param {number} setupExit
  * @return {string[]}
  */
-export function predecessorPreparationLines(remote, graph, setupExit) {
+export function predecessorPreparationLines(remote, graph, setupExit, paced = false) {
   const supervisor = `"$pred/${SUPERVISOR_REL}"`;
   const remoteNode = `${PID_NAMESPACE} node ${supervisor}`;
   const preflight = remote ? [
@@ -99,7 +99,7 @@ export function predecessorPreparationLines(remote, graph, setupExit) {
       `else unset ${WORKER_THERMAL_MODE_ENV}; fi`,
     ...preflight,
     `if [ -f ${producer} ]; then`,
-    ...placementRunnerLaunchLines(`${node} ${producer} ${graph.FLAG}${quiet} 8>&- 9>&- &`),
+    ...placementRunnerLaunchLines(`${node} ${producer} ${graph.FLAG}${quiet} 8>&- 9>&- &`, paced),
     WAIT_FOR_PREPARATION,
     `  if [ "$status" = ${THERMAL_REFUSAL_EXIT} ]; then exit "$status"; fi`,
     `${CHECK_PREPARATION}exit ${setupExit}; fi`,
@@ -110,13 +110,16 @@ export function predecessorPreparationLines(remote, graph, setupExit) {
  * Shell lines for launching `$pred_driver` under `$pred`'s trusted worker
  * supervisor inside candidate `$wt`.
  * @param {boolean} remote
+ * @param {boolean} [serialCap]
+ * @param {boolean} [paced]
  * @return {string[]}
  */
-export function predecessorWorkerLaunchLines(remote, serialCap = false) {
+export function predecessorWorkerLaunchLines(remote, serialCap = false, paced = false) {
   const supervisor = `"$pred/${SUPERVISOR_REL}"`;
   const launcher = remote ? `${PID_NAMESPACE} node ${supervisor}` : SHELL.NODE;
   const launch = placementRunnerLaunchLines(
     `${launcher} "$pred_driver" "$pred" "$wt" "$list" 8>&- 9>&- &`,
+    paced,
   );
   return serialCap ? [SERIAL_LANE_CAP_LINE, ...launch] : launch;
 }

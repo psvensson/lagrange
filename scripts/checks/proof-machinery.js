@@ -41,6 +41,7 @@ import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   predecessorExecutionClosureIdentical,
 } from './proof-machinery-execution-closure.js';
+import {runProcessGroupSync} from './process-group-supervisor.js';
 import {
   buildPlacementContinuation,
   effectiveControllerAloneMs,
@@ -218,8 +219,9 @@ function predecessorLeaf(directory) {
 }
 
 function runPlacedRunner(files, {root, env}) {
-  const result = spawnSync(process.execPath, [MODULE.RUNNER, STDIN_FLAG], {
-    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE, stdio: [...PLACED_RUNNER_STDIO],
+  const result = runProcessGroupSync(process.execPath, [MODULE.RUNNER, STDIN_FLAG], {
+    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE,
+    capture: false, stdio: [...PLACED_RUNNER_STDIO],
   });
   return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
 }
@@ -227,11 +229,12 @@ function runPlacedRunner(files, {root, env}) {
 function runStagedPlacedRunner(files, {base, predDir, root, sha, env}) {
   const predRunner = path.join(predDir, STAGED_PLACED_RUNNER_REL);
   const runnerPath = fs.existsSync(predRunner) ? predRunner : STAGED_PLACED_RUNNER;
-  const result = spawnSync(process.execPath, [
+  const result = runProcessGroupSync(process.execPath, [
     runnerPath, STAGED_FLAG.BASE, base, STAGED_FLAG.PRED_DIR, predDir,
     STAGED_FLAG.ROOT, root, STAGED_FLAG.SHA, sha,
   ], {
-    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE, stdio: [...PLACED_RUNNER_STDIO],
+    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE,
+    capture: false, stdio: [...PLACED_RUNNER_STDIO],
   });
   return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
 }
@@ -476,7 +479,13 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say
   const execution = report.buildExecutionReport({
     candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
     producer: {kind: REPORT_PRODUCER.kind, id: `${REPORT_PRODUCER.idPrefix}${process.pid}`},
-    commands: [{label: REPORT_LABEL, argv: process.argv, exitStatus: status}],
+    commands: [{
+      label: REPORT_LABEL,
+      argv: process.argv,
+      exitStatus: status,
+      ...(report.TEST_EXECUTION_OBLIGATION ? {obligation: report.TEST_EXECUTION_OBLIGATION} : {}),
+      runs: arrayMap(runs, (run) => run.runId),
+    }],
     planned: tests,
     runs,
     ...(continuation === null ? {} : {continuation}),

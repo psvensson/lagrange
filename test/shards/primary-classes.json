@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2747,
+    "unit": 2748,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3135,
-  "digest": "fnv1a32-a6deb80e",
+  "censusSize": 3136,
+  "digest": "fnv1a32-4b060716",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2767,6 +2767,7 @@
     "test/scripts/participant-release-completion-contract-probe.test.js": "unit",
     "test/scripts/participant-release-completion-owner.test.js": "unit",
     "test/scripts/partition-write-phase-field-producer-census.test.js": "unit",
+    "test/scripts/placement-pacing-coalescing-continuation.test.js": "unit",
     "test/scripts/pre-push-hook-control-flow.test.js": "unit",
     "test/scripts/pre-push-stage-manifest.test.js": "unit",
     "test/scripts/priority-recovery-current-artifact-fixture.test.js": "unit",

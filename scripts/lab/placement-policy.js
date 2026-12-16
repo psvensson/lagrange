@@ -277,7 +277,7 @@ function classifyShardCustody({
   let result;
   if (outcome.status === exits.BUSY) {
     result = custodyOutcome(true, CUSTODY_REPORT_KIND.BUSY, PLACEMENT_TEXT.REFUSED_BUSY);
-  } else if (lines.some((line) => thermalRefusalLine.test(line))) {
+  } else if (exits.THERMAL !== undefined && outcome.status === exits.THERMAL) {
     result = custodyOutcome(true, CUSTODY_REPORT_KIND.THERMAL, PLACEMENT_TEXT.REFUSED_HOT);
   } else if (outcome.status === exits.SETUP) {
     result = custodyOutcome(true, CUSTODY_REPORT_KIND.SETUP,
@@ -286,110 +286,13 @@ function classifyShardCustody({
     result = custodyOutcome(true, CUSTODY_REPORT_KIND.COMPLETE, PLACEMENT_TEXT.CUSTODY_COMPLETE);
   } else {
     const started = lines.some((line) => WORKER_STARTED_LINE.test(line));
-    result = classifyIncompleteCustody(outcome, started, exits, deadlineReason);
+    if (exits.THERMAL === undefined && lines.some((line) => thermalRefusalLine.test(line))) {
+      result = custodyOutcome(true, CUSTODY_REPORT_KIND.THERMAL, PLACEMENT_TEXT.REFUSED_HOT);
+    } else {
+      result = classifyIncompleteCustody(outcome, started, exits, deadlineReason);
+    }
   }
   return result;
-}
-
-function orderCostsLongestFirst(costs) {
-  return [...costs].sort((left, right) =>
-    (right.ms / right.jobs) - (left.ms / left.jobs) ||
-    (left.file < right.file ? -1 : 1));
-}
-
-function pickPeerShardForCost(peerShards, cost, fits, jobsOn) {
-  let best = null;
-  let bestFinish = Infinity;
-  let bestDelta = 0;
-  for (const shard of peerShards) {
-    if (!fits(shard.machine, cost)) continue;
-    const jobs = jobsOn(shard.machine, cost);
-    const delta = (cost.ms / jobs) * shard.machine.speed;
-    const finish = shard.loadMs + delta;
-    const tie = finish === bestFinish && best && (
-      shard.machine.speed < best.machine.speed ||
-      (shard.machine.speed === best.machine.speed && shard.machine.name < best.machine.name)
-    );
-    if (!best || finish < bestFinish || tie) {
-      best = shard;
-      bestFinish = finish;
-      bestDelta = delta;
-    }
-  }
-  return {best, bestFinish, bestDelta};
-}
-
-/**
- * Partition demonstrably unfinished files per-file across all eligible healthy
- * lab peers, using the existing cost, lane-concurrency, setup-cost, speed, and
- * queued-load owners.
- * @param {string[]} unreported
- * @param {{machines: Object[], unhealthy: Set<string>, costs: Object[],
- *   fits: Function, jobsOn: Function, queuedLoadByHost?: Map<string, number>,
- *   setupMs: number}} context
- * @return {{shards: Array<{machine: Object, files: string[], loadMs: number,
- *   projectedFinishMs: number}>, unplaceable: string[]}}
- */
-function planPeerRedistribution(unreported, {
-  machines, unhealthy, costs, fits, jobsOn, queuedLoadByHost, setupMs,
-}) {
-  const peers = machines.filter((one) => !unhealthy.has(one.name));
-  if (peers.length === 0) return {shards: [], unplaceable: [...unreported]};
-  const fileSet = new Set(unreported);
-  const priced = orderCostsLongestFirst(costs.filter((cost) => fileSet.has(cost.file)));
-  const pricedFiles = new Set(priced.map((cost) => cost.file));
-  const peerShards = peers.map((machine) => {
-    const queued = queuedLoadByHost?.get(machine.name) ?? 0;
-    return {machine, files: [], loadMs: queued + setupMs, addedMs: setupMs};
-  });
-  const unplaceable = unreported.filter((file) => !pricedFiles.has(file));
-  for (const cost of priced) {
-    const {best, bestFinish, bestDelta} = pickPeerShardForCost(peerShards, cost, fits, jobsOn);
-    if (!best) {
-      unplaceable.push(cost.file);
-      continue;
-    }
-    best.files.push(cost.file);
-    best.loadMs = bestFinish;
-    best.addedMs += bestDelta;
-  }
-  return {
-    shards: peerShards
-      .filter((shard) => shard.files.length > 0)
-      .map((shard) => ({
-        machine: shard.machine,
-        files: shard.files,
-        loadMs: shard.addedMs,
-        projectedFinishMs: shard.loadMs,
-      })),
-    unplaceable,
-  };
-}
-
-/**
- * Serialize per-physical-host slot reservations so concurrent redistributions
- * targeting the same peer never contend on machine.lock or duplicate work.
- * Returns null if the host became unhealthy while waiting.
- * @param {string} host
- * @param {Map<string, Promise>} activeByHost
- * @param {Set<string>} unhealthy
- * @return {Promise<{slot: Promise, releaseSlot: Function}|null>}
- */
-async function reserveHostSlot(host, activeByHost, unhealthy) {
-  for (;;) {
-    if (unhealthy.has(host)) return null;
-    const active = activeByHost?.get(host);
-    if (!active) {
-      let releaseSlot;
-      const slot = new Promise((resolve) => {
-        releaseSlot = resolve;
-      });
-      activeByHost?.set(host, slot);
-      return {slot, releaseSlot};
-    }
-    await active.catch(() => {});
-    if (activeByHost.get(host) === active) activeByHost.delete(host);
-  }
 }
 
 /**
@@ -449,94 +352,6 @@ function formatHostAccountingLines(summaries) {
     `outstanding=${entry.outstanding}`);
 }
 
-function adjustQueuedLoad(queuedLoadByHost, host, deltaMs) {
-  const next = (queuedLoadByHost.get(host) ?? 0) + deltaMs;
-  if (next > 0) queuedLoadByHost.set(host, next);
-  else queuedLoadByHost.delete(host);
-}
-
-async function launchRedistributedShard(next, sourceName, reason, context) {
-  adjustQueuedLoad(context.queuedLoadByHost, next.machine.name, next.loadMs);
-  const reserved = await reserveHostSlot(next.machine.name, context.activeByHost,
-    context.unhealthy);
-  if (!reserved) {
-    adjustQueuedLoad(context.queuedLoadByHost, next.machine.name, -next.loadMs);
-    const fallback = await runPeerRedistribution(next.files, sourceName, reason, context);
-    return {entries: fallback.entries, placedCount: fallback.redistributedCount,
-      unplaceableCount: fallback.outstandingCount};
-  }
-  const {slot, releaseSlot} = reserved;
-  context.write(`${PLACEMENT_TEXT.PREFIX}${next.machine.name}: ${next.files.length} files, ` +
-    `~${context.minutes(next.loadMs)} min${PLACEMENT_TEXT.MOVED_FROM}${sourceName}` +
-    `${PLACEMENT_TEXT.MOVED_CLOSE}`);
-  let moved;
-  const release = () => {
-    if (context.activeByHost.get(next.machine.name) === slot) {
-      context.activeByHost.delete(next.machine.name);
-    }
-    adjustQueuedLoad(context.queuedLoadByHost, next.machine.name, -next.loadMs);
-    releaseSlot();
-  };
-  try {
-    moved = await context.startShard(next);
-  } catch (error) {
-    release();
-    throw error;
-  }
-  context.runs.push(moved);
-  moved.done.finally(release);
-  return {entries: await context.followShard(next, moved), placedCount: next.files.length,
-    unplaceableCount: 0};
-}
-
-/**
- * Partition demonstrably unfinished files across eligible healthy peers and
- * execute each redistributed shard under per-host slot serialization.
- * @param {string[]} unreported
- * @param {string} sourceName
- * @param {string} reason
- * @param {Object} context
- * @return {Promise<{entries: Object[], redistributedCount: number, outstandingCount: number}>}
- */
-async function runPeerRedistribution(unreported, sourceName, reason, context) {
-  const plan = planPeerRedistribution(unreported, {
-    machines: context.machines, unhealthy: context.unhealthy, costs: context.costs,
-    fits: context.fits, jobsOn: context.jobsOn, queuedLoadByHost: context.queuedLoadByHost,
-    setupMs: context.setupMs,
-  });
-  if (plan.unplaceable.length > 0) {
-    context.write(`${PLACEMENT_TEXT.PREFIX}${sourceName}: ${plan.unplaceable.length}` +
-      `${PLACEMENT_TEXT.UNREPORTED}${reason}${PLACEMENT_TEXT.NO_NEXT_HOST}`);
-    context.leftover.push(...plan.unplaceable);
-  }
-  if (plan.shards.length === 0) {
-    return {entries: [], redistributedCount: 0, outstandingCount: plan.unplaceable.length};
-  }
-  const outcomes = await Promise.all(
-    plan.shards.map((next) => launchRedistributedShard(next, sourceName, reason, context)),
-  );
-  return {
-    entries: outcomes.flatMap((one) => one.entries),
-    redistributedCount: outcomes.reduce((sum, one) => sum + one.placedCount, 0),
-    outstandingCount: plan.unplaceable.length +
-      outcomes.reduce((sum, one) => sum + one.unplaceableCount, 0),
-  };
-}
-
-function trackInitialRemoteShards(remote, started, context) {
-  remote.forEach((shard, index) => {
-    const done = started[index].done;
-    context.activeByHost.set(shard.machine.name, done);
-    adjustQueuedLoad(context.queuedLoadByHost, shard.machine.name, shard.loadMs);
-    done.finally(() => {
-      if (context.activeByHost.get(shard.machine.name) === done) {
-        context.activeByHost.delete(shard.machine.name);
-      }
-      adjustQueuedLoad(context.queuedLoadByHost, shard.machine.name, -shard.loadMs);
-    });
-  });
-}
-
 function buildControllerAccounting(controllerShard, controllerStatus, controllerName) {
   if (!controllerShard) return [];
   const count = controllerShard.files.length;
@@ -584,14 +399,6 @@ function failingOrUnsettledFilesOfRun(run) {
  * @param {number} status
  * @return {{of: string, files: string[], rounds: Array<{trigger: string, runs: string[]}>}|null}
  */
-function collectFailingFiles(failedRuns) {
-  const failingFiles = new Set();
-  for (const run of failedRuns) {
-    for (const file of failingOrUnsettledFilesOfRun(run)) failingFiles.add(file);
-  }
-  return failingFiles;
-}
-
 function collectOutstandingFiles(prior, planned) {
   const priorPassed = new Set();
   const priorBad = new Set();
@@ -612,36 +419,133 @@ function collectOutstandingFiles(prior, planned) {
   return planned.filter((file) => !priorPassed.has(file) || priorBad.has(file)).sort();
 }
 
-function isClearingRun(run, failingFiles) {
-  return run?.complete === true && run.exitStatus === 0 &&
-    Array.isArray(run.planned) && run.planned.length > 0 &&
-    run.planned.every((file) => failingFiles.has(file));
+function isRunFailed(run) {
+  return run?.complete !== true || run.exitStatus !== 0;
+}
+
+function runHasUniqueIds(runs) {
+  const seen = new Set();
+  for (const run of runs) {
+    if (typeof run?.runId !== 'string' || run.runId.length === 0 || seen.has(run.runId)) {
+      return false;
+    }
+    seen.add(run.runId);
+  }
+  return true;
+}
+
+function collectCausalLaterRuns(runs, planned) {
+  const plannedSet = new Set(planned);
+  const outstanding = new Set();
+  const passedBefore = new Set();
+  const later = [];
+  for (let index = 0; index < runs.length; index += 1) {
+    const run = runs[index];
+    const runPlanned = Array.isArray(run?.planned) ? run.planned : [];
+    const failedFiles = failingOrUnsettledFilesOfRun(run);
+    const eligible = runPlanned.length > 0 && runPlanned.every((file) =>
+      plannedSet.has(file) && (outstanding.has(file) || !passedBefore.has(file)));
+    const touchesOutstanding = runPlanned.some((file) => outstanding.has(file));
+    if (later.length > 0 ? eligible : (eligible && touchesOutstanding)) {
+      later.push({run, index, failed: isRunFailed(run)});
+    }
+    for (const file of failedFiles) outstanding.add(file);
+    for (const result of settledResultsOfRun(run)) {
+      if (typeof result?.file !== 'string') continue;
+      if (isPassingSettledResult(result)) {
+        passedBefore.add(result.file);
+        outstanding.delete(result.file);
+      } else {
+        outstanding.add(result.file);
+      }
+    }
+  }
+  return later;
+}
+
+function buildOrderedRounds(laterEntries) {
+  let lastFailedPos = -1;
+  for (let index = 0; index < laterEntries.length; index += 1) {
+    if (laterEntries[index].failed) lastFailedPos = index;
+  }
+  const intermediate = lastFailedPos >= 0 ?
+    laterEntries.slice(0, lastFailedPos + 1).map((entry) => entry.run.runId) : [];
+  const deciding = laterEntries.slice(lastFailedPos + 1).map((entry) => entry.run.runId);
+  if (deciding.length === 0) return null;
+  const rounds = [];
+  if (intermediate.length > 0) {
+    rounds.push({
+      trigger: CONTINUATION_EXPLICIT_TRIGGER,
+      reason: CONTINUATION_EXPLICIT_REASON,
+      runs: intermediate,
+    });
+  }
+  rounds.push({
+    trigger: CONTINUATION_EXPLICIT_TRIGGER,
+    reason: CONTINUATION_EXPLICIT_REASON,
+    runs: deciding,
+  });
+  return rounds;
+}
+
+function verifyLaterClearsAllFiles(laterEntries, prior, files) {
+  const lastBadIndex = new Map();
+  for (const {run, index} of prior) {
+    for (const file of failingOrUnsettledFilesOfRun(run)) {
+      lastBadIndex.set(file, Math.max(lastBadIndex.get(file) ?? -1, index));
+    }
+  }
+  const latestPass = new Map();
+  const latestFail = new Map();
+  for (const {run, index} of laterEntries) {
+    const passedInRun = new Set();
+    for (const result of settledResultsOfRun(run)) {
+      if (typeof result?.file !== 'string') continue;
+      if (isPassingSettledResult(result)) {
+        passedInRun.add(result.file);
+        latestPass.set(result.file, Math.max(latestPass.get(result.file) ?? -1, index));
+      } else {
+        latestFail.set(result.file, Math.max(latestFail.get(result.file) ?? -1, index));
+      }
+    }
+    if (run?.complete !== true) {
+      for (const file of Array.isArray(run?.planned) ? run.planned : []) {
+        if (!passedInRun.has(file)) {
+          latestFail.set(file, Math.max(latestFail.get(file) ?? -1, index));
+        }
+      }
+    }
+  }
+  return files.every((file) => {
+    const passIdx = latestPass.get(file) ?? -1;
+    const badIdx = Math.max(lastBadIndex.get(file) ?? -1, latestFail.get(file) ?? -1);
+    return passIdx > badIdx;
+  });
 }
 
 function buildPlacementContinuation(runs, planned, status) {
-  if (status !== 0 || !Array.isArray(runs) || runs.length < 2) return null;
-  const failedRuns = runs.filter((run) => run?.complete !== true || run.exitStatus !== 0);
-  if (failedRuns.length === 0) return null;
-  const failingFiles = collectFailingFiles(failedRuns);
-  const later = failingFiles.size > 0 ?
-    runs.filter((run) => isClearingRun(run, failingFiles)) : [];
-  if (later.length === 0) return null;
-  const laterIds = new Set(later.map((run) => run.runId));
-  const prior = runs.filter((run) => !laterIds.has(run?.runId));
-  const files = collectOutstandingFiles(prior, planned);
+  if (status !== 0 || !Array.isArray(runs) || runs.length < 2 || !runHasUniqueIds(runs)) {
+    return null;
+  }
+  if (!runs.some(isRunFailed)) return null;
+  const laterEntries = collectCausalLaterRuns(runs, planned);
+  if (laterEntries.length === 0) return null;
+  const rounds = buildOrderedRounds(laterEntries);
+  if (!rounds) return null;
+  const laterIds = new Set(laterEntries.map((entry) => entry.run.runId));
+  const priorIndexed = runs.map((run, index) => ({run, index}))
+    .filter(({run}) => !laterIds.has(run.runId));
+  const files = collectOutstandingFiles(priorIndexed.map(({run}) => run), planned);
   if (files.length === 0) return null;
+  const fileSet = new Set(files);
+  if (laterEntries.some(({run}) => (run.planned ?? []).some((file) => !fileSet.has(file)))) {
+    return null;
+  }
+  if (!verifyLaterClearsAllFiles(laterEntries, priorIndexed, files)) return null;
   const of = createHash(SHA256_ALGORITHM)
-    .update(JSON.stringify({planned, priorRuns: prior.map((run) => run?.runId)}))
+    .update(JSON.stringify({planned, priorRuns: priorIndexed.map(({run}) => run.runId)}))
     .digest(HEX_DIGEST);
-  return {
-    of,
-    files,
-    rounds: [{
-      trigger: CONTINUATION_EXPLICIT_TRIGGER,
-      reason: CONTINUATION_EXPLICIT_REASON,
-      runs: later.map((run) => run.runId),
-    }],
-  };
+  return {of, files, rounds};
 }
 
 export {
@@ -655,7 +559,6 @@ export {
   PLACEMENT_ENV_TEXT,
   PLACEMENT_TEXT,
   SINGLE_HOST_REFUSAL_EXIT,
-  adjustQueuedLoad,
   assertShardedCensusAllowed,
   assertSingleHostLabTestAllowed,
   buildControllerAccounting,
@@ -670,9 +573,7 @@ export {
   isSingleHostAllowed,
   placeAcrossFleetWithReserve,
   resolveControllerThermalCap,
-  runPeerRedistribution,
   singleHostPlanRefusal,
   summarizeHostAccounting,
-  trackInitialRemoteShards,
   withControllerThermalLaneCap,
 };

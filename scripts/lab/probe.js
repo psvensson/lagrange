@@ -19,8 +19,9 @@ import {
   unplaceableRefusals,
 } from '../checks/test-resource-classification-requirements.js';
 import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
-import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
-  from '../checks/wait-for-thermal-headroom.js';
+import {
+  HEADROOM, THERMAL_REFUSAL_EXIT, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom,
+} from '../checks/wait-for-thermal-headroom.js';
 import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../test-output-format.js';
 import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
@@ -31,21 +32,22 @@ import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines
   classifiedWorkerLaunchLines, placementPreparationLines, remoteWorkerJobsCap, run,
   sshControlIsolationArgs, workerThermalModeFor} from './process.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
+import {CONTROLLER_RESERVE_MIN_HOSTS, CUSTODY_REPORT_KIND, PLACEMENT_CHILD_ENV,
+  PLACEMENT_CHILD_VALUE, PLACEMENT_ENV_TEXT, PLACEMENT_TEXT, SINGLE_HOST_REFUSAL_EXIT,
+  assertSingleHostLabTestAllowed, buildControllerAccounting, classifyShardCustody,
+  effectiveControllerAloneMs, formatHostAccountingLines, formatLeftoverSingleHostRefusal,
+  formatSingleHostRefusal, isLargeTestBatch, isPlacementChild, isSingleHostAllowed,
+  placeAcrossFleetWithReserve, resolveControllerThermalCap, singleHostPlanRefusal,
+  summarizeHostAccounting, withControllerThermalLaneCap} from './placement-policy.js';
+import {buildControllerChildLaunch} from './controller-affinity.js';
+import {hostScriptSections, normalizeHostPolicy} from './host-pacing.js';
 import {
-  CONTROLLER_RESERVE_MIN_HOSTS, CUSTODY_REPORT_KIND, PLACEMENT_CHILD_ENV, PLACEMENT_CHILD_VALUE,
-  PLACEMENT_ENV_TEXT, PLACEMENT_TEXT, SINGLE_HOST_REFUSAL_EXIT, assertSingleHostLabTestAllowed,
-  buildControllerAccounting, classifyShardCustody, effectiveControllerAloneMs,
-  formatHostAccountingLines, formatLeftoverSingleHostRefusal, formatSingleHostRefusal,
-  isLargeTestBatch, isPlacementChild, isSingleHostAllowed, placeAcrossFleetWithReserve,
-  resolveControllerThermalCap, runPeerRedistribution, singleHostPlanRefusal,
-  summarizeHostAccounting, trackInitialRemoteShards, withControllerThermalLaneCap,
-} from './placement-policy.js';
+  createPlacementContext, reportPlacement, runPeerRedistribution, startAndTrackInitialRemote,
+  trackControllerActive,
+} from './placement-redistribution.js';
 import {bundleFor} from './placement-bundle.js';
-import {
-  predecessorPreparationLines,
-  predecessorStagingLines,
-  predecessorWorkerLaunchLines,
-} from './placement-predecessor-script.js';
+import {predecessorPreparationLines, predecessorStagingLines, predecessorWorkerLaunchLines}
+  from './placement-predecessor-script.js';
 import {loadState, saveState} from './state.js';
 
 const OS = Object.freeze({LINUX: 'linux', MACOS: 'macos', WINDOWS: 'windows', UNKNOWN: 'unknown'});
@@ -1181,8 +1183,8 @@ const PLACEMENT_RERUN_CAP = 20;
 const PLACEMENT_DEADLINE_FACTOR = 3;
 const PLACEMENT_DEADLINE_FLOOR_MS = 30 * MS_PER_MINUTE;
 const PLACEMENT_EXIT = Object.freeze({
-  SETUP: LAB_LOCK_EXIT.SETUP, BUSY: LAB_LOCK_EXIT.BUSY, INTERRUPTED: 130,
-  TERMINATED: LAB_LOCK_EXIT.TERMINATED, SSH: 255,
+  SETUP: LAB_LOCK_EXIT.SETUP, BUSY: LAB_LOCK_EXIT.BUSY, THERMAL: THERMAL_REFUSAL_EXIT,
+  INTERRUPTED: 130, TERMINATED: LAB_LOCK_EXIT.TERMINATED, SSH: 255,
 });
 // How the workspace injections a placement declares are joined: the
 // separator the change taxonomy's reader splits on (scripts/checks/changed-paths.js).
@@ -1432,6 +1434,7 @@ export function placementMachines(fleet, state, {controllerFactor = 1, held = fa
       nodeMajor: String(cap.nodeVersion || EMPTY).replace(/^v/u, EMPTY)
         .split(PLACEMENT_VERSION_SEPARATOR)[0],
       gapsKey,
+      policy: normalizeHostPolicy(node.policy),
       avoid: node.placement?.gapsKey === gapsKey ? [...node.placement.avoid] : [],
       ...(held ? {waitMs: holdWaitMs(cap.machineLock?.holder, now)} : {}),
     });
@@ -1535,11 +1538,12 @@ function shardVerdicts(shard, outcome) {
   return {red: [...red], fallback: unreported};
 }
 
-// A host whose runner refused as too hot is a typed placement outcome: its
-// runner's own refusal line, relayed in its stream.
-function reportThermalUnfit(name, lines, write) {
-  if (!lines.some((line) => THERMAL_REFUSAL_LINE.test(line))) return;
-  write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.THERMAL_UNFIT}${name}`);
+// A host whose runner refused as too hot is a typed placement outcome: exit 75
+// from the worker supervisor or its relayed refusal line.
+function reportThermalUnfit(name, lines, write, status) {
+  if (status === PLACEMENT_EXIT.THERMAL || lines.some((line) => THERMAL_REFUSAL_LINE.test(line))) {
+    write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.THERMAL_UNFIT}${name}`);
+  }
 }
 
 // A host another agent held for the whole of the shard's wait is a typed
@@ -1571,7 +1575,7 @@ async function followShard(shard, run, context) {
   if (custody.reportKind === CUSTODY_REPORT_KIND.BUSY) {
     reportHostBusy(shard.machine.name, lines, context.write);
   } else if (custody.reportKind === CUSTODY_REPORT_KIND.THERMAL) {
-    reportThermalUnfit(shard.machine.name, lines, context.write);
+    reportThermalUnfit(shard.machine.name, lines, context.write, outcome.status);
   }
   const base = {host: shard.machine.name, assigned: shard.files.length,
     completed: green.size, failed: red.size, redistributed: 0, outstanding: unreported.length};
@@ -1643,10 +1647,7 @@ export async function runPlacedTestFiles(files, deps) {
     headroom, tier: TIER, maxWaitMs: LAB_LOCK_WAIT_MAX_MS, placeTestFiles});
   const soleRefusal = singleHostPlanRefusal({fileCount: files.length, aloneMs,
     minPlanMs: PLACEMENT_MIN_PLAN_MS, shards, env});
-  if (soleRefusal) {
-    write(soleRefusal);
-    return SINGLE_HOST_REFUSAL_EXIT;
-  }
+  if (soleRefusal) return (write(soleRefusal), SINGLE_HOST_REFUSAL_EXIT);
   const remote = shards.filter((shard) => !shard.machine.controller);
   if (remote.length === 0) return local(PLACEMENT_TEXT.NO_GAIN);
   let checkBase;
@@ -1655,48 +1656,35 @@ export async function runPlacedTestFiles(files, deps) {
   } catch (error) {
     return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`);
   }
-  reportPlacement({files, shards, headroom, aloneMs, write});
+  reportPlacement({files, shards, headroom, aloneMs, write, controllerName: FLEET_CONTROLLER_NAME,
+    minutes});
   const executionReportFile = executionReportFileOf(env);
-  const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
-    executionReportFile, machines: [...fleet.machines, ...held], unhealthy: new Set(),
-    activeByHost: new Map(), queuedLoadByHost: new Map(), runs: [], leftover: [], unsettled: []};
-  const started = await Promise.all(remote.map((shard) => startShard(shard, context)));
-  context.runs.push(...started);
-  trackInitialRemoteShards(remote, started, context);
-  const followed = Promise.all(remote.map((shard, index) =>
-    followShard(shard, started[index], context)));
   let here = null;
-  const runHere = (planned) => {
-    here = deps.runLocalChild ? deps.runLocalChild(planned) :
-      {done: Promise.resolve(deps.runLocal(planned, {}))};
-    return here.done;
-  };
+  const runHere = (planned, opts = {}) => (here = deps.runLocalChild ?
+    deps.runLocalChild(planned, opts) : {done: Promise.resolve(deps.runLocal(planned, {}))}).done;
+  const context = createPlacementContext({deps, sha, forward: forwardedPolicy(env, checkBase),
+    costs, write, executionReportFile, machines: [...fleet.machines, ...held],
+    thermalExit: PLACEMENT_EXIT.THERMAL, parseVerdicts: logVerdicts, controller, runHere,
+    newline: PLACEMENT_NEWLINE});
   const release = abortOnSignals(deps, () => {
     here?.abort?.();
     abortTogether(context.runs);
   });
   try {
+    const started = await startAndTrackInitialRemote(remote, startShard, context);
+    const followed = Promise.all(remote.map((shard, index) =>
+      followShard(shard, started[index], context)));
     const controllerShard = shards.find((shard) => shard.machine.controller);
-    const controllerStatus = controllerShard ? await runHere(controllerShard.files) : null;
-    const statuses = controllerStatus === null ? [] : [controllerStatus];
-    return await settleRemoteShards((await followed).flat(),
-      {deps, fleet, statuses, write, runHere, leftover: context.leftover,
-        unsettled: context.unsettled, controllerShard, controllerStatus,
-        executionReportFile, env, costs, controllerCap});
+    const controllerDone = controllerShard ? runHere(controllerShard.files) : null;
+    trackControllerActive(controller.name, controllerDone, context.activeByHost);
+    const controllerStatus = controllerDone ? await controllerDone : null;
+    if (controllerStatus !== null) context.statuses.push(controllerStatus);
+    return await settleRemoteShards((await followed).flat(), {deps, fleet,
+      statuses: context.statuses, write, runHere, leftover: context.leftover,
+      unsettled: context.unsettled, controllerShard, controllerStatus, executionReportFile, env,
+      costs, controllerCap});
   } finally {
     release();
-  }
-}
-
-// The placement decision, as the lines a placed run starts with.
-function reportPlacement({files, shards, headroom, aloneMs, write}) {
-  if (!headroom.fit) write(`${PLACEMENT_TEXT.PREFIX}${FLEET_CONTROLLER_NAME}: ${headroom.reason}`);
-  write(`${PLACEMENT_TEXT.PREFIX}${files.length} files over ${shards.length} machines, ` +
-    `~${minutes(Math.max(...shards.map((shard) => shard.loadMs)))} min ` +
-    `(controller alone ~${minutes(aloneMs)} min)`);
-  for (const shard of shards) {
-    write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${shard.files.length} files, ` +
-      `~${minutes(shard.loadMs)} min`);
   }
 }
 
@@ -1750,8 +1738,9 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
   const fallback = [...leftover];
   const accounting = buildControllerAccounting(controllerShard, controllerStatus,
     FLEET_CONTROLLER_NAME);
-  settled.forEach(({shard, outcome, accounting: entry}) => {
+  settled.forEach(({shard, outcome, accounting: entry, controllerLocal = false}) => {
     if (entry) accounting.push(entry);
+    if (controllerLocal) return;
     relayShardLines(shard, outcome, write);
     relayOutcomeExecutionReport(outcome, executionReportFile, null, deps.appendExecutionSection);
     const {red, fallback: back} = shardVerdicts(shard, outcome);
@@ -1954,16 +1943,17 @@ const PLACEMENT_SCRIPT_TAIL = [
   'exit "$status"',
 ];
 
-export function placementScript(files, remote = true, predecessor = null) {
+export function placementScript(files, remote = true, predecessor = null, hostPolicy = null) {
+  const {paced, paceLines, capLines} = hostScriptSections(hostPolicy, LANE_JOBS_CAP_ENV);
   const staging = predecessor ? predecessorStagingLines(predecessor, PLACEMENT_EXIT.SETUP) : [];
   const prep = predecessor ?
-    predecessorPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP) :
-    placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP);
+    predecessorPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP, paced) :
+    placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP, paced);
   const launch = predecessor ?
-    predecessorWorkerLaunchLines(remote, Boolean(predecessor.serialCap)) :
-    classifiedWorkerLaunchLines(remote);
-  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT, ...staging,
-    ...prep, ...PLACEMENT_SCRIPT_ENV, ...launch,
+    predecessorWorkerLaunchLines(remote, Boolean(predecessor.serialCap), paced) :
+    classifiedWorkerLaunchLines(remote, paced);
+  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT, ...staging, ...paceLines,
+    ...prep, ...PLACEMENT_SCRIPT_ENV, ...capLines, ...launch,
     ...PLACEMENT_SCRIPT_TAIL].join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
 }
 
@@ -2151,7 +2141,7 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
   const remoteBundle = bundleFile ?
     `${machine.repoPath}/${PLACEMENT_PARENT}/${runId}.bundle` : EMPTY;
   fs.writeFileSync(scriptFile, placementScript(shard.files, Boolean(machine.sshTarget),
-    predecessor));
+    predecessor, machine.policy));
   const wrapper = shardWrapper({
     upload: bundleFile ?
       commandLine(remoteCommand(machine, PLACEMENT_UPLOAD_SCRIPT, [remoteBundle])) : null,
@@ -2408,7 +2398,9 @@ async function discoverPlacement(root, env, sha) {
 // this event loop had written found the non-blocking socket empty and died
 // with EAGAIN - every child, when this process was busy for 300 ms after the
 // spawn (found 2026-09-23). The file is unlinked once the child holds it.
-function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY} = {}) {
+function runClassifiedChild(root, files, env, {
+  onLine = null, checkBase = EMPTY, laneJobsCap = null, pinEfficiencyCores = false,
+} = {}) {
   const output = onLine ? PLACEMENT_STDIO_PIPE : PLACEMENT_STDIO_INHERIT;
   const listDir = path.join(root, PLACEMENT_LOG_PARENT);
   fs.mkdirSync(listDir, {recursive: true});
@@ -2417,16 +2409,18 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
     `${PLACEMENT_CHILD_LIST_SUFFIX}`);
   fs.writeFileSync(list, files.join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE);
   const input = fs.openSync(list, PLACEMENT_READ_FLAG);
+  const launch = buildControllerChildLaunch({
+    executable: process.execPath, argv: [PLACEMENT_RUNNER, PLACEMENT_RUNNER_STDIN],
+    baseEnv: {...env, [PLACEMENT_ENV]: PLACEMENT_LOCAL,
+      [PLACEMENT_CHILD_ENV]: PLACEMENT_CHILD_VALUE,
+      ...(checkBase ? {[PLACEMENT_FORWARDED_ENV.CHECK_BASE]: checkBase} : {})},
+    laneJobsCapEnv: LANE_JOBS_CAP_ENV, laneJobsCap, pinEfficiencyCores,
+    withThermalCap: withControllerThermalLaneCap,
+  });
   let child;
   try {
-    child = spawn(process.execPath, [PLACEMENT_RUNNER, PLACEMENT_RUNNER_STDIN], {
-      cwd: root,
-      env: withControllerThermalLaneCap({...env, [PLACEMENT_ENV]: PLACEMENT_LOCAL,
-        [PLACEMENT_CHILD_ENV]: PLACEMENT_CHILD_VALUE,
-        ...(checkBase ? {[PLACEMENT_FORWARDED_ENV.CHECK_BASE]: checkBase} : {})}),
-      stdio: [input, output, output],
-      detached: true,
-    });
+    child = spawn(launch.executable, launch.argv,
+      {cwd: root, env: launch.env, stdio: [input, output, output], detached: true});
     applyPlacementNiceLevel(child);
   } finally {
     fs.closeSync(input);
@@ -2458,7 +2452,7 @@ export function placementDeps({root, failFast = false, env = process.env,
   predecessor = null}) {
   return {
     failFast, env, planCosts, runLocal, lastGreen, controllerCapability, controllerCap,
-    runLocalChild: (files) => runClassifiedChild(root, files, env),
+    runLocalChild: (files, childOptions = {}) => runClassifiedChild(root, files, env, childOptions),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),
     discover: (sha) => discoverPlacement(root, env, sha),

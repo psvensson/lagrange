@@ -1,7 +1,8 @@
-import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import {runProcessGroupSync} from './process-group-supervisor.js';
 
 import {
   ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
@@ -192,12 +193,12 @@ function commandEnvironment(manifestEnvironment) {
 }
 
 function defaultExecute(command, options) {
-  return spawnSync(command.executable, command.argv, {
+  return runProcessGroupSync(command.executable, command.argv, {
     cwd: options.root,
     env: options.env,
-    encoding: ACCEPTANCE_PROOF.TEXT_ENCODING,
-    timeout: command.timeoutMs,
+    timeoutMs: command.timeoutMs,
     maxBuffer: MAX_BUFFER_BYTES,
+    capture: true,
   });
 }
 

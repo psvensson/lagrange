@@ -1,8 +1,10 @@
 /**
  * Continuation set arithmetic for execution reports (same-SHA and
  * corrected-candidate delta continuation). Admission stays owned by
- * scripts/test-execution-report.js; this leaf imports nothing.
+ * scripts/test-execution-report.js.
  */
+import {causalOrderProblems, duplicateRunIdProblems, hasUniqueRunIds}
+  from './test-execution-continuation-guards.js';
 
 // Max outstanding files re-run automatically (runner standalone retry included).
 const AUTOMATIC_RERUN_MAX_FILES = 5;
@@ -647,7 +649,7 @@ const hasDeclaredRuns = (runs, runIds) => {
 };
 const hasValidDeclaredRuns = (report, parsed) => parsed !== null && isNames(report.planned) &&
   Array.isArray(report.runs) && report.runs.every(isWellFormedRun) &&
-  hasDeclaredRuns(report.runs, parsed.runIds);
+  hasUniqueRunIds(report.runs) && hasDeclaredRuns(report.runs, parsed.runIds);
 
 function deltaContinuationOf(report, {sha, inSubject, allowDelta}) {
   if (allowDelta !== true) {
@@ -694,7 +696,10 @@ function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
   if (report.deltaContinuation !== undefined) {
     return deltaContinuationOf(report, {sha, inSubject, allowDelta});
   }
-  if (report.continuation === undefined) return NO_CONTINUATION;
+  if (report.continuation === undefined) {
+    const dup = duplicateRunIdProblems(listOf(report.runs), refusal);
+    return dup.length > 0 ? {...NO_CONTINUATION, problems: dup} : NO_CONTINUATION;
+  }
   const declared = declaredContinuation(report.continuation);
   if (!hasValidDeclaredRuns(report, declared)) {
     return {...NO_CONTINUATION, problems: [refusal(CONTINUATION_DETAIL.MALFORMED)]};
@@ -705,21 +710,17 @@ function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
     ...setProblems(outstandingOf({planned: report.planned, runs: prior, inSubject}).files,
       declared.files),
     ...runProblems(later, declared.files, inSubject),
+    ...causalOrderProblems({runs: report.runs, declared, inSubject, settledResultsOf,
+      isPassingResult, refusal}),
     ...budgetProblems(report.runs, report.continuation, inSubject),
   ];
   if (problems.length > 0) return {...NO_CONTINUATION, problems, runIds: declared.runIds};
   const forgivenRuns = forgivenRunIds(
     report.runs, report.commands, declared.rounds, declared.files, inSubject);
-  return {
-    ...NO_CONTINUATION, problems, active: true, runIds: declared.runIds, forgivenRuns,
-    forgivenCommands: settledCommandSet(report.commands,
-      {runs: report.runs, forgivenRuns, inSubject}),
-  };
+  return {...NO_CONTINUATION, problems, active: true, runIds: declared.runIds, forgivenRuns,
+    forgivenCommands: settledCommandSet(
+      report.commands, {runs: report.runs, forgivenRuns, inSubject})};
 }
-
-// Upsert a settled per-file section in place by file name so an in-run retry's
-// 2-attempt file section replaces its 1-attempt section without duplicating
-// results or ever allowing a smaller attempt count to erase prior attempts.
 function upsertSettledResult(settled, next) {
   const list = Array.isArray(settled) ? settled : [];
   if (!next || typeof next.file !== 'string') return [...list, next];
@@ -727,10 +728,9 @@ function upsertSettledResult(settled, next) {
   if (index < 0) return [...list, next];
   const prevAttempts = Array.isArray(list[index]?.attempts) ? list[index].attempts.length : 1;
   const nextAttempts = Array.isArray(next.attempts) ? next.attempts.length : 1;
-  if (nextAttempts < prevAttempts) return list;
-  return [...list.slice(0, index), next, ...list.slice(index + 1)];
+  return nextAttempts < prevAttempts ?
+    list : [...list.slice(0, index), next, ...list.slice(index + 1)];
 }
-
 const deltaRunSide = (run, continuation, inSubject) =>
   (continuation.runIds.has(run?.runId) && inSubject(run) ? CONTINUATION_SIDE.LATER :
     (continuation.allowedPriorRuns.has(run?.runId) ? CONTINUATION_SIDE.EARLIER : null));

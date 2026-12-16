@@ -58,6 +58,8 @@ import {
   PROOF_MACHINERY_TEXT, loadPredecessor, proofMachineryChanges, provePredecessor,
   selectPredecessorProof,
 } from './proof-machinery.js';
+import {runProcessGroupSync} from './process-group-supervisor.js';
+import {buildPlacementContinuation} from '../lab/placement-policy.js';
 import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
 import {continuedReportInput, executeWithContinuation} from '../test-execution-retention.js';
 import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
@@ -215,13 +217,14 @@ export function renderDecision(range, plan, decision) {
 }
 
 function executeClassifiedRunner(testList, options = {}) {
-  const {spawn = spawnSync} = options;
-  const result = spawn(process.execPath, [CLASSIFIED_RUNNER, STDIN_FLAG], {
-    cwd: root,
-    env: options.env,
-    input: arrayJoin(testList, NEWLINE) + NEWLINE,
-    stdio: [...STDIO_INPUT_THEN_INHERIT],
-  });
+  const input = arrayJoin(testList, NEWLINE) + NEWLINE;
+  const result = options.spawn ?
+    options.spawn(process.execPath, [CLASSIFIED_RUNNER, STDIN_FLAG], {
+      cwd: root, env: options.env, input, stdio: [...STDIO_INPUT_THEN_INHERIT],
+    }) :
+    runProcessGroupSync(process.execPath, [CLASSIFIED_RUNNER, STDIN_FLAG], {
+      cwd: root, env: options.env, input, capture: false, stdio: [...STDIO_INPUT_THEN_INHERIT],
+    });
   return result?.status ?? EXIT_FAILURE;
 }
 
@@ -251,9 +254,11 @@ function checkDuplication() {
 }
 
 function executeFullCorpus(options = {}) {
-  const {spawn = spawnSync} = options;
-  const result = spawn(NPM, [...NPM_RUN_SILENT, FULL_CORPUS_SCRIPT],
-    {cwd: root, env: options.env, stdio: STDIO_INHERIT});
+  const result = options.spawn ?
+    options.spawn(NPM, [...NPM_RUN_SILENT, FULL_CORPUS_SCRIPT],
+      {cwd: root, env: options.env, stdio: STDIO_INHERIT}) :
+    runProcessGroupSync(NPM, [...NPM_RUN_SILENT, FULL_CORPUS_SCRIPT],
+      {cwd: root, env: options.env, capture: false, stdio: STDIO_INHERIT});
   return result?.status ?? EXIT_FAILURE;
 }
 
@@ -549,6 +554,10 @@ export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, pl
     let composed = input;
     if (deltaContinued) composed = deltaContinuedReportInput(input, deltaContinued, sha);
     else if (continued) composed = continuedReportInput(input, continued, sha);
+    else {
+      const placed = buildPlacementContinuation(input.runs, input.planned, status);
+      if (placed !== null) composed = {...input, continuation: placed};
+    }
     const report = buildExecutionReport(composed);
     writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), report);
     if (status === EXIT_SUCCESS) {
