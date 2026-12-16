@@ -45,12 +45,14 @@ function recordPriorBadIndices(runs, declaredIds, inSubject, settledResultsOf, i
   return lastBad;
 }
 
-function recordLaterPassIndices(runs, declaredIds, inSubject, settledResultsOf, isPassingResult) {
+function recordLaterPassIndices(runs, declaredIds, inSubject, settledResultsOf) {
   const lastPass = new Map();
   runs.forEach((run, index) => {
     if (!declaredIds.has(run?.runId) || !inSubject(run)) return;
     for (const result of settledResultsOf(run)) {
-      if (typeof result?.file === 'string' && isPassingResult(result)) {
+      // Match runProblems: ok===true establishes causal clearance order while letting
+      // test-execution-report emit its typed zero-assertion-pass refusal when assertions===0.
+      if (typeof result?.file === 'string' && result?.ok === true) {
         lastPass.set(result.file, Math.max(lastPass.get(result.file) ?? -1, index));
       }
     }
@@ -91,7 +93,7 @@ function causalOrderProblems({
     runs, declared.runIds, inSubject, settledResultsOf, isPassingResult,
   );
   const lastPass = recordLaterPassIndices(
-    runs, declared.runIds, inSubject, settledResultsOf, isPassingResult,
+    runs, declared.runIds, inSubject, settledResultsOf,
   );
   for (const file of declared.files) {
     const badIdx = lastBad.get(file);

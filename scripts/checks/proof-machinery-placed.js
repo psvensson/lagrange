@@ -30,6 +30,8 @@ import {LANE_JOBS_CAP_ENV} from './test-resource-classification-constants.js';
 import {assertExactPredecessorBaseSha} from '../lab/placement-predecessor-script.js';
 import {placementDeps, runPlacedTestFiles} from '../lab/probe.js';
 import {applyPlacementNiceLevel, killGroup} from '../lab/process.js';
+import {subreaperPythonScript} from '../lab/subreaper-launch.js';
+import {WORKER_STOP_PIPE_ENV} from '../test-dispatch-gate.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 
@@ -108,6 +110,10 @@ const PREDECESSOR_SHARD_DRIVER_SOURCE = [
   '',
   'const [predDir, wtDir, listFile] = process.argv.slice(2);',
   `const LEAF = ${JSON.stringify(LEAF_RUNNER)};`,
+  `const SUBREAPER = ${JSON.stringify(subreaperPythonScript())};`,
+  `const STOP_PIPE_ENV = ${JSON.stringify(WORKER_STOP_PIPE_ENV)};`,
+  'const USE_SUBREAPER = process.platform === \'linux\' && process.ppid === 1 && ' +
+    'Boolean(process.env[STOP_PIPE_ENV]);',
   'const leafPath = path.join(predDir, LEAF);',
   'const files = fs.readFileSync(listFile, \'utf8\')',
   '  .split(/\\r?\\n/u).map((line) => line.trim()).filter(Boolean);',
@@ -119,7 +125,11 @@ const PREDECESSOR_SHARD_DRIVER_SOURCE = [
   '  env: process.env,',
   '  spawn: (command, args, options) => {',
   '    if (args[0] !== LEAF) throw new Error(`unexpected predecessor leaf: ${args[0]}`);',
-  '    return spawnSync(command, [leafPath, ...args.slice(1)], options);',
+  '    const leafArgs = [leafPath, ...args.slice(1)];',
+  '    if (USE_SUBREAPER) {',
+  '      return spawnSync(\'python3\', [\'-c\', SUBREAPER, command, ...leafArgs], options);',
+  '    }',
+  '    return spawnSync(command, leafArgs, options);',
   '  },',
   '  write: (text) => process.stdout.write(text),',
   '});',
@@ -198,7 +208,8 @@ function closeOf(child) {
 }
 
 function spawnPredecessorLocalChild({
-  predDir, root, files, env, laneJobsCap = null, pinEfficiencyCores = false, onLine = null,
+  predDir, root, files, env, envOverrides = null, laneJobsCap = null,
+  pinEfficiencyCores = false, onLine = null,
 }) {
   const {driverFile, listFile} = writeLocalShardInputs(root, files);
   const rawArgs = [driverFile, predDir, root, listFile];
@@ -206,9 +217,10 @@ function spawnPredecessorLocalChild({
     wrapWithCpuAffinity(process.execPath, rawArgs, detectEfficiencyCores()) :
     {executable: process.execPath, argv: rawArgs};
   const out = onLine ? STDIO_PIPE : STDIO_INHERIT;
+  const effectiveEnv = envOverrides ? {...env, ...envOverrides} : env;
   const child = spawn(launch.executable, launch.argv, {
     cwd: root,
-    env: localChildEnv(env, laneJobsCap),
+    env: localChildEnv(effectiveEnv, laneJobsCap),
     stdio: [STDIO_IGNORE, out, out],
     detached: true,
   });
@@ -348,6 +360,7 @@ export async function runPredecessorStagedPlacedFiles(files, {
     }
     return spawnPredecessorLocalChild({
       predDir, root, files: planned, env,
+      envOverrides: childOptions.env ?? null,
       laneJobsCap: childOptions.laneJobsCap ?? null,
       pinEfficiencyCores: Boolean(childOptions.pinEfficiencyCores),
       onLine: childOptions.onLine ?? null,

@@ -24,20 +24,26 @@ import {
 import {
   detectEfficiencyCores, parseCpuList, wrapWithCpuAffinity,
 } from '../../scripts/lab/controller-affinity.js';
+import {attachHostUidMapRequirements} from '../../scripts/lab/host-capability-requirements.js';
 import {
   effectiveHostLaneCap, effectiveHostSpeed, hostPaceShellLines, hostPolicyLaneCapLines,
   normalizeHostPolicy,
 } from '../../scripts/lab/host-pacing.js';
+import {createIncrementalAdjudicator} from '../../scripts/lab/placement-adjudication.js';
 import {
   CUSTODY_REPORT_KIND, buildPlacementContinuation, classifyShardCustody,
 } from '../../scripts/lab/placement-policy.js';
 import {planPeerRedistribution} from '../../scripts/lab/placement-redistribution.js';
+import {prepareTimingContext} from '../../scripts/lab/placement-timing-cache.js';
 import {
-  PLACEMENT_EXIT, placementScript, runPlacedTestFiles,
+  PLACEMENT_EXIT, placeTestFiles, placementScript, runPlacedTestFiles,
 } from '../../scripts/lab/probe.js';
 import {remoteWorkerJobsCap} from '../../scripts/lab/process.js';
+import {subreaperPythonScript, subreaperSpawnSpec} from '../../scripts/lab/subreaper-launch.js';
+import {WORKER_STOP_PIPE_ENV} from '../../scripts/test-dispatch-gate.js';
 import {
-  RETRY_POLICY, TEST_EXECUTION_OBLIGATION, buildExecutionReport, executionReportProblems,
+  EXECUTION_SECTIONS_ENV, RETRY_POLICY, TEST_EXECUTION_OBLIGATION,
+  appendExecutionSection, buildExecutionReport, executionReportProblems, readExecutionRuns,
 } from '../../scripts/test-execution-report.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -736,4 +742,317 @@ test('continuation validation against both predecessor 9e176795e and HEAD covers
     assert.ok(res.head.length > 0, `HEAD must reject ${label}`);
     assert.ok(res.pred.length > 0, `9e176795e must reject ${label}`);
   }
+});
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  return dir;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Subreaper zombie reaping & FD-3 stop-pipe preservation inside unshare
+// ---------------------------------------------------------------------------
+
+test('subreaperSpawnSpec wraps Linux PID 1 and reaps orphaned grandchildren while preserving FD 3', (t) => {
+  assert.equal(subreaperSpawnSpec('node', ['a.js'], {platform: 'linux', pid: 42, ppid: 40}).subreaped, false);
+  assert.equal(subreaperSpawnSpec('node', ['a.js'], {platform: 'linux', pid: 42, ppid: 1, env: {}}).subreaped, false);
+  assert.equal(subreaperSpawnSpec('node', ['a.js'], {platform: 'darwin', pid: 1}).subreaped, false);
+  const wrapped = subreaperSpawnSpec('node', ['a.js'], {
+    platform: 'linux', pid: 42, ppid: 1, env: {[WORKER_STOP_PIPE_ENV]: '3'},
+  });
+  assert.equal(wrapped.subreaped, true);
+  assert.equal(wrapped.command, 'python3');
+  assert.equal(wrapped.args[0], '-c');
+  assert.equal(wrapped.args[1], subreaperPythonScript());
+  assert.deepEqual(wrapped.args.slice(2), ['node', 'a.js']);
+
+  // Live unshare witness on Linux hosts where unprivileged userns + python3 are available.
+  if (process.platform !== 'linux') return;
+  const probe = spawnSync('/usr/bin/unshare', [
+    '--user', '--map-current-user', '--pid', '--fork', '--mount-proc', '--kill-child=KILL',
+    'python3', '-c', 'print(1)',
+  ], {encoding: 'utf8'});
+  if (probe.status !== 0) return;
+
+  const dir = makeTempDir(t, 'lagrange-subreaper-');
+  const pid1Script = path.join(dir, 'pid1.mjs');
+  const childScript = path.join(dir, 'child.mjs');
+  fs.writeFileSync(childScript, [
+    'import {spawn} from "node:child_process";',
+    'import {once} from "node:events";',
+    'import fs from "node:fs";',
+    'import {setTimeout as delay} from "node:timers/promises";',
+    'fs.writeSync(3, "stop-pipe-ok");',
+    'const sub = spawn(process.execPath, ["-e",',
+    '  "const c = require(\'node:child_process\').spawn(\'sleep\', [\'0.1\'], {stdio: \'ignore\'});"',
+    '  + " console.log(c.pid); c.unref();"], {stdio: ["ignore", "pipe", "inherit"]});',
+    'let out = ""; sub.stdout.on("data", (d) => { out += d; });',
+    'await once(sub, "close");',
+    'const orphanPid = Number(out.trim());',
+    'if (!(orphanPid > 1)) process.exit(2);',
+    'await delay(350);',
+    'try { process.kill(orphanPid, 0); process.exit(3); } catch (e) {',
+    '  if (e.code !== "ESRCH") process.exit(4);',
+    '}',
+  ].join('\n'));
+  fs.writeFileSync(pid1Script, [
+    'import {spawn} from "node:child_process";',
+    `import {subreaperSpawnSpec} from ${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, 'scripts/lab/subreaper-launch.js')).href)};`,
+    'if (process.pid !== 1) process.exit(9);',
+    `const spec = subreaperSpawnSpec(process.execPath, [${JSON.stringify(childScript)}], {pid: 1});`,
+    'const child = spawn(spec.command, spec.args, {',
+    `  env: {...process.env, ${WORKER_STOP_PIPE_ENV}: "3"},`,
+    '  stdio: ["ignore", "inherit", "inherit", "pipe"],',
+    '});',
+    'let pipeText = ""; child.stdio[3].on("data", (d) => { pipeText += String(d); });',
+    'child.on("close", (code) => {',
+    '  if (pipeText !== "stop-pipe-ok") process.exit(8);',
+    '  process.exit(code ?? 1);',
+    '});',
+  ].join('\n'));
+  const run = spawnSync('/usr/bin/unshare', [
+    '--user', '--map-current-user', '--pid', '--fork', '--mount-proc', '--kill-child=KILL',
+    process.execPath, pid1Script,
+  ], {encoding: 'utf8', timeout: 15_000});
+  assert.equal(run.status, 0, `subreaper unshare failed: stdout=${run.stdout} stderr=${run.stderr}`);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Host-UID-map capability routing (nightly admission & host-PID-1 EPERM)
+// ---------------------------------------------------------------------------
+
+test('attachHostUidMapRequirements routes nightly-admission & PID-1 EPERM tests to controller', () => {
+  const sampleCosts = [
+    {file: 'test/solve/evidence-store.test.js', ms: 2000, jobs: 1, lane: 'ordinary'},
+    {file: 'test/scripts/proof-authority.test.js', ms: 2000, jobs: 1, lane: 'ordinary'},
+    {file: 'test/scripts/nightly-lab-execution.test.js', ms: 2000, jobs: 1, lane: 'ordinary'},
+    {file: 'test/scripts/nightly-lab-admission.test.js', ms: 2000, jobs: 1, lane: 'ordinary'},
+    {file: 'test/scripts/execution-obligation-continuation.test.js', ms: 2000, jobs: 1, lane: 'ordinary'},
+    {file: 'test/scripts/host-pacing-plain.test.js', ms: 120_000, jobs: 1, lane: 'ordinary'},
+  ];
+  const enriched = attachHostUidMapRequirements(REPO_ROOT, sampleCosts);
+  for (const file of sampleCosts.slice(0, 5).map((c) => c.file)) {
+    const entry = enriched.find((c) => c.file === file);
+    assert.equal(entry.requiresHostUidMap, true, `${file} must require host-uid-map`);
+  }
+  const plain = enriched.find((c) => c.file === 'test/scripts/host-pacing-plain.test.js');
+  assert.equal(Boolean(plain.requiresHostUidMap), false);
+
+  const machines = [
+    {name: '(controller)', controller: true, speed: 1, tier: 2, capability: {}},
+    {name: 'worker-a', controller: false, sshTarget: 'u@a', speed: 1.5, tier: 0, capability: {}},
+  ];
+  const shards = placeTestFiles(enriched, machines, {setupMs: 30_000});
+  const ctrlShard = shards.find((s) => s.machine.controller);
+  const remoteShard = shards.find((s) => !s.machine.controller);
+  assert.ok(ctrlShard && remoteShard);
+  for (const file of sampleCosts.slice(0, 5).map((c) => c.file)) {
+    assert.ok(ctrlShard.files.includes(file), `${file} must route to controller`);
+  }
+  assert.deepEqual(remoteShard.files, ['test/scripts/host-pacing-plain.test.js']);
+});
+
+// ---------------------------------------------------------------------------
+// 9. Scheduling-only timing cache: clean recording & zero double-scaling
+// ---------------------------------------------------------------------------
+
+test('placement-timing-cache records only clean greens and never double-scales same-host paced samples', (t) => {
+  const dir = makeTempDir(t, 'lagrange-timing-cache-');
+  const cachePath = path.join(dir, 'placement-timing-cache.json');
+  const machineA = {
+    name: 'adam-laptop',
+    speed: 6.0,
+    laneJobsCap: 1,
+    policy: {maxLaneJobs: 1, cpuQuotaPercent: 50, speedMultiplier: 1.5},
+    capability: {nodeVersion: 'v22.23.2', cpuSampleMs: 309, thermal: 'measured'},
+  };
+  const machineB = {
+    name: 'tv-dator',
+    speed: 2.0,
+    laneJobsCap: 1,
+    policy: {maxLaneJobs: 1, cpuQuotaPercent: 100, cpuAffinity: '8-9', speedMultiplier: 1.35},
+    capability: {nodeVersion: 'v22.23.2', cpuSampleMs: 233, thermal: 'measured'},
+  };
+  const costs = [
+    {file: 'test/a.test.js', ms: 355, jobs: 1, lane: 'ordinary'},
+    {file: 'test/retried.test.js', ms: 355, jobs: 1, lane: 'ordinary'},
+    {file: 'test/zero.test.js', ms: 355, jobs: 1, lane: 'ordinary'},
+    {file: 'test/cold.test.js', ms: 500, jobs: 1, lane: 'ordinary'},
+  ];
+  const digests = new Map([
+    ['test/a.test.js', 'd'.repeat(40)],
+    ['test/retried.test.js', 'e'.repeat(40)],
+    ['test/zero.test.js', 'f'.repeat(40)],
+    ['test/cold.test.js', '1'.repeat(40)],
+  ]);
+  const outcome = {
+    status: 0,
+    log: [
+      'ok test/a.test.js (12 assertions, 18000ms)',
+      'not ok test/retried.test.js (1 assertions, 4000ms)',
+      'ok test/retried.test.js (5 assertions, 3500ms)',
+      'ok test/zero.test.js (0 assertions, 100ms)',
+    ].join('\n'),
+  };
+  const now = 1_700_000_000_000;
+  const writer = prepareTimingContext({
+    timingCachePath: cachePath, contentDigests: digests, controllerCpuSampleMs: 156, now,
+  });
+  const count = writer.recordSettled({machine: machineA, outcome, costs, at: now});
+  assert.equal(count, 1, 'only clean single-attempt positive-assertion green recorded');
+  const reader = prepareTimingContext({timingCachePath: cachePath, contentDigests: digests, now});
+  const {costOn} = reader;
+  // Expired (> 30d TTL) samples are pruned on load before scheduling.
+  assert.deepEqual(reader.load(now + (31 * 24 * 60 * 60 * 1000)).samples, {});
+
+  // Same-host exact pacing -> raw 18,000ms (NEVER 18,000 * 6.0 = 108,000ms!).
+  assert.equal(costOn(machineA, costs[0]), 18_000);
+  // Same-host quota change (50% -> 100%) -> scales ONLY by quota ratio (18,000 * 50/100 = 9,000ms).
+  const machineAQuota100 = {...machineA, policy: {...machineA.policy, cpuQuotaPercent: 100}};
+  assert.equal(costOn(machineAQuota100, costs[0]), 9_000);
+  // Cross-host transfer -> normalized once via effectiveSpeedAtObs (18,000 / 6.0 * 2.0 = 6,000ms).
+  assert.equal(costOn(machineB, costs[0]), 6_000);
+  // Cold file -> baseline cost.ms * machine.speed.
+  assert.equal(costOn(machineB, costs[3]), 1_000);
+  // Changed content digest -> invalidates stale sample back to baseline.
+  const changed = new Map(digests);
+  changed.set('test/a.test.js', '2'.repeat(40));
+  const changedCtx = prepareTimingContext({
+    timingCachePath: cachePath, contentDigests: changed, now,
+  });
+  assert.equal(changedCtx.costOn(machineA, costs[0]), 355 * 6.0);
+});
+
+// ---------------------------------------------------------------------------
+// 10. Incremental controller adjudication & Phase-2 canonical section flush
+// ---------------------------------------------------------------------------
+
+test('incremental adjudicator runs shard-1 reds before shard-2 finishes and flushes sections in Phase 2', async (t) => {
+  const dir = makeTempDir(t, 'lagrange-inc-adj-');
+  const mainReport = path.join(dir, 'execution-sections.ndjson');
+  const controller = {name: '(controller)', controller: true};
+  const context = {activeByHost: new Map()};
+  const events = [];
+  const checkout = {head: SHA, tree: TREE, clean: true};
+  const shard1 = {machine: {name: 'worker-a', gapsKey: 'v22'}, files: ['test/red.test.js']};
+  const shard2 = {machine: {name: 'worker-b', gapsKey: 'v22'}, files: ['test/slow.test.js']};
+
+  let shard2Done = false;
+  const adjudicator = createIncrementalAdjudicator({
+    controller,
+    context,
+    executionReportFile: mainReport,
+    rerunCap: 20,
+    write: () => {},
+    root: dir,
+    controllerHeadroom: () => ({fit: true}),
+    launchLocal: (files, opts) => {
+      events.push({type: 'adj-start', files, shard2Done});
+      const tempPath = opts.env?.[EXECUTION_SECTIONS_ENV];
+      assert.ok(tempPath && tempPath !== mainReport, 'adjudication must write to private temp report');
+      appendExecutionSection(tempPath, {
+        kind: 'start', runId: 'adj-1', checkout, argv: files, planned: files,
+      });
+      appendExecutionSection(tempPath, {
+        kind: 'end', runId: 'adj-1', checkout, argv: files, planned: files,
+        exitStatus: 0, results: [pass(files[0])],
+      });
+      opts.onLine?.('out', `ok ${files[0]} (3 assertions, 50ms)`);
+      return {done: Promise.resolve(0), abort: () => {}};
+    },
+  });
+
+  // Shard 1 finishes early with a red file; adjudication begins while shard 2 is still running.
+  adjudicator.enqueueShardReds(shard1, ['test/red.test.js']);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].shard2Done, false, 'adjudication started before shard 2 finished');
+  assert.equal(fs.existsSync(mainReport), false, 'buffered sections must not flush before Phase 1');
+
+  // Phase 1: Both remote shards relay into mainReport.
+  shard2Done = true;
+  appendExecutionSection(mainReport, {
+    kind: 'start', runId: 'remote-1', checkout, argv: shard1.files, planned: shard1.files,
+  });
+  appendExecutionSection(mainReport, {
+    kind: 'end', runId: 'remote-1', checkout, argv: shard1.files, planned: shard1.files,
+    exitStatus: 1, results: [fail('test/red.test.js')],
+  });
+  appendExecutionSection(mainReport, {
+    kind: 'start', runId: 'remote-2', checkout, argv: shard2.files, planned: shard2.files,
+  });
+  appendExecutionSection(mainReport, {
+    kind: 'end', runId: 'remote-2', checkout, argv: shard2.files, planned: shard2.files,
+    exitStatus: 0, results: [pass('test/slow.test.js')],
+  });
+
+  // Phase 2: Adjudicator flushes buffered sections strictly after remote relays.
+  const recordedMisses = [];
+  const result = await adjudicator.finalize({
+    fleet: {record: async (host, key, misses) => recordedMisses.push({host, key, misses})},
+    lastGreen: () => false,
+  });
+  assert.equal(result.overCap, false);
+  assert.deepEqual(result.statuses, [0]);
+  assert.deepEqual(recordedMisses, [{host: 'worker-a', key: 'v22', misses: ['test/red.test.js']}]);
+
+  // Verify canonical run order [remote-1, remote-2, adj-1] passes BOTH 9e176795e and HEAD!
+  const runs = readExecutionRuns(mainReport);
+  assert.deepEqual(runs.map((r) => r.runId), ['remote-1', 'remote-2', 'adj-1']);
+  const planned = ['test/red.test.js', 'test/slow.test.js'];
+  const continuation = buildPlacementContinuation(runs, planned, 0);
+  assert.ok(continuation);
+  assert.deepEqual(continuation.files, ['test/red.test.js']);
+  const report = buildExecutionReport({
+    candidate: {sha: SHA, tree: TREE, clean: true, identity: null},
+    producer: {kind: 'test', id: 'inc-adj'},
+    commands: [{label: 'pred', argv: ['node'], exitStatus: 0,
+      obligation: TEST_EXECUTION_OBLIGATION, runs: runs.map((r) => r.runId)}],
+    planned, runs, continuation,
+  });
+  assert.deepEqual(executionReportProblems(report, {
+    sha: SHA, tree: TREE, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, requiredFiles: planned,
+  }).problems, []);
+  const pred = await loadPredecessorReportModule(t);
+  assert.deepEqual(pred.executionReportProblems(report, {
+    sha: SHA, tree: TREE, retryPolicy: pred.RETRY_POLICY.ADMIT_QUALIFIED, requiredFiles: planned,
+  }).problems, []);
+
+  // Over-cap must immediately abort any in-flight adjudication child and delete temp files.
+  let aborted = false;
+  let capturedTempFile = null;
+  const overCapAdj = createIncrementalAdjudicator({
+    controller,
+    context: {activeByHost: new Map()},
+    executionReportFile: mainReport,
+    rerunCap: 1,
+    write: () => {},
+    root: dir,
+    controllerHeadroom: () => ({fit: true}),
+    launchLocal: (files, opts) => {
+      capturedTempFile = opts.env?.[EXECUTION_SECTIONS_ENV];
+      fs.writeFileSync(capturedTempFile, '{"kind":"start"}\n');
+      let resolveDone;
+      const done = new Promise((resolve) => {
+        resolveDone = resolve;
+      });
+      return {
+        done,
+        abort: () => {
+          aborted = true;
+          resolveDone(1);
+        },
+      };
+    },
+  });
+  overCapAdj.enqueueShardReds(shard1, ['test/red.test.js']);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  overCapAdj.enqueueShardReds(shard2, ['test/red2.test.js']);
+  assert.equal(aborted, true, 'overCap must immediately abort in-flight adjudication child');
+  assert.equal(fs.existsSync(capturedTempFile), false, 'overCap abort must clean up temp file');
+  const overRes = await overCapAdj.finalize({
+    fleet: {record: async () => {}}, lastGreen: () => false,
+  });
+  assert.equal(overRes.overCap, true);
 });

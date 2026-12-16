@@ -42,6 +42,7 @@ import {
   prepareScriptWorkdir,
   refusedBeforeGcloud,
   runScriptAsync,
+  withAsyncRunSlot,
   writeSpendCustodyFixtures,
 } from './provision-gcp-script-harness.js';
 
@@ -938,7 +939,10 @@ exec "${realMock}" "$@"
   });
 
   test('create interrupted by SIGTERM exits 143 (never 0) and second SIGTERM marks cleanup-incomplete', async () => {
-    const runCreateWithSigterm = async ({sendSecondDuringCleanup}) => {
+    const rawFactor = Number(process.env.LAGRANGE_TEST_MACHINE_FACTOR);
+    const factor = Number.isFinite(rawFactor) && rawFactor > 1 ? rawFactor : 1;
+    const sigtermGuardMs = Math.round(10_000 * factor);
+    const runCreateWithSigterm = async ({sendSecondDuringCleanup}) => withAsyncRunSlot(async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-create-sigterm-'));
       const {bin, state, key} = prepareScriptWorkdir({
         dir,
@@ -1011,7 +1015,7 @@ exec "${realMock}" "$@"
           clearInterval(poller);
           child.kill('SIGKILL');
           reject(new Error('create SIGTERM test timed out'));
-        }, 10_000);
+        }, sigtermGuardMs);
         child.on('error', (err) => {
           clearInterval(poller);
           clearTimeout(guard);
@@ -1035,7 +1039,7 @@ exec "${realMock}" "$@"
         instances,
         disks,
       };
-    };
+    });
 
     // 1. SIGTERM arriving while foreground gcloud instances create finishes with rc=0 MUST exit 143
     //    (never 0), print no HOSTS export, and roll back created resources cleanly.

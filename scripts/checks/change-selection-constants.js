@@ -279,7 +279,7 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   // choose, send and run them execute the proof (test-placement). The load
   // headroom module, controller-reservation owner and its PID staleness owner
   // decide controller admission and headroom.
-  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|host-pacing|controller-affinity|placement-(?:policy|redistribution|bundle|predecessor-script|worker|execution-report-relay)|controller-reservation)|checks\/wait-for-load-headroom|solve\/landing-lock)\.js$/u},
+  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|host-pacing|host-capability-requirements|subreaper-launch|controller-affinity|placement-(?:policy|redistribution|adjudication|timing-cache|bundle|predecessor-script|worker|execution-report-relay)|controller-reservation)|checks\/wait-for-load-headroom|solve\/landing-lock)\.js$/u},
   // The scheduler that launches the proof and hands it its environment.
   {id: 'gate-scheduler', pattern: /^scripts\/(run-project-hardening-acceptance|checks\/(?:acceptance-proof-manifest-(?:runner|constants)|process-group-supervisor))\.js$/u},
   {id: 'push-gate', pattern: /^\.githooks\//u,

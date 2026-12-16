@@ -40,11 +40,14 @@ import {CONTROLLER_RESERVE_MIN_HOSTS, CUSTODY_REPORT_KIND, PLACEMENT_CHILD_ENV,
   placeAcrossFleetWithReserve, resolveControllerThermalCap, singleHostPlanRefusal,
   summarizeHostAccounting, withControllerThermalLaneCap} from './placement-policy.js';
 import {buildControllerChildLaunch} from './controller-affinity.js';
+import {attachHostUidMapRequirements} from './host-capability-requirements.js';
 import {effectiveHostSpeed, hostScriptSections, normalizeHostPolicy} from './host-pacing.js';
 import {
-  createPlacementContext, reportPlacement, runPeerRedistribution, startAndTrackInitialRemote,
-  trackControllerActive,
-} from './placement-redistribution.js';
+  createIncrementalAdjudicator, createTrackedLocalLauncher, settlePhaseOneRemoteEntries,
+} from './placement-adjudication.js';
+import {prepareTimingContext} from './placement-timing-cache.js';
+import {createPlacementContext, reportPlacement, runPeerRedistribution, startAndTrackInitialRemote,
+  trackControllerActive} from './placement-redistribution.js';
 import {bundleFor} from './placement-bundle.js';
 import {predecessorPreparationLines, predecessorStagingLines, predecessorWorkerLaunchLines}
   from './placement-predecessor-script.js';
@@ -1319,10 +1322,14 @@ export function placementKillScript() {
  * @param {{setupMs?: number}} [options]
  * @return {Array<{machine: Object, files: string[], loadMs: number}>}
  */
-export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETUP_MS} = {}) {
+const defaultCostOn = (machine, cost) => cost.ms * machine.speed;
+
+export function placeTestFiles(costs, machines, {
+  setupMs = PLACEMENT_REMOTE_SETUP_MS, costOn = defaultCostOn, referenceMs = null,
+} = {}) {
   let candidates = machines;
   for (;;) {
-    const shards = assignByCost(costs, candidates, setupMs);
+    const shards = assignByCost(costs, candidates, setupMs, costOn, referenceMs);
     const free = candidates.filter((machine) => !machine.tier).length;
     const idle = shards
       .filter((shard) => !shard.machine.controller &&
@@ -1334,12 +1341,12 @@ export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETU
   }
 }
 
-function pickBestShard(shards, cost) {
+function pickBestShard(shards, cost, costOn = defaultCostOn) {
   let best = null;
   let bestFinish = Infinity;
   for (const shard of shards) {
-    if (!fits(shard.machine, cost)) continue;
-    const finish = shard.loadMs + (cost.ms / jobsOn(shard.machine, cost)) * shard.machine.speed;
+    if (!fits(shard.machine, cost, costOn)) continue;
+    const finish = shard.loadMs + (costOn(shard.machine, cost) / jobsOn(shard.machine, cost));
     const tier = shard.machine.tier || 0;
     const bestTier = best?.machine.tier || 0;
     if (!best || tier < bestTier || (tier === bestTier && finish < bestFinish)) {
@@ -1350,16 +1357,16 @@ function pickBestShard(shards, cost) {
   return {best, bestFinish};
 }
 
-function assignByCost(costs, machines, setupMs) {
+function assignByCost(costs, machines, setupMs, costOn = defaultCostOn, referenceMs = null) {
   const shards = machines.map((machine) => ({
     machine, files: [], loadMs: machine.controller ? 0 : setupMs + (machine.waitMs ?? 0),
   }));
+  const weight = (cost) => (referenceMs ? referenceMs(cost) : cost.ms) / cost.jobs;
   const ordered = [...costs].sort((left, right) =>
-    (right.ms / right.jobs) - (left.ms / left.jobs) ||
-    (left.file < right.file ? -1 : 1));
+    weight(right) - weight(left) || (left.file < right.file ? -1 : 1));
   const refused = [];
   for (const cost of ordered) {
-    const {best, bestFinish} = pickBestShard(shards, cost);
+    const {best, bestFinish} = pickBestShard(shards, cost, costOn);
     if (!best) {
       refused.push(cost);
       continue;
@@ -1380,12 +1387,12 @@ function jobsOn(machine, cost) {
 // Whether a file may go to a machine: the controller takes anything; a lab
 // machine not a file it is known to fail, nor one it could not finish well
 // inside the per-file timeout.
-function fits(machine, cost) {
+function fits(machine, cost, costOn = defaultCostOn) {
   if (unmetRequirements(machine.capability, cost.requires ?? []).length > 0) return false;
   if (machine.controller) return true;
-  if (machine.sshTarget && cost.requires?.includes(REQUIRES_DOCKER)) return false;
-  return !machine.avoid?.includes(cost.file) &&
-    cost.ms * machine.speed <= PLACEMENT_FILE_FIT_MS;
+  if (machine.sshTarget && (cost.requires?.includes(REQUIRES_DOCKER) ||
+      cost.requiresHostUidMap)) return false;
+  return !machine.avoid?.includes(cost.file) && costOn(machine, cost) <= PLACEMENT_FILE_FIT_MS;
 }
 
 // What a routing miss is remembered against: the machine's gaps and node.
@@ -1579,7 +1586,11 @@ async function followShard(shard, run, context) {
   }
   const base = {host: shard.machine.name, assigned: shard.files.length,
     completed: green.size, failed: red.size, redistributed: 0, outstanding: unreported.length};
+  if (red.size > 0) context.adjudicator?.enqueueShardReds(shard, [...red]);
   if (custody.reportKind === CUSTODY_REPORT_KIND.COMPLETE || unreported.length === 0) {
+    if (custody.settled && !outcome.reason) {
+      context.timing?.recordSettled({machine: shard.machine, outcome, costs: context.costs});
+    }
     return [{shard, outcome, accounting: base}];
   }
   context.unhealthy.add(shard.machine.name);
@@ -1591,8 +1602,8 @@ async function followShard(shard, run, context) {
     return [{shard: {...shard, files: reported}, outcome, accounting: base}];
   }
   const moved = await runPeerRedistribution(unreported, shard.machine.name, custody.reason, {
-    ...context, fits, jobsOn, minutes, setupMs: PLACEMENT_REMOTE_SETUP_MS,
-    startShard: (next) => startShard(next, context),
+    ...context, fits: (machine, cost) => fits(machine, cost, context.costOn), jobsOn, minutes,
+    setupMs: PLACEMENT_REMOTE_SETUP_MS, startShard: (next) => startShard(next, context),
     followShard: (next, movedRun) => followShard(next, movedRun, context)});
   return [{shard: {...shard, files: reported}, outcome, accounting: {...base,
     redistributed: moved.redistributedCount, outstanding: moved.outstandingCount}},
@@ -1610,7 +1621,7 @@ export async function runPlacedTestFiles(files, deps) {
   const {env = process.env, failFast = false,
     write = (line) => process.stdout.write(`${line}\n`)} = deps;
   if (isPlacementChild(env)) return deps.runLocal(files, {failFast});
-  const costs = deps.planCosts(files);
+  const costs = attachHostUidMapRequirements(deps.root, deps.planCosts(files));
   const controllerCap = deps.controllerCap ?? null;
   const aloneMs = effectiveControllerAloneMs(costs, controllerCap);
   const large = isLargeTestBatch({fileCount: files.length, aloneMs,
@@ -1632,6 +1643,9 @@ export async function runPlacedTestFiles(files, deps) {
   if (!large) return deps.runLocal(files, {failFast});
   const sha = deps.commitAt();
   if (!sha) return local(PLACEMENT_TEXT.NOT_A_COMMIT);
+  const timing = prepareTimingContext({root: deps.root, env, files, sha,
+    timingCachePath: deps.timingCachePath,
+    controllerCpuSampleMs: deps.controllerCapability?.cpuSampleMs ?? null});
   let fleet;
   try {
     fleet = await deps.discover(sha);
@@ -1644,7 +1658,8 @@ export async function runPlacedTestFiles(files, deps) {
   const controller = {...CONTROLLER_MACHINE, capability: deps.controllerCapability,
     laneJobsCap: controllerCap};
   const shards = placeAcrossFleetWithReserve({costs, controller, machines: fleet.machines, held,
-    headroom, tier: TIER, maxWaitMs: LAB_LOCK_WAIT_MAX_MS, placeTestFiles});
+    headroom, tier: TIER, maxWaitMs: LAB_LOCK_WAIT_MAX_MS,
+    placeTestFiles: (c, m) => placeTestFiles(c, m, timing)});
   const soleRefusal = singleHostPlanRefusal({fileCount: files.length, aloneMs,
     minPlanMs: PLACEMENT_MIN_PLAN_MS, shards, env});
   if (soleRefusal) return (write(soleRefusal), SINGLE_HOST_REFUSAL_EXIT);
@@ -1659,15 +1674,20 @@ export async function runPlacedTestFiles(files, deps) {
   reportPlacement({files, shards, headroom, aloneMs, write, controllerName: FLEET_CONTROLLER_NAME,
     minutes});
   const executionReportFile = executionReportFileOf(env);
-  let here = null;
-  const runHere = (planned, opts = {}) => (here = deps.runLocalChild ?
-    deps.runLocalChild(planned, opts) : {done: Promise.resolve(deps.runLocal(planned, {}))}).done;
+  const localLauncher = createTrackedLocalLauncher(deps);
+  const {runHere} = localLauncher;
   const context = createPlacementContext({deps, sha, forward: forwardedPolicy(env, checkBase),
     costs, write, executionReportFile, machines: [...fleet.machines, ...held],
     thermalExit: PLACEMENT_EXIT.THERMAL, parseVerdicts: logVerdicts, controller, runHere,
-    newline: PLACEMENT_NEWLINE});
+    newline: PLACEMENT_NEWLINE, costOn: timing.costOn, referenceMs: timing.referenceMs});
+  context.timing = timing;
+  context.adjudicator = createIncrementalAdjudicator({controller, context,
+    launchLocal: localLauncher.launchLocal, executionReportFile,
+    appendExecutionSection: deps.appendExecutionSection, rerunCap: PLACEMENT_RERUN_CAP,
+    write, root: deps.root || os.tmpdir(), controllerHeadroom: deps.controllerHeadroom});
   const release = abortOnSignals(deps, () => {
-    here?.abort?.();
+    localLauncher.abortAll();
+    context.adjudicator.abortAll();
     abortTogether(context.runs);
   });
   try {
@@ -1682,7 +1702,7 @@ export async function runPlacedTestFiles(files, deps) {
     return await settleRemoteShards((await followed).flat(), {deps, fleet,
       statuses: context.statuses, write, runHere, leftover: context.leftover,
       unsettled: context.unsettled, controllerShard, controllerStatus, executionReportFile, env,
-      costs, controllerCap});
+      costs, controllerCap, adjudicator: context.adjudicator});
   } finally {
     release();
   }
@@ -1733,40 +1753,18 @@ function abortOnSignals(deps, cutAll) {
 
 async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHere, leftover,
   unsettled = [], controllerShard = null, controllerStatus = null,
-  executionReportFile = EMPTY, env = process.env, costs = [], controllerCap = null}) {
-  const reruns = [];
+  executionReportFile = EMPTY, env = process.env, costs = [], controllerCap = null,
+  adjudicator = null}) {
   const fallback = [...leftover];
   const accounting = buildControllerAccounting(controllerShard, controllerStatus,
     FLEET_CONTROLLER_NAME);
-  settled.forEach(({shard, outcome, accounting: entry, controllerLocal = false}) => {
-    if (entry) accounting.push(entry);
-    if (controllerLocal) return;
-    relayShardLines(shard, outcome, write);
-    relayOutcomeExecutionReport(outcome, executionReportFile, null, deps.appendExecutionSection);
-    const {red, fallback: back} = shardVerdicts(shard, outcome);
-    if (back.length > 0) {
-      write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${back.length}` +
-        `${PLACEMENT_TEXT.UNREPORTED}${outcome.reason || `exit ${outcome.status}`}`);
-      fallback.push(...back);
-    }
-    if (red.length > 0) {
-      write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${red.length}${PLACEMENT_TEXT.RED_THERE}`);
-      reruns.push({shard, red});
-    }
-  });
+  settlePhaseOneRemoteEntries(settled, {write, executionReportFile,
+    appendExecutionSection: deps.appendExecutionSection, relayShardLines,
+    relayOutcomeExecutionReport, shardVerdicts, accounting, fallback});
   for (const line of formatHostAccountingLines(summarizeHostAccounting(accounting))) write(line);
-  const redCount = reruns.reduce((sum, rerun) => sum + rerun.red.length, 0);
-  if (redCount > PLACEMENT_RERUN_CAP) {
-    write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.OVER_CAP}`);
-    statuses.push(1);
-  } else if (redCount > 0) {
-    statuses.push(await runHere(reruns.flatMap((rerun) => rerun.red)));
-    for (const {shard, red} of reruns) {
-      const misses = red.filter((file) => deps.lastGreen(file));
-      if (misses.length === 0) continue;
-      write(`${PLACEMENT_TEXT.PREFIX}${misses.length}${PLACEMENT_TEXT.MISS}${shard.machine.name}`);
-      await fleet.record(shard.machine.name, shard.machine.gapsKey, misses);
-    }
+  if (adjudicator) {
+    const adj = await adjudicator.finalize({fleet, lastGreen: deps.lastGreen});
+    statuses.push(...adj.statuses);
   }
   if (unsettled.length > 0) statuses.push(1);
   if (fallback.length > 0) {
@@ -2400,6 +2398,7 @@ async function discoverPlacement(root, env, sha) {
 // spawn (found 2026-09-23). The file is unlinked once the child holds it.
 function runClassifiedChild(root, files, env, {
   onLine = null, checkBase = EMPTY, laneJobsCap = null, pinEfficiencyCores = false,
+  env: envOverrides = null,
 } = {}) {
   const output = onLine ? PLACEMENT_STDIO_PIPE : PLACEMENT_STDIO_INHERIT;
   const listDir = path.join(root, PLACEMENT_LOG_PARENT);
@@ -2411,7 +2410,7 @@ function runClassifiedChild(root, files, env, {
   const input = fs.openSync(list, PLACEMENT_READ_FLAG);
   const launch = buildControllerChildLaunch({
     executable: process.execPath, argv: [PLACEMENT_RUNNER, PLACEMENT_RUNNER_STDIN],
-    baseEnv: {...env, [PLACEMENT_ENV]: PLACEMENT_LOCAL,
+    baseEnv: {...env, ...(envOverrides ?? {}), [PLACEMENT_ENV]: PLACEMENT_LOCAL,
       [PLACEMENT_CHILD_ENV]: PLACEMENT_CHILD_VALUE,
       ...(checkBase ? {[PLACEMENT_FORWARDED_ENV.CHECK_BASE]: checkBase} : {})},
     laneJobsCapEnv: LANE_JOBS_CAP_ENV, laneJobsCap, pinEfficiencyCores,
@@ -2451,7 +2450,7 @@ export function placementDeps({root, failFast = false, env = process.env,
   planCosts, runLocal, lastGreen, controllerCapability, controllerCap = null,
   predecessor = null}) {
   return {
-    failFast, env, planCosts, runLocal, lastGreen, controllerCapability, controllerCap,
+    root, failFast, env, planCosts, runLocal, lastGreen, controllerCapability, controllerCap,
     runLocalChild: (files, childOptions = {}) => runClassifiedChild(root, files, env, childOptions),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),

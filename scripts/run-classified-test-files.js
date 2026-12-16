@@ -76,6 +76,7 @@ import {
   withControllerThermalLaneCap,
 } from './lab/placement-policy.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
+import {subreaperSpawnSpec} from './lab/subreaper-launch.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
   appendArrayValue,
@@ -621,12 +622,17 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
     const checkThermal = !run.env[THERMAL_SKIP_ENV] &&
       admission.thermalOutcome === HEADROOM.OK;
     const outcome = admission.decision === GATE_DECISION.PROCEED ?
-      laneResult(withDispatchRefusalFile((refusalFile) =>
-        run.spawn(process.execPath, batchArgs(jobs, lane.files), {
+      laneResult(withDispatchRefusalFile((refusalFile) => {
+        const rawArgs = batchArgs(jobs, lane.files);
+        const launch = options.spawn ?
+          {command: process.execPath, args: rawArgs} :
+          subreaperSpawnSpec(process.execPath, rawArgs, {env: run.env});
+        return run.spawn(launch.command, launch.args, {
           cwd: run.root,
           env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
           stdio: workerLaneStdio(run.env),
-        })), plan, laneIndex, run) :
+        });
+      }), plan, laneIndex, run) :
       refuseLane(run.write, plan, laneIndex, admission);
     const settled = settleBatch(firstFailure, outcome, run.failFast);
     if (settled.step === RUN_STEP.STOP) return settled.status;

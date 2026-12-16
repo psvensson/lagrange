@@ -280,6 +280,15 @@ function releaseAsyncRunSlot() {
   else activeAsyncRuns -= 1;
 }
 
+export async function withAsyncRunSlot(fn) {
+  await acquireAsyncRunSlot();
+  try {
+    return await fn();
+  } finally {
+    releaseAsyncRunSlot();
+  }
+}
+
 export async function runScriptAsync(options = {}) {
   await acquireAsyncRunSlot();
   try {

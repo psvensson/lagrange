@@ -360,7 +360,7 @@ reconcile_spend_ledger() {
 
 is_gcp_not_found() {
   local stderr_text="$1"
-  printf '%s\n' "${stderr_text}" | grep -Eqi '(was not found|not found|HTTPError 404)'
+  grep -Eqi '(was not found|not found|HTTPError 404)' <<< "${stderr_text}"
 }
 
 fold_absent_describe_result() {
@@ -431,7 +431,7 @@ delete_present_instances_parallel() {
   local node=""
   for idx in "${!TARGET_VMS[@]}"; do
     node="${TARGET_VMS[${idx}]}"
-    if printf '%s\n' "${present_lines}" | grep -Fqx "${node}"; then
+    if grep -Fqx "${node}" <<< "${present_lines}"; then
       present_flags[${idx}]=1
       (
         local rc=0
@@ -581,7 +581,7 @@ probe_and_delete_extra_tracked_disks_parallel() {
   local extra_disks=()
   local disk=""
   for disk in "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}"; do
-    if printf '%s\n' "${discovered_lines}" | grep -Fqx "${disk}"; then
+    if grep -Fqx "${disk}" <<< "${discovered_lines}"; then
       continue
     fi
     extra_disks+=("${disk}")
@@ -668,7 +668,7 @@ delete_firewall_rules_parallel() {
   local rule=""
   for idx in "${!TARGET_FIREWALL_RULES[@]}"; do
     rule="${TARGET_FIREWALL_RULES[${idx}]}"
-    if printf '%s\n' "${present_rules}" | grep -Fqx "${rule}"; then
+    if grep -Fqx "${rule}" <<< "${present_rules}"; then
       present_flags[${idx}]=1
       (
         local rc=0

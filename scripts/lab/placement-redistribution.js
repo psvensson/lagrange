@@ -13,20 +13,22 @@ function adjustQueuedLoad(queuedLoadByHost, host, deltaMs) {
   else queuedLoadByHost.delete(host);
 }
 
-function orderCostsLongestFirst(costs) {
+const defaultCostOn = (machine, cost) => cost.ms * machine.speed;
+
+function orderCostsLongestFirst(costs, referenceMs = null) {
+  const weight = (cost) => (referenceMs ? referenceMs(cost) : cost.ms) / cost.jobs;
   return [...costs].sort((left, right) =>
-    (right.ms / right.jobs) - (left.ms / left.jobs) ||
-    (left.file < right.file ? -1 : 1));
+    weight(right) - weight(left) || (left.file < right.file ? -1 : 1));
 }
 
-function pickPeerShardForCost(peerShards, cost, fits, jobsOn) {
+function pickPeerShardForCost(peerShards, cost, fits, jobsOn, costOn = defaultCostOn) {
   let best = null;
   let bestFinish = Infinity;
   let bestDelta = 0;
   for (const shard of peerShards) {
     if (!fits(shard.machine, cost)) continue;
     const jobs = jobsOn(shard.machine, cost);
-    const delta = (cost.ms / jobs) * shard.machine.speed;
+    const delta = costOn(shard.machine, cost) / jobs;
     const openCost = shard.files.length === 0 ? shard.openSetupMs : 0;
     const finish = shard.loadMs + openCost + delta;
     const tie = finish === bestFinish && best && (
@@ -42,10 +44,12 @@ function pickPeerShardForCost(peerShards, cost, fits, jobsOn) {
   return {best, bestFinish, bestDelta};
 }
 
-function assignCostsToPeers(priced, peerShards, fits, jobsOn) {
+function assignCostsToPeers(priced, peerShards, fits, jobsOn, costOn = defaultCostOn) {
   const unplaceable = [];
   for (const cost of priced) {
-    const {best, bestFinish, bestDelta} = pickPeerShardForCost(peerShards, cost, fits, jobsOn);
+    const {best, bestFinish, bestDelta} = pickPeerShardForCost(
+      peerShards, cost, fits, jobsOn, costOn,
+    );
     if (!best) {
       unplaceable.push(cost.file);
       continue;
@@ -101,19 +105,21 @@ function findMicroShardCandidate(activeShards, costByFile, fits) {
  */
 function planPeerRedistribution(unreported, {
   machines, unhealthy, costs, fits, jobsOn, queuedLoadByHost, pendingByHost,
-  setupMs, controllerOverflow = null,
+  setupMs, controllerOverflow = null, costOn = defaultCostOn, referenceMs = null,
 }) {
   const remotePeers = machines.filter((one) => !unhealthy.has(one.name));
   if (remotePeers.length === 0) return {shards: [], unplaceable: [...unreported]};
   const peers = controllerOverflow && !unhealthy.has(controllerOverflow.name) ?
     [...remotePeers, controllerOverflow] : remotePeers;
   const fileSet = new Set(unreported);
-  const priced = orderCostsLongestFirst(costs.filter((cost) => fileSet.has(cost.file)));
+  const priced = orderCostsLongestFirst(
+    costs.filter((cost) => fileSet.has(cost.file)), referenceMs,
+  );
   const costByFile = new Map(priced.map((cost) => [cost.file, cost]));
   const unpriced = unreported.filter((file) => !costByFile.has(file));
   let survivingPeers = peers;
   let peerShards = buildPeerShards(survivingPeers, queuedLoadByHost, pendingByHost, setupMs);
-  let unplaceable = [...unpriced, ...assignCostsToPeers(priced, peerShards, fits, jobsOn)];
+  let unplaceable = [...unpriced, ...assignCostsToPeers(priced, peerShards, fits, jobsOn, costOn)];
   for (;;) {
     const active = peerShards.filter((shard) => shard.files.length > 0);
     if (active.length <= 1) break;
@@ -121,7 +127,7 @@ function planPeerRedistribution(unreported, {
     if (!drop) break;
     survivingPeers = survivingPeers.filter((machine) => machine.name !== drop.machine.name);
     peerShards = buildPeerShards(survivingPeers, queuedLoadByHost, pendingByHost, setupMs);
-    unplaceable = [...unpriced, ...assignCostsToPeers(priced, peerShards, fits, jobsOn)];
+    unplaceable = [...unpriced, ...assignCostsToPeers(priced, peerShards, fits, jobsOn, costOn)];
   }
   return {
     shards: peerShards
@@ -370,6 +376,8 @@ async function runPeerRedistribution(unreported, sourceName, reason, context) {
     pendingByHost,
     setupMs: context.setupMs,
     controllerOverflow: controllerOverflowPeer(context),
+    costOn: context.costOn,
+    referenceMs: context.referenceMs,
   });
   if (plan.unplaceable.length > 0) {
     context.write(`${PLACEMENT_TEXT.PREFIX}${sourceName}: ${plan.unplaceable.length}` +
@@ -447,14 +455,14 @@ function trackControllerActive(name, done, activeByHost) {
 
 function createPlacementContext({
   deps, sha, forward, costs, write, executionReportFile, machines, thermalExit,
-  parseVerdicts, controller, runHere, newline,
+  parseVerdicts, controller, runHere, newline, costOn = defaultCostOn, referenceMs = null,
 }) {
   const exitCodes = [];
   return {
     deps, sha, forward, costs, write, executionReportFile, machines,
     unhealthy: new Set(), activeByHost: new Map(), pendingByHost: new Map(),
     queuedLoadByHost: new Map(), runs: [], leftover: [], unsettled: [], statuses: exitCodes,
-    thermalExit, parseVerdicts,
+    thermalExit, parseVerdicts, costOn, referenceMs,
     controllerOverflow: deps.controllerHeadroom && deps.runLocalChild ? controller : null,
     controllerHeadroom: deps.controllerHeadroom,
     runLocalOverflow: createLocalOverflowRunner(runHere, write, newline),
@@ -476,6 +484,7 @@ export {
   createPlacementContext,
   planPeerRedistribution,
   reportPlacement,
+  reserveHostSlot,
   runPeerRedistribution,
   startAndTrackInitialRemote,
   trackControllerActive,

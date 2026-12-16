@@ -49,12 +49,26 @@ const repoTemplates = Object.create(null);
 let repoTemplateParent = null;
 
 function skipHostLoadGate(t) {
-  if (process.env[LOAD_GATE_SKIP_ENV] === LOAD_GATE_SKIP_VALUE) return;
-  const previous = process.env[LOAD_GATE_SKIP_ENV];
+  const prevLoad = process.env[LOAD_GATE_SKIP_ENV];
+  const prevThermal = process.env.LAGRANGE_SKIP_THERMAL_GATE;
+  const prevLabLock = process.env.LAB_LOCK_DIR;
+  const prevToken = process.env.LAGRANGE_CONTROLLER_WINDOW_TOKEN;
+  const labLockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bound-review-lab-lock-'));
   process.env[LOAD_GATE_SKIP_ENV] = LOAD_GATE_SKIP_VALUE;
+  process.env.LAGRANGE_SKIP_THERMAL_GATE = LOAD_GATE_SKIP_VALUE;
+  process.env.LAB_LOCK_DIR = labLockDir;
+  delete process.env.LAGRANGE_CONTROLLER_WINDOW_TOKEN;
   t.after(() => {
-    if (previous === undefined) delete process.env[LOAD_GATE_SKIP_ENV];
-    else process.env[LOAD_GATE_SKIP_ENV] = previous;
+    for (const [key, prev] of [
+      [LOAD_GATE_SKIP_ENV, prevLoad],
+      ['LAGRANGE_SKIP_THERMAL_GATE', prevThermal],
+      ['LAB_LOCK_DIR', prevLabLock],
+      ['LAGRANGE_CONTROLLER_WINDOW_TOKEN', prevToken],
+    ]) {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+    fs.rmSync(labLockDir, {recursive: true, force: true});
   });
 }
 
