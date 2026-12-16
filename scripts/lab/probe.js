@@ -40,7 +40,7 @@ import {CONTROLLER_RESERVE_MIN_HOSTS, CUSTODY_REPORT_KIND, PLACEMENT_CHILD_ENV,
   placeAcrossFleetWithReserve, resolveControllerThermalCap, singleHostPlanRefusal,
   summarizeHostAccounting, withControllerThermalLaneCap} from './placement-policy.js';
 import {buildControllerChildLaunch} from './controller-affinity.js';
-import {hostScriptSections, normalizeHostPolicy} from './host-pacing.js';
+import {effectiveHostSpeed, hostScriptSections, normalizeHostPolicy} from './host-pacing.js';
 import {
   createPlacementContext, reportPlacement, runPeerRedistribution, startAndTrackInitialRemote,
   trackControllerActive,
@@ -1417,7 +1417,8 @@ export function placementMachines(fleet, state, {controllerFactor = 1, held = fa
     const cap = entry.capability;
     const node = state.nodes?.[entry.name];
     if (!(reference > 0) || !isPlaceable(entry, node, held)) continue;
-    const speed = cap.cpuSampleMs / reference;
+    const policy = normalizeHostPolicy(node.policy);
+    const speed = effectiveHostSpeed(cap.cpuSampleMs / reference, policy);
     const gapsKey = placementGapsKey(entry);
     machines.push({
       name: entry.name,
@@ -1433,8 +1434,7 @@ export function placementMachines(fleet, state, {controllerFactor = 1, held = fa
       repoHead: cap.repo.head,
       nodeMajor: String(cap.nodeVersion || EMPTY).replace(/^v/u, EMPTY)
         .split(PLACEMENT_VERSION_SEPARATOR)[0],
-      gapsKey,
-      policy: normalizeHostPolicy(node.policy),
+      gapsKey, policy,
       avoid: node.placement?.gapsKey === gapsKey ? [...node.placement.avoid] : [],
       ...(held ? {waitMs: holdWaitMs(cap.machineLock?.holder, now)} : {}),
     });

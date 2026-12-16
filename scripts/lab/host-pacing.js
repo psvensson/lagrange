@@ -7,11 +7,14 @@ const MIN_LANE_JOBS = 1;
 const MAX_LANE_JOBS = 64;
 const MIN_CPU_QUOTA_PERCENT = 10;
 const MAX_CPU_QUOTA_PERCENT = 100;
+const MIN_SPEED_MULTIPLIER = 0.25;
+const MAX_SPEED_MULTIPLIER = 10;
 const STRICT_INT_PATTERN = /^\d+$/u;
 const CPU_AFFINITY_PATTERN = /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/u;
 const POLICY_FIELD = Object.freeze({
   MAX_LANE_JOBS: 'maxLaneJobs',
   CPU_QUOTA_PERCENT: 'cpuQuotaPercent',
+  SPEED_MULTIPLIER: 'speedMultiplier',
 });
 const PACE_INIT_LINE = 'pace_prefix=""';
 const TASKSET_PREFIX = 'if command -v taskset >/dev/null 2>&1; then ' +
@@ -49,11 +52,25 @@ function parseAffinity(raw) {
   return text;
 }
 
+function parseSpeedMultiplier(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(parsed) || parsed < MIN_SPEED_MULTIPLIER ||
+      parsed > MAX_SPEED_MULTIPLIER) {
+    throw new Error(
+      `Invalid host policy ${POLICY_FIELD.SPEED_MULTIPLIER}: ` +
+      `expected number in [${MIN_SPEED_MULTIPLIER}, ${MAX_SPEED_MULTIPLIER}], got ${String(raw)}`,
+    );
+  }
+  return parsed;
+}
+
 /**
  * Validate and normalize an optional per-host pacing policy from lab inventory.
  * Invalid values throw immediately rather than silently defaulting.
  * @param {Object|null|undefined} raw
- * @return {{maxLaneJobs?: number, cpuQuotaPercent?: number, cpuAffinity?: string}}
+ * @return {{maxLaneJobs?: number, cpuQuotaPercent?: number, cpuAffinity?: string,
+ *   speedMultiplier?: number}}
  */
 export function normalizeHostPolicy(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -69,7 +86,30 @@ export function normalizeHostPolicy(raw) {
   if (cpuQuotaPercent !== undefined) policy.cpuQuotaPercent = cpuQuotaPercent;
   const cpuAffinity = parseAffinity(raw.cpuAffinity);
   if (cpuAffinity !== undefined) policy.cpuAffinity = cpuAffinity;
+  const speedMultiplier = parseSpeedMultiplier(raw.speedMultiplier);
+  if (speedMultiplier !== undefined) policy.speedMultiplier = speedMultiplier;
   return policy;
+}
+
+/**
+ * Scale a machine's unpaced CPU probe speed by its active thermal pacing
+ * (`cpuQuotaPercent` and optional empirically calibrated `speedMultiplier`) so
+ * placement, redistribution, and shard deadlines reflect real paced throughput.
+ * @param {number} baseSpeed
+ * @param {Object|null|undefined} policy
+ * @return {number}
+ */
+export function effectiveHostSpeed(baseSpeed, policy) {
+  const normalized = normalizeHostPolicy(policy);
+  let speed = baseSpeed;
+  if (normalized.cpuQuotaPercent !== undefined &&
+      normalized.cpuQuotaPercent < MAX_CPU_QUOTA_PERCENT) {
+    speed *= MAX_CPU_QUOTA_PERCENT / normalized.cpuQuotaPercent;
+  }
+  if (normalized.speedMultiplier !== undefined) {
+    speed *= normalized.speedMultiplier;
+  }
+  return speed;
 }
 
 /**

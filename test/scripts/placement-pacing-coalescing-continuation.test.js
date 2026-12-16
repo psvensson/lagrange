@@ -25,7 +25,8 @@ import {
   detectEfficiencyCores, parseCpuList, wrapWithCpuAffinity,
 } from '../../scripts/lab/controller-affinity.js';
 import {
-  effectiveHostLaneCap, hostPaceShellLines, hostPolicyLaneCapLines, normalizeHostPolicy,
+  effectiveHostLaneCap, effectiveHostSpeed, hostPaceShellLines, hostPolicyLaneCapLines,
+  normalizeHostPolicy,
 } from '../../scripts/lab/host-pacing.js';
 import {
   CUSTODY_REPORT_KIND, buildPlacementContinuation, classifyShardCustody,
@@ -157,6 +158,9 @@ test('host pacing validates CPUQuota (including 100%), cpuAffinity, and wires bo
   assert.throws(() => normalizeHostPolicy({cpuQuotaPercent: '50abc'}), /cpuQuotaPercent/u);
   assert.throws(() => normalizeHostPolicy({cpuAffinity: 'bad;rm -rf /'}), /cpuAffinity/u);
   assert.equal(effectiveHostLaneCap(2, {maxLaneJobs: 1}), 1);
+  assert.equal(effectiveHostSpeed(2, {cpuQuotaPercent: 50}), 4);
+  assert.equal(effectiveHostSpeed(2, {cpuQuotaPercent: 50, speedMultiplier: 1.5}), 6);
+  assert.throws(() => normalizeHostPolicy({speedMultiplier: 0}), /speedMultiplier/u);
   assert.equal(
     remoteWorkerJobsCap({cores: 8, memKiB: 16 * 1024 * 1024, policy: {maxLaneJobs: 1}}),
     1,
