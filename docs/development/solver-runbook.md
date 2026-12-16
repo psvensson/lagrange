@@ -51,7 +51,12 @@ git status --short --branch &&
 ```
 
 Stop on a dirty candidate, divergence or a printed refusal. Read the output
-even on exit zero. The preview ends before the predecessor union. A proof
+even on exit zero. If a fresh checkout reports a missing import graph, run
+`node scripts/generate-global-owner-debt-inventory.js --refresh-import-graph-only`
+under the controller lock. Check for tracked drift before repeating the
+preview. A changed seal requires investigation and review.
+
+The preview ends before the predecessor union. A proof
 machinery change can add tests or a live run from the base. Inspect an
 unexpectedly large range before spending lab time. A narrower comparison
 helps diagnosis only. Let the publisher resolve the real remote base and
@@ -282,9 +287,9 @@ The PR route writes no publication receipt, so `land` can never close a Quest
 from it: a Quest whose prepared candidate reaches main through a PR stays
 prepared (its later closure finds no receipt, and a merge commit GitHub creates
 is not in any gated range). Publish a Quest's prepared candidate with
-`npm run publish`; for a documentation-only range its gate selects no test and
-runs the static stages. Use the PR route for documentation changes made outside
-a Quest.
+`npm run publish`. A document can have test observers. Check the selection
+even when the preview says no live run is due. Use the PR route for
+documentation changes made outside a Quest.
 
 ## Publish And Git Exceptions
 
