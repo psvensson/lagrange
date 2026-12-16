@@ -1,0 +1,29 @@
+{
+  "schema": "solve-quest/2",
+  "id": "harnessd-test-placement",
+  "class": "fix",
+  "statement": "Route automatic clean, large Lagrange test plans through the local Harnessd native work client with Lab-owned physical custody. Keep short feedback local and preserve exact test selection, completed evidence, and failure handling.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/harnessd-test-placement/evidence/receipt.json",
+      "requiredReceipts": [
+        "automatic-routing",
+        "dispatch-custody",
+        "worker-evidence",
+        "physical-handoff"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "custody",
+      "statement": "Never rerun unconfirmed work or replace a missing verdict with success. Preserve physical locks, thermal safety and exact checkout identity."
+    },
+    {
+      "id": "scope",
+      "statement": "Automatic classified test placement only. Exclude product, manual lab tools, release and nightly admission changes."
+    }
+  ],
+  "sealedAt": "4b50b14de75cc94dee2bee020ced1dad85a6b052"
+}

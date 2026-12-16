@@ -55,6 +55,7 @@ export const SELECTOR_SELF_PATHS = Object.freeze([
   // choose, send and run them execute the proof too (test-placement).
   'scripts/lab/placement-execution-report-relay.js',
   'scripts/lab/probe.js',
+  'scripts/lab/harnessd.js',
   'scripts/lab/process.js',
   'scripts/lab/state.js',
   'scripts/check-curated-test-shards.js',

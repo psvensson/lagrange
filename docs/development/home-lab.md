@@ -263,8 +263,11 @@ For a reviewed clean commit with destination authority, run `npm run publish`.
 The publisher chooses the proof and enforces the checks. A focused pass
 alone cannot authorize publication. Keep the original failed attempt.
 
-Large automatic runs use the existing SSH placement runner. It checks the
-commit and host capabilities, then feeds each host up to 48 files at a time.
+Automatic plans estimated at five minutes or more use Harnessd's local
+native work client to check ready lab machines. The estimate uses the
+controller's actual lane cap. Lagrange checks the commit and prerequisites
+and sends up to 48 files per job. Each worker runs the classified runner
+locally so it cannot redispatch the same files.
 A free host can take compatible queued batches. A busy or overheated host
 retires for that run. Timing and namespace controls listed in
 `scripts/lab/placement-batches.js` stay on the controller. Small plans stay
@@ -288,9 +291,35 @@ dependency records and test settings. Lost custody, conflicting results,
 unexplained truncation and final failures block acceptance. Full corpus and
 release receipts retain their separate requirements.
 
-Harnessd's work service can manage generic jobs. This automatic path uses
-direct SSH and the shared machine lock. Do not submit a second copy to
-Harnessd. Keep test selection and verdicts in Lagrange.
+### If the lab is unavailable
+
+Use the installed Harnessd client to check the native inventory.
+
+```sh
+client="$HOME/.local/share/harnessd/native-work-v1/scripts/native-lab-work.mjs"
+echo '{"op":"hosts"}' | node "$client"
+```
+
+The client must be installed from a reviewed Harnessd checkout as described
+in its shared lab guide. It uses the current user's Lab3 controller.
+Both inventories must agree on each endpoint. Check for quarantine and
+stale addresses if a machine is absent. Never clear a quarantine by editing
+controller state. Until a worker qualifies, the plan stays on the controller
+where local execution is allowed.
+
+Each remote check prints a Harnessd host and request UUID. Use that UUID
+with the client's status operation. Keep one observer. An unresolved
+request blocks credit for its files. Never start another copy by SSH.
+The client stores original requests and closed results under
+`~/.local/state/harnessd/native-work`. An accepted cancellation alone
+does not establish that a machine is free.
+
+Each shard verifies a detached commit from the prepared lab repository
+and an incremental Git bundle in a private temporary filesystem. A bundle
+over 720 KiB is refused before dispatch. The Lab worker owns the shared
+machine lock, physical thermal limits and scope cleanup. The classified
+runner retains its own namespace, admission and verdict checks. Manual
+`lab test`, formations and commissioned nightly jobs have separate routes.
 
 ## Sharing the lab between agents and projects
 
@@ -339,7 +368,7 @@ because the lock is released anyway and `lab fleet` shows the record as stale.
 
 In this repository the lab CLI follows the same convention:
 
-1. Placement - a placed classified run and `lab test` - takes the lock in its
+1. Manual `lab test` takes the lock in its
    lab-side wrapper, waiting no longer than the shard's own estimate (at most
    30 minutes), and keeps this checkout's own lock inside it. Its record names
    project `lagrange`, the agent from `LAGRANGE_LAB_AGENT` (else
@@ -379,8 +408,8 @@ In this repository the lab CLI follows the same convention:
 3. `lab fleet` shows each machine's lock: `busy: held by AGENT (PROJECT,
    PURPOSE) since STARTED, expected N min`, `free`, or `stale record (pid
    dead)`; `lab fleet --json` carries the record as its holder wrote it.
-   Placement reads the same facts from discovery and skips a held machine
-   before it tries it.
+   A Harnessd native command owns the same lock via the Lab keeper.
+   The probe runs while that lock is held.
 
 Set `LAGRANGE_LAB_AGENT` to name yourself, for example `claude:SESSION`.
 

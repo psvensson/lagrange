@@ -317,7 +317,7 @@ function medianOf(values) {
 // duration here, else the median of its lane's timed files, else a default.
 // A red or unknown file is priced like its lane, never as free. Each names
 // its lane, which a placed shard tells other agents on the lab it runs.
-export function estimateFileCosts(plan, resultsRoots) {
+export function estimateFileCosts(plan, resultsRoots, cap = NO_LANE_JOBS_CAP) {
   const costs = [];
   for (let laneIndex = 0; laneIndex < plan.length; laneIndex += 1) {
     const lane = plan[laneIndex];
@@ -332,7 +332,7 @@ export function estimateFileCosts(plan, resultsRoots) {
     for (let index = 0; index < lane.files.length; index += 1) {
       appendArrayValue(costs, {
         file: lane.files[index],
-        jobs: lane.jobs,
+        jobs: laneJobs(lane, cap),
         ms: measured[index] === null ? fallback : measured[index],
         lane: lane.resourceClass,
       });
@@ -693,9 +693,11 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
     return await runPlacedTestFiles(files, {...placementDeps({
       root,
       failFast,
+      env: options.env ?? process.env,
       controllerCapability: prepared.capability,
       planCosts: (planned) => withRequirements(estimateFileCosts(
-        planClassifiedTestFiles(root, planned), lastResultsRoots(root)), prepared.requires),
+        planClassifiedTestFiles(root, planned), lastResultsRoots(root),
+        laneJobsCap(options.env ?? process.env)), prepared.requires),
       runLocal,
     }), ...options.placement});
   } catch (error) {

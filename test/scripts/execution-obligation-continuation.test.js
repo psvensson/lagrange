@@ -538,7 +538,7 @@ test('another environment is another key: its evidence is never reached', (t) =>
 for (const owner of [
   'scripts/test-execution-thermal.js', 'scripts/lab/placement-batches.js',
   'scripts/checks/wait-for-thermal-headroom.js',
-  'scripts/lab/probe.js', 'scripts/run-classified-test-files.js',
+  'scripts/lab/harnessd.js', 'scripts/lab/probe.js', 'scripts/run-classified-test-files.js',
   'scripts/test-execution-report.js',
   'scripts/test-execution-retention.js',
   'scripts/test-execution-continuation.js',

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2740,
+    "unit": 2741,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3128,
-  "digest": "fnv1a32-994fb3da",
+  "censusSize": 3129,
+  "digest": "fnv1a32-e7a74d99",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2721,6 +2721,7 @@
     "test/scripts/gen-solve-commands-index.test.js": "unit",
     "test/scripts/generate-source-owner-index.test.js": "unit",
     "test/scripts/git-invocation-owner.test.js": "unit",
+    "test/scripts/harnessd-placement.test.js": "unit",
     "test/scripts/helper-import-closure.test.js": "unit",
     "test/scripts/historical-record-exemptions.test.js": "unit",
     "test/scripts/home-lab-cli-guidelines.test.js": "unit",

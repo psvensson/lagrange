@@ -1,0 +1,45 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "harnessd-test-placement",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "automatic-routing",
+      "passed": true,
+      "detail": "Clean snapshot d38b272a08caf1c134ed00895808da1faa2949db. # test-files total=11 pass=11 fail=0 assertions=266, no automatic retries. The unchanged discovery test at line 518 now passes. Proved controller measurement with empty inventory, lane cap pricing, pre-dispatch exclusions, registered endpoint and held lock, exact commit and private mount, blocked uncertain work, relay, continuation and predecessor coverage."
+    },
+    {
+      "id": "dispatch-custody",
+      "passed": true,
+      "detail": "Harnessd 09e72b3de024d60a9eb1d3823f22c354dd2cc66b src/native-lab-work.js SHA256 ad35789b2a2adc898bf559314144404bc101613d38c467ab3286512dd89cb998. All 22 focused tests passed. Verified installed six files and live cancelled request dc75b2d0 with closed scope, unknown payload outcome retained, no repeated stop, free lock and READY."
+    },
+    {
+      "id": "worker-evidence",
+      "passed": true,
+      "detail": "Three fresh probes and three shards COMPLETE with matching original identity, generation, digest, scope closed and exit 0. Six runner groups agree on clean commit and planned files. Every FILE matched its END. Result stream SHA256 89b3edec567d7055d057c47bfded9f3984522ad72e66f7f4911700a0c0400df3."
+    },
+    {
+      "id": "physical-handoff",
+      "passed": true,
+      "detail": "Automatic placement on tree d5c4384278044e262a9ecb3118c774225d2c9145 before evidence and log only. Inventory SHA256 1cfb0ec8f8c348d11becc0f9bfa683f5ddc3fe09a871b90f8f3a7817545d0827. All 128 planned query files passed once with 6727 assertions in 124 s. Controller 80, adams-gamla 8, lenovo-laptop 16, tv-dator 24. All workers independently observed idle after handoff."
+    }
+  ],
+  "productionFileDigests": {
+    "scripts/checks/change-selection-constants.js": "83d667082cf142065e6c0a0b276616471d24d0c4a8b05b1d09d0916024db9f37",
+    "scripts/checks/impact-proof-cone-constants.js": "88aa5a15990f686a8c2e3e66757dd4f223ad60fcf173ffa3041a669794c05493",
+    "scripts/lab/harnessd.js": "7d7994e4412fccaa99a2ec08ff14b02024c58f37d0123754d736f9c8b03c02bd",
+    "scripts/lab/probe.js": "eca498df35a10087703879084a0e77cf5e5139c34cbe2023733473db2d95bdf0",
+    "scripts/run-classified-test-files.js": "760e9943d150b1cfddbb178840d4a08c6546f5f6375657e2496ec42354eceefb",
+    "scripts/test-execution-retention.js": "e8a46e12e5fe9f0ea55664b156928bde3ac80955e6131f23f6c0ff90bde82b70"
+  },
+  "testFileDigests": {
+    "test/scripts/execution-obligation-continuation.test.js": "903db3d563aa54a5bd6238cef10b1313224f89a9cb361c8dfc6241dc3642dd2c",
+    "test/scripts/harnessd-placement.test.js": "c15812a03d7647da58b23a551efba78fe1b085f532d6c86daf973beadf9d223d",
+    "test/scripts/lab-placement-execution-report-relay.test.js": "81e3919ecd90bb21539de75bc0aff66b5d22c96ca86bc67f66cd868184e656ef",
+    "test/scripts/push-gate-change-proof.test.js": "4fa35d81fad43a90dc53301490093bffdc8833084de2ed120889351a5bb794fb",
+    "test/shards/impact-graph-seal.json": "2b068dd385985c84e82c5b2b98f33af4b0c76574c0f3830daea46385dc78cf62",
+    "test/shards/primary-classes.json": "8f81034bfd65bfba3085c7b21ae24b553e5453dd0db5bf3dd14f34c221fe694e",
+    "test/shards/resource-classes.json": "43b4fa09f6debd94b2893cb6807b822ce6e1cb7a2ae96e647a063ce482bb0ba5",
+    "test/shards/subsystem-classes.json": "a32bce8dc124ab3b3c41afb9ac41a96ab29434e4fb817ff9d637ac3f1a176b3e"
+  }
+}

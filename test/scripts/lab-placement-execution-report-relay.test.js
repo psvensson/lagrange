@@ -75,7 +75,7 @@ function createRelayFixture(t) {
   // Copy the working-tree probe.js and its sibling closure into the controller
   // commit so the test exercises the exact candidate before it is committed.
   const candidateFiles = [
-    'scripts/lab/probe.js',
+    'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
     'scripts/lab/placement-batches.js',
     'scripts/test-execution-thermal.js',
     'scripts/test-execution-report.js',

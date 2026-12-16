@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3100,
+    "ordinary": 3101,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3128,
-  "digest": "fnv1a32-7c515a9e",
+  "censusSize": 3129,
+  "digest": "fnv1a32-fc2161a3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2720,6 +2720,7 @@
     "test/scripts/gen-solve-commands-index.test.js": "ordinary",
     "test/scripts/generate-source-owner-index.test.js": "ordinary",
     "test/scripts/git-invocation-owner.test.js": "ordinary",
+    "test/scripts/harnessd-placement.test.js": "ordinary",
     "test/scripts/helper-import-closure.test.js": "ordinary",
     "test/scripts/historical-record-exemptions.test.js": "ordinary",
     "test/scripts/home-lab-cli-guidelines.test.js": "ordinary",

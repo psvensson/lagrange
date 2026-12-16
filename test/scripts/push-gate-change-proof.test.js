@@ -65,7 +65,7 @@ const MACHINERY_FILES = Object.freeze([
   'test/manifests/project-hardening-proof-release-tail-manifest.json',
   'scripts/run-test-files.js',
   'scripts/run-classified-test-files.js',
-  'scripts/lab/probe.js',
+  'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
   'scripts/lab/process.js',
   'scripts/lab/state.js',
   'scripts/plan-test-lane.js',

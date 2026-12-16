@@ -1,3 +1,4 @@
+import {discoverNative, nativeShard, workspaceLinks} from './harnessd.js';
 import {finishLocally, needsController, priceBatches, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
 import {spawn, spawnSync} from 'node:child_process';
@@ -1166,9 +1167,6 @@ const PLACEMENT_EXIT = Object.freeze({
   SETUP: LAB_LOCK_EXIT.SETUP, BUSY: LAB_LOCK_EXIT.BUSY, INTERRUPTED: 130,
   TERMINATED: LAB_LOCK_EXIT.TERMINATED, SSH: 255,
 });
-// How the workspace injections a placement declares are joined: the
-// separator the change taxonomy's reader splits on (scripts/checks/changed-paths.js).
-const PLACEMENT_INJECTION_SEPARATOR = ',';
 const PLACEMENT_SHELL_LINE = /^placement-shell=(\d+)$/mu;
 // A stopped shard's shell gets this long to clean up before its connection
 // is cut.
@@ -1644,6 +1642,7 @@ export async function runPlacedTestFiles(files, deps) {
     // and the line names which part failed.
     return local(`${discoveryFailureText(error)}${error.message}`);
   }
+  if (fleet.interrupted) return PLACEMENT_EXIT.INTERRUPTED;
   if (fleet.machines.length === 0) return local(PLACEMENT_TEXT.NO_MACHINE);
   // A controller without headroom takes only what no lab machine can.
   const headroom = deps.controllerHeadroom ? deps.controllerHeadroom() : CONTROLLER_FIT;
@@ -1684,6 +1683,8 @@ async function drainPlacement(shards, context) {
     context.cancelled = true;
     here?.abort?.();
     abortTogether(context.runs);
+    const draining = context.runs.filter((item) => item.native);
+    if (draining.length) return Promise.allSettled(draining.map((item) => item.done));
   };
   const release = abortOnSignals(deps, cancel);
   const run = async (shard) => {
@@ -1693,7 +1694,7 @@ async function drainPlacement(shards, context) {
       retired = status !== 0;
       return !retired;
     }
-    if (context.ready.has(shard.machine.name)) {
+    if (!shard.machine.target && context.ready.has(shard.machine.name)) {
       shard.machine = {...shard.machine, repoHead: context.sha};
     }
     const worker = await startShard(shard, context);
@@ -1728,7 +1729,7 @@ async function drainPlacement(shards, context) {
     }
     return context.cancelled ? PLACEMENT_EXIT.INTERRUPTED : firstFailure;
   } catch (error) {
-    cancel();
+    await cancel();
     throw error;
   } finally {
     release();
@@ -1780,8 +1781,10 @@ function abortOnSignals(deps, cutAll) {
   const interrupted = () => {
     if (aborting) return;
     aborting = true;
-    cutAll();
-    (deps.exit || process.exit)(PLACEMENT_EXIT.INTERRUPTED);
+    const closing = cutAll();
+    const exit = () => (deps.exit || process.exit)(PLACEMENT_EXIT.INTERRUPTED);
+    if (closing) closing.then(exit, exit);
+    else exit();
   };
   const signals = deps.signals || process;
   for (const signal of PLACEMENT_SIGNALS) signals.on(signal, interrupted);
@@ -1898,34 +1901,8 @@ const PLACEMENT_SCRIPT_HEAD = [
   `[ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] || exit ${PLACEMENT_EXIT.SETUP}`,
   // What the worktree actually is, for the controller's log.
   'echo "placement-head=$(git -C "$wt" rev-parse HEAD)"',
-  // The workspace links the publisher's gate checkout gets - but only for
-  // what this checkout ignores: an older checkout's copy of a tracked path
-  // the placed commit deleted must not reappear in it (verifier round 1).
-  // tools/ holds only fetched model checkers (tla2tools.jar, alloy), each
-  // ignored on its own: linked entry by entry, as data/ is. Every link made is
-  // declared a workspace injection, the publisher's own contract, so none is
-  // ever repository content to the change taxonomy: an ignore rule written
-  // for a directory (tools/alloy-*/) does not match a link to one.
-  'injected=""',
-  'for dir in node_modules data tools; do',
-  '  [ -e "$repo/$dir" ] || continue',
-  '  if [ ! -e "$wt/$dir" ] && git -C "$repo" check-ignore -q "$dir"; then',
-  '    ln -s "$repo/$dir" "$wt/$dir" && echo "placement-link=$dir" && ' +
-    `injected="\${injected:+$injected${PLACEMENT_INJECTION_SEPARATOR}}$dir"`,
-  '    continue',
-  '  fi',
-  '  mkdir -p "$wt/$dir"',
-  '  for entry in "$repo/$dir"/* "$repo/$dir"/.[!.]*; do',
-  '    [ -e "$entry" ] || continue',
-  '    name="$dir/${entry##*/}"',
-  '    [ -e "$wt/$name" ] && continue',
-  '    git -C "$repo" check-ignore -q "$name" || continue',
-  '    ln -s "$entry" "$wt/$name" && echo "placement-link=$name" && ' +
-    `injected="\${injected:+$injected${PLACEMENT_INJECTION_SEPARATOR}}$name"`,
-  '  done',
-  'done',
-  `cat > "$list" <<'${PLACEMENT_FILES_MARK}'`,
 ];
+const WORKSPACE_LINKS = workspaceLinks(PLACEMENT_FILES_MARK);
 const PLACEMENT_SCRIPT_INPUT = [
   PLACEMENT_FILES_MARK,
   `cd "$wt" || exit ${PLACEMENT_EXIT.SETUP}`,
@@ -1962,14 +1939,17 @@ const PLACEMENT_SCRIPT_TAIL = [
   'if [ -n "$results" ] && [ -f "$wt/$results" ]; then ' +
     `sed 's/^/${PLACEMENT_RESULTS_PREFIX}/' "$wt/$results"; fi`,
   PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
-  'exit "$status"',
 ];
+const VERIFY_CHECKOUT = 'verify || exit 1';
+const EXIT_STATUS = 'exit "$status"';
 
-export function placementScript(files, remote = true) {
-  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT,
+export function placementScript(files, remote = true, native = null) {
+  return [...(native || PLACEMENT_SCRIPT_HEAD), ...WORKSPACE_LINKS, ...files,
+    ...PLACEMENT_SCRIPT_INPUT,
     ...placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP),
     ...PLACEMENT_SCRIPT_ENV, ...classifiedWorkerLaunchLines(remote),
-    ...PLACEMENT_SCRIPT_TAIL].join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
+    ...PLACEMENT_SCRIPT_TAIL, ...(native ? [VERIFY_CHECKOUT] : []),
+    EXIT_STATUS].join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
 }
 
 // The command that runs a POSIX script on a machine: over ssh for a lab
@@ -2408,7 +2388,7 @@ function commitAt(root, env = process.env) {
 
 // Discovery for a run that places `sha`: every machine is measured against
 // that commit's requirement, whatever the controller's working tree holds.
-async function discoverPlacement(root, env, sha) {
+async function discoverPlacement(root, env, sha, native = false) {
   const requirement = fleetRequirement(root, sha);
   let state;
   try {
@@ -2416,14 +2396,18 @@ async function discoverPlacement(root, env, sha) {
   } catch (error) {
     throw discoveryFailure(DISCOVERY_FAILURE.INVENTORY_UNREADABLE, error.message, error);
   }
+  const factor = Number(env[PLACEMENT_MACHINE_FACTOR_ENV]);
+  const controllerFactor = factor >= 1 ? factor : 1;
+  if (native) {
+    return discoverNative({state, root, requirement, discoverFleet, localProbe: probeTestCapability,
+      script: CAPABILITY_SCRIPT, parse: parseCapability, placementMachines, controllerFactor});
+  }
   const fleet = await discoverFleet({
     nodes: Object.values(state.nodes || {}),
     controllerRepoPath: root,
     ...requirement,
   });
   await saveState(recordFleet(state, fleet));
-  const factor = Number(env[PLACEMENT_MACHINE_FACTOR_ENV]);
-  const controllerFactor = factor >= 1 ? factor : 1;
   return {
     fleet,
     machines: placementMachines(fleet, state, {controllerFactor}),
@@ -2493,8 +2477,11 @@ export function placementDeps({root, failFast = false, env = process.env,
     runLocalChild: (files) => runClassifiedChild(root, files, env),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),
-    discover: (sha) => discoverPlacement(root, env, sha),
-    runRemote: (shard, options) => startRemoteShard(shard, {...options, root}),
+    discover: (sha) => discoverPlacement(root, env, sha, true),
+    runRemote: (shard, options) => nativeShard(shard, options, {root, bundleFor,
+      script: (files, head) => placementScript(files, true, head),
+      args: [...forwardedArgs(options.forward), options.executionReport || EMPTY,
+        workerThermalModeFor(shard.machine)]}),
     controllerHeadroom: () => controllerHeadroom({env}),
   };
 }
