@@ -143,7 +143,7 @@ function leaderReadFieldOf(executionOptions, forRead) {
       CONTROL_PLANE_READ_LEADER_MODE.REQUIRED;
   return forRead === true && requiresLeader ?
     {[LEADER_READ_REQUEST_FIELD]: leaderReadRequestOf(
-      executionOptions.ownerFactFloor)} :
+      executionOptions.ownerFactFloor, executionOptions.quorumRead)} :
     {};
 }
 

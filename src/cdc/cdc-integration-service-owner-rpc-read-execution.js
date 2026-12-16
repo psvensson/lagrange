@@ -117,13 +117,14 @@ function enforceRequiredLeaderReadAuthority(
   queryResult,
   partitionId,
   readAuthority,
-  ownerFactFloor,
+  queryOptions,
 ) {
   if (!isRequiredLeaderReadSuccess(queryResult, readAuthority)) {
     return queryResult;
   }
   const refusal = leaderReadWitnessRefusal(queryResult?.readAuthorityWitness,
-    {partitionId, read: leaderReadRequestOf(ownerFactFloor)});
+    {partitionId, read: leaderReadRequestOf(
+      queryOptions?.ownerFactFloor, queryOptions?.quorumRead)});
   if (refusal === null) {
     return queryResult;
   }
@@ -517,7 +518,7 @@ async function executeAuthoritativeOwnerRpcRead(
           retryResult?.success ? retryResult : retryResult || queryResult,
           partitionId,
           readAuthority,
-          options?.queryOptions?.ownerFactFloor,
+          options?.queryOptions,
         ),
       });
     }
@@ -530,7 +531,7 @@ async function executeAuthoritativeOwnerRpcRead(
       queryResult,
       partitionId,
       readAuthority,
-      options?.queryOptions?.ownerFactFloor,
+      options?.queryOptions,
     ),
   });
 }
@@ -609,7 +610,7 @@ async function executeInProcessLeaderRead(
     localQueryTransportReadiness: null,
     queryResult: enforceRequiredLeaderReadAuthority(
       inProcessReadResult(answer, builders, service.nodeId),
-      partitionId, readAuthority, executionOptions.ownerFactFloor),
+      partitionId, readAuthority, executionOptions),
   });
 }
 

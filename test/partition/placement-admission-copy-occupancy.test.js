@@ -24,6 +24,8 @@ import {PLACEMENT_RESULT_FIELD} from
   '../../src/partition/partition-placement-admission-constants.js';
 import {applyPlacementCommand, requestPlacementAdmission,
   requestPlacementHoldRelease} from '../../src/partition/partition-placement-admission.js';
+import {RUNTIME_TARGET_CLAIMS, runtimeTargetClaimsDigest} from
+  '../../src/partition/partition-placement-admission-identity.js';
 import {buildPlacementCommand} from
   '../../src/partition/partition-placement-admission-command.js';
 import {readCommittedStatementOutcome} from
@@ -57,7 +59,10 @@ function runtimeServiceStatement(serviceId, targetNodeId, ordinal = 1) {
     kSrc: PLACEMENT_COPY_CAPACITY.K_SRC, kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
     kSrcForClass: PLACEMENT_COPY_CAPACITY.K_SRC, dispatchHold: null,
     formationLatchEpoch: 4, foundingIntentId: null, sourceNodeId: NODE.A,
-    membershipPublicationEpoch: null, positions: {ledgerAppliedIndex: 1},
+    membershipPublicationEpoch: null,
+    // These are first starts. Refused capacity attempts leave no ledger row.
+    positions: {ledgerAppliedIndex: 1,
+      [RUNTIME_TARGET_CLAIMS]: runtimeTargetClaimsDigest(serviceId, targetNodeId, [])},
     moves: [{type: OperationType.ADD, targetNodeId, replicaId: `${serviceId}-r${ordinal}`,
       sourceReplicaId: null, copySourceNodeId: null, targetNodeBootIncarnation: null,
       targetNodeStorageIncarnation: null}],

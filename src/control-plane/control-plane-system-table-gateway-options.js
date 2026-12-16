@@ -9,6 +9,18 @@ import {
   resolveControlPlaneSystemTableDeliverySource,
 } from './control-plane-system-table-gateway-shared.js';
 
+function copyLeaderReadOptions(queryOptions, options) {
+  // readOwnerFact's read point floor travels to the request builder, which
+  // sends it to the receiver (control-plane-owner-fact-read-contract.js).
+  if (options?.quorumRead !== undefined) {
+    queryOptions.quorumRead = options.quorumRead;
+    queryOptions.timeoutBudget = options.timeoutBudget;
+  }
+  if (options?.ownerFactFloor !== undefined) {
+    queryOptions.ownerFactFloor = options.ownerFactFloor;
+  }
+}
+
 /**
  * @param {Object} gateway
  * @param {Object} [options={}]
@@ -57,11 +69,7 @@ function buildGatewayQueryOptions(gateway, options = {}, context = {}) {
   if (typeof options?.preferLeader === 'boolean') {
     queryOptions.preferLeader = options.preferLeader;
   }
-  // readOwnerFact's read point floor travels to the request builder, which
-  // sends it to the receiver (control-plane-owner-fact-read-contract.js).
-  if (options?.ownerFactFloor !== undefined) {
-    queryOptions.ownerFactFloor = options.ownerFactFloor;
-  }
+  copyLeaderReadOptions(queryOptions, options);
   queryOptions = copyOption(
     queryOptions,
     options,

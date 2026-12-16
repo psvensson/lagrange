@@ -1,0 +1,30 @@
+{
+  "schema": "solve-quest/2",
+  "id": "runtime-add-occupancy-authority",
+  "class": "fix",
+  "statement": "A fresh runtime-service ADD through the coordinator cannot use a deposed SERVICES leader's stale absence to duplicate an occupant. Require fresh quorum-backed inventory before proposing, refuse intervening placement claims at committed apply, and retain healthy empty-target progress.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/runtime-add-occupancy-authority/evidence/receipt.json",
+      "requiredReceipts": [
+        "serving-old-leader-cannot-admit",
+        "occupied-and-empty-current-controls",
+        "fresh-check-after-planning",
+        "intervening-ledger-claim-fenced",
+        "authority-and-placement-controls"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "bounded-counterexample",
+      "statement": "Control the old leader's isolation and election through real Raft while its query route stays reachable. Exercise the coordinator through the ledger. Preserve occupied denial and eligible empty admission, with or without prior plan approval. Never wait for stepdown as a repair."
+    },
+    {
+      "id": "proof-ceiling",
+      "statement": "Scope is fresh runtime ADD admission. No universal cross-partition snapshot, deployment, release qualification, or change to the already committed outcome of a replay."
+    }
+  ],
+  "sealedAt": "11b864c3d9b5f998c97bd12f0b1000739813544d"
+}

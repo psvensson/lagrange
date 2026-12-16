@@ -181,7 +181,7 @@ function withAuthoritativeReadDefaults(tableName, rawResult, queryOptions = null
     const resolvedTable = tableName || SYSTEM_TABLE_NAME.SERVICES;
     next.readAuthorityWitness = buildMockPolicyAuthorityWitness(
       INITIAL_PARTITION_IDS[resolvedTable] ?? `${resolvedTable}-p1`,
-      queryOptions?.ownerFactFloor ?? null,
+      queryOptions?.ownerFactFloor, queryOptions?.quorumRead,
     );
   }
   return next;
@@ -304,7 +304,7 @@ function withServicesLeaderWitness(tableName, answer) {
     answer;
 }
 
-function buildMockPolicyAuthorityWitness(partitionId, ownerFactFloor = null) {
+function buildMockPolicyAuthorityWitness(partitionId, ownerFactFloor = null, quorumRead) {
   const floor = ownerFactFloor && typeof ownerFactFloor === 'object' ?
     Object.freeze({...ownerFactFloor}) :
     Object.freeze({partitionId, index: 0, term: 0});
@@ -315,7 +315,8 @@ function buildMockPolicyAuthorityWitness(partitionId, ownerFactFloor = null) {
     servingReplicaId: `${partitionId}-r1`, role: 'leader', leaderNodeId: 'test-node-1',
     term, commitIndex: appliedIndex, appliedIndex,
     currentTermApplied: true, electionLogApplied: true,
-    leaderRead: Object.freeze({kind: 'owner_fact', floor}),
+    leaderRead: quorumRead ?? Object.freeze({kind: 'owner_fact', floor}),
+    ...(quorumRead ? {linearizable: true, certifiedReadIndex: appliedIndex} : {}),
     observedAtMs: 1_000_000,
   });
 }
@@ -816,7 +817,7 @@ const SQL_STORE_DATABASE_IMAGE = (() => {
 // Known gap (WP-K residual): this is still a hand-written reading of the
 // statement (it ignores node_id, for one); the owner's services schema
 // cannot hold the fixtures' rows until they carry created_at/updated_at.
-function answerFixtureServicesRead(cache, sql, params) {
+function answerFixtureServicesRead(cache, sql, params, queryOptions) {
   let serviceRows = typeof cache.getAll === 'function' ?
     cache.getAll(SYSTEM_TABLE_NAME.SERVICES) : [];
   let paramIndex = 0;
@@ -847,7 +848,8 @@ function answerFixtureServicesRead(cache, sql, params) {
     success: true,
     rows: serviceRows,
     rowSetComplete: true,
-    readAuthorityWitness: buildMockPolicyAuthorityWitness('services-p1'),
+    readAuthorityWitness: buildMockPolicyAuthorityWitness(
+      'services-p1', queryOptions?.ownerFactFloor, queryOptions?.quorumRead),
   };
 }
 
@@ -922,12 +924,12 @@ function createCoordinatorSqlStore(cache, {onCommittedOperationWrite, openDataba
     }
   }
   takeWrittenOperationIds();
-  const execute = (sql, params) => {
+  const execute = (sql, params, queryOptions) => {
     // Rows another writer of a shared ledger file committed reach the cache first.
     mirrorOperationWrites();
     if (extractSqlOperationKind(sql) === CONTROL_PLANE_SQL_OPERATION.READ &&
         extractSystemTableNameFromSql(sql) === SYSTEM_TABLE_NAME.SERVICES) {
-      return answerFixtureServicesRead(cache, sql, params);
+      return answerFixtureServicesRead(cache, sql, params, queryOptions);
     }
     const result = run(sql, params);
     if (result.changes > 0) {
@@ -998,13 +1000,13 @@ function createTestCoordinator(options = {}) {
   });
   // The SQL engine: a test's pattern answers first, then the store.
   const mockSqlEngine = options.sqlQueryEngine || {
-    executeQuery: async (sql, params) => {
+    executeQuery: async (sql, params, queryOptions) => {
       for (const [pattern, result] of Object.entries(sqlQueryResults)) {
         if (sql.includes(pattern)) {
           return result;
         }
       }
-      return sqlStore.execute(sql, params);
+      return sqlStore.execute(sql, params, queryOptions);
     },
   };
   const initialControlPlaneGateway =

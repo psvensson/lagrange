@@ -1,3 +1,6 @@
+import {PLACEMENT_ADMISSION_ERROR} from '../partition/partition-placement-admission-constants.js';
+import {RUNTIME_TARGET_CLAIMS, isCanonicalRuntimeTarget, runtimeTargetClaimsDigest} from
+  '../partition/partition-placement-admission-identity.js';
 import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
 import {
   readPolicyForPartition,
@@ -77,7 +80,45 @@ function captureInventoryCacheState(cache, capturedAtMs) {
   };
 }
 
+function requiresTopologyGuard(context) {
+  return context?.freshRuntimeAdd === true ||
+    context?.move?.enforceConcurrentOperationBudget === true;
+}
+
 class RebalanceCoordinatorTopologyGuardMethods {
+  // Retained entries resolve using their original statement and outcome.
+  // For a fresh proposal pin every claim before asking SERVICES for absence.
+  runtimeAddGuardHooks(statement, move) {
+    const {entityType, entityId, partitionId} = statement;
+    const [{targetNodeId, type}] = statement.moves;
+    if (type !== OperationType.ADD) return {};
+    let claims;
+    const prepareFreshPlacement = async () => {
+      if (!isCanonicalRuntimeTarget(targetNodeId)) {
+        const error = new TypeError(PLACEMENT_ADMISSION_ERROR.TARGET);
+        error.code = PLACEMENT_ADMISSION_ERROR.TARGET;
+        throw error;
+      }
+      let rows;
+      try {
+        rows = await this.repository.readRequiredEntityOperationRows(entityType, entityId);
+      } catch (cause) {
+        const error = this.createDeferredOperationVisibilityError(
+          type, {deferredOutcome: cause}, move);
+        error.cause = cause;
+        throw error;
+      }
+      claims = runtimeTargetClaimsDigest(entityId, targetNodeId, rows);
+      await this.ensureCreateTopologyGuardAllowed({
+        move: {...move, nodeId: targetNodeId}, normalizedMoveType: type,
+        entityType, entityId, partitionId, freshRuntimeAdd: true,
+      });
+    };
+    const buildFreshStatement = () => Object.freeze({...statement,
+      positions: Object.freeze({...statement.positions, [RUNTIME_TARGET_CLAIMS]: claims})});
+    return {prepareFreshPlacement, buildFreshStatement};
+  }
+
   isTopologyGuardEntityType(entityType) {
     return TOPOLOGY_GUARD_ENTITY_TYPES.has(entityType);
   }
@@ -210,11 +251,12 @@ class RebalanceCoordinatorTopologyGuardMethods {
     const entityType = context?.entityType || SERVICE_TYPE.PARTITION;
     const entityId = context?.entityId || context?.partitionId || null;
     const partitionId = context?.partitionId || entityId;
+    const requireQuorum = context?.freshRuntimeAdd === true;
     const targetNodeId = String(context?.move?.nodeId || '').trim();
     if (
       !this.isTopologyGuardEntityType(entityType) ||
       !this.isTopologyIncreasingCreateOperationType(normalizedMoveType) ||
-      context?.move?.enforceConcurrentOperationBudget !== true ||
+      !requiresTopologyGuard(context) ||
       targetNodeId.length === 0
     ) {
       return Object.freeze({
@@ -246,7 +288,7 @@ class RebalanceCoordinatorTopologyGuardMethods {
       entityId,
     });
     const identity = {entityType, entityId};
-    const inventoryFact = await this.readEntityServiceOwnerFact(identity);
+    const inventoryFact = await this.readEntityServiceOwnerFact(identity, requireQuorum);
     if (inventoryFact.state !== OWNER_FACT_STATE.READY) {
       return this.buildTopologyGuardUnavailableDecision(inventoryFact, targetNodeId);
     }

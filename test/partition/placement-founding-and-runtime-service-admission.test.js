@@ -73,6 +73,8 @@ import {
 } from './placement-admission-fixture.js';
 import {attachAutoCommitLoop, createCoordinatorWithLedger, createRemoteLedgerCoordinator} from
   './placement-create-with-ledger-fixture.js';
+import {buildReplicaInventorySnapshot} from '../../src/rebalancer/replica-inventory.js';
+import {createMockControlPlaneSystemTableGateway} from '../rebalancer/test-helpers.js';
 import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
@@ -89,6 +91,19 @@ const SERVICE_ID = 'transaction_coordinator';
 const USER_PARTITION_ID = 'orders-p1';
 const SCHEMA_JOB_ID = 'schema-job-found-1';
 const REMOTE_TIMEOUT_MS = 1_000;
+
+// These routing tests exercise the real operation ledger with no deployed
+// runtime services. Only the SERVICES quorum response is a test double.
+function attachEmptyServicesInventory(coordinator) {
+  coordinator.replicaInventoryBuilder = buildReplicaInventorySnapshot;
+  coordinator.controlPlaneSystemTableGateway = createMockControlPlaneSystemTableGateway({
+    async executeQuery(sql, _params, options) {
+      assert.match(sql, /FROM services/u);
+      assert.ok(options.quorumRead);
+      return {success: true, rows: []};
+    },
+  });
+}
 
 function unknownPlacementDelivery() {
   return buildDeliveryEnvelope({acknowledged: true, errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
@@ -269,6 +284,7 @@ describe('WP-F: RUNTIME_SERVICE, PARTITION & FOUND production routing via PLACEM
       try {
         const coordinator = createCoordinatorWithLedger(leader);
 
+        attachEmptyServicesInventory(coordinator);
         const addOp = await coordinator.createOperation({
           type: OperationType.ADD,
           entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
@@ -459,6 +475,7 @@ describe('WP-F: RUNTIME_SERVICE, PARTITION & FOUND production routing via PLACEM
         };
         const coordinator = await createRemoteLedgerCoordinator(leader, messageRouter);
 
+        attachEmptyServicesInventory(coordinator);
         const addOp = await coordinator.createOperation({
           type: OperationType.ADD,
           entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
@@ -621,6 +638,7 @@ describe('WP-F: RUNTIME_SERVICE, PARTITION & FOUND production routing via PLACEM
           replicaId: `${SERVICE_ID}-r2`,
         };
         const partitionOperation = await coordinator.createOperation(partition);
+        attachEmptyServicesInventory(coordinator);
         const runtimeOperation = await coordinator.createOperation(runtime);
         assert.equal(partitionOperation.membershipPublicationEpoch, 0);
         assert.equal(runtimeOperation.membershipPublicationEpoch, 0);

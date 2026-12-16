@@ -19,16 +19,16 @@
     "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 306,
-    "storage-raft": 185,
+    "storage-raft": 186,
     "test-infrastructure": 197,
     "transactions": 19,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3125,
-  "digest": "fnv1a32-9c5b671f",
+  "censusSize": 3126,
+  "digest": "fnv1a32-76be6aea",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4e7f566e",
+  "observationDigest": "fnv1a32-46f04e02",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2108,6 +2108,7 @@
     "test/raft/raft-rs-backend/queued-proposal-leadership-fence.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-durability-census.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-rs-ingress-fuzz.test.js": "storage-raft",
+    "test/raft/raft-rs-backend/raft-rs-read-index-authority.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "storage-raft",
     "test/raft/raft-rs-backend/real-partition-on-raft-rs.test.js": "storage-raft",
     "test/raft/raft-rs-backend/recovery-timer-early-wake.test.js": "storage-raft",
@@ -20398,6 +20399,7 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-placement-admission-command.js",
         "src/partition/partition-placement-admission-constants.js",
+        "src/partition/partition-placement-admission-identity.js",
         "src/partition/partition-placement-admission.js",
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
@@ -25838,6 +25840,16 @@
         "INGRESS_FUZZ_SEEDS"
       ]
     },
+    "test/raft/raft-rs-backend/raft-rs-read-index-authority.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": {
       "files": [
         "src/partition/partition-mirror-effect-retention.js",
@@ -30638,6 +30650,7 @@
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-placement-admission-constants.js",
+        "src/partition/partition-placement-admission-identity.js",
         "src/partition/partition-placement-admission.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-placement-repair-preparation.js",
@@ -31297,6 +31310,7 @@
         "src/bootstrap/system-table-schema-sql.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/constants/index.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway-shared.js",
@@ -31307,6 +31321,7 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-placement-admission-constants.js",
         "src/partition/partition-placement-admission-decision.js",
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
@@ -31323,9 +31338,11 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
+        "src/rebalancer/rebalance-coordinator-shared.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
+        "src/rebalancer/storage-admission-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/control-plane/serve-eligibility-test-support.js",
         "test/partition/committed-operation-gateway-fixture.js",

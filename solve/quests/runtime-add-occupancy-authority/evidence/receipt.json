@@ -1,0 +1,86 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "runtime-add-occupancy-authority",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "serving-old-leader-cannot-admit",
+      "passed": true,
+      "detail": "Base 11b864c3d, old leader term 1 vs majority term 3, 2 stale answers and duplicate ADD. Repaired real three-member election, successful stale planning response then fresh quorum requirement and typed deferral, zero ledger rows."
+    },
+    {
+      "id": "occupied-and-empty-current-controls",
+      "passed": true,
+      "detail": "Current occupied target rejected after real SERVICES write. Eligible empty target reached a certified ReadIndex and admitted one operation. An ordinary witness substituted at the gateway was refused."
+    },
+    {
+      "id": "fresh-check-after-planning",
+      "passed": true,
+      "detail": "The planning topology check approved the empty target. The test substitutes prior approval, disables budget checks and commits an intervening occupant. Fresh placement refused even this path."
+    },
+    {
+      "id": "intervening-ledger-claim-fenced",
+      "passed": true,
+      "detail": "Committed placement apply with controllable one-voter consensus admitted one competitor. Fixture advanced it to ACTIVE and replay returned its original result. The original proposal committed RUNTIME_CLAIMS_CHANGED with no duplicate. Missing condition refused at proposal ingress."
+    },
+    {
+      "id": "authority-and-placement-controls",
+      "passed": true,
+      "detail": "First run retained under test-output/runtime-add-occupancy-20261216. Cleanup fixture needed to preserve the requested quorum witness. # test-files total=35 pass=35 fail=0 assertions=1365 The first publisher attempt refused five files. Corrected fresh ADD conditions in two capacity fixtures and supplied a quorum-checking SERVICES seam and production inventory builder to three routing cases. Both remote CDC and nightly receipt checks passed on the controller. All five and the original thirty passed with retries disabled. This scoped run does not replace the required publisher."
+    }
+  ],
+  "productionFileDigests": {
+    "src/cdc/cdc-integration-service-owner-rpc-read-execution.js": "83eb936885afbdc32ab3e6f1a1cce21357a213a928c2ee0890c17af6323b79d5",
+    "src/control-plane/control-plane-owner-fact-read-contract.js": "59e3e3bfb319a3ae2cc44c66f5b8efbe012741e6f40e1eb385577f57a67f04d2",
+    "src/control-plane/control-plane-owner-fact-read.js": "f2e0ebd7d320c9802d97cb92fa58d5482d2b8cdce105f1771621b3a33b0f4b98",
+    "src/control-plane/control-plane-system-table-gateway-options.js": "ec64c8d1ba942fe1a9c60c6561127ee06491520d966b2aeca7d2fd4055f508e5",
+    "src/control-plane/control-plane-system-table-gateway-query-execution.js": "db68a86279e8b67689bec1e292135d264948814d2ab8d3994754990a7c89de6a",
+    "src/partition/INDEX.md": "bb4e0fe9bfefbd0ebf6b66956ab53fa3fbc554ecbda9b73d5d7356fc064c70b4",
+    "src/partition/partition-linearizable-read.js": "01458f0f622c8f300b0ccc776a92bcd3c1f1bac944cdd756399c25f5b7d8a4b7",
+    "src/partition/partition-placement-admission-decision.js": "aa0758338092d43d4174c888788bd01667505b676e807bfbdf97cd6866c37406",
+    "src/partition/partition-placement-admission-identity.js": "9e79e75b448c8defe8c92fe8d53fb408366c0299679dbd36b66f227d4e277d77",
+    "src/partition/partition-placement-admission.js": "9451126fc04c1547af8c59d5d0f014c61c703249c473886a88ab66ef6c941b5c",
+    "src/partition/partition-service-constants.js": "6465e93399bff121552aa373a01e945b82fbf46429e0c7e3c1a5c53593ac6a5e",
+    "src/partition/partition-service-remote-query-methods.js": "ac90d0b9db93e5e915c5db09f6a576fdbe2108cbef70d5ed3c152aaf74fd184c",
+    "src/query/query-executor-partition-request-builders.js": "a5acc64b805f15b5de14bf53e9baf8e0e2d88afc455b72ee68224d93992ce0ab",
+    "src/raft/INDEX.md": "f1d0e1fffb9c7f91dd580b3106db0e059ea8d741945083f6f226ea8128acda41",
+    "src/raft/raft-operation-port-constants.js": "a0ef1f15e03ca1403291a8bda8747cd45005d89c77b5a9234f94cb13fb50eec8",
+    "src/raft/raft-operation-port.js": "64acead38a9ea0ba1395f331b5823272394be873812072eaf96b49aacef79694",
+    "src/raft/raft-rs-core-constants.js": "bd9c2adc35cab2c3acd9eacf44e259ff52ba054b2540f555e9cd01fed8647401",
+    "src/raft/raft-rs-fused-ready.js": "2f9f184edc90c9200634aa78a6d6e88d016f320a5c48187f76263a694dd81b19",
+    "src/raft/raft-rs-operation-port.js": "c483d8fcbc4a9dd8c94dfc8ce725c172cc847904f756428fd1c38f51a0b789ff",
+    "src/raft/raft-rs-read-index.js": "1c3cc9dcb5169540d2374c1bfb0c9293d38e4ef1f6d94b0ce026ef0193b85452",
+    "src/raft/raft-rs-runtime-owner-constants.js": "a96f2b7127d8f85d2ab12f16339c7b5ff50eabf7c70c1f4ab093b1d4b47e5419",
+    "src/raft/raft-rs-runtime-owner.js": "bbe28bd79463cd77fd122ba2397206444ffd9bd84e37e501e93208038e024c21",
+    "src/rebalancer/entity-service-row-read.js": "68498320691a50340c9455d26bb15ff5c7cbbf374edc2d8f2d3c8f6a746abf98",
+    "src/rebalancer/rebalance-coordinator-operation-creation-support.js": "dbb6ee46c6f7f708e588dd595fb434c4c2cac5b348ef6061e83549dfb2f01897",
+    "src/rebalancer/rebalance-coordinator-operation-read-methods.js": "fbb7a22e391f041e290a43aa31ecd2aac2f7141428616f2ea3ee0d57a59588dd",
+    "src/rebalancer/rebalance-coordinator-topology-guard-methods.js": "bc58ba76a4e727f095349a8e0cf3472a104e587156681b811313a6512acd8ce8",
+    "src/rebalancer/replica-placement-owner-constants.js": "1999f5a5ed59038f1061577d8a47b1411cba8e6ed0d4330d574a010ac44ead57",
+    "vendor/raft-rs-wasm/BUILD.md": "455140fbf7879169c7dee6d747fdf060e4704049e48400a1d4b454470892d02d",
+    "vendor/raft-rs-wasm/artifact-digest.json": "0785b5dbdcc2d8ea99b677eefc278bb8487bd571bbfaaa6fbe3d5afe45214601",
+    "vendor/raft-rs-wasm/pkg/raft_wasm.d.ts": "48ad432a6df1852fd75504065f1330f9926ef0316c2f3953c06131620db74e56",
+    "vendor/raft-rs-wasm/pkg/raft_wasm.js": "1ca80f98ba5e271b26922565abe1618d778241f39b5af073e61b2e06099f63a9",
+    "vendor/raft-rs-wasm/pkg/raft_wasm_bg.wasm": "84a12d352061e64048eac6393a8171f6faaa30e0fe82e125b6a2489ddf43df88",
+    "vendor/raft-rs-wasm/pkg/raft_wasm_bg.wasm.d.ts": "92b7192097897c60cd83a60f8355e1a555b77e31989f4cb79d83e7301f0f4b8b",
+    "vendor/raft-rs-wasm/src/lib.rs": "6884a7145161949a42fb43e16a8c77ec5f2daa0a1df8b1c9b6db19a4d3750177"
+  },
+  "testFileDigests": {
+    "test/partition/placement-admission-copy-occupancy.test.js": "eb89dd44215efdfdd022d70c9a2972503756657e281f9e6431b0923ec4d3c279",
+    "test/partition/placement-founding-and-runtime-service-admission.test.js": "dd339f1e308d3dcd847aed98658f8acc331ece89d7cc5c2a09e83c38ee5418ee",
+    "test/raft/raft-rs-backend/evidence-o1-static.test.js": "3aa88d0722897e1843e51b2b570f68ac06bee501b559aa31ff82bdac15f215d2",
+    "test/raft/raft-rs-backend/operation-port-boundary.test.js": "eef2984928983d10808a8d79d2191f9cecddcd1e066d986d21cfc5d7dbf13db4",
+    "test/raft/raft-rs-backend/operation-port-turn-answers.test.js": "4de05a94b14f7fa96054973f8ac7cc016c51c77e78a508909293419f9f2f5128",
+    "test/raft/raft-rs-backend/raft-rs-read-index-authority.test.js": "01c765ea846ec461a26ea15fe6bac80119146436b131a54e517d263062b793aa",
+    "test/raft/raft-rs-fused-ready.test.js": "db1a4ee34ad9d1ee033da66d2ebd3ab994a46018c9669d26dc7c37b302bf24dc",
+    "test/rebalancer/runtime-service-deployment-during-partition-split-churn.test.js": "c240975bac3e5b4465931082041f5014a2a3efa45f2825a109afa01eca861fa0",
+    "test/rebalancer/test-helpers.js": "7fb3fd85bab96e4bbb855b9bed8e141c483b5c399dbd76accdef903d9f4c1d33",
+    "test/rebalancer/topology-guard-inventory-authority-fixture.js": "c7d4b42e16a70d9184ad569b9bf4179ee5fcf6dbbba1423f79f8d624b9d365b2",
+    "test/rebalancer/topology-guard-owner-fact-deposed-leader.test.js": "d23f441f9557f73d7bace7809e8c824e892d413b000b32f7d55cd9edc01b17c0",
+    "test/shards/impact-graph-seal.json": "2f8cdc202843e8588eff0ed64aa6476b9121b273d27a2d055115a6b0c49e78b1",
+    "test/shards/primary-classes.json": "ee088cf4c0193ce740bcdc19990dc9ee1d9145a96624cac7c83b0496a9fc9713",
+    "test/shards/resource-classes.json": "e781a90469a56dfae201ac1f9b387f6e8010ec7074555e79a39631cff6a3e7bd",
+    "test/shards/subsystem-classes.json": "908c42ec6b9d72d8aafa69ae423f5738fd9ebba4dc3643de907ec7a8afe29645",
+    "test/test-helpers/controllable-consensus-port.js": "0fb14aec1c1ba4b09d42480a1ccadd930361c0b2d889ad9509790ec1b3e0d8cb"
+  }
+}

@@ -304,6 +304,23 @@ such a leader can answer for as long as its turn pends. Otherwise an owner fact
 is the leader's applied state, stale by at most the step-down bound when it
 was answered, plus the answer's transit, which the caller's deadline bounds.
 
+For a fresh runtime-service ADD, the coordinator requires a stronger owner
+fact. After resolving retained proposals, it reads all entity operations and
+then checks occupancy through `readQuorumOwnerFact`. This read has its own
+deadline and never joins an earlier flight. The SERVICES receiver obtains a
+quorum-backed Raft ReadIndex before opening the SQLite view. The answer must
+carry that barrier, the correct leader identity and an applied position at
+least as recent as the barrier. A failed barrier defers the ADD. A cached
+plan, a leader-local answer or a missing budget flag cannot grant it.
+
+At replica_operations-p1 apply, the placement owner compares the digest of
+the target's ADD and REPLACE claims against the one captured before that
+read. It includes completed claims so even a placement that both starts and
+finishes during the read invalidates the proposal. Refusal leaves the next
+fresh attempt to the existing placement owner. Exact replays retain the
+committed answer. The check orders placements through the ledger. It does
+not serialize independent writes to SERVICES after the quorum snapshot.
+
 Precondition for consumers: an absence-dependent consumer (one that concludes
 from an empty result that a row does not exist) may rely only on `readOwnerFact`,
 whose receiver refuses an insufficient read point

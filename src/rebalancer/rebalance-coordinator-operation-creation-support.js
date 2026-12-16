@@ -666,6 +666,7 @@ const operationCreationSupportMethods = {
     });
     return this.commitSingleCreatedPlacementOperation(
       context, statement, resolveRuntimeServiceIntentKey(context, operationReplicaId),
+      this.runtimeAddGuardHooks(statement, move),
     );
   },
 

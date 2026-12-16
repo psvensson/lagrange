@@ -210,7 +210,7 @@ function buildLeaderReadContract(options = {}) {
       CONTROL_PLANE_READ_LEADER_MODE.REQUIRED) {
     return {};
   }
-  const leaderRead = leaderReadRequestOf(options.ownerFactFloor);
+  const leaderRead = leaderReadRequestOf(options.ownerFactFloor, options.quorumRead);
   return leaderRead.kind === LEADER_READ_KIND.OWNER_FACT ?
     {leaderRead, ownerFactTimeoutMs: options.timeoutMs} : {leaderRead};
 }
@@ -282,6 +282,9 @@ const controlPlaneSystemTableGatewayQueryExecutionMethods = {
   },
 
   buildReadRequestKey(tableName, sql, params = [], options = {}) {
+    // A quorum barrier must start after this invocation. Keep it in the
+    // gateway lifecycle registry without allowing any caller to join it.
+    if (options.quorumRead !== undefined) return Symbol();
     const explicitKey = normalizeCoalescingToken(options?.coalescingKey);
     if (explicitKey) {
       return buildExplicitReadRequestKey(tableName, explicitKey, options);

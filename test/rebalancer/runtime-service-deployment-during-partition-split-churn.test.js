@@ -53,6 +53,8 @@ import {
 } from '../../src/rebalancer/replica-operation-repository.js';
 import {REPLICA_OPERATION_REPOSITORY_ERROR_CODE} from
   '../../src/rebalancer/replica-operation-repository-constants.js';
+import {RUNTIME_TARGET_CLAIMS, runtimeTargetClaimsDigest} from
+  '../../src/partition/partition-placement-admission-identity.js';
 import {
   PLACEMENT_CLASS,
   PLACEMENT_COPY_CAPACITY,
@@ -873,7 +875,10 @@ test('REMOVE and KIND.FOUND are never blocked when both partition copies and ' +
         foundingIntentId: null,
         sourceNodeId: 'node-a',
         membershipPublicationEpoch: null,
-        positions: {ledgerAppliedIndex: 10 + i},
+        positions: {
+          ledgerAppliedIndex: 10 + i,
+          [RUNTIME_TARGET_CLAIMS]: runtimeTargetClaimsDigest(`sat-rt-${i}`, 'node-b', []),
+        },
         moves: [{
           type: OperationType.ADD,
           targetNodeId: 'node-b',

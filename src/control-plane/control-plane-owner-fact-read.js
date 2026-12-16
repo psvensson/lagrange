@@ -22,11 +22,13 @@ import {isCompleteAuthoritativeReadResult} from
 import {
   OWNER_FACT_UNAVAILABLE_REASON,
   leaderReadWitnessRefusal,
+  linearizableReadOf,
   ownerFactFailureReasonOf,
   ownerFactReadOf,
 } from './control-plane-owner-fact-read-contract.js';
 import {CONTROL_PLANE_READINESS_DIMENSION} from './control-plane-readiness-constants.js';
 import {INITIAL_PARTITION_IDS} from '../bootstrap/system-table-schemas-constants.js';
+import {createTimeoutBudget, getRemainingBudgetMs} from './timeout-budget.js';
 
 const OWNER_FACT_STATE = Object.freeze({
   READY: 'ready',
@@ -207,21 +209,21 @@ function unavailable(reason, retryAfterMs = null) {
 // The deadline and the routing class travel as the gateway's own read
 // options (timeoutMs, routingReadinessDimension); the floor as the owner-fact
 // read point the request builder sends to the receiver.
-function readOptionsOf(request) {
+function readOptionsOf(request, quorum) {
   return Object.freeze({
     authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
     leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
-    ownerFactFloor: request.floor,
+    ...(quorum ?? {ownerFactFloor: request.floor}),
     timeoutMs: request.deadline.timeoutMs,
     routingReadinessDimension: request.routingReadinessDimension,
   });
 }
 
-function ownerFactAnswerOf(answer, request) {
+function ownerFactAnswerOf(answer, request, quorum) {
   if (answer?.success !== true) {
     return unavailable(ownerFactFailureReasonOf(answer), answer?.retryAfterMs);
   }
-  const read = Object.freeze({...ownerFactReadOf(request.floor),
+  const read = quorum?.quorumRead ?? Object.freeze({...ownerFactReadOf(request.floor),
     ...(request.expectedReplica === undefined ? {} :
       {expectedReplica: request.expectedReplica})});
   const witness = answer.readAuthorityWitness;
@@ -271,19 +273,45 @@ function ownerFactAnswerOf(answer, request) {
  * @throws {OwnerFactRequestRefusal} Before any read, for a malformed request.
  */
 async function readOwnerFact(readLeaderRows, draft) {
+  return issueOwnerRead(readLeaderRows, draft, false);
+}
+
+// An absence that must reflect all commits before this call cannot use a
+// leader-local read or share a flight started by a previous caller. Keep the
+// same branded answer, complete-row requirement and single retry owner.
+async function readQuorumOwnerFact(readLeaderRows, draft) {
+  return issueOwnerRead(readLeaderRows, draft, true);
+}
+
+function quorumOptions(request) {
+  const {timeoutMs} = request.deadline;
+  const timeoutBudget = createTimeoutBudget({configuredBudgetMs: timeoutMs});
+  return {quorumRead: linearizableReadOf({timeoutMs}), timeoutBudget,
+    deadlineMs: timeoutBudget.deadlineMs, allowCoalescing: false};
+}
+
+async function issueOwnerRead(readLeaderRows, draft, requireQuorum) {
   if (typeof readLeaderRows !== 'function') {
     throw new OwnerFactRequestRefusal(
       OWNER_FACT_REQUEST_REFUSAL.READER_REQUIRED, FIELD.READ_LEADER_ROWS);
   }
   const request = buildOwnerFactRequest(draft);
+  const quorum = requireQuorum ? quorumOptions(request) : null;
+  if (quorum && (request.floor.partitionId !== request.partitionId ||
+      request.floor.index !== 0 || request.floor.term !== 0 || request.expectedReplica)) {
+    throw new OwnerFactRequestRefusal(OWNER_FACT_REQUEST_REFUSAL.FLOOR_REQUIRED, FIELD.FLOOR);
+  }
   let answer;
   try {
     answer = await readLeaderRows(request.tableName, request.sql,
-      request.params, readOptionsOf(request));
+      request.params, readOptionsOf(request, quorum));
   } catch {
     return unavailable(OWNER_FACT_UNAVAILABLE_REASON.READ_FAILED);
   }
-  return ownerFactAnswerOf(answer, request);
+  if (quorum && getRemainingBudgetMs(quorum.timeoutBudget) === 0) {
+    return unavailable(OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE);
+  }
+  return ownerFactAnswerOf(answer, request, quorum);
 }
 
 /**
@@ -348,4 +376,5 @@ export {
   ownerFactRows,
   readHint,
   readOwnerFact,
+  readQuorumOwnerFact,
 };

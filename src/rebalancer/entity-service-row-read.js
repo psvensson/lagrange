@@ -21,6 +21,7 @@ import {
   ownerFactRows,
   readHint,
   readOwnerFact,
+  readQuorumOwnerFact,
 } from '../control-plane/control-plane-owner-fact-read.js';
 import {
   runtimeServiceReplicaBelongsToEntity,
@@ -145,7 +146,8 @@ function requireEntityServiceRowRead(identity) {
  */
 async function readEntityServiceRowsOwnerFact(gateway, identity, queryOptions) {
   const read = requireEntityServiceRowRead(identity);
-  return readOwnerFact(
+  const readFact = queryOptions.requireQuorum ? readQuorumOwnerFact : readOwnerFact;
+  return readFact(
     (tableName, sql, params, readOptions) =>
       gateway.readAuthoritativeRows(tableName, sql, params, readOptions),
     {

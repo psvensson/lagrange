@@ -6,6 +6,7 @@
 // operation_id by the one digest rule (absorbed from the coordinator's
 // REPLACE intent identity, which delegates here until it is deleted).
 import {createHash} from 'node:crypto';
+import {OperationType} from '../rebalancer/replica-operation-progress.js';
 import {PLACEMENT_OPERATION_ID_PREFIX, PLACEMENT_OPERATION_ID_SEPARATOR} from
   '../rebalancer/replica-placement-owner-constants.js';
 
@@ -52,7 +53,25 @@ function placementReplicaIdOf(operationId) {
     .digest(HASH_ENCODING).slice(0, ID_DIGEST_LENGTH);
 }
 
+function isCanonicalRuntimeTarget(targetNodeId) {
+  return typeof targetNodeId === 'string' && targetNodeId.length > 0 &&
+    targetNodeId === targetNodeId.trim();
+}
+
+// Include terminal rows. A competing placement can both start and finish
+// between the proposal's ledger observation and this command's apply.
+const RUNTIME_TARGET_CLAIMS = 'runtimeTargetClaims';
+function runtimeTargetClaimsDigest(entityId, targetNodeId, rows) {
+  const claims = rows.filter((row) => row.target_node_id === targetNodeId &&
+    (row.type === OperationType.ADD || row.type === OperationType.REPLACE))
+    .map((row) => JSON.stringify([row.operation_id, row.type, row.replica_id,
+      row.workflow_step, row.status, row.completed_at])).sort();
+  return createHash(HASH_ALGORITHM).update(JSON.stringify([entityId, targetNodeId, claims]))
+    .digest(HASH_ENCODING);
+}
+
 export {
+  RUNTIME_TARGET_CLAIMS, isCanonicalRuntimeTarget, runtimeTargetClaimsDigest,
   isPlacementOperationForPartition, placementOperationIdOf,
   placementOperationPositionOf, placementReplicaIdOf,
 };

@@ -1,3 +1,5 @@
+import {RUNTIME_TARGET_CLAIMS, isCanonicalRuntimeTarget} from
+  './partition-placement-admission-identity.js';
 import {readPartitionAppliedIndex} from './partition-committed-log.js';
 // Public entry: requestPlacementAdmission, requestPlacementHoldRelease, routePlacementAdmission, applyPlacementCommand.
 // Required collaborators: PartitionService (replica_operations-p1), buildPlacementCommand, decidePlacementAdmission, decideHoldRelease.
@@ -98,6 +100,16 @@ function proposePlacementCommand(service, command) {
     answerCollision: () => refusal(service, ERROR.BYTES)});
   if (prelude.state === PRELUDE.ANSWERED) return prelude.answer;
   const body = command.body;
+  if (command.type === PLACEMENT_ADMIT_TYPE &&
+      body.transitionKind === PLACEMENT_TRANSITION_KIND.RUNTIME_SERVICE &&
+      body.moves[0].type === OperationType.ADD) {
+    if (!isCanonicalRuntimeTarget(body.moves[0].targetNodeId)) {
+      return refusal(service, ERROR.TARGET);
+    }
+    if (!/^[a-f0-9]{64}$/.test(body.positions[RUNTIME_TARGET_CLAIMS])) {
+      return refusal(service, ERROR.BYTES);
+    }
+  }
   if (command.type === PLACEMENT_ADMIT_TYPE &&
       body.transitionKind === PLACEMENT_TRANSITION_KIND.PLACEMENT &&
       body.moves.some((move) => move.type === OperationType.REMOVE &&

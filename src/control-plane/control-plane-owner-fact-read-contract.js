@@ -44,6 +44,12 @@ const OWNER_FACT_UNAVAILABLE_REASON = Object.freeze({
   // The answer's witness does not echo the leader-qualified read this caller
   // asked for (a shared, rebuilt or unqualified answer).
   ANSWER_FOR_ANOTHER_REQUEST: 'owner_fact_answer_for_another_request',
+  // A linearizable read could not confirm leadership quorum within its bound.
+  QUORUM_UNAVAILABLE: 'owner_fact_quorum_unavailable',
+  // A linearizable read was cancelled via its AbortSignal.
+  READ_CANCELLED: 'owner_fact_read_cancelled',
+  // The store snapshot read did not reach the certified ReadIndex barrier.
+  BELOW_READ_INDEX_BARRIER: 'owner_fact_below_read_index_barrier',
 });
 const OWNER_FACT_UNAVAILABLE_REASONS = new Set(
   Object.values(OWNER_FACT_UNAVAILABLE_REASON));
@@ -53,15 +59,21 @@ const LEADER_READ_REQUEST_FIELD = 'leaderRead';
 const LEADER_READ_KIND = Object.freeze({
   LEADER_REQUIRED: 'leader_required',
   OWNER_FACT: 'owner_fact',
+  LINEARIZABLE_READ: 'linearizable_read',
 });
 // The receiver's refusal of a leaderRead field it cannot parse.
 const LEADER_READ_REQUEST_MALFORMED = 'leader_read_request_malformed';
 const LEADER_REQUIRED_READ = Object.freeze({
   kind: LEADER_READ_KIND.LEADER_REQUIRED,
 });
+const LINEARIZABLE_DEFAULT_READ = Object.freeze({
+  kind: LEADER_READ_KIND.LINEARIZABLE_READ,
+});
 // The fields of each leaderRead kind on the wire, and of an owner-fact floor.
 const LEADER_REQUIRED_READ_FIELDS = Object.freeze(['kind']);
 const OWNER_FACT_READ_FIELDS = Object.freeze(['kind', 'floor']);
+const TIMEOUT_MS_FIELD = 'timeoutMs';
+const LINEARIZABLE_READ_WITH_TIMEOUT_FIELDS = Object.freeze(['kind', TIMEOUT_MS_FIELD]);
 const FLOOR_FIELDS = Object.freeze(['partitionId', 'index', 'term']);
 
 function hasExactly(value, fields) {
@@ -91,6 +103,36 @@ function ownerFactReadOf(floor) {
     partitionId: floor.partitionId, index: floor.index, term: floor.term})});
 }
 
+function isPositiveSafeInt(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+/**
+ * The canonical quorum-backed linearizable read request shape.
+ * @param {Object} [options] - Optional `{timeoutMs}` positive safe integer.
+ * @return {Object|null} The frozen linearizable read request, or null if malformed.
+ */
+function linearizableReadOf(options = undefined) {
+  if (options === undefined) {
+    return LINEARIZABLE_DEFAULT_READ;
+  }
+  if (options === null || typeof options !== 'object') {
+    return null;
+  }
+  const keys = Object.keys(options);
+  if (keys.length === 0) {
+    return LINEARIZABLE_DEFAULT_READ;
+  }
+  if (keys.length === 1 && Object.hasOwn(options, TIMEOUT_MS_FIELD) &&
+      isPositiveSafeInt(options.timeoutMs)) {
+    return Object.freeze({
+      kind: LEADER_READ_KIND.LINEARIZABLE_READ,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+  return null;
+}
+
 /**
  * Parse the leaderRead field a receiver got (or a witness echoes).
  * @param {*} value - The leaderRead field.
@@ -101,8 +143,27 @@ function leaderReadOf(value) {
       hasExactly(value, LEADER_REQUIRED_READ_FIELDS)) {
     return LEADER_REQUIRED_READ;
   }
+  if (value?.kind === LEADER_READ_KIND.LINEARIZABLE_READ) {
+    if (hasExactly(value, LEADER_REQUIRED_READ_FIELDS)) {
+      return LINEARIZABLE_DEFAULT_READ;
+    }
+    if (hasExactly(value, LINEARIZABLE_READ_WITH_TIMEOUT_FIELDS) &&
+        isPositiveSafeInt(value.timeoutMs)) {
+      return Object.freeze({
+        kind: LEADER_READ_KIND.LINEARIZABLE_READ,
+        timeoutMs: value.timeoutMs,
+      });
+    }
+    return null;
+  }
   return value?.kind === LEADER_READ_KIND.OWNER_FACT &&
     hasExactly(value, OWNER_FACT_READ_FIELDS) ? ownerFactReadOf(value.floor) : null;
+}
+
+function echoesLinearizableRead(echo, read) {
+  const decided = leaderReadOf(echo);
+  return decided?.kind === LEADER_READ_KIND.LINEARIZABLE_READ &&
+    decided.timeoutMs === read.timeoutMs;
 }
 
 // Whether a witness echoes exactly the owner-fact read asked for (kind and
@@ -119,9 +180,17 @@ function echoesOwnerFactRead(echo, read) {
  * leader-required kind otherwise.
  * @param {Object|undefined} ownerFactFloor - readOwnerFact's typed floor
  *   {partitionId, index, term}.
+ * @param {Object} [quorumRead] - A quorum barrier instead of a local floor.
  * @return {Object} The frozen leaderRead field.
  */
-function leaderReadRequestOf(ownerFactFloor) {
+function leaderReadRequestOf(ownerFactFloor, quorumRead) {
+  if (quorumRead !== undefined) {
+    const read = leaderReadOf(quorumRead);
+    if (ownerFactFloor !== undefined || read?.kind !== LEADER_READ_KIND.LINEARIZABLE_READ) {
+      throw new TypeError(LEADER_READ_REQUEST_MALFORMED);
+    }
+    return read;
+  }
   if (ownerFactFloor === undefined) {
     return LEADER_REQUIRED_READ;
   }
@@ -180,12 +249,32 @@ function ownerFactPointRefusal(witness, read) {
  *   leaderRead, optionally with expectedReplica.
  * @return {string|null} An OWNER_FACT_UNAVAILABLE_REASON, or null.
  */
+function linearizableReadWitnessRefusal(witness, read) {
+  if (!echoesLinearizableRead(witness.leaderRead, read)) {
+    return OWNER_FACT_UNAVAILABLE_REASON.ANSWER_FOR_ANOTHER_REQUEST;
+  }
+  if (witness.linearizable !== true || !isPosition(witness.certifiedReadIndex) ||
+      !isPosition(witness.term)) {
+    return OWNER_FACT_UNAVAILABLE_REASON.QUORUM_UNAVAILABLE;
+  }
+  if (!isPosition(witness.appliedIndex) ||
+      witness.appliedIndex < witness.certifiedReadIndex) {
+    return OWNER_FACT_UNAVAILABLE_REASON.BELOW_READ_INDEX_BARRIER;
+  }
+  return null;
+}
+
 function leaderReadWitnessRefusal(witness, {partitionId, read}) {
   if (!isValidLeaderReadAuthorityWitness(witness, partitionId)) {
     return OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER;
   }
-  return read.kind === LEADER_READ_KIND.OWNER_FACT ?
-    ownerFactPointRefusal(witness, read) : null;
+  if (read.kind === LEADER_READ_KIND.OWNER_FACT) {
+    return ownerFactPointRefusal(witness, read);
+  }
+  if (read.kind === LEADER_READ_KIND.LINEARIZABLE_READ) {
+    return linearizableReadWitnessRefusal(witness, read);
+  }
+  return null;
 }
 
 /**
@@ -221,6 +310,7 @@ export {
   leaderReadOf,
   leaderReadRequestOf,
   leaderReadWitnessRefusal,
+  linearizableReadOf,
   ownerFactFailureReasonOf,
   ownerFactReadOf,
   publishedLeaderGapOf,

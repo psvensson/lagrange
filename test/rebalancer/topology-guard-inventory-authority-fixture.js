@@ -870,6 +870,7 @@ export {
   RUNTIME_SERVICE,
   RUNTIME_SERVICE_ID,
   SERVICES_PARTITION_ID,
+  buildPlannerAddRequest,
   buildRuntimeOccupantRow,
   initializeGuardEnvironment,
   isGuardOwnerRpc,

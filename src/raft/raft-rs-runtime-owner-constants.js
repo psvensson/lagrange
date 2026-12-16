@@ -60,6 +60,7 @@ const CORE_OPERATION = Object.freeze({
   POLL_READY: 'poll_ready',
   TICK_AND_POLL_READY: 'tick_and_poll_ready',
   ADVANCE_APPEND: 'advance_append',
+  READ_INDEX: 'read_index',
 });
 const RUNTIME_COMMAND = Object.freeze({
   READ_STATUS: 'read-status',
@@ -77,6 +78,7 @@ const RUNTIME_COMMAND = Object.freeze({
   READ_COMMITTED_MEMBERSHIP: 'read-committed-membership',
   PROPOSE_MEMBERSHIP_TRANSITION: 'propose-membership-transition',
   PROPOSE_BATCH: 'propose-batch',
+  READ_INDEX: 'read-index',
 });
 const RUNTIME_EVENT = Object.freeze({
   TERM_CHANGE: RAFT_EVENT.TERM_CHANGE,
@@ -128,6 +130,7 @@ const RUNTIME_PHASE = Object.freeze({
   ADMISSION: 'admission',
   PROGRESS_PROBE: 'progress-probe',
   LEADERSHIP_TRANSFER: 'leadership-transfer',
+  READ_INDEX: 'read-index',
   // The bootstrap membership the port was handed failed the stamp validator
   // (absent, or invalid): the port does not open.
   STAMP_VALIDATION: 'bootstrap-stamp-validation',

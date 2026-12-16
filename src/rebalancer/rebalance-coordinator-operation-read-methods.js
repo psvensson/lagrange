@@ -470,11 +470,12 @@ class RebalanceCoordinatorOperationReadMethods {
    * hold, retired REPLACE-source check). READY or UNAVAILABLE; rows only
    * through ownerFactEntityServiceRows.
    * @param {Object} identity - {entityType, entityId}.
+   * @param {boolean} [requireQuorum] - Fresh placement effect check.
    * @return {Promise<Object>} The readOwnerFact answer.
    */
-  readEntityServiceOwnerFact({entityType, entityId}) {
+  readEntityServiceOwnerFact({entityType, entityId}, requireQuorum = false) {
     return readEntityServiceRowsOwnerFact(this.controlPlaneSystemTableGateway,
-      {entityType, entityId}, CONTROL_PLANE_QUERY_OPTIONS);
+      {entityType, entityId}, {...CONTROL_PLANE_QUERY_OPTIONS, requireQuorum});
   }
 
   /**

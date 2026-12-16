@@ -31,7 +31,8 @@ import {buildRuntimeServiceTargetClaimKey} from
 import {PLACEMENT_DISPATCH_HOLD, PLACEMENT_MOVE_TYPE, PLACEMENT_OUTCOME,
   PLACEMENT_REFUSAL as REFUSAL, PLACEMENT_TRANSITION_KIND as KIND} from
   '../rebalancer/replica-placement-owner-constants.js';
-import {placementOperationIdOf, placementReplicaIdOf} from
+import {placementOperationIdOf, placementReplicaIdOf,
+  RUNTIME_TARGET_CLAIMS, runtimeTargetClaimsDigest} from
   './partition-placement-admission-identity.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 
@@ -366,8 +367,25 @@ function placementContentionRefusal(statement, census) {
     capacityRefusal(statement, census);
 }
 
+const TARGET_HISTORY_SQL = 'SELECT operation_id, type, target_node_id, replica_id, ' +
+  'workflow_step, status, completed_at ' +
+  `FROM ${TABLE} WHERE entity_type = ? AND entity_id = ? AND target_node_id = ?`;
+
+function runtimeClaimsRefusal(db, statement) {
+  const move = statement.moves[0];
+  // Proposal ingress requires the condition. Replay of a historical log
+  // entry must still evaluate exactly the conditions in its committed bytes.
+  if (statement.transitionKind !== KIND.RUNTIME_SERVICE || move.type !== OperationType.ADD ||
+      !Object.hasOwn(statement.positions, RUNTIME_TARGET_CLAIMS)) return null;
+  const rows = sqliteConnectionState(db).statement(TARGET_HISTORY_SQL)
+    .all(statement.entityType, statement.entityId, move.targetNodeId);
+  return runtimeTargetClaimsDigest(statement.entityId, move.targetNodeId, rows) ===
+    statement.positions[RUNTIME_TARGET_CLAIMS] ? null : refused(REFUSAL.RUNTIME_CLAIMS_CHANGED);
+}
+
 function admissionRefusal(db, statement, census) {
-  return placementContentionRefusal(statement, census) ?? claimRefusal(db, statement);
+  return placementContentionRefusal(statement, census) ?? runtimeClaimsRefusal(db, statement) ??
+    claimRefusal(db, statement);
 }
 
 function admissionMetadataOf(command, statement, move) {
