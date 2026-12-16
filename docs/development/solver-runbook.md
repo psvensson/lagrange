@@ -11,6 +11,72 @@ no policy and no second boot sequence: the load order is owned by
 generated CLI reference by
 [`solve-commands.md`](../steering/generated/solve-commands.md).
 
+## Test a change and publish safely
+
+**Start with one coherent change.** Work from current main in an isolated
+worktree when other work is pending. A push proves the entire unpublished
+range. Keep independent work off a blocked branch. If the runner itself
+needs a fix, prove it against its predecessor in a small range before
+depending on it in a large one. Keep coupled changes and their tests together.
+
+| Goal | Shortest useful check |
+| --- | --- |
+| Reproduce a failure | Run the exact failing file with its original inputs. Preserve the first failure. |
+| Check a repair | Run that file and the affected callers or controls together. Include the case that failed. |
+| See what a push would cover | Preview the committed range below. Check the base, file count, interaction witnesses and live obligations. |
+| Publish | After independent review and within destination authority, run [the publisher](#publish-and-git-exceptions) once. Use the [docs-only PR route](#documentation-only-publication) for eligible prose. |
+
+Use the [lab locks and thermal controls](home-lab.md#sharing-the-lab-between-agents-and-projects)
+for execution. For example, to check worker admission and its caller on an
+authorized controller, run the following under its lock. Scope the two
+settings to this small diagnostic command only. For broader checks, let
+the [lab scheduler](home-lab.md#split-a-run-over-authorized-lab-hosts)
+distribute the work. `npm test` selects by change and ignores file names.
+
+```sh
+LAGRANGE_PLACEMENT=local LAGRANGE_RETRY_FAILED_ONCE=0 npm run test:file -- \
+  test/scripts/worker-thermal-supervision.test.js test/scripts/run-test-files.test.js
+```
+
+From the clean committed candidate, preview without starting tests or pushing.
+
+```sh
+git status --short --branch &&
+  changes=$(git status --porcelain) && test -z "$changes" &&
+  git fetch origin main &&
+  base=$(git rev-parse FETCH_HEAD) &&
+  git merge-base --is-ancestor "$base" HEAD &&
+  git diff --stat "$base"..HEAD &&
+  LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --explain
+```
+
+Stop on a dirty candidate, divergence or a printed refusal. Read the output
+even on exit zero. The preview ends before the predecessor union. A proof
+machinery change can add tests or a live run from the base. Inspect an
+unexpectedly large range before spending lab time. A narrower comparison
+helps diagnosis only. Let the publisher resolve the real remote base and
+run the complete gate. Avoid paying for the same gate as a rehearsal.
+
+**If execution stalls or fails**, identify the last stage in the publisher
+log. A quiet test stage captures output per command. Check
+`node scripts/lab.js fleet` and locate the matching HEAD under
+`test-output/publish-worktrees/`. Inside that temporary checkout,
+`test-output/reports/test-results.ndjson` can show local progress.
+Nested tests can add rows. Check the planned files and attempts in
+`test-output/reports/execution-report.json` for the matching candidate.
+The publisher removes the checkout on exit. For a failed gate,
+preserve `test-output/push-gate/<sha>/` before another attempt can
+replace it. Inspect the first failed command and both output streams.
+Separate failures from missing verdicts. A passed retry cannot clear a
+demonstrated safety failure. Follow [proof custody](home-lab.md#proof-coordination-and-custody)
+and the [continuation rules](#publication-and-continuation) before resuming.
+Predecessor execution does not resume a partial union through
+`--rerun-outstanding`.
+
+Record the base, head, first failure or receipt, hosted gate result and
+remaining work. A focused pass, a push to main and release qualification
+are [separate claims](../../test/guidelines/release-gate.md#separate-acceptance-claims).
+
 ## Complete Quest Example
 
 First choose the [direct or Quest route](../steering/workflow-guidelines/solver-quests.md#choosing-the-unit).
@@ -206,9 +272,8 @@ link and generated-consistency checks, required independent review, and ordinary
 GitHub required checks and merge controls. Existing task and destination authority
 still governs the action. Record the merged SHA and the actual check outcomes.
 
-The current `npm run publish` has no documentation-only mode: it runs runtime
-gates and can schedule remaining corpus work. The PR route satisfies the scoped
-documentation policy without invoking that extra runtime work. It does not
+The current `npm run publish` still runs the static stages for an inert range.
+Use the PR route for the scoped documentation proof. It does not
 bypass a required check, authorize a different execution substrate, or create
 or transfer a runtime/corpus receipt. Accompanying executable behavior or
 acceptance-predicate changes retain their own proof and publication requirements.
@@ -250,10 +315,15 @@ Independent CI runs on GitHub-hosted machines for PRs and pushes to main.
 Only the local controller initiates lab work. A range that changes the proof
 machinery is proved under its predecessor by the change proof wherever it runs:
 the local exact-head publication gate and hosted `npm run check:daily` each take
-the predecessor from their own range's base, and its runner executes locally,
-without lab placement. Ordinary PRs retain independent hosted CI. After a
-successful push, the publisher can still record the tested SHA if a later commit
-advanced main and the SHA is on its first-parent history. The publication result
+the predecessor from their own range's base. For local publication,
+`predecessor placement active` means the execution closure matched the
+base and the runner can distribute work. A changed execution closure keeps
+the base runner local. Ordinary PRs retain independent hosted CI.
+
+### Publication and continuation
+
+After a successful push, the publisher can still record the tested SHA if a
+later commit advanced main and the SHA is on its first-parent history. The publication result
 continues to report that the tip advanced.
 
 The publisher publishes a fast-forward of origin/main only: when origin/main
@@ -315,8 +385,8 @@ changes a path in `PROOF_MACHINERY_RULES` is proved under its predecessor
 validation over the candidate's checkout, never an automatic whole corpus. An
 explicit `LAGRANGE_PUSH_FULL_CORPUS=1` adds the whole corpus. Every file in a known plan runs regardless of
 its size or duration. The stage prints its decision and reasons. Unknown impact refuses integration
-until the selector can establish scope. Every test execution of the gate (the change proof's cone and the whole corpus
-alike) and of the detached local corpus (`--post-merge`) is retained under the git common directory
+until the selector can establish scope. The ordinary change proof,
+whole corpus and detached local corpus (`--post-merge`) use continuation under the Git common directory
 (`lagrange-corpus-continuation/<sha>-<key>`, the key binding the environment and
 the planned files): the runner appends each file's verdict as it settles (and again with all
 attempts after each in-run retry, relayed across placed lab shards too), so a
@@ -355,8 +425,11 @@ continued file past its automatic re-run budget. A changed environment, 24
 hours of age or a range that changes the continuation's own owners runs the
 unit whole. A release-specific refusal still
 requires its applicable release receipt. The proof authority validates every
-full-corpus report before the gate allows the push. Incomplete runs and files
-that passed only on retry leave the remote main ref at its predecessor.
+full-corpus report before the gate allows the push. A missing required
+verdict blocks admission. The execution report validator can admit a
+qualified retry when its caller requests that policy. Check the original
+failure and the [custody requirements](home-lab.md#proof-coordination-and-custody)
+even when the command exits successfully.
 
 The full gate runs the duplication ratchet before the corpus. A scoped plan
 also runs it when package inputs change. On ordinary source changes the
@@ -364,9 +437,10 @@ comprehensive static qualification command (`npm run test:static`) scans both
 `test` and `src+scripts`. Standalone whole-tree ratchet commands also run both
 checks. Activation requires a demonstrated nightly static run.
 
-The current publisher can then start a detached remainder-corpus run placed
-across local/lab machines; the next publish
-reports a recorded red result first (`publish: !!! the local corpus was RED`).
+A normal push does not start a detached remainder-corpus run.
+The publisher can report an older local corpus failure
+(`publish: !!! the local corpus was RED`). Check the SHA in that message.
+Explicit post-merge execution has its own scope and evidence.
 This behavior is subject to the authorized substrate and
 [proof coordination and custody](home-lab.md#proof-coordination-and-custody)
 requirements. A process exit or receipt file alone does not establish every

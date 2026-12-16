@@ -50,6 +50,7 @@ clean-candidate checks, fast-forward-only publication and GitHub post-merge proo
 | The owner of a concern | [`router.md`](docs/steering/router.md) |
 | Quest rules and guardrails | [`solver-quests.md`](docs/steering/workflow-guidelines/solver-quests.md) |
 | Examples, Git, recovery, component commands | [`solver-runbook.md`](docs/development/solver-runbook.md) |
+| Focused testing, gate preview and failure recovery | [Test a change and publish safely](docs/development/solver-runbook.md#test-a-change-and-publish-safely) |
 | Available project commands | `npm run commands` |
 | Open epics and quests | `node scripts/solve.js board` |
 
