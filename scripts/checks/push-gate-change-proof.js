@@ -67,9 +67,10 @@ import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
   TEST_EXECUTION_OBLIGATION, buildExecutionReport, describeCheckout, openExecutionSections,
-  readExecutionRuns, writeExecutionReport,
+  RETRY_POLICY, executionReportProblems, readExecutionRuns, readGateSections, writeExecutionReport,
 } from '../test-execution-report.js';
 
+const arraySome = Function.call.bind(Array.prototype.some);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
@@ -518,10 +519,17 @@ export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, pl
     writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), report);
     if (fullCorpus && status === EXIT_SUCCESS) {
       validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
+    } else if (status === EXIT_SUCCESS && !continued && !deltaContinued &&
+        (arraySome(report.runs, (run) => !run.complete) ||
+        arraySome(readGateSections(sections), (entry) => entry.placed === true))) {
+      const checked = executionReportProblems(report, {sha, tree: checkout.tree,
+        requiredFiles: planTestPaths(plan), retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+        allowPlacement: true});
+      if (checked.problems.length > 0) throw new Error(JSON.stringify(checked.problems[0]));
     }
   } catch (error) {
     process.stderr.write(`${LOG_PREFIX} ${LABEL_REPORT_UNWRITTEN} ${error.message}${NEWLINE}`);
-    if (fullCorpus && status === EXIT_SUCCESS) return EXIT_FAILURE;
+    if (status === EXIT_SUCCESS) return EXIT_FAILURE;
   }
   return status;
 }

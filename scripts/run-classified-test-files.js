@@ -476,7 +476,7 @@ function createBatchGate({env, write, sources, sleep, reservation}) {
     }
     if (admitWorker) return admitWorker();
     const result = waitForThermalHeadroom({env, sleep,
-      read: () => readThermalHeadroom(sources),
+      read: () => readThermalHeadroom({...sources, publisher: true}),
       log: (line) => write(`${line}${NEWLINE}`)});
     const once = stringCollectionHas(THERMAL_ONCE_OUTCOMES, result.outcome);
     if (!once || !announced) write(`${formatThermalOutcome(result)}${NEWLINE}`);
@@ -697,7 +697,6 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
       planCosts: (planned) => withRequirements(estimateFileCosts(
         planClassifiedTestFiles(root, planned), lastResultsRoots(root)), prepared.requires),
       runLocal,
-      lastGreen: (file) => readLastResult(lastResultsRoots(root), file) !== null,
     }), ...options.placement});
   } catch (error) {
     if (!(error instanceof PlacementRefusal)) throw error;

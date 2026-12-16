@@ -388,7 +388,7 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say
   report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
   return report.executionReportProblems(execution, {sha,
     tree, retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
-    requiredFiles: tests}).problems;
+    requiredFiles: tests, allowPlacement: true}).problems;
 }
 
 /**

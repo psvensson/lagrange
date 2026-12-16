@@ -1,9 +1,6 @@
-// The retention and continuation of test executions (execution-obligation-
-// continuation), for every surface that runs test files. Same-SHA continuation
-// re-runs only outstanding files (refusing any failed non-test obligation); for
-// non-receipt-minting units (`allowDelta: true`), corrected-candidate delta
-// continuation re-runs affected/outstanding files while reusing verified
-// unaffected passing files with exact commit/tree/run/digest provenance.
+// Resume only outstanding files on the same SHA after all non-test obligations pass.
+// Non-receipt units can also rerun affected files on a corrected commit when
+// the unaffected results have verified commit, tree, run and digest provenance.
 
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -67,6 +64,9 @@ const SIGNAL_EXIT_BASE = 128;
 
 // Files that decide and carry out a continuation; ranges changing one cannot use it.
 const CONTINUATION_OWNERS = Object.freeze([
+  'scripts/test-execution-thermal.js', 'scripts/lab/placement-batches.js',
+  'scripts/checks/wait-for-thermal-headroom.js',
+  'scripts/lab/probe.js', 'scripts/run-classified-test-files.js',
   'scripts/test-execution-report.js', 'scripts/test-execution-continuation.js',
   'scripts/test-execution-retention.js', 'scripts/test-execution-sections.js',
   'scripts/test-execution-delta.js', 'scripts/test-dispatch-gate.js',

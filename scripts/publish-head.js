@@ -3,10 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
-
-import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {fileURLToPath} from 'node:url';
 
+import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
 import {PROOF_SCOPE_PATH, WORKSPACE_INJECTION_ENV} from './checks/change-selection-constants.js';
 import {prepareProofCheckout} from './checks/proof-checkout-preparation.js';
@@ -24,7 +23,7 @@ import {LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile, failedExec
 import {CONTROLLER_RESERVATION_KIND, CONTROLLER_RESERVATION_OUTCOME,
   CONTROLLER_RESERVATION_REFUSAL_EXIT, acquireExclusiveControllerLease, formatReservationOutcome}
   from './lab/controller-reservation.js';
-import {HEADROOM, THERMAL_REFUSAL_EXIT, formatThermalOutcome, waitForThermalHeadroom}
+import {HEADROOM, PUBLISHER, THERMAL_REFUSAL_EXIT, formatThermalOutcome, waitForThermalHeadroom}
   from './checks/wait-for-thermal-headroom.js';
 import {resolveThermalConcurrency, runSupervisedSync} from './checks/thermal-watchdog.js';
 import {LANE_JOBS_CAP_ENV} from './checks/test-resource-classification-constants.js';
@@ -423,7 +422,7 @@ function verifyGateCheckoutIntegrity(root, worktree, head, dependencyLinks) {
 function gateExactHead(run, root, worktree, head, remoteBefore, args,
   reservationEnv = {}, thermalReading = null) {
   const dependencyLinks = linkWorkspaceDependencies(root, worktree);
-  const gateEnv = {...firstPublicationGateEnvironment(), ...reservationEnv};
+  const gateEnv = {...firstPublicationGateEnvironment(), ...reservationEnv, [PUBLISHER]: head};
   const laneCap = resolveThermalConcurrency({reading: thermalReading,
     defaultMax: CONTROLLER_LANE_CAP.UNMEASURED, measuredMax: CONTROLLER_LANE_CAP.MEASURED});
   if (gateEnv[LANE_JOBS_CAP_ENV] === undefined && laneCap < CONTROLLER_LANE_CAP.UNMEASURED) {

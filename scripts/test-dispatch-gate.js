@@ -382,7 +382,7 @@ function createPeriodicDispatchGate({
     const result = await waitForThermalHeadroomAsync({
       env: thermalEnv,
       ...(thermalSleep ? {sleep: thermalSleep} : {}),
-      read: () => readThermalHeadroom(thermalSources),
+      read: () => readThermalHeadroom({...thermalSources, publisher: true}),
       log,
     });
     const once = stringCollectionHas(THERMAL_ONCE_OUTCOMES, result.outcome);

@@ -31,6 +31,7 @@
  * module, so the runner, the producers and the authority can all hold it.
  */
 
+import {THERMAL_SECTION, coveredThermalStop} from './test-execution-thermal.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -222,6 +223,7 @@ function readSectionLines(file) {
 }
 
 function sectionFields(section, run) {
+  if (section.kind === THERMAL_SECTION) return {thermalStop: section};
   if (section.kind === SECTION_KIND.START) {
     return {
       checkout: section.checkout ?? null, argv: section.argv ?? [],
@@ -418,14 +420,16 @@ function runCheckoutProblem(run, sha) {
 
 // Every run, complete or cut short, forgiven or not, is checked for where it
 // ran: a forgiven run is forgiven its failure, never its identity.
-function runProblems(runs, sha, continuation) {
+function runProblems(report, sha, continuation, allowPlacement) {
+  const {runs} = report;
   const problems = [];
   for (const run of runs) {
     if (!continuation.allowedPriorRuns.has(run?.runId)) {
       problems.push(...runCheckoutProblem(run, sha));
     }
     if (run?.complete !== true) {
-      if (!continuation.forgivenRuns.has(run?.runId)) {
+      if (!continuation.forgivenRuns.has(run?.runId) &&
+          !(allowPlacement && coveredThermalStop(run, report))) {
         problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
       }
       continue;
@@ -610,7 +614,8 @@ function summaryOf(report, qualification, continuation, inSubject) {
  *   qualification: Object[], summary: Object|null}}
  */
 function executionReportProblems(report, {sha, tree, identity = null,
-  retryPolicy = RETRY_POLICY.REFUSE, requiredFiles = [], allowDelta = false} = {}) {
+  retryPolicy = RETRY_POLICY.REFUSE, requiredFiles = [], allowDelta = false,
+  allowPlacement = false} = {}) {
   const shape = shapeProblems(report);
   if (shape.length > 0) return {problems: shape, qualification: [], summary: null};
   const inSubject = inSubjectCheckout(sha);
@@ -620,7 +625,7 @@ function executionReportProblems(report, {sha, tree, identity = null,
     problems: [
       ...candidateProblems(report.candidate, {sha, tree, identity}),
       ...commandProblems(report.commands, continuation),
-      ...runProblems(report.runs, sha, continuation),
+      ...runProblems(report, sha, continuation, allowPlacement),
       ...continuation.problems,
       ...corpus.problems,
     ],

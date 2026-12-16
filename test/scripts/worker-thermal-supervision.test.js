@@ -504,7 +504,7 @@ test('actual generated shell protects graph and runner before invoking their pro
   assert.ok(!lost.stdout.includes(FILE));
 });
 
-test('thermal refusal preserves prior outcomes and routes only unfinished files', async () => {
+test('sensor loss keeps the red verdict and blocks uncertain transfers', async () => {
   const files = Array.from({length: 12}, (_, i) => 'test/f' + i + '.test.js');
   let assigned;
   const local = [];
@@ -525,11 +525,11 @@ test('thermal refusal preserves prior outcomes and routes only unfinished files'
       return planned.includes(assigned[1]) ? 9 : 0;
     },
   });
-  assert.equal(status, 9);
+  assert.equal(status, 1, 'the remote failure is final');
   assert.ok(assigned.length > 2);
-  assert.ok(lines.includes('placement: host-thermal-unfit cold'));
+  assert.ok(!lines.includes('placement: host-thermal-unfit cold'), 'sensor loss is not heat');
   assert.ok(!local.flat().includes(assigned[0]));
-  assert.deepEqual(local.slice(1), [[assigned[1]], assigned.slice(2)]);
+  assert.deepEqual(local.slice(1), []);
 });
 
 test('the actual SSH stop trap interrupts namespace init before handlers exist', async (t) => {

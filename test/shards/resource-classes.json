@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3098,
+    "ordinary": 3100,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3126,
-  "digest": "fnv1a32-3d3911dc",
+  "censusSize": 3128,
+  "digest": "fnv1a32-7c515a9e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2700,6 +2700,7 @@
     "test/scripts/complexity-ratchet-closure.test.js": "ordinary",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "ordinary",
     "test/scripts/controller-reservation.test.js": "ordinary",
+    "test/scripts/controller-temperature.test.js": "ordinary",
     "test/scripts/daily-change-selection.test.js": "ordinary",
     "test/scripts/delta-continuation-acceptance.test.js": "ordinary",
     "test/scripts/dependency-policy-authority.test.js": "ordinary",
@@ -2731,6 +2732,7 @@
     "test/scripts/incremental-release-proof.test.js": "ordinary",
     "test/scripts/install-git-hooks-stdout-purity.test.js": "ordinary",
     "test/scripts/inventory-ordinal-segments.test.js": "ordinary",
+    "test/scripts/lab-batch-continuity.test.js": "ordinary",
     "test/scripts/lab-census-benchmark-evidence-custody.test.js": "ordinary",
     "test/scripts/lab-evidence-report.test.js": "ordinary",
     "test/scripts/lab-fleet-discovery.test.js": "ordinary",

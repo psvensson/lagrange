@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
-    "test-infrastructure": 197,
+    "test-infrastructure": 199,
     "transactions": 19,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3126,
-  "digest": "fnv1a32-76be6aea",
+  "censusSize": 3128,
+  "digest": "fnv1a32-80e8f3d6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-46f04e02",
+  "observationDigest": "fnv1a32-7dcfe167",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2720,6 +2720,7 @@
     "test/scripts/complexity-ratchet-closure.test.js": "test-infrastructure",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "test-infrastructure",
     "test/scripts/controller-reservation.test.js": "test-infrastructure",
+    "test/scripts/controller-temperature.test.js": "test-infrastructure",
     "test/scripts/daily-change-selection.test.js": "test-infrastructure",
     "test/scripts/delta-continuation-acceptance.test.js": "test-infrastructure",
     "test/scripts/dependency-policy-authority.test.js": "test-infrastructure",
@@ -2751,6 +2752,7 @@
     "test/scripts/incremental-release-proof.test.js": "test-infrastructure",
     "test/scripts/install-git-hooks-stdout-purity.test.js": "test-infrastructure",
     "test/scripts/inventory-ordinal-segments.test.js": "test-infrastructure",
+    "test/scripts/lab-batch-continuity.test.js": "test-infrastructure",
     "test/scripts/lab-census-benchmark-evidence-custody.test.js": "test-infrastructure",
     "test/scripts/lab-evidence-report.test.js": "test-infrastructure",
     "test/scripts/lab-fleet-discovery.test.js": "test-infrastructure",
@@ -5004,7 +5006,9 @@
         "test/distributed/config"
       ],
       "env": [
-        "LAGRANGE_PROBE"
+        "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/bootstrap/system-partition-classification-owner.test.js": {
@@ -9836,7 +9840,12 @@
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
-        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -9847,6 +9856,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "PATH",
         "XDG_CONFIG_HOME"
       ]
@@ -10004,7 +10015,12 @@
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
-        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -10015,6 +10031,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -10199,6 +10217,10 @@
       ],
       "directories": [
         "data"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/distributed/harness/__tests__/comparative-benchmark-runner-lab-hosts.test.js": {
@@ -10267,7 +10289,12 @@
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
-        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -10277,6 +10304,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "PATH",
         "XDG_CONFIG_HOME"
       ]
@@ -11443,7 +11472,12 @@
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
-        "test/distributed/harness/container-memory-working-set.js"
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts"
@@ -11451,6 +11485,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -12306,7 +12342,12 @@
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
-        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -12317,6 +12358,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -12702,6 +12745,7 @@
         "scripts/checks/test-resource-classification-constants.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -12717,6 +12761,7 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -12744,7 +12789,12 @@
         "test/distributed/scenarios/public-path-baseline-helpers.js",
         "test/distributed/scenarios/table-bootstrap-core-helpers.js",
         "test/distributed/scenarios/table-distribution-helpers-distribution-query.js",
-        "test/distributed/scenarios/table-distribution-helpers-load-node-planning.js"
+        "test/distributed/scenarios/table-distribution-helpers-load-node-planning.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "architecture",
@@ -12769,6 +12819,8 @@
         "LAGRANGE_CAPTURE_LOGS",
         "LAGRANGE_DEBUG_LOGS",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV",
         "TAP",
@@ -12858,7 +12910,12 @@
         "test/distributed/run.js",
         "test/distributed/scenarios/table-bootstrap-core-helpers.js",
         "test/distributed/scenarios/table-distribution-helpers-distribution-query.js",
-        "test/distributed/scenarios/table-distribution-helpers-load-node-planning.js"
+        "test/distributed/scenarios/table-distribution-helpers-load-node-planning.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "examples/call-binding-account-summary",
@@ -12873,6 +12930,8 @@
         "LAGRANGE_CAPTURE_LOGS",
         "LAGRANGE_DEBUG_LOGS",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -27692,6 +27751,10 @@
       ],
       "directories": [
         "scripts/checks"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/rebalancer/formation-seven-node-bottlenecks.test.js": {
@@ -30826,6 +30889,10 @@
       ],
       "directories": [
         "scripts/checks"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/rebalancer/runtime-service-target-claim.test.js": {
@@ -32006,6 +32073,10 @@
       ],
       "directories": [
         "scripts/checks"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/runtime/movielens-affinity-demo-wiring.test.js": {
@@ -32576,6 +32647,10 @@
         "test/runtime/pgwire-protocol-ordering.test.js",
         "test/scripts/run-test-files.test.js",
         "test/solve/commands.test.js"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/action-authority.test.js": {
@@ -32600,6 +32675,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/npm-runtime-process.js",
@@ -32618,6 +32694,7 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -32646,6 +32723,8 @@
         "CFG",
         "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV"
       ]
@@ -32714,6 +32793,7 @@
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/inventory-ordinal-segments.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/proof-authority.js",
@@ -32740,6 +32820,7 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/INDEX.md",
         "src/admin/admin-authoritative-repair-policy.js",
@@ -32784,6 +32865,8 @@
         "CFG",
         "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV"
       ]
@@ -33143,6 +33226,10 @@
         "data/releases",
         "solve/quests",
         "src/test-helpers"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/certification-verdict.test.js": {
@@ -33170,6 +33257,11 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -33183,6 +33275,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33203,6 +33297,11 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -33216,6 +33315,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33250,6 +33351,11 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -33263,6 +33369,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33807,6 +33915,8 @@
       "env": [
         "CFG",
         "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV"
       ]
@@ -33864,7 +33974,9 @@
         "test"
       ],
       "env": [
-        "LAGRANGE_PROBE"
+        "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/controller-reservation.test.js": {
@@ -33886,6 +33998,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -33903,8 +34016,14 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "test/address/address-manager.test.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -33923,10 +34042,22 @@
         "LAB_LOCK_DIR",
         "LAGRANGE_CONTROLLER_WINDOW_TOKEN",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "PATH",
         "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
+      ]
+    },
+    "test/scripts/controller-temperature.test.js": {
+      "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/daily-change-selection.test.js": {
@@ -33948,7 +34079,12 @@
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/release/project-hardening-contracts.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
@@ -33967,6 +34103,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33994,6 +34132,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -34009,11 +34148,17 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/scripts/change-selection-taxonomy.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
@@ -34031,6 +34176,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34124,6 +34271,10 @@
       ],
       "directories": [
         "src"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/eslint-value-or-promise-selector.test.js": {
@@ -34247,7 +34398,9 @@
         "test/solve"
       ],
       "env": [
-        "LAGRANGE_PROBE"
+        "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/exact-election-evidence-same-turn-model-contract.test.js": {
@@ -34277,6 +34430,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -34293,10 +34447,16 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
@@ -34315,6 +34475,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "TAP_TIMEOUT",
         "XDG_CONFIG_HOME"
       ]
@@ -34367,7 +34529,9 @@
         "LAGRANGE_AFFINITY_DEMO_STOP_DEADLINE_MS",
         "LAGRANGE_CENSUS_COVERAGE_DIR",
         "LAGRANGE_PLACEMENT",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
         "LAGRANGE_TEST_MAX_OLD_SPACE_MB",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "NODE_OPTIONS",
         "NODE_V8_COVERAGE",
         "PATH"
@@ -34492,7 +34656,12 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/run.js"
+        "test/distributed/run.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts",
@@ -34504,6 +34673,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34630,6 +34801,10 @@
         "src",
         "src/test-helpers",
         "test"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/import-graph-repository-boundary.test.js": {
@@ -34685,6 +34860,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -34701,11 +34877,17 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/convergence-probes.txt",
         "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json",
@@ -34727,6 +34909,8 @@
         "APPDATA",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_PROOF_REMOTE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34744,6 +34928,75 @@
     "test/scripts/inventory-ordinal-segments.test.js": {
       "files": [
         "src/query/partition-resolver.js"
+      ]
+    },
+    "test/scripts/lab-batch-continuity.test.js": {
+      "files": [
+        ".taprc",
+        "CHANGELOG.md",
+        "dependency-cruiser.config.cjs",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/helper-import-closure.js",
+        "scripts/checks/impact-proof-cone-constants.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-checkout-preparation.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-batches.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
+        "scripts/test-machine-factor.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
+        "test/shards/impact-contracts.json",
+        "test/shards/primary-classes.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "examples/service-data-affinity",
+        "scripts",
+        "scripts/checks",
+        "scripts/lab",
+        "solve/quests",
+        "src",
+        "src/test-helpers"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
+        "XDG_CONFIG_HOME"
       ]
     },
     "test/scripts/lab-census-benchmark-evidence-custody.test.js": {
@@ -34785,7 +35038,12 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/container-memory-working-set.js",
         "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/scaleout-series-experiments.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "data/tidb-comparison",
@@ -34799,6 +35057,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34823,6 +35083,10 @@
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
         "solve/quests"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/lab-fleet-discovery.test.js": {
@@ -34855,6 +35119,11 @@
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
         "test/distributed/run.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -34868,6 +35137,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "NVM_DIR",
         "PATH",
         "XDG_CONFIG_HOME"
@@ -34882,6 +35153,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -34891,8 +35163,16 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
-        "test/address/address-round-trip.property.test.js"
+        "test/address/address-round-trip.property.test.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts"
@@ -34900,6 +35180,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34921,6 +35203,11 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -34932,6 +35219,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34949,7 +35238,12 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js"
+        "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts"
@@ -34958,6 +35252,8 @@
         "APPDATA",
         "GIT_DIR",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34995,6 +35291,7 @@
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -35012,10 +35309,16 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
@@ -35039,6 +35342,8 @@
         "CORPUS_GATE_SEQUENCE_STATE",
         "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "NODE_OPTIONS",
         "PATH",
@@ -35244,6 +35549,8 @@
       "env": [
         "CFG",
         "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "MODEL_TLC_EXPECTED_OUTCOMES",
         "PATH",
@@ -35261,6 +35568,8 @@
       "env": [
         "CFG",
         "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "PATH",
         "SYS_ROOT_ENV",
@@ -35310,6 +35619,7 @@
         "scripts/lab/nightly-guest.js",
         "scripts/lab/nightly-thermal.js",
         "scripts/lab/nightly-worker-config.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -35326,6 +35636,7 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -35346,6 +35657,11 @@
         "test/distributed/harness/report-writer-optimization-summary.js",
         "test/distributed/run.js",
         "test/distributed/scenarios/public-path-baseline-helpers.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -35375,6 +35691,8 @@
         "CFG",
         "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SSH_ORIGINAL_COMMAND",
         "SYS_ROOT_ENV",
@@ -35624,6 +35942,8 @@
         "CREDENTIALS_DIRECTORY",
         "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
@@ -35639,6 +35959,10 @@
       "directories": [
         "data",
         "test"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/proof-cone-cli-output-completeness.test.js": {
@@ -35696,6 +36020,10 @@
         "src",
         "test",
         "test/scripts"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/proof-obligations-knip-coverage.test.js": {
@@ -35710,6 +36038,8 @@
       "env": [
         "CFG",
         "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV"
       ]
@@ -35733,6 +36063,10 @@
         "solve/quests",
         "src/test-helpers",
         "test"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/prune-test-output.test.js": {
@@ -35763,6 +36097,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/proof-authority.js",
@@ -35778,6 +36113,7 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -35792,6 +36128,8 @@
       "env": [
         "CFG",
         "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV"
       ]
@@ -35820,6 +36158,7 @@
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -35837,10 +36176,16 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
@@ -35865,6 +36210,8 @@
         "LAB_LOCK_DIR",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_SKIP_THERMAL_GATE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "NODE_OPTIONS",
         "SYS_ROOT_ENV",
@@ -35923,6 +36270,7 @@
         "scripts/lab/nightly-thermal.js",
         "scripts/lab/nightly-worker-config.js",
         "scripts/lab/nightly-worker.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -35958,6 +36306,7 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/admin-cli-render-methods.js",
         "src/cli/cli-constants.js",
@@ -35973,6 +36322,11 @@
         "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/manifests/proof-obligations.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/impact-coverage.json",
         "test/shards/impact-graph-seal.json",
@@ -35997,6 +36351,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36079,7 +36435,9 @@
         "src/test-helpers"
       ],
       "env": [
-        "GITHUB_RUN_ID"
+        "GITHUB_RUN_ID",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/release-proof-identity.test.js": {
@@ -36099,6 +36457,10 @@
         "data/releases",
         "solve/quests",
         "src/test-helpers"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/release-publication-receipt.test.js": {
@@ -36139,7 +36501,9 @@
         "src/test-helpers"
       ],
       "env": [
-        "GITHUB_RUN_ID"
+        "GITHUB_RUN_ID",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/repository-legacy-fallback-closure.test.js": {
@@ -36169,6 +36533,10 @@
         "src/control-plane",
         "src/diagnostics",
         "src/rebalancer"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/rerun-failed-distributed-scenarios.test.js": {
@@ -36226,6 +36594,10 @@
         "test",
         "test/distributed",
         "test/guidelines"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/run-classified-test-files.test.js": {
@@ -36246,7 +36618,12 @@
         "test/bootstrap/_min-test.test.js",
         "test/examples/service-compiler-account-summary-parity.test.js",
         "test/integration/admin-cdc-propagation.integration.test.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/scripts/exact-election-evidence-same-turn-model-contract.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -36256,6 +36633,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "TAP_TIMEOUT",
         "TAP_TIMEOUT_FLOOR",
         "XDG_CONFIG_HOME"
@@ -36312,6 +36691,10 @@
       ],
       "directories": [
         "test/scripts/__fixtures__/run-test-files"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/scenario-a-measured-latency-and-efficiency-guard.test.js": {
@@ -36351,7 +36734,12 @@
         "test/distributed/harness/container-memory-working-set.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
-        "test/distributed/run.js"
+        "test/distributed/run.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts",
@@ -36364,6 +36752,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36401,7 +36791,12 @@
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
-        "test/distributed/run.js"
+        "test/distributed/run.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts",
@@ -36414,6 +36809,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36439,6 +36836,11 @@
         "src/query/sql-query-engine.js",
         "src/rebalancer/move-planner.js",
         "test/address/address-manager.test.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
@@ -36453,6 +36855,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36483,6 +36887,7 @@
         "scripts/dt-prove.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
@@ -36502,6 +36907,7 @@
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
@@ -36514,10 +36920,15 @@
         "test/helm/lagrange-node-admin-default-deny.test.js",
         "test/integration/pgwire-command-tag-real-engine.integration.test.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/runtime/movielens-public-request-component-validation.test.js",
         "test/scripts/lab-fleet-discovery.test.js",
         "test/scripts/nightly-controller-install.test.js",
         "test/scripts/nightly-lab-execution.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/scripts/publish-head.test.js",
         "test/scripts/summarize-distributed-failure-report.test.js",
         "test/shards/impact-contracts.json",
@@ -36543,6 +36954,8 @@
         "APPDATA",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_PLACEMENT",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36562,6 +36975,11 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json",
         "test/shards/selection-golden-corpus.json"
       ],
@@ -36574,6 +36992,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -36696,6 +37116,8 @@
       "env": [
         "CFG",
         "INTERVAL_ENV",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "LANG",
         "LC_ALL",
         "MAX_HOLD_ENV",
@@ -36766,7 +37188,12 @@
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
-        "scripts/test-machine-factor.js"
+        "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "scripts"
@@ -36774,6 +37201,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "PRODUCER_FAILS",
         "PRODUCER_REWRITES",
         "XDG_CONFIG_HOME"
@@ -36795,9 +37224,14 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/query/budget-limit-error.test.js",
         "test/query/distributed-merge-engine.test.js",
         "test/scripts/check-operation-dispatch-completion-owner.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -36809,6 +37243,8 @@
         "APPDATA",
         "GIT_DIR",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "PRODUCER_FAILS",
         "PRODUCER_REWRITES",
         "XDG_CONFIG_HOME"
@@ -36915,6 +37351,7 @@
         "scripts/generate-test-subsystem-classes.js",
         "scripts/inventory-ordinal-segments.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/proof-authority.js",
@@ -36930,6 +37367,7 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/INDEX.md",
         "src/admin/admin-authoritative-repair-policy.js",
@@ -36974,6 +37412,8 @@
         "INTERVAL_ENV",
         "LAB_LOCK_DIR",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
@@ -36987,6 +37427,10 @@
     "test/scripts/wait-for-load-headroom.test.js": {
       "files": [
         "scripts/solve/landing-lock.js"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/worker-thermal-supervision.test.js": {
@@ -37004,6 +37448,11 @@
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "test/address/address-manager.test.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -37013,6 +37462,8 @@
         "APPDATA",
         "LAGRANGE_DISPATCH_GATE_THERMAL",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -37720,6 +38171,11 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/impact-graph-seal.json",
         "test/shards/primary-classes.json",
@@ -37744,6 +38200,8 @@
         "LAGRANGE_PROBE",
         "LAGRANGE_SKIP_PRECOMMIT",
         "LAGRANGE_SOLVER_LANDING",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -37772,6 +38230,8 @@
         "CREDENTIALS_DIRECTORY",
         "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
@@ -37813,6 +38273,10 @@
         "src",
         "src/test-helpers",
         "test"
+      ],
+      "env": [
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/solve/land-lifecycle.test.js": {
@@ -37843,6 +38307,7 @@
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/inventory-ordinal-segments.js",
         "scripts/lab/controller-reservation.js",
+        "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/proof-authority.js",
@@ -37859,6 +38324,7 @@
         "scripts/test-execution-report.js",
         "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
+        "scripts/test-execution-thermal.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/INDEX.md",
         "src/admin/admin-authoritative-repair-policy.js",
@@ -37896,6 +38362,8 @@
         "CFG",
         "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "MAX_HOLD_ENV",
         "PATH",
         "SYS_ROOT_ENV"
@@ -38161,8 +38629,13 @@
         "test/distributed/run.js",
         "test/integration/helpers/embedded-cluster-harness.js",
         "test/integration/helpers/embedded-node-worker.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/release/public-api-side-effect-boundary.test.js",
-        "test/release/public-consumer-contract-ratchet.test.js"
+        "test/release/public-consumer-contract-ratchet.test.js",
+        "test/scripts/proof-authority.test.js"
       ],
       "directories": [
         "docs/benchmarks",
@@ -38177,6 +38650,8 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "XDG_CONFIG_HOME"
       ]
     },

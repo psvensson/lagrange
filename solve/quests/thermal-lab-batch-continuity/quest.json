@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "thermal-lab-batch-continuity",
+  "class": "fix",
+  "statement": "Let the verified desktop handle normal boost temperatures, balance exact-commit tests across available lab hosts in bounded batches and reuse settled results after measured thermal interruption without hiding real failures or admitting incomplete proof.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/thermal-lab-batch-continuity/evidence/receipt.json",
+      "requiredReceipts": [
+        "controller-admission",
+        "worker-and-storage-protection",
+        "dynamic-placement",
+        "interrupted-evidence",
+        "failure-retention",
+        "runner-controls"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "custody",
+      "statement": "Keep exact checkout identity, original failed attempts, thermal emergency protection, storage and worker limits, reservations, capability and host exclusion. No generic truncated-run forgiveness."
+    },
+    {
+      "id": "scope",
+      "statement": "Automatic placed test runner and proof validator only. Do not change product, release or manual profile acceptance."
+    }
+  ],
+  "sealedAt": "a1f4804d91a2e6c1370f03638c6523fbad7b02f7"
+}

@@ -4,7 +4,7 @@
 // test-execution-retention.js) so the runner stays acyclic with the change
 // selector and delta evaluator.
 
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,7 +111,7 @@ export function envelopeForDeltaComparison(envelope) {
 export function executionSections(files, env = process.env) {
   const file = env[EXECUTION_SECTIONS_ENV];
   if (!file) return {end: () => {}, settled: () => {}};
-  const runId = `${process.pid}-${Date.now()}`;
+  const runId = randomUUID();
   appendExecutionSection(file, {
     kind: SECTION_KIND.START,
     runId,

@@ -256,6 +256,42 @@ places. Then check what every machine can run:
 node scripts/lab.js fleet
 ```
 
+## Everyday tests and publication
+
+Use `npm run test:file -- test/path/to/file.test.js` for focused feedback.
+For a reviewed clean commit with destination authority, run `npm run publish`.
+The publisher chooses the proof and enforces the checks. A focused pass
+alone cannot authorize publication. Keep the original failed attempt.
+
+Large automatic runs use the existing SSH placement runner. It checks the
+commit and host capabilities, then feeds each host up to 48 files at a time.
+A free host can take compatible queued batches. A busy or overheated host
+retires for that run. Timing and namespace controls listed in
+`scripts/lab/placement-batches.js` stay on the controller. Small plans stay
+local. Changing proof machinery can require the previous runner on the
+controller so that a change cannot validate itself. The command reports
+the placement decision. Honor any lab-only restriction before starting it.
+
+During the publish gate on a Linux i5-13600KF, the controller verifies the
+coretemp package channel and its 100 C critical limit. It uses the hotter
+of the verified reading and the normal CPU reading. Hold new work at 86 C,
+resume at 82 C and abort at 95 C. These are scheduling margins below
+[Intel's junction limit](https://www.intel.com/content/www/us/en/products/sku/230494/intel-core-i513600kf-processor-24m-cache-up-to-5-10-ghz/specifications.html).
+Preflight, workers and unrecognized machines keep 75/68/85 C. Storage limits remain
+65/57/72 C for NVMe Composite and 76/71/82 C for auxiliary sensors.
+
+An automatic change proof can keep settled first-pass results from a
+measured worker abort only if the controller records the interruption and
+each missing file passes once later in the same execution. The validator
+checks clean checkout, tree, Node version, prepared inputs, installed
+dependency records and test settings. Lost custody, conflicting results,
+unexplained truncation and final failures block acceptance. Full corpus and
+release receipts retain their separate requirements.
+
+Harnessd's work service can manage generic jobs. This automatic path uses
+direct SSH and the shared machine lock. Do not submit a second copy to
+Harnessd. Keep test selection and verdicts in Lagrange.
+
 ## Sharing the lab between agents and projects
 
 Several agents, in this repository and in other projects, use the same lab
@@ -324,7 +360,8 @@ In this repository the lab CLI follows the same convention:
    worker checks before preparing the graph, before every lane, file and
    retry, and every five seconds during work. A hot or missing reading at
    dispatch immediately notifies the supervisor through a private pipe.
-   The first hold or lost input stops the worker including detached descendants.
+   A hold pauses namespace descendants until cool. A critical reading,
+   a hold timeout or loss of required sensors stops the supervised worker.
    The wrapper keeps its locks until the namespace exits. A private worker
    treats host controller reservations as read-only. Only a host-side owner
    can establish that a host PID is stale and prune its lease. Reported file
@@ -840,14 +877,10 @@ The `placement-env=` line shows the base each host was handed.
 
 Test work is parallelized on the lab machines as much as possible (owner,
 2026-10-05). `lab test PROFILE --split` spreads the files by measured cost over
-the ready lab hosts. Four remote hosts are eligible - `tv-dator`,
-`carinas-windows`, `adam-laptop` and `adams-gamla`; discovery decides each run
-which of them are ready. `lenovo-laptop` is unreachable (owner ruling
-2026-12-05) and is not eligible for placement: its inventory entry is retained
-unchanged for later rediscovery and qualification, and a run never sends it
-files (an unreachable machine has no capability, so discovery marks it not
-ready). Current
-placement in `scripts/lab/probe.js` may reserve or use the controller according
+the ready lab hosts. Use current discovery and the authorized host list.
+The 2026-12-05 observation that `lenovo-laptop` was unreachable became
+stale when it returned test results on 2026-12-16. Reachability alone
+does not qualify a host for a manual profile. Automatic placement in `scripts/lab/probe.js` may reserve or use the controller according
 to host readiness, expected lock waits, per-file bounds and thermal headroom.
 That capability is not authority to execute locally when the current work is
 lab-only. Inspect placement before submission and use a supported route that

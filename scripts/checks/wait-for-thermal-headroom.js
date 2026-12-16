@@ -1,24 +1,11 @@
 #!/usr/bin/env node
 
-/**
- * The one thermal owner for heavy runs: reads the CPU package, the NVMe
- * Composite sensor, and the NVMe aux sensor (Sensor 2) and WAITS with
- * hysteresis until all measured dimensions are cool before resuming, so
- * back-to-back runs cannot cook a machine.
- *
- * Policy: hold while CPU package >= 75C (resume <= 68C, abort >= 85C) OR
- * NVMe Composite >= 65C (resume <= 57C, abort >= 72C) OR NVMe Sensor 2 >= 76C
- * (resume <= 71C, abort >= 82C). Polls every 30s up to 20 times, then reports
- * headroom exhausted.
- *
- * Every temperature comes from one ordered table of named sources: lm-sensors
- * (`sensors -j`) and Linux sysfs (`/sys/class/hwmon` + `/sys/class/thermal`).
- * Pass `preferSysfs: true` for zero-fork fast polling in continuous watchdogs.
- * A nonworker with no answering sensors returns typed `unmeasurable` and proceeds
- * (CI runners and WSL2 are never blocked). Skip explicitly with
- * LAGRANGE_SKIP_THERMAL_GATE=1.
- */
-
+// Keep this module self-contained. Held benchmark hosts verify its source digest.
+// Read CPU package and NVMe Composite and auxiliary sensors with hysteresis.
+// Default CPU hold/resume/abort is 75/68/85 C. Only explicit publisher callers
+// may use the verified i5-13600KF limits. Worker and disk limits never change.
+// Prefer sysfs for zero-fork watchdog polling. Nonworkers with no source
+// report unmeasurable (CI and WSL2). The explicit skip is LAGRANGE_SKIP_THERMAL_GATE=1.
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,6 +26,14 @@ const numberParseInt = Number.parseInt;
 const numberIsFinite = Number.isFinite;
 const atomicsWait = Atomics.wait;
 
+const PUBLISHER = 'LAGRANGE_PUBLISH_CONTROLLER';
+const DESKTOP = objectFreeze({CPU_HOLD_C: 86, CPU_RESUME_C: 82, CPU_ABORT_C: 95});
+const MODEL = /^model name\s*:\s*13th Gen Intel\(R\) Core\(TM\) i5-13600KF\s*$/mu;
+const CPU_INFO = '/proc/cpuinfo';
+const PACKAGE = 'Package id 0';
+const LIMIT = '100000';
+const CHANNEL = objectFreeze({LABEL: 'temp1_label', CRITICAL: 'temp1_crit', INPUT: 'temp1_input'});
+const GATE_HEAD = /^[a-f0-9]{40}$/u;
 const SENSORS_BINARY = 'sensors';
 const SENSORS_JSON_FLAG = '-j';
 const THERMAL_THRESHOLDS = objectFreeze({
@@ -280,6 +275,29 @@ function sysEntries(directory) {
   }
 }
 
+function desktopPackage({cpuInfo, driver, label, critical}) {
+  return regExpExec(MODEL, cpuInfo) && driver === DRIVER.CORETEMP &&
+    label === PACKAGE && critical === LIMIT ? DESKTOP : null;
+}
+
+function measuredDesktop() {
+  const cpuInfo = readSysText(CPU_INFO);
+  if (!regExpExec(MODEL, cpuInfo)) return null;
+  const base = path.join(SYS_ROOT, SYSFS_HWMON);
+  for (const dir of sysEntries(base)) {
+    const field = (name) => readSysText(path.join(base, dir, name));
+    const driver = field(SYSFS_HWMON_NAME);
+    if (driver !== DRIVER.CORETEMP) continue;
+    const limits = desktopPackage({cpuInfo, driver, label: field(CHANNEL.LABEL),
+      critical: field(CHANNEL.CRITICAL)});
+    const input = Number(field(CHANNEL.INPUT));
+    if (!limits || !Number.isSafeInteger(input) || input <= 0) return null;
+    return {limits, celsius: input / SYSFS_MILLIDEGREES,
+      source: driver + SOURCE_SEPARATOR + PACKAGE};
+  }
+  return null;
+}
+
 function millidegrees(text) {
   const value = numberParseInt(text ?? '', DECIMAL_RADIX);
   return numberIsFinite(value) ? value / SYSFS_MILLIDEGREES : null;
@@ -431,10 +449,15 @@ function degrees(celsius) {
   return `${mathRound(celsius)}${DEGREE_UNIT}`;
 }
 
-function holdReason({cpuCelsius, nvmeCompositeCelsius, nvmeCelsius}) {
-  if (cpuCelsius !== null && cpuCelsius >= THERMAL_THRESHOLDS.CPU_HOLD_C) {
+function cpuLimits(reading) {
+  return reading.cpuLimits ?? THERMAL_THRESHOLDS;
+}
+
+function holdReason(reading) {
+  const {cpuCelsius, nvmeCompositeCelsius, nvmeCelsius} = reading;
+  if (cpuCelsius !== null && cpuCelsius >= cpuLimits(reading).CPU_HOLD_C) {
     return `${CPU_LABEL_PREFIX}${degrees(cpuCelsius)}${GTE_INFIX}` +
-      `${THERMAL_THRESHOLDS.CPU_HOLD_C}${DEGREE_UNIT}`;
+      `${cpuLimits(reading).CPU_HOLD_C}${DEGREE_UNIT}`;
   }
   if (nvmeCompositeCelsius !== null &&
       nvmeCompositeCelsius >= THERMAL_THRESHOLDS.NVME_COMPOSITE_HOLD_C) {
@@ -468,7 +491,7 @@ function isThermalCooled(reading) {
     return true;
   }
   if (reading.state === THERMAL_STATE.HOLD) return false;
-  return withinLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_RESUME_C) &&
+  return withinLimit(reading.cpuCelsius, cpuLimits(reading).CPU_RESUME_C) &&
     withinLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C) &&
     withinLimit(reading.nvmeCelsius, THERMAL_THRESHOLDS.NVME_AUX_RESUME_C);
 }
@@ -484,16 +507,16 @@ function isThermalCriticalAbort(reading) {
       reading.state === THERMAL_STATE.SKIPPED) {
     return false;
   }
-  return atOrAboveLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_ABORT_C) ||
+  return atOrAboveLimit(reading.cpuCelsius, cpuLimits(reading).CPU_ABORT_C) ||
     atOrAboveLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_ABORT_C) ||
     atOrAboveLimit(reading.nvmeCelsius, THERMAL_THRESHOLDS.NVME_AUX_ABORT_C);
 }
 
 function criticalAbortReason(reading) {
   if (!reading) return REASON.OK;
-  if (atOrAboveLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_ABORT_C)) {
+  if (atOrAboveLimit(reading.cpuCelsius, cpuLimits(reading).CPU_ABORT_C)) {
     return `${CPU_LABEL_PREFIX}${degrees(reading.cpuCelsius)}${GTE_INFIX}` +
-      `${THERMAL_THRESHOLDS.CPU_ABORT_C}${ABORT_SUFFIX}`;
+      `${cpuLimits(reading).CPU_ABORT_C}${ABORT_SUFFIX}`;
   }
   if (atOrAboveLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_ABORT_C)) {
     return `${NVME_COMPOSITE_LABEL_PREFIX}${degrees(reading.nvmeCompositeCelsius)}${GTE_INFIX}` +
@@ -508,9 +531,9 @@ function criticalAbortReason(reading) {
 
 function cooldownReason(reading) {
   if (reading.state === THERMAL_STATE.HOLD) return reading.reason;
-  if (reading.cpuCelsius !== null && reading.cpuCelsius > THERMAL_THRESHOLDS.CPU_RESUME_C) {
+  if (reading.cpuCelsius !== null && reading.cpuCelsius > cpuLimits(reading).CPU_RESUME_C) {
     return `${CPU_LABEL_PREFIX}${degrees(reading.cpuCelsius)}${GT_INFIX}` +
-      `${THERMAL_THRESHOLDS.CPU_RESUME_C}${RESUME_SUFFIX}`;
+      `${cpuLimits(reading).CPU_RESUME_C}${RESUME_SUFFIX}`;
   }
   if (reading.nvmeCompositeCelsius !== null &&
       reading.nvmeCompositeCelsius > THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C) {
@@ -572,7 +595,7 @@ function createWorkerThermalReader({sysRoot = SYS_ROOT} = {}) {
 function readThermalHeadroom({
   sensors = readSensorsJson,
   sysRoot = SYS_ROOT,
-  preferSysfs = false,
+  preferSysfs = false, publisher = false,
   native,
 } = {}) {
   const readingsOf = readingCollector(sensors, sysRoot, native);
@@ -589,7 +612,14 @@ function readThermalHeadroom({
     true,
   );
   const nvme = firstAnswer(sysfsFirst ? NVME_SYSFS_FIRST_SOURCES : NVME_SOURCES, readingsOf);
+  const profile = publisher && regExpExec(GATE_HEAD, process.env[PUBLISHER]) && !native &&
+    sysRoot === SYS_ROOT &&
+    sensors === readSensorsJson &&
+    !process.env.LAGRANGE_TEST_MACHINE_FACTOR && !process.env.LAGRANGE_WORKER_THERMAL_MODE ?
+    measuredDesktop() : null;
+  if (profile) cpu = hotter(cpu, profile);
   const temperatures = {
+    ...(profile ? {cpuLimits: profile.limits} : {}),
     cpuCelsius: cpu.celsius,
     cpuSource: cpu.source,
     nvmeCompositeCelsius: nvmeComposite.celsius,
@@ -600,6 +630,10 @@ function readThermalHeadroom({
   if (cpu.celsius === null && nvmeComposite.celsius === null && nvme.celsius === null) {
     return {state: THERMAL_STATE.UNMEASURABLE, ...temperatures, reason: REASON.UNMEASURABLE};
   }
+  return classifyThermalReading(temperatures);
+}
+
+function classifyThermalReading(temperatures) {
   const reason = holdReason(temperatures);
   return {state: reason === REASON.OK ? THERMAL_STATE.OK : THERMAL_STATE.HOLD,
     ...temperatures, reason};
@@ -622,7 +656,11 @@ function measuredText(celsius, source) {
 }
 
 function readingText(reading) {
+  const limits = reading.cpuLimits;
+  const policy = limits ?
+    `hold/resume/abort ${limits.CPU_HOLD_C}/${limits.CPU_RESUME_C}/${limits.CPU_ABORT_C}C ` : '';
   return `cpu ${measuredText(reading.cpuCelsius, reading.cpuSource)} ` +
+    policy +
     `nvme ${measuredText(reading.nvmeCelsius, reading.nvmeSource)}`;
 }
 
@@ -711,7 +749,7 @@ function formatThermalOutcome({outcome, reading, attempts, poll}) {
 }
 
 export {
-  HEADROOM,
+  HEADROOM, PUBLISHER, desktopPackage,
   SKIP_ENV as THERMAL_SKIP_ENV,
   THERMAL_REFUSAL,
   THERMAL_REFUSAL_EXIT,
@@ -719,6 +757,7 @@ export {
   THERMAL_SOURCE,
   THERMAL_STATE,
   THERMAL_THRESHOLDS,
+  classifyThermalReading,
   createWorkerThermalReader,
   criticalAbortReason,
   formatThermalOutcome,
@@ -741,6 +780,7 @@ function main() {
     return;
   }
   const result = waitForThermalHeadroom({
+    read: () => readThermalHeadroom({publisher: true}),
     log: (line) => process.stdout.write(`${line}${NEWLINE}`),
   });
   process.stdout.write(`${formatThermalOutcome(result)}${NEWLINE}`);

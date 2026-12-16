@@ -76,6 +76,10 @@ function createRelayFixture(t) {
   // commit so the test exercises the exact candidate before it is committed.
   const candidateFiles = [
     'scripts/lab/probe.js',
+    'scripts/lab/placement-batches.js',
+    'scripts/test-execution-thermal.js',
+    'scripts/test-execution-report.js',
+    'scripts/test-execution-sections.js',
     'scripts/lab/process.js',
     'scripts/lab/placement-worker.js',
     'scripts/lab/placement-execution-report-relay.js',

@@ -1,0 +1,66 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "thermal-lab-batch-continuity",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "controller-admission",
+      "passed": true,
+      "detail": "Verified i5-13600KF coretemp package selects 86/82/95 C in the publisher gate. Synthetic watchdog readings demonstrated hysteresis, a brief 92 C hold and a 95 C abort."
+    },
+    {
+      "id": "worker-and-storage-protection",
+      "passed": true,
+      "detail": "Controller-temperature, worker-thermal-supervision and thermal-watchdog-and-admission check unchanged default CPU and NVMe behavior, unavailable sensors and namespace supervision."
+    },
+    {
+      "id": "dynamic-placement",
+      "passed": true,
+      "detail": "Lab-batch-continuity exercises 320 files across simulated hosts, bounded work stealing, host retirement and cancellation as a replacement starts. Placement and relay fixtures also exercise real isolated checkouts."
+    },
+    {
+      "id": "interrupted-evidence",
+      "passed": true,
+      "detail": "The push gate requires a clean matching execution after measured critical heat. Tests reject missing or malformed sections, prior or conflicting verdicts, a different runtime or timeout policy and unauthorized report consumers."
+    },
+    {
+      "id": "failure-retention",
+      "passed": true,
+      "detail": "Final remote red, uncertain SSH, deadline and sensor loss stay blocking without cross-host replay. Only a proven refusal moves unfinished files. Earlier failures are retained in test-output/runtime-add-occupancy-20261216/thermal."
+    },
+    {
+      "id": "runner-controls",
+      "passed": true,
+      "detail": "# test-files total=16 pass=16 fail=0 assertions=568 No automatic file retries in this focused suite. Clean snapshot e49c7ac3df9fa2132ca688f3a1ac1568e00fa74b before receipt and log. Unchanged benchmark shell check passed here and with the publisher identity in bench-green.log after the bench-red.log reproduction. Simulated critical temperatures."
+    }
+  ],
+  "productionFileDigests": {
+    "scripts/checks/change-selection-constants.js": "10c589050810ace8fa0bddac2583d009131f2daee38ee394474452914a40af2f",
+    "scripts/checks/proof-machinery.js": "fdc2377435a2c7467f5357a68dc640b05c9b1f84292922fd5c192327a8b9dc8f",
+    "scripts/checks/push-gate-change-proof.js": "a2ddbda26fc4be1d9ae100e87017c1a5884fd18fe206600a78cfbcebe3c95369",
+    "scripts/checks/thermal-watchdog.js": "2218c56ffdde95c200c6dd6065ded73829649a68d972a586a2b1fe9b72455033",
+    "scripts/checks/wait-for-thermal-headroom.js": "9c5f27a26941703bf64548d6ce027b33ba5a2e0d667d3a513d6bca84841b11c8",
+    "scripts/lab/placement-batches.js": "081cf037ee86eba7c7d45243b68ba1e3776c10eec068561efca06797fa49808e",
+    "scripts/lab/placement-execution-report-relay.js": "65d88d1f3a637ee6340e3a100f848d0536f58f3592ed434f742c0107d9ac422f",
+    "scripts/lab/probe.js": "84cf4d7a384dc0c47247c287e8f8c5793ad376f7f8b1ac5a45fab93f67492e1d",
+    "scripts/publish-head.js": "d2e108932461bb0e35adb53bb823659a3905efe4884906d0410780ab8aa0c399",
+    "scripts/run-classified-test-files.js": "ec27abc48a4dfd94524406796267825ce6efe9e65d22f9f2d2a85a24fdb35355",
+    "scripts/test-dispatch-gate.js": "3081ad37cd0be65eaa2df80e1901877d2dbf9d35bb8c01b80d01d152db130d63",
+    "scripts/test-execution-report.js": "a85e429bff5b12ac126dd72ab3f89b15f233c7fe14d0b6fab7d9ddd372616a02",
+    "scripts/test-execution-retention.js": "572d1f7570e378511fd2ea03f0b8cf8049708a1f30fa11220bbb957fdb74083c",
+    "scripts/test-execution-sections.js": "5325460b82732e1d40108ab6eb9c30a20afdbffcb10bc6eb656a800d76a677ab",
+    "scripts/test-execution-thermal.js": "7256e0811785e303eb8dafa548310001b2e19349134579d36c55dfcd5f5d53e0"
+  },
+  "testFileDigests": {
+    "test/scripts/controller-temperature.test.js": "6fce53689fc3802f227245167122be47d375ac31ee4af6f6d46292929adc5c82",
+    "test/scripts/execution-obligation-continuation.test.js": "c1300117d6c27e6bfd0c9d324e7112509c94c1aba679c1e586a9d6db6d4d2787",
+    "test/scripts/lab-batch-continuity.test.js": "3c9d1baf23dde020a51959dd38d8910c8f95c80cb7f34ac0f9575c67953b0d24",
+    "test/scripts/lab-placement-execution-report-relay.test.js": "d326d51021941691ee02044dfa52cb474f05433edb2125f6d7e8a4bf62fbafc4",
+    "test/scripts/test-placement.test.js": "7600dc277f7f79b75dae08a3fcc8981ccd96719308884ec7808d803d2a2d7107",
+    "test/scripts/worker-thermal-supervision.test.js": "490e3f5ea333630be8a1700e447db0afbcf1a28995cc46f293d33dbabc020577",
+    "test/shards/impact-graph-seal.json": "24bacd3dec55a90a13354d01c3c98eb5073d9da44c716f98e5b6910a38be8442",
+    "test/shards/primary-classes.json": "f288c97f8c593ec7b06f1e2f8a0f39042b658bee828b9a5ad4720bb2b623d350",
+    "test/shards/resource-classes.json": "1a5edffb71a3a34bae960fe5182db9ab5b60137352de275ee271f7a407ea05a2",
+    "test/shards/subsystem-classes.json": "51b9adaad47f74a616f07935f4d9b9afdf3f25ad51cbe6f5a36270e12ac4246c"
+  }
+}

@@ -12,6 +12,9 @@
 
 import path from 'node:path';
 
+import {THERMAL_REFUSAL_EXIT} from
+  '../checks/wait-for-thermal-headroom.js';
+import {THERMAL_SECTION, measuredAbort, thermalBinding} from '../test-execution-thermal.js';
 import {relayedLine} from '../run-test-files.js';
 import {
   EXECUTION_SECTIONS_ENV,
@@ -172,10 +175,41 @@ function relayExecutionReportLines(lines, destinationFile, relay = null) {
   return target.flushLines(lines);
 }
 
-function relayOutcomeExecutionReport(outcome, executionReportFile, relay = null) {
+// The worker cannot send an interruption section. Only the controller,
+// after the wrapper exits with the thermal status, can record it. A bad
+// frame, duplicate or unaccounted verdict leaves the run truncated.
+function recordThermalStop(lines, destination, assigned) {
+  const reasons = lines.filter(measuredAbort);
+  if (reasons.length !== 1) return;
+  const [reason] = reasons;
+  const open = new Map();
+  for (const line of lines) {
+    if (!line.startsWith(PLACEMENT_EXECUTION_REPORT_PREFIX)) continue;
+    const frame = parseRelayedExecutionSection(line);
+    if (!frame) return;
+    if (frame.kind === SECTION_KIND.START) {
+      if (open.has(frame.runId) || !frame.planned.every((file) => assigned.includes(file))) return;
+      open.set(frame.runId, {...frame, settled: []});
+    } else if (frame.kind === SECTION_KIND.END) {
+      open.delete(frame.runId);
+    } else {
+      if (!open.has(frame.runId)) return;
+      open.get(frame.runId).settled.push(frame.result);
+    }
+  }
+  if (open.size !== 1) return;
+  const [run] = open.values();
+  appendExecutionSection(destination, {kind: THERMAL_SECTION, runId: run.runId,
+    status: THERMAL_REFUSAL_EXIT, reason, binding: thermalBinding(run, reason)});
+}
+
+function relayOutcomeExecutionReport(outcome, executionReportFile, assigned, relay = null) {
   if (executionReportFile) {
-    relayExecutionReportLines(String(outcome.log || EMPTY).split(PLACEMENT_LINE),
-      executionReportFile, relay);
+    const lines = String(outcome.log || EMPTY).split(PLACEMENT_LINE);
+    relayExecutionReportLines(lines, executionReportFile, relay);
+    if (outcome.status === THERMAL_REFUSAL_EXIT && assigned) {
+      recordThermalStop(lines, executionReportFile, assigned);
+    }
   }
 }
 

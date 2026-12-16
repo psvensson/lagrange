@@ -86,7 +86,8 @@ function terminateChildProcessGroup(child, {graceMs = DEFAULT_TERMINATE_GRACE_MS
 }
 function startThermalWatchdog({
   intervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, maxHoldMs = DEFAULT_WATCHDOG_MAX_HOLD_MS,
-  read = () => readThermalHeadroom({preferSysfs: true}), env = process.env, now = Date.now,
+  read = () => readThermalHeadroom({preferSysfs: true, publisher: true}),
+  env = process.env, now = Date.now,
   log = NOOP, onHold = NOOP, onCool = NOOP, onAbort = NOOP, onUnavailable = NOOP,
 } = {}) {
   const st = {current: WATCHDOG_STATE.READY, holdAt: null, sample: null, timer: null, waiters: 0};

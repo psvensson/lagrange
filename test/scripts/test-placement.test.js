@@ -2,7 +2,7 @@
 // ready, chosen at test time from measured facts (owner direction,
 // 2026-09-18: an ordinary push proves itself locally and in parallel, and no
 // host belongs in any setup). A lab machine can only make a green faster:
-// what is red there is decided on the controller.
+// failed verdicts remain failures on every host.
 
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
@@ -15,7 +15,7 @@ import {test} from 'node:test';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {
   DISCOVERY_FAILURE, PLACEMENT_EXIT, labTestCommit, labTestDeps,
-  placeTestFiles, placementDeps, placementMachines, recordPlacementMisses, runLabTest,
+  placeTestFiles, placementDeps, placementMachines, runLabTest,
   runPlacedTestFiles, startRemoteShard,
 } from '../../scripts/lab/probe.js';
 import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
@@ -160,11 +160,8 @@ test('only a ready, distinct, reachable machine receives files', () => {
   assert.equal(good.sshTarget, 'peer@good');
   assert.equal(good.repoPath, '/srv/lagrange');
 
-  // Misses are remembered against the machine's gaps and node, and forgotten
-  // when those change.
-  recordPlacementMisses(state, 'good', good.gapsKey, ['b.test.js', 'a.test.js']);
-  recordPlacementMisses(state, 'good', good.gapsKey, ['a.test.js']);
-  assert.deepEqual(state.nodes.good.placement.avoid, ['a.test.js', 'b.test.js']);
+  // Respect recorded placement exclusions until the host capabilities change.
+  state.nodes.good.placement = {gapsKey: good.gapsKey, avoid: ['a.test.js', 'b.test.js']};
   assert.deepEqual(placementMachines(fleet, state)[0].avoid, ['a.test.js', 'b.test.js']);
   const installed = fleet.map((entry) => entry.name === 'good' ?
     {...entry, readiness: {...ready, gaps: []}} : entry);
@@ -308,7 +305,7 @@ test('a small plan, a tree that is not a commit or an empty fleet runs locally',
   }
 });
 
-test('a file red on a lab machine is decided on the controller and routed away after', async () => {
+test('a failed remote file stays red and only unfinished files move', async () => {
   const redLog = (files) => files.map((file, index) => index === 0 ?
     `not ok ${file} (1 assertions, 5ms)\n# failed\nnot ok 1 - a subtest` :
     `ok ${file} (1 assertions, 5ms)`).join('\n');
@@ -319,25 +316,11 @@ test('a file red on a lab machine is decided on the controller and routed away a
       return {done: Promise.resolve({status: 1, log: redLog(shard.files)})};
     },
   });
-  assert.equal(await runPlacedTestFiles(MANY, run.deps), 0,
-    'red there, green here: green');
-  const [controllerShard, rerun] = run.calls.local;
-  assert.ok(controllerShard.length > 0 && remoteFiles.length > 0, 'both machines ran files');
-  assert.deepEqual(rerun, [remoteFiles[0]], 'only the red file is run again, here');
-  assert.deepEqual(run.calls.record, [['lab', 'k', [remoteFiles[0]]]],
-    'and it is routed away from that machine next time');
-  assert.ok(run.calls.lines.some((line) => line.startsWith(`[lab] not ok ${remoteFiles[0]}`)),
-    'the lab machine\'s own lines are shown');
-  assert.ok(run.calls.lines.some((line) => /1 passed on the controller: routed away from lab/u
-    .test(line)), 'the miss is reported, never hidden');
-
-  // Red on the controller too: red, and nothing is remembered.
-  run = fakeDeps({
-    runRemote: async (shard) => ({done: Promise.resolve({status: 1, log: redLog(shard.files)})}),
-    runLocal: (files) => (files.length === 1 ? 1 : 0),
-    lastGreen: () => false,
-  });
   assert.equal(await runPlacedTestFiles(MANY, run.deps), 1);
+  assert.equal(run.calls.local.length, 1, 'no second controller attempt');
+  assert.ok(run.calls.local[0].length > 0 && remoteFiles.length > 0);
+  assert.ok(run.calls.lines.some((line) => line.startsWith(`[lab] not ok ${remoteFiles[0]}`)));
+  assert.equal(run.calls.local[0].includes(remoteFiles[0]), false);
   assert.deepEqual(run.calls.record, []);
 
   // The lab machine is handed the controller's retry and timeout policy and check
@@ -360,7 +343,7 @@ test('a file red on a lab machine is decided on the controller and routed away a
   assert.deepEqual([run.calls.remote, run.calls.local], [[], [MANY]]);
   assert.ok(run.calls.lines.some((line) => /is unresolved: no commit: nope$/u.test(line)));
 
-  // Past the cap it is breakage: red, and nothing runs twice.
+  // A larger set of failures is equally decisive.
   const many = Array.from({length: 60}, (_, index) => `test/g${index}.test.js`);
   run = fakeDeps({
     runRemote: async (shard) => ({done: Promise.resolve({status: 1,
@@ -370,7 +353,7 @@ test('a file red on a lab machine is decided on the controller and routed away a
   assert.equal(run.calls.local.length, 1, 'only the controller\'s own shard ran here');
 });
 
-test('a shard its machine could not run is run on the controller', async () => {
+test('only a confirmed prelaunch refusal permits a second dispatch', async () => {
   const ok = (file) => `ok ${file} (1 assertions, 5ms)`;
   const notOk = (file) => `not ok ${file} (1 assertions, 5ms)`;
   for (const [why, outcome] of [
@@ -401,16 +384,13 @@ test('a shard its machine could not run is run on the controller', async () => {
         return {done: Promise.resolve(given)};
       },
     });
-    assert.equal(await runPlacedTestFiles(MANY, run.deps), 0, why);
-    const proved = new Set(String(given.log).split('\n').filter((line) => line.startsWith('ok '))
-      .map((line) => line.split(' ')[1]));
+    const status = await runPlacedTestFiles(MANY, run.deps);
+    const prelaunch = [PLACEMENT_EXIT.SETUP, PLACEMENT_EXIT.BUSY].includes(given.status);
+    assert.equal(status, prelaunch ? 0 : 1, why);
     const [, ...afterwards] = run.calls.local;
-    assert.deepEqual(afterwards.flat().sort(),
-      remoteFiles.filter((file) => !proved.has(file)).sort(),
-      `${why}: every file not proved there runs here, and only those`);
-    assert.ok(run.calls.lines.some((line) =>
-      /^placement: lab: \d+ file\(s\) with no result from there run on the controller/u
-        .test(line)), `${why}: and says so`);
+    assert.deepEqual(afterwards.flat().sort(), prelaunch ? remoteFiles.sort() : [], why);
+    assert.ok(run.calls.lines.some((line) => prelaunch ?
+      line.includes('run on the controller') : line.includes('unproved')), why);
   }
 
   // A retried-once pass there is the controller's own policy: proved.
@@ -468,7 +448,7 @@ test('a lab runner\'s thermal lines are relayed unchanged and are never verdicts
     'relayed with the machine\'s name and nothing else changed');
   assert.equal(run.calls.local.length, 1, 'every lab file was proved by its own verdict line');
 
-  // Its thermal lines alone prove nothing: every file falls back.
+  // A successful wrapper without any verdicts proves nothing.
   let remoteFiles = [];
   const gateOnly = fakeDeps({
     runRemote: (shard) => {
@@ -478,8 +458,9 @@ test('a lab runner\'s thermal lines are relayed unchanged and are never verdicts
           .filter((line) => line.startsWith('thermal: ')).join('\n')})};
     },
   });
-  assert.equal(await runPlacedTestFiles([...REAL_FILES], gateOnly.deps), 0);
-  assert.deepEqual(gateOnly.calls.local.slice(1).flat().sort(), [...remoteFiles].sort(),
+  assert.equal(await runPlacedTestFiles([...REAL_FILES], gateOnly.deps), 1);
+  assert.ok(remoteFiles.length > 0);
+  assert.deepEqual(gateOnly.calls.local.slice(1).flat(), [],
     'a thermal line never matches a verdict');
 });
 

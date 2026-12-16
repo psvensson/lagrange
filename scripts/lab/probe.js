@@ -1,3 +1,5 @@
+import {finishLocally, needsController, priceBatches, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
+import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -1142,9 +1144,7 @@ function fleetGaps(entry) {
 // decides the split. A machine receives a FILE SET and runs its own serial
 // lanes: overlapping the exclusive and ordinary lanes on one host reds five
 // contention-sensitive SLOs (measured 2026-09-17), sharding across hosts adds
-// no contention. A lab machine can only make a green faster: a file red there
-// is decided again on the controller, and one that then passes is recorded
-// against that machine and routed elsewhere next time.
+// no contention. Only unfinished files move after a host stops.
 
 const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
 const PLACEMENT_LOCAL = 'local';
@@ -1159,9 +1159,6 @@ const PLACEMENT_REMOTE_SETUP_MS = 30 * MS_PER_SECOND;
 // x2.13 a 4-minute simulation file, which timed out at 600 s there and then
 // ran again here (measured 2026-09-18).
 const PLACEMENT_FILE_FIT_MS = 5 * MS_PER_MINUTE;
-// More remote reds than this is breakage, not a routing miss: they are
-// reported red rather than run a second time on the controller.
-const PLACEMENT_RERUN_CAP = 20;
 // A shard gets three times its estimate, never under half an hour.
 const PLACEMENT_DEADLINE_FACTOR = 3;
 const PLACEMENT_DEADLINE_FLOOR_MS = 30 * MS_PER_MINUTE;
@@ -1299,9 +1296,7 @@ const PLACEMENT_TEXT = Object.freeze({
   NO_REQUIREMENT: 'the placed commit\'s requirement could not be read: ',
   NO_DISCOVERY: 'lab discovery failed: ',
   NO_CHECK_BASE: 'the check base a lab machine would be handed is unresolved: ',
-  RED_THERE: ' file(s) red there are decided on the controller',
-  OVER_CAP: 'remote reds exceed the rerun cap: breakage, reported red without a rerun',
-  MISS: ' passed on the controller: routed away from ',
+  RED_THERE: ' failed file(s) retained, no automatic cross-host retry',
   FAIL_FAST: 'fail-fast asks for the first red, which a placed run cannot give',
   THERMAL_UNFIT: 'host-thermal-unfit ',
   HOST_BUSY: 'host-busy ', HELD_BY: ' held-by ', SINCE: ' since ',
@@ -1386,12 +1381,11 @@ function jobsOn(machine, cost) {
   return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 
-// Whether a file may go to a machine: the controller takes anything; a lab
-// machine not a file it is known to fail, nor one it could not finish well
-// inside the per-file timeout.
+// Every host must meet the requirements. Remote hosts also have timing and isolation limits.
 function fits(machine, cost) {
   if (unmetRequirements(machine.capability, cost.requires ?? []).length > 0) return false;
   if (machine.controller) return true;
+  if (cost.controllerOnly) return false;
   if (machine.sshTarget && cost.requires?.includes(REQUIRES_DOCKER)) return false;
   return !machine.avoid?.includes(cost.file) &&
     cost.ms * machine.speed <= PLACEMENT_FILE_FIT_MS;
@@ -1472,23 +1466,6 @@ function isPlaceable(entry, node, held) {
     cap.cpuSampleMs > 0;
 }
 
-/**
- * Remember files that were red on a machine and green on the controller, so
- * the next placed run sends them elsewhere.
- * @param {Object} state
- * @param {string} name
- * @param {string} gapsKey
- * @param {string[]} files
- * @return {Object} the same state
- */
-export function recordPlacementMisses(state, name, gapsKey, files) {
-  const node = state.nodes?.[name];
-  if (!node || files.length === 0) return state;
-  const kept = node.placement?.gapsKey === gapsKey ? node.placement.avoid : [];
-  node.placement = {gapsKey, avoid: [...new Set([...kept, ...files])].sort()};
-  return state;
-}
-
 // Who may take a file, in order: a free machine, a lab host another run
 // holds, a controller without headroom.
 const TIER = Object.freeze({HELD: 1, HOT: 2});
@@ -1510,10 +1487,8 @@ function deadlineFor(shard) {
 // What a lab machine proved, file by file, from its runner's own verdict
 // lines on stdout - never from its exit status. A file with an `ok` line (or
 // a retried-once pass, the controller's own policy) and no unretried `not ok`
-// line is proved there; one with a `not ok` line is decided again on the
-// controller; one with neither never reported, and the controller runs it. A
-// runner killed mid-batch, a truncated script or a lost connection can leave
-// any number of files unreported whatever the exit status (verifier round 1).
+// line is proved there. Final failures stay failed. Only confirmed refusals
+// release unreported files. An uncertain wrapper exit still blocks the run.
 function logVerdicts(files, log) {
   const given = new Set(files);
   const green = new Set();
@@ -1539,11 +1514,6 @@ function logVerdicts(files, log) {
     green, red, assertions,
     unreported: files.filter((file) => !green.has(file) && !red.has(file)),
   };
-}
-
-function shardVerdicts(shard, outcome) {
-  const {red, unreported} = logVerdicts(shard.files, outcome.log);
-  return {red: [...red], fallback: unreported};
 }
 
 // A host whose runner refused as too hot is a typed placement outcome: its
@@ -1580,35 +1550,36 @@ function nextHostFor(files, {machines, tried, costs}) {
     .find((one) => priced.every((cost) => fits(one, cost)));
   if (!machine) return null;
   return {machine, files, loadMs: PLACEMENT_REMOTE_SETUP_MS +
-    priced.reduce((sum, cost) => sum + cost.ms / cost.jobs, 0) * machine.speed};
+    priced.reduce((sum, cost) => sum + cost.ms / jobsOn(machine, cost), 0) * machine.speed};
 }
 
 // Whether a lab host refused its shard, as a typed placement outcome: held
 // by another agent for the whole wait (the lab shell's busy exit), or too
 // hot to run (its runner's thermal refusal). Reported once; null if it ran.
-function hostRefusal(shard, outcome, write) {
+function hostRefusal(shard, outcome, started, write) {
   const lines = String(outcome.log || EMPTY).split(PLACEMENT_LINE);
-  if (outcome.status === PLACEMENT_EXIT.BUSY) {
+  if (!started && outcome.status === PLACEMENT_EXIT.BUSY) {
     reportHostBusy(shard.machine.name, lines, write);
     return PLACEMENT_TEXT.REFUSED_BUSY;
   }
-  if (!lines.some((line) => THERMAL_REFUSAL_LINE.test(line))) return null;
+  if (!refusedForHeat(outcome, lines, started)) return null;
   reportThermalUnfit(shard.machine.name, lines, write);
   return PLACEMENT_TEXT.REFUSED_HOT;
 }
 
-// A started shard's settled outcomes: the one re-placement policy. The files
-// a host that refused never ran go on to the next ready host this run has
-// not tried - a host that refused is never tried again in it - and, with none
-// left, to the controller. What it did run is settled as it ran.
+// Only move unfinished files after a confirmed refusal. Retire the host.
 async function followShard(shard, run, context) {
   const outcome = await run.done;
-  const refusal = hostRefusal(shard, outcome, context.write);
-  if (!refusal) return [{shard, outcome}];
+  if (context.cancelled) return [];
   const {unreported} = logVerdicts(shard.files, outcome.log);
+  const started = workerStarted(outcome, unreported.length < shard.files.length);
+  const refusal = hostRefusal(shard, outcome, started, context.write);
+  if (!refusal) {
+    return [{shard, outcome, setup: !started && outcome.status === PLACEMENT_EXIT.SETUP}];
+  }
   const ran = {shard: {...shard, files: shard.files.filter((file) => !unreported.includes(file))},
-    outcome};
-  if (unreported.length === 0) return [ran];
+    outcome, assigned: shard.files};
+  if (unreported.length === 0) return [{shard, outcome}];
   const next = nextHostFor(unreported, context);
   if (!next) {
     context.write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${unreported.length}` +
@@ -1621,6 +1592,9 @@ async function followShard(shard, run, context) {
     `~${minutes(next.loadMs)} min${PLACEMENT_TEXT.MOVED_FROM}${shard.machine.name}` +
     `${PLACEMENT_TEXT.MOVED_CLOSE}`);
   const moved = await startShard(next, context);
+  if (context.cancelled) {
+    moved.abort?.(); return [];
+  }
   context.runs.push(moved);
   return [ran, ...await followShard(next, moved, context)];
 }
@@ -1632,9 +1606,8 @@ async function followShard(shard, run, context) {
  * @param {Object} deps
  * @param {Function} deps.planCosts files -> [{file, ms, jobs}]
  * @param {Function} deps.runLocal (files, {failFast}) -> exit status
- * @param {Function} deps.lastGreen file -> whether its controller result is green
  * @param {Function} deps.commitAt () -> the sha the tree exactly is, or null
- * @param {Function} deps.discover async (sha) -> {machines, record(name, key, files)},
+ * @param {Function} deps.discover async (sha) -> {machines},
  *   measured against that commit's requirement
  * @param {Function} deps.runRemote (shard, {sha, deadlineMs, forward}) ->
  *   {done, stop, interrupt, abort}
@@ -1657,7 +1630,8 @@ export async function runPlacedTestFiles(files, deps) {
   };
   if (env[PLACEMENT_ENV] === PLACEMENT_LOCAL) return local(null);
   if (failFast) return local(PLACEMENT_TEXT.FAIL_FAST);
-  const costs = deps.planCosts(files);
+  const costs = deps.planCosts(files).map((cost) =>
+    needsController(cost.file) ? {...cost, controllerOnly: true} : cost);
   const aloneMs = costs.reduce((sum, cost) => sum + cost.ms / cost.jobs, 0);
   if (aloneMs < PLACEMENT_MIN_PLAN_MS) return local(null);
   const sha = deps.commitAt();
@@ -1683,37 +1657,79 @@ export async function runPlacedTestFiles(files, deps) {
   } catch (error) {
     return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`);
   }
+  priceBatches(remote, PLACEMENT_REMOTE_SETUP_MS);
   reportPlacement({files, shards, headroom, aloneMs, write});
-  // Every lab shard is on its way before the controller's own files start.
   const executionReportFile = executionReportFileOf(env);
+  if (executionReportFile) {
+    appendExecutionSection(executionReportFile, {kind: SECTION_KIND.GATE, placed: true});
+  }
   const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
     executionReportFile, machines: fleet.machines,
+    ready: new Set(),
     tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
-  const started = await Promise.all(remote.map((shard) => startShard(shard, context)));
-  context.runs.push(...started);
-  const followed = Promise.all(remote.map((shard, index) =>
-    followShard(shard, started[index], context)));
-  // While lab shards run, the controller's own files run in a child process
-  // of their own group, never in this process's blocking lanes: a signal
-  // handler here could not run until those lanes finished, so a Ctrl-C or a
-  // SIGTERM would be held for the whole shard (verifier round 2). Interrupted,
-  // the local child is cut first and every lab shard is aborted together,
-  // synchronously.
+  return drainPlacement([...remote, ...shards.filter((s) => s.machine.controller)], context);
+}
+
+async function drainPlacement(shards, context) {
+  const {deps, costs} = context;
+  let firstFailure = 0;
   let here = null;
+  let retired = false;
   const runHere = (planned) => {
     here = deps.runLocalChild ? deps.runLocalChild(planned) :
       {done: Promise.resolve(deps.runLocal(planned, {}))};
     return here.done;
   };
-  const release = abortOnSignals(deps, () => {
+  const cancel = () => {
+    context.cancelled = true;
     here?.abort?.();
     abortTogether(context.runs);
-  });
+  };
+  const release = abortOnSignals(deps, cancel);
+  const run = async (shard) => {
+    if (shard.machine.controller) {
+      const status = (await runHere(shard.files)) ?? PLACEMENT_EXIT.INTERRUPTED;
+      firstFailure ||= status;
+      retired = status !== 0;
+      return !retired;
+    }
+    if (context.ready.has(shard.machine.name)) {
+      shard.machine = {...shard.machine, repoHead: context.sha};
+    }
+    const worker = await startShard(shard, context);
+    context.runs.push(worker);
+    if (context.cancelled) {
+      worker.abort?.();
+      return false;
+    }
+    const settled = await followShard(shard, worker, context);
+    for (const result of settled) {
+      const status = recordPlacementResult(result, context);
+      firstFailure ||= status;
+    }
+    const ok = settled.length === 1 && settled[0].shard === shard &&
+      settled[0].outcome.status === 0 && !settled[0].outcome.reason &&
+      logVerdicts(shard.files, settled[0].outcome.log).unreported.length === 0;
+    if (ok) context.ready.add(shard.machine.name);
+    return ok;
+  };
   try {
-    const controllerShard = shards.find((shard) => shard.machine.controller);
-    const statuses = controllerShard ? [await runHere(controllerShard.files)] : [];
-    return await settleRemoteShards((await followed).flat(),
-      {deps, fleet, statuses, write, runHere, leftover: context.leftover, executionReportFile});
+    const pending = await runBatches({shards, costs, fits, jobsOn,
+      setupMs: PLACEMENT_REMOTE_SETUP_MS, run, cancelled: () => context.cancelled});
+    if (context.cancelled) return PLACEMENT_EXIT.INTERRUPTED;
+    const remaining = [...context.leftover, ...pending];
+    if (!retired && remaining.length > 0) {
+      const controller = {...CONTROLLER_MACHINE, capability: deps.controllerCapability};
+      const missing = costs.filter((cost) =>
+        remaining.includes(cost.file) && !fits(controller, cost));
+      if (missing.length) throw new PlacementRefusal(unplaceableRefusals([controller], missing));
+      await finishLocally(remaining, (files) => run({machine: controller, files}),
+        () => context.cancelled);
+    }
+    return context.cancelled ? PLACEMENT_EXIT.INTERRUPTED : firstFailure;
+  } catch (error) {
+    cancel();
+    throw error;
   } finally {
     release();
   }
@@ -1774,41 +1790,26 @@ function abortOnSignals(deps, cutAll) {
   };
 }
 
-async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHere, leftover,
-  executionReportFile = EMPTY}) {
-  const reruns = [];
-  const fallback = [...leftover];
-  settled.forEach(({shard, outcome}) => {
-    relayShardLines(shard, outcome, write);
-    relayOutcomeExecutionReport(outcome, executionReportFile);
-    // Its files not proved there are placed once more, on the controller:
-    // never retried on the machine within this run.
-    const {red, fallback: back} = shardVerdicts(shard, outcome);
-    if (back.length > 0) {
-      write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${back.length}` +
-        `${PLACEMENT_TEXT.UNREPORTED}${outcome.reason || `exit ${outcome.status}`}`);
-      fallback.push(...back);
-    }
-    if (red.length > 0) {
-      write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${red.length}${PLACEMENT_TEXT.RED_THERE}`);
-      reruns.push({shard, red});
-    }
-  });
-  const redCount = reruns.reduce((sum, rerun) => sum + rerun.red.length, 0);
-  if (redCount > PLACEMENT_RERUN_CAP) {
-    write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.OVER_CAP}`);
-    statuses.push(1);
-  } else if (redCount > 0) {
-    statuses.push(await runHere(reruns.flatMap((rerun) => rerun.red)));
-    for (const {shard, red} of reruns) {
-      const misses = red.filter((file) => deps.lastGreen(file));
-      if (misses.length === 0) continue;
-      write(`${PLACEMENT_TEXT.PREFIX}${misses.length}${PLACEMENT_TEXT.MISS}${shard.machine.name}`);
-      await fleet.record(shard.machine.name, shard.machine.gapsKey, misses);
-    }
+function recordPlacementResult(result, {write, executionReportFile, leftover}) {
+  const {shard, outcome, assigned} = result;
+  relayShardLines(shard, outcome, write);
+  relayOutcomeExecutionReport(outcome, executionReportFile, assigned);
+  const {red, unreported: pending} = logVerdicts(shard.files, outcome.log);
+  const uncertain = !assigned && !result.setup &&
+    (outcome.status !== 0 || outcome.reason || pending.length);
+  if (uncertain) {
+    write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ` +
+      `${outcome.reason || `exit ${outcome.status}`}, ${pending.length} unproved`);
   }
-  if (fallback.length > 0) statuses.push(await runHere(fallback));
-  return statuses.find((status) => status !== 0) ?? 0;
+  if (result.setup) {
+    write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${pending.length}` +
+      `${PLACEMENT_TEXT.UNREPORTED}${outcome.reason || `exit ${outcome.status}`}`);
+    leftover.push(...pending);
+  }
+  if (red.size > 0) {
+    write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${red.size}${PLACEMENT_TEXT.RED_THERE}`);
+  }
+  return uncertain || red.size ? 1 : 0;
 }
 
 // The lab machine's half: take the commit from the bundle (when one was
@@ -1865,7 +1866,6 @@ const PLACEMENT_SCRIPT_HEAD = [
   `  exit ${PLACEMENT_EXIT.TERMINATED}`,
   '}',
   'trap stop HUP INT TERM',
-  // A machine without flock or setsid runs nothing placed.
   'if ! command -v flock >/dev/null 2>&1 || ! command -v setsid >/dev/null 2>&1; then',
   '  echo "placement needs flock and setsid on this machine" >&2',
   `  exit ${PLACEMENT_EXIT.SETUP}`,
@@ -2428,9 +2428,6 @@ async function discoverPlacement(root, env, sha) {
     fleet,
     machines: placementMachines(fleet, state, {controllerFactor}),
     held: placementMachines(fleet, state, {controllerFactor, held: true}),
-    record: async (name, gapsKey, files) => {
-      await saveState(recordPlacementMisses(await loadState(), name, gapsKey, files));
-    },
   };
 }
 
@@ -2486,13 +2483,13 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
  * The real collaborators of runPlacedTestFiles, given the classified runner's
  * own planning and execution.
  * @param {{root: string, failFast?: boolean, env?: Object, planCosts: Function,
- *   runLocal: Function, lastGreen: Function}} input
+ *   runLocal: Function}} input
  * @return {Object}
  */
 export function placementDeps({root, failFast = false, env = process.env,
-  planCosts, runLocal, lastGreen, controllerCapability}) {
+  planCosts, runLocal, controllerCapability}) {
   return {
-    failFast, env, planCosts, runLocal, lastGreen, controllerCapability,
+    failFast, env, planCosts, runLocal, controllerCapability,
     runLocalChild: (files) => runClassifiedChild(root, files, env),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),
