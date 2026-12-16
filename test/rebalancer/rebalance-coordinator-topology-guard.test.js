@@ -56,6 +56,9 @@ const TEST_MESSAGE_GROUP_REPLICA_ID = TEST_MESSAGE_GROUP_ID + '-r1';
 const TEST_REPLACE_OPERATION_TYPE = 'REPLACE';
 const TEST_ADD_OPERATION_TYPE = 'ADD';
 const TEST_FAILED_STATUS = 'failed';
+// Cold-disk runtimeBuildProvenance() in startPlacementLedger() hashes src and
+// production node_modules; lift TAP_TIMEOUT past the 30s default.
+const CASE_TIMEOUT_MS = 120000;
 const TEST_TABLE_POLICY = Object.freeze({
   targetReplicaCount: 3,
   minReplicaCount: 3,
@@ -227,7 +230,9 @@ async function captureOperationCreateError(operationFactory) {
   throw new Error('Expected createOperation to reject');
 }
 
-test('RebalanceCoordinator blocks same-node duplicate topology creation', async (t) => {
+test('RebalanceCoordinator blocks same-node duplicate topology creation', {
+  timeout: CASE_TIMEOUT_MS,
+}, async (t) => {
   initializeTestEnvironment();
 
   const existingReplica = createServiceRow(

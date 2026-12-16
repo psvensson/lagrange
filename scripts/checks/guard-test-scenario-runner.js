@@ -27,18 +27,37 @@ import {runTestFileSync} from '../run-test-files.js';
 
 const REPORT_DIR = 'test-output/reports';
 const GUARD_FILE_TIMEOUT_MS = 300000;
+const FAILURE_DIAGNOSTIC_SEPARATOR = '; ';
+const FAILURE_LINE_PREFIX = ' | ';
+const UNKNOWN_FAILURE_REASON = 'unknown';
+
+function formatGuardFailure(file, result) {
+  const reasons = Array.isArray(result.reasons) && result.reasons.length > 0 ?
+    result.reasons.join(FAILURE_DIAGNOSTIC_SEPARATOR) : UNKNOWN_FAILURE_REASON;
+  const line = result.firstFailureLine ? `${FAILURE_LINE_PREFIX}${result.firstFailureLine}` : '';
+  return `[guard-fail] ${file} (${result.elapsedMs ?? 0}ms): ${reasons}${line}\n`;
+}
 
 function runGuardFile(file) {
   const result = runTestFileSync(file, {
     print: false,
     timeoutMs: GUARD_FILE_TIMEOUT_MS,
   });
-  return {
+  if (!result.ok) process.stderr.write(formatGuardFailure(file, result));
+  const entry = {
     file,
     passed: result.ok,
     assertions: result.assertions,
     assertionsPassed: result.ok ? result.assertions : 0,
+    elapsedMs: result.elapsedMs,
   };
+  if (!result.ok) {
+    entry.status = result.status ?? null;
+    entry.signal = result.signal ?? null;
+    entry.reasons = result.reasons ?? [];
+    entry.firstFailureLine = result.firstFailureLine ?? null;
+  }
+  return entry;
 }
 
 function buildReport(scenario, results, timestamp, metadata = {}) {

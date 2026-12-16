@@ -57,6 +57,9 @@ const SOURCE_REPLICA_ID = `${PARTITION_ID}-r1`;
 const TARGET_REPLICA_ID = `${PARTITION_ID}-r2`;
 const PEER_REPLICA_ID = `${PARTITION_ID}-r3`;
 const INTENT_COMMIT_INDEX = 10;
+// Cold-disk runtimeBuildProvenance() in startPlacementLedger() hashes src and
+// production node_modules; lift TAP_TIMEOUT past the 30s default.
+const CASE_TIMEOUT_MS = 120000;
 // Past the former STOPPING step budget (60 s) and operation budget (300 s).
 const LONG_AFTER_MS = 3_600_000;
 const POST_INTENT_TARGET_DEATH = 'replace_target_dead_source_retained';
@@ -233,7 +236,7 @@ async function persistedOperation(harness) {
 }
 
 test('W1: the removal intent is durable before REMOVE_REPLICA is sent',
-  async (t) => {
+  {timeout: CASE_TIMEOUT_MS}, async (t) => {
     const harness = await createHarness(t);
     try {
       await driveToRemovalIntent(harness);

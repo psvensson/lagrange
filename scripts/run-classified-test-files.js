@@ -432,13 +432,18 @@ function isValidRunnerOptionShape(root, spawn, failFast, env, write, sources, re
   return validRoot && validCallbacks && typeof failFast === 'boolean' && validEnv;
 }
 
+function spawnSubreapedLeaf(command, args, spawnOptions) {
+  const launch = subreaperSpawnSpec(command, args, {env: spawnOptions?.env});
+  return spawnSync(launch.command, launch.args, spawnOptions);
+}
+
 // The runner's options, validated: every one an own data value, so an
 // inherited or accessor option can never replace the root, the launcher or
 // the thermal sources.
 function runnerOptions(options) {
   const ownedOptions = copyOwnDataRecord(options);
   if (!ownedOptions) throw new Error(INVALID_OPTIONS_PROBLEM);
-  const {root = ROOT, spawn = spawnSync, failFast = false, env = process.env,
+  const {root = ROOT, spawn = spawnSubreapedLeaf, failFast = false, env = process.env,
     write = (text) => process.stdout.write(text), thermalSources = {},
     thermalSleep, reservationOptions = {}} = ownedOptions;
   const sources = copyOwnDataRecord(thermalSources);
@@ -622,17 +627,12 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
     const checkThermal = !run.env[THERMAL_SKIP_ENV] &&
       admission.thermalOutcome === HEADROOM.OK;
     const outcome = admission.decision === GATE_DECISION.PROCEED ?
-      laneResult(withDispatchRefusalFile((refusalFile) => {
-        const rawArgs = batchArgs(jobs, lane.files);
-        const launch = options.spawn ?
-          {command: process.execPath, args: rawArgs} :
-          subreaperSpawnSpec(process.execPath, rawArgs, {env: run.env});
-        return run.spawn(launch.command, launch.args, {
+      laneResult(withDispatchRefusalFile((refusalFile) =>
+        run.spawn(process.execPath, batchArgs(jobs, lane.files), {
           cwd: run.root,
           env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
           stdio: workerLaneStdio(run.env),
-        });
-      }), plan, laneIndex, run) :
+        })), plan, laneIndex, run) :
       refuseLane(run.write, plan, laneIndex, admission);
     const settled = settleBatch(firstFailure, outcome, run.failFast);
     if (settled.step === RUN_STEP.STOP) return settled.status;

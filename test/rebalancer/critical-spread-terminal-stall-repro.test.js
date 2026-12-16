@@ -78,6 +78,9 @@ const TEST_PARTITION_SERVICE_TYPE = 'partition';
 const TEST_ADDRESS_PREFIX = 'local/partition/';
 const TEST_RAFT_ROLE_LEADER = 'leader';
 const TEST_RAFT_ROLE_FOLLOWER = 'follower';
+// Cold-disk runtimeBuildProvenance() in startPlacementLedger() hashes src and
+// production node_modules; lift TAP_TIMEOUT past the 30s default.
+const CASE_TIMEOUT_MS = 120000;
 const TEST_TARGET_REPLICA_COUNT = 3;
 // The live failure signature this repro re-creates: the authoritative
 // services owner read stays unavailable while the cache remains readable
@@ -255,7 +258,7 @@ function createOverTargetCache() {
 
 test('critical priority partition [A,A,B] with free active nodes gets a ' +
 'spread-restoring operation on the first cycle after the services owner ' +
-'answers, and none while it is unavailable', async (t) => {
+'answers, and none while it is unavailable', {timeout: CASE_TIMEOUT_MS}, async (t) => {
   initializeTestEnvironment();
 
   const cache = createMockCache({
