@@ -488,6 +488,22 @@ function buildOrderedRounds(laterEntries) {
   return rounds;
 }
 
+function recordLaterRunVerdicts(run, index, latestPass, latestFail) {
+  const passedInRun = new Set();
+  for (const result of settledResultsOfRun(run)) {
+    if (typeof result?.file !== 'string') continue;
+    const target = isPassingSettledResult(result) ? latestPass : latestFail;
+    if (target === latestPass) passedInRun.add(result.file);
+    target.set(result.file, Math.max(target.get(result.file) ?? -1, index));
+  }
+  if (run?.complete === true) return;
+  for (const file of Array.isArray(run?.planned) ? run.planned : []) {
+    if (!passedInRun.has(file)) {
+      latestFail.set(file, Math.max(latestFail.get(file) ?? -1, index));
+    }
+  }
+}
+
 function verifyLaterClearsAllFiles(laterEntries, prior, files) {
   const lastBadIndex = new Map();
   for (const {run, index} of prior) {
@@ -498,23 +514,7 @@ function verifyLaterClearsAllFiles(laterEntries, prior, files) {
   const latestPass = new Map();
   const latestFail = new Map();
   for (const {run, index} of laterEntries) {
-    const passedInRun = new Set();
-    for (const result of settledResultsOfRun(run)) {
-      if (typeof result?.file !== 'string') continue;
-      if (isPassingSettledResult(result)) {
-        passedInRun.add(result.file);
-        latestPass.set(result.file, Math.max(latestPass.get(result.file) ?? -1, index));
-      } else {
-        latestFail.set(result.file, Math.max(latestFail.get(result.file) ?? -1, index));
-      }
-    }
-    if (run?.complete !== true) {
-      for (const file of Array.isArray(run?.planned) ? run.planned : []) {
-        if (!passedInRun.has(file)) {
-          latestFail.set(file, Math.max(latestFail.get(file) ?? -1, index));
-        }
-      }
-    }
+    recordLaterRunVerdicts(run, index, latestPass, latestFail);
   }
   return files.every((file) => {
     const passIdx = latestPass.get(file) ?? -1;
