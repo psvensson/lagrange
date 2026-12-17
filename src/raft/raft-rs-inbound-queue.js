@@ -1,3 +1,4 @@
+import {types} from 'node:util';
 import {deepFreeze} from './raft-operation-port.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
 import {RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-constants.js';
@@ -171,12 +172,22 @@ function cloneContextValue(context) {
 }
 
 const MESSAGE_FIELD = 'message';
+const ENTRIES_FIELD = 'entries';
+const LENGTH_FIELD = 'length';
 
 function isPrimitiveValue(value) {
   return value === null || (typeof value !== 'object' && typeof value !== 'function');
 }
 
+function isPlainEmptyArray(value) {
+  if (!Array.isArray(value) || types.isProxy(value)) return false;
+  if (Object.getPrototypeOf(value) !== Array.prototype || value.length !== 0) return false;
+  const keys = Reflect.ownKeys(value);
+  return keys.length === 1 && keys[0] === LENGTH_FIELD;
+}
+
 function isFlatRecord(record, skipKey = null) {
+  if (Object.getOwnPropertySymbols(record).length > 0) return false;
   for (const key in record) {
     if (key !== skipKey && Object.hasOwn(record, key) && !isPrimitiveValue(record[key])) {
       return false;
@@ -185,25 +196,61 @@ function isFlatRecord(record, skipKey = null) {
   return true;
 }
 
-function tryFlatFreezeEnvelope(envelope, rawMessage) {
-  if (!rawMessage || typeof rawMessage !== 'object') return null;
-  if (Object.hasOwn(rawMessage, CONTEXT_FIELD) || !isFlatRecord(rawMessage)) return null;
-  if (!isFlatRecord(envelope, MESSAGE_FIELD)) return null;
-  return Object.freeze({...envelope, message: Object.freeze({...rawMessage})});
+function findFlatEmptyEntries(copiedMessage) {
+  if (Object.getOwnPropertySymbols(copiedMessage).length > 0) return null;
+  let emptyEntries;
+  for (const key in copiedMessage) {
+    if (Object.hasOwn(copiedMessage, key)) {
+      const value = copiedMessage[key];
+      if (!isPrimitiveValue(value)) {
+        if (key !== ENTRIES_FIELD || !isPlainEmptyArray(value)) {
+          return null;
+        }
+        emptyEntries = value;
+      }
+    }
+  }
+  return emptyEntries;
+}
+
+function tryFlatFreezeEnvelope(copiedEnvelope, copiedMessage, rawMessage) {
+  if (Object.hasOwn(copiedMessage, CONTEXT_FIELD) || Object.hasOwn(rawMessage, CONTEXT_FIELD)) {
+    return null;
+  }
+  const emptyEntries = findFlatEmptyEntries(copiedMessage);
+  if (emptyEntries === null) return null;
+  if (!isFlatRecord(copiedEnvelope, MESSAGE_FIELD)) return null;
+  if (emptyEntries !== undefined) {
+    Object.freeze(emptyEntries);
+  }
+  Object.freeze(copiedMessage);
+  return Object.freeze(copiedEnvelope);
 }
 
 // The envelope as delivered, frozen: a later change of the caller's object
 // cannot reach the queued copy.
 function snapshotEnvelope(envelope) {
-  const rawMessage = envelope.message;
-  const flat = tryFlatFreezeEnvelope(envelope, rawMessage);
+  if (envelope === null || envelope === undefined) {
+    return envelope.message;
+  }
+  const copiedEnvelope = {...envelope};
+  const rawMessage = Object.hasOwn(copiedEnvelope, MESSAGE_FIELD) ?
+    copiedEnvelope.message :
+    envelope.message;
+  if (!rawMessage || typeof rawMessage !== 'object') {
+    copiedEnvelope.message = rawMessage;
+    return deepFreeze(copiedEnvelope);
+  }
+  const copiedMessage = {...rawMessage};
+  copiedEnvelope.message = copiedMessage;
+  const flat = tryFlatFreezeEnvelope(copiedEnvelope, copiedMessage, rawMessage);
   if (flat !== null) return flat;
-  const message = rawMessage && typeof rawMessage === 'object' ? {
-    ...rawMessage,
-    ...(Object.hasOwn(rawMessage, CONTEXT_FIELD) ?
-      {context: cloneContextValue(rawMessage.context)} : {}),
-  } : rawMessage;
-  return deepFreeze({...envelope, message});
+  if (Object.hasOwn(copiedMessage, CONTEXT_FIELD)) {
+    copiedMessage.context = cloneContextValue(copiedMessage.context);
+  } else if (Object.hasOwn(rawMessage, CONTEXT_FIELD)) {
+    copiedMessage.context = cloneContextValue(rawMessage.context);
+  }
+  return deepFreeze(copiedEnvelope);
 }
 
 function compactInboundArray(group) {

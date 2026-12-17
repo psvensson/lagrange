@@ -1,0 +1,29 @@
+{
+  "schema": "solve-quest/2",
+  "id": "raft-empty-entries-snapshot-cost",
+  "class": "fix",
+  "statement": "Reduce repeated descriptor traversal when queueInboundEnvelope snapshots flat Raft messages with ordinary empty entries arrays. Preserve the snapshot, mutable caller isolation, deep immutability, admission, sender and term identity, heartbeat coalescing, actual delivery and queue accounting. No tick or protocol operation may be suppressed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/raft-empty-entries-snapshot-cost/evidence/receipt.json",
+      "requiredReceipts": [
+        "snapshot-work",
+        "isolation-and-queue-controls",
+        "protocol-effects",
+        "paired-cost"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner",
+      "statement": "Only the Raft inbound queue snapshot owner, its tests and generated metadata. No changes to ingress, transport, core decisions, message fields, status observations, Raft order, constants, storage or public APIs."
+    },
+    {
+      "id": "hypothesis",
+      "statement": "The existing simple-message copy excludes the actual producer shape. Require a strict reduction from the measured 16 descriptor visits per plain heartbeat and response, useful effects unchanged and a repeatable reduction of isolated enqueue/dequeue CPU time against the same parent. A component result supplies no system speedup claim."
+    }
+  ],
+  "sealedAt": "e7f4f9b1db0b3d9fb5c8562063f6dd2b813bdf7c"
+}

@@ -30,7 +30,11 @@ import {test} from 'node:test';
 
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RAFT_OPERATION_OUTCOME} from '../../src/raft/raft-operation-port-constants.js';
-import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js';
+import {
+  RAFT_RS_MESSAGE_TYPE,
+  RAFT_RS_TRANSPORT_PROTOCOL,
+} from '../../src/raft/raft-rs-ingress-constants.js';
+import {admitRaftRsMessage} from '../../src/raft/raft-rs-ingress.js';
 import {
   clearInboundQueue,
   createInboundQueueState,
@@ -707,4 +711,376 @@ test('5. live raft-rs follower drains 500+500 stale heartbeats + append + commit
   } finally {
     scenario.dispose();
   }
+});
+
+const ENTRY_FIXED_BYTES = 32;
+
+function wireHeartbeatEnvelope(options = {}) {
+  const {
+    msgType = RAFT_RS_MESSAGE_TYPE.HEARTBEAT,
+    from = LEADER_PEER,
+    to = FOLLOWER_PEER,
+    term = '7',
+    commit = '10',
+    includeEntries = true,
+    context,
+  } = options;
+  const message = {
+    from,
+    to,
+    term,
+    logTerm: '0',
+    index: '0',
+    msgType,
+    commit,
+    reject: false,
+    rejectHint: '0',
+  };
+  if (includeEntries) {
+    message.entries = Object.hasOwn(options, 'entries') ? options.entries : [];
+  }
+  if (context !== undefined) {
+    message.context = context;
+  }
+  return {
+    protocol: RAFT_RS_TRANSPORT_PROTOCOL,
+    groupId: GROUP_ID,
+    from: message.from,
+    to: message.to,
+    message,
+  };
+}
+
+function countDescriptorVisits(fn) {
+  const original = Object.getOwnPropertyDescriptor;
+  let visits = 0;
+  Object.getOwnPropertyDescriptor = (target, key) => {
+    visits += 1;
+    return original(target, key);
+  };
+  try {
+    const result = fn();
+    return {result, visits};
+  } finally {
+    Object.getOwnPropertyDescriptor = original;
+  }
+}
+
+test('6. production-shaped empty-entries heartbeats and responses avoid descriptor traversal ' +
+  'while preserving isolation, field presence, aliases, coalescing and queue limits', () => {
+  for (const msgType of [
+    RAFT_RS_MESSAGE_TYPE.HEARTBEAT,
+    RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+  ]) {
+    const group = makeGroup();
+    const inbound = wireHeartbeatEnvelope({msgType});
+    const originalEntries = inbound.message.entries;
+    const admission = admitRaftRsMessage({
+      envelope: inbound,
+      localGroupId: GROUP_ID,
+      localPeerId: FOLLOWER_PEER,
+    });
+    assert.equal(admission.admitted, true,
+      `production-shaped msgType=${msgType} envelope must pass ingress admission`);
+
+    const {result: queued, visits} = countDescriptorVisits(
+      () => queueInboundEnvelope(group, inbound),
+    );
+    assert.equal(queued, true);
+    assert.equal(visits, 0,
+      `msgType=${msgType} with plain empty entries avoids deepFreeze descriptor traversal`);
+    assert.equal(group.inboundBytes, ENVELOPE_FIXED_BYTES);
+
+    // Caller mutations after enqueue must not leak into the queued snapshot.
+    inbound.from = 'mutated-sender';
+    inbound.message.commit = '999';
+    inbound.message.reject = true;
+    assert.throws(() => {
+      originalEntries.push({term: '9', index: '9'});
+    }, TypeError, 'original plain empty entries array is frozen in place');
+
+    const snap = dequeueInboundEnvelope(group);
+    assert.deepEqual(snap, wireHeartbeatEnvelope({msgType}));
+    assert.equal(Object.hasOwn(snap.message, 'entries'), true);
+    assert.strictEqual(snap.message.entries, originalEntries);
+    assert.equal(Object.isFrozen(snap), true);
+    assert.equal(Object.isFrozen(snap.message), true);
+    assert.equal(Object.isFrozen(snap.message.entries), true);
+    assert.equal(group.inboundBytes, 0);
+  }
+
+  // Presence vs absence of entries, already-frozen empty entries, and single getter read.
+  const group = makeGroup();
+  const absentEnv = wireHeartbeatEnvelope({includeEntries: false});
+  const undefEnv = wireHeartbeatEnvelope({entries: undefined});
+  const nullEnv = wireHeartbeatEnvelope({entries: null});
+  const preFrozenEntries = Object.freeze([]);
+  const preFrozenEnv = wireHeartbeatEnvelope({
+    msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+    entries: preFrozenEntries,
+  });
+
+  for (const [label, env] of [
+    ['absent', absentEnv],
+    ['undefined', undefEnv],
+    ['null', nullEnv],
+    ['preFrozen', preFrozenEnv],
+  ]) {
+    const {result, visits} = countDescriptorVisits(() => queueInboundEnvelope(group, env));
+    assert.equal(result, true, `${label} envelope queues`);
+    assert.equal(visits, 0, `${label} envelope stays on flat freeze`);
+  }
+  const drainedShapes = drainAll(group);
+  // absent, undefined and null are all context-free heartbeats with same (from, term, commit)
+  // so they coalesce to the latest arrival (nullEnv), followed by preFrozenEnv response.
+  assert.equal(drainedShapes.length, 2);
+  assert.equal(Object.hasOwn(drainedShapes[0].message, 'entries'), true);
+  assert.equal(drainedShapes[0].message.entries, null);
+  assert.strictEqual(drainedShapes[1].message.entries, preFrozenEntries);
+  assert.equal(Object.isFrozen(drainedShapes[1].message.entries), true);
+
+  // Verify absent and undefined entries independently without coalescing.
+  assert.equal(queueInboundEnvelope(group, absentEnv), true);
+  const absentSnap = dequeueInboundEnvelope(group);
+  assert.equal(Object.hasOwn(absentSnap.message, 'entries'), false);
+  assert.equal(queueInboundEnvelope(group, undefEnv), true);
+  const undefSnap = dequeueInboundEnvelope(group);
+  assert.equal(Object.hasOwn(undefSnap.message, 'entries'), true);
+  assert.equal(undefSnap.message.entries, undefined);
+
+  // Getter on message is read once during shallow copy (no TOCTOU double-read).
+  let primitiveReads = 0;
+  const getterFlatEnv = wireHeartbeatEnvelope({
+    msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+  });
+  Object.defineProperty(getterFlatEnv.message, 'probeTag', {
+    enumerable: true,
+    get() {
+      primitiveReads += 1;
+      return primitiveReads === 1 ? 'stable' : {mutated: true};
+    },
+  });
+  const {visits: getterVisits} = countDescriptorVisits(
+    () => queueInboundEnvelope(group, getterFlatEnv),
+  );
+  assert.equal(primitiveReads, 1, 'message getter is read only once');
+  assert.equal(getterVisits, 0);
+  const getterSnap = dequeueInboundEnvelope(group);
+  assert.equal(getterSnap.message.probeTag, 'stable');
+
+  // Coalescing, FIFO ordering, and capacity limits still hold for wire empty-entries messages.
+  for (let i = 0; i < 50; i += 1) {
+    assert.equal(queueInboundEnvelope(group, wireHeartbeatEnvelope({commit: '10'})), true);
+  }
+  assert.equal(inboundQueueLength(group), 1);
+  assert.equal(queueInboundEnvelope(group, wireHeartbeatEnvelope({
+    msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+    commit: '10',
+  })), true);
+  assert.equal(queueInboundEnvelope(group, wireHeartbeatEnvelope({commit: '11'})), true);
+  assert.equal(queueInboundEnvelope(group, wireHeartbeatEnvelope({commit: '9'})), true);
+  assert.equal(inboundQueueLength(group), 2);
+  assert.equal(group.inboundBytes, ENVELOPE_FIXED_BYTES * 2);
+
+  const ordered = drainAll(group);
+  assert.deepEqual(
+    ordered.map((env) => ({msgType: env.message.msgType, commit: env.message.commit})),
+    [
+      {msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE, commit: '10'},
+      {msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT, commit: '11'},
+    ],
+  );
+  assert.equal(group.inboundBytes, 0);
+
+  // Length capacity limit still rejects overflow cleanly with wire empty-entries envelopes.
+  for (let i = 0; i < DEFAULT_MAX_INBOUND_QUEUE_LENGTH; i += 1) {
+    assert.equal(queueInboundEnvelope(group, wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      commit: String(i),
+    })), true);
+  }
+  const bytesAtCap = group.inboundBytes;
+  assert.equal(queueInboundEnvelope(group, wireHeartbeatEnvelope({
+    msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+    commit: 'overflow',
+  })), false);
+  assert.equal(inboundQueueLength(group), DEFAULT_MAX_INBOUND_QUEUE_LENGTH);
+  assert.equal(group.inboundBytes, bytesAtCap);
+  clearInboundQueue(group);
+  assert.equal(group.inboundBytes, 0);
+});
+
+test('7. context-bearing, non-empty, decorated empty-entries and symbol-bearing envelopes ' +
+  'preserve general deepFreeze and isolation semantics', () => {
+  const group = makeGroup();
+
+  // Context with data alongside empty entries still clones context and deep-freezes.
+  const bufCtx = Buffer.from('read-ctx');
+  const u8Ctx = new Uint8Array([4, 5, 6]);
+  const arrCtx = [7, 8];
+  const ctxEnvBuf = wireHeartbeatEnvelope({context: bufCtx});
+  const ctxEnvU8 = wireHeartbeatEnvelope({context: u8Ctx});
+  const ctxEnvArr = wireHeartbeatEnvelope({context: arrCtx});
+  for (const env of [ctxEnvBuf, ctxEnvU8, ctxEnvArr]) {
+    const {result, visits} = countDescriptorVisits(() => queueInboundEnvelope(group, env));
+    assert.equal(result, true);
+    assert.ok(visits > 0, 'context-bearing envelope routes through deepFreeze');
+  }
+  bufCtx.fill(0);
+  u8Ctx.fill(0);
+  arrCtx.push(99);
+  assert.equal(inboundQueueLength(group), 3, 'context-bearing heartbeats never coalesce');
+  const drainedCtx = drainAll(group);
+  assert.deepEqual(drainedCtx[0].message.context, Buffer.from('read-ctx'));
+  assert.deepEqual(drainedCtx[1].message.context, new Uint8Array([4, 5, 6]));
+  assert.deepEqual(drainedCtx[2].message.context, [7, 8]);
+  assert.equal(Object.isFrozen(drainedCtx[0].message.entries), true);
+  assert.equal(Object.isFrozen(drainedCtx[2].message.context), true);
+  assert.equal(group.inboundBytes, 0);
+
+  // Non-empty entries deep-freeze nested entry objects and preserve exact byte accounting.
+  const nestedEntry = {term: '7', index: '11', data: 'abc', meta: {tag: 'v1'}};
+  const nonEmptyEnv = appendEnvelope({entries: [nestedEntry]});
+  const {result: nonEmptyQueued, visits: nonEmptyVisits} = countDescriptorVisits(
+    () => queueInboundEnvelope(group, nonEmptyEnv),
+  );
+  assert.equal(nonEmptyQueued, true);
+  assert.ok(nonEmptyVisits > 0);
+  assert.equal(group.inboundBytes, ENVELOPE_FIXED_BYTES + ENTRY_FIXED_BYTES + 3);
+  const nonEmptySnap = dequeueInboundEnvelope(group);
+  assert.equal(Object.isFrozen(nonEmptySnap.message.entries[0]), true);
+  assert.equal(Object.isFrozen(nonEmptySnap.message.entries[0].meta), true);
+  assert.throws(() => {
+    nestedEntry.meta.tag = 'mutated';
+  }, TypeError);
+  assert.equal(group.inboundBytes, 0);
+
+  // Zero-length entries with enumerable expando object.
+  const expandoEntries = [];
+  expandoEntries.extra = {mutable: 1};
+  const {visits: expandoVisits} = countDescriptorVisits(() => queueInboundEnvelope(
+    group,
+    wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      entries: expandoEntries,
+    }),
+  ));
+  assert.ok(expandoVisits > 0, 'expando zero-length entries falls through to deepFreeze');
+  const expandoSnap = dequeueInboundEnvelope(group);
+  assert.strictEqual(expandoSnap.message.entries, expandoEntries);
+  assert.equal(Object.isFrozen(expandoEntries.extra), true);
+  assert.equal(expandoSnap.message.entries.extra.mutable, 1);
+
+  // Zero-length entries with non-enumerable hidden nested object.
+  const hiddenEntries = [];
+  const hiddenPayload = {secret: 42};
+  Object.defineProperty(hiddenEntries, 'hidden', {value: hiddenPayload, enumerable: false});
+  const {visits: hiddenVisits} = countDescriptorVisits(() => queueInboundEnvelope(
+    group,
+    wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      entries: hiddenEntries,
+    }),
+  ));
+  assert.ok(hiddenVisits > 0, 'hidden-prop zero-length entries falls through to deepFreeze');
+  const hiddenSnap = dequeueInboundEnvelope(group);
+  assert.strictEqual(hiddenSnap.message.entries, hiddenEntries);
+  assert.equal(Object.isFrozen(hiddenPayload), true);
+  assert.equal(hiddenSnap.message.entries.hidden.secret, 42);
+
+  // Zero-length entries with Symbol-keyed nested object.
+  const entrySym = Symbol('entryMeta');
+  const symbolEntries = [];
+  symbolEntries[entrySym] = {nested: 7};
+  const {visits: symbolEntriesVisits} = countDescriptorVisits(() => queueInboundEnvelope(
+    group,
+    wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      entries: symbolEntries,
+    }),
+  ));
+  assert.ok(symbolEntriesVisits > 0, 'symbol-prop zero-length entries falls through to deepFreeze');
+  const symbolEntriesSnap = dequeueInboundEnvelope(group);
+  assert.strictEqual(symbolEntriesSnap.message.entries, symbolEntries);
+  assert.equal(Object.isFrozen(symbolEntries[entrySym]), true);
+  assert.equal(symbolEntriesSnap.message.entries[entrySym].nested, 7);
+
+  // Zero-length entries with accessor property (getter must not be invoked).
+  const accessorEntries = [];
+  Object.defineProperty(accessorEntries, 'guarded', {
+    enumerable: false,
+    get() {
+      throw new Error('accessor getter must not be invoked during snapshot');
+    },
+  });
+  const {visits: accessorVisits} = countDescriptorVisits(() => queueInboundEnvelope(
+    group,
+    wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      entries: accessorEntries,
+    }),
+  ));
+  assert.ok(accessorVisits > 0, 'accessor zero-length entries falls through to deepFreeze');
+  const accessorSnap = dequeueInboundEnvelope(group);
+  assert.strictEqual(accessorSnap.message.entries, accessorEntries);
+  assert.equal(Object.isFrozen(accessorEntries), true);
+
+  // Zero-length Array subclass preserves prototype and deep-freezes.
+  class SubclassEntries extends Array {}
+  const subEntries = new SubclassEntries();
+  const {visits: subVisits} = countDescriptorVisits(() => queueInboundEnvelope(
+    group,
+    wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      entries: subEntries,
+    }),
+  ));
+  assert.ok(subVisits > 0, 'subclass zero-length entries falls through to deepFreeze');
+  const subSnap = dequeueInboundEnvelope(group);
+  assert.strictEqual(subSnap.message.entries, subEntries);
+  assert.equal(subSnap.message.entries instanceof SubclassEntries, true);
+  assert.equal(Object.isFrozen(subEntries), true);
+
+  // Zero-length Proxy around [] falls through to deepFreeze.
+  const proxyEntries = new Proxy([], {});
+  const {visits: proxyVisits} = countDescriptorVisits(() => queueInboundEnvelope(
+    group,
+    wireHeartbeatEnvelope({
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      entries: proxyEntries,
+    }),
+  ));
+  assert.ok(proxyVisits > 0, 'proxy zero-length entries falls through to deepFreeze');
+  const proxySnap = dequeueInboundEnvelope(group);
+  assert.strictEqual(proxySnap.message.entries, proxyEntries);
+  assert.equal(Object.isFrozen(proxyEntries), true);
+
+  // Enumerable Symbol property with mutable object on envelope (clean message) must deep-freeze.
+  const envSym = Symbol('envMeta');
+  const envSymEnvelope = wireHeartbeatEnvelope({
+    msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+  });
+  envSymEnvelope[envSym] = {scope: 'env'};
+  const {visits: envSymVisits} = countDescriptorVisits(
+    () => queueInboundEnvelope(group, envSymEnvelope),
+  );
+  assert.ok(envSymVisits > 0, 'symbol-bearing envelope falls through to deepFreeze');
+  const envSymSnap = dequeueInboundEnvelope(group);
+  assert.equal(Object.isFrozen(envSymSnap[envSym]), true);
+  assert.equal(envSymSnap[envSym].scope, 'env');
+
+  // Enumerable Symbol property with mutable object on message (clean envelope) must deep-freeze.
+  const msgSym = Symbol('msgMeta');
+  const msgSymEnvelope = wireHeartbeatEnvelope({
+    msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+  });
+  msgSymEnvelope.message[msgSym] = {scope: 'msg'};
+  const {visits: msgSymVisits} = countDescriptorVisits(
+    () => queueInboundEnvelope(group, msgSymEnvelope),
+  );
+  assert.ok(msgSymVisits > 0, 'symbol-bearing message falls through to deepFreeze');
+  const msgSymSnap = dequeueInboundEnvelope(group);
+  assert.equal(Object.isFrozen(msgSymSnap.message[msgSym]), true);
+  assert.equal(msgSymSnap.message[msgSym].scope, 'msg');
+  assert.equal(group.inboundBytes, 0);
 });

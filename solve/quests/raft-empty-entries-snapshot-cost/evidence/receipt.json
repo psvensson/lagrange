@@ -1,0 +1,91 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "e7f4f9b1db0b3d9fb5c8562063f6dd2b813bdf7c",
+  "productionFileDigests": {
+    "src/raft/raft-rs-inbound-queue.js": "04f2b26afc6965173a45078a7abf1a236fc6ed938dd5ef958fe49910e9dc8450"
+  },
+  "testFileDigests": {
+    "test/raft/raft-rs-inbound-heartbeat-coalescing.test.js": "39923aa349cde0e2746d1a553a8ea201e370ffb57e897ed2935cd30b98f4d5a6"
+  },
+  "receipts": [
+    {
+      "id": "snapshot-work",
+      "passed": true,
+      "evidence": "Admission by the real ingress owner is required before counting descriptor visits. For heartbeat and response, the same controlled synchronous enqueue dropped from 16 to 0 visits. This supersedes the earlier outer replica-name inputs."
+    },
+    {
+      "id": "isolation-and-queue-controls",
+      "passed": true,
+      "evidence": "The final 9 queue subtests cover caller mutation, aliases, field presence, context, decorated and non-empty arrays, queue limits and coalescing. The first draft defaulted explicit undefined to [], corrected before all 7 focused files passed (54 assertions)."
+    },
+    {
+      "id": "protocol-effects",
+      "passed": true,
+      "evidence": "In all six same-process RF3 runs, all non-timing Raft census fields matched across 1, 16 and 64 groups during 120 tick rounds, 600 reads and 120 proposals per group-count configuration. Each real time probe delivered 6656 messages with zero refusals. Includes a real local core and memory storage only."
+    },
+    {
+      "id": "paired-cost",
+      "passed": true,
+      "evidence": "Four alternating process runs per arm, pinned CPU 12. Median of per-process medians from 8 timed samples of 20000 cycles after 2 warmups. RF3 loopback on CPUs 12-19 had 5.49% lower median CPU per idle group tick for 64 groups. Read and write CPU effectively unchanged."
+    }
+  ],
+  "measurements": {
+    "order": "median control, median candidate, percent lower",
+    "queueNs": [
+      [
+        3191.2125,
+        1917.3375,
+        39.92
+      ],
+      [
+        2199.4125,
+        956.8875,
+        56.49
+      ]
+    ],
+    "group64CpuUs": {
+      "idle": [
+        66.546,
+        62.893,
+        5.49
+      ],
+      "readIndex": [
+        233.132,
+        233.008,
+        0.05
+      ],
+      "writes": [
+        1130.708,
+        1132.058,
+        -0.12
+      ]
+    },
+    "tickRoundP95Ms": [
+      9.0751,
+      8.5798,
+      5.46
+    ],
+    "realThreadCPUms": [
+      720.753,
+      707.455,
+      1.85
+    ],
+    "effectsSHA256": "ec8faf565d818daddae45325c5ba487128a36afd6d5e74d9c747b804c83dae2f",
+    "envelopesReal": 6656,
+    "refusals": 0
+  },
+  "localRunInputs": {
+    "runtime-admitted-focused.log": "d627ee4e7fa8072feed86afc5de5f437f715ec268b99778993ac9c2604f6f2b7",
+    "combined-audits.log": "1636a13bfc087e15583be545b391564a34bfe5ff8fb9f832879b6d516648a484",
+    "runtime-first-red.json": "3d4df3d9873eea79a9498a1cdc7385675d7fe3165e31167d58f48ad88cae427e",
+    "runtime-pairs.log": "f4025d1d377445814bfb9a4ee87cd8cb361d144a434b5965d1dc86712e272b77",
+    "runtime-admitted-results.json": "ac8c8c209962638ec68f07695a3d75914b07725b6957aba9ae89f2d95f45da42",
+    "review-admitted-queue.mjs": "6aafa0821cc53116dabf849ea2f938b9118fa71edb6bbac9788f4f4140df2e56",
+    "neon/profile-raft-runtime.mjs": "c2b31ae5fe834f176a32db8c601e87b5f89b050ad6dbde3f3d4a9dabd1a390b4",
+    "compare-admitted.py": "2fa97cedf773db5ae6d2ded94d3af1703ce6d53e13f4bac46be8684f87e5911f",
+    "runtime-quick.log": "4401c44ca4e16690d4e30669da5da9758af8648b583ec2ff2c4e19c5bd449d62",
+    "admitted-pairs.log": "727e45de5b2eaa8d90a03a46968ce05d2c0489d85544c0d29483b8aebe25a77c"
+  },
+  "scope": "Component comparison on the same thermally admitted controller. No claim of network, distributed durability or end-to-end throughput improvement."
+}
