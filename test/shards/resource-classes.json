@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3103,
+    "ordinary": 3104,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3131,
-  "digest": "fnv1a32-a2d4f1fe",
+  "censusSize": 3132,
+  "digest": "fnv1a32-b34772ea",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -994,6 +994,7 @@
     "test/distributed/harness/__tests__/fresh-formation-routability-predicate.test.js": "ordinary",
     "test/distributed/harness/__tests__/full-node-log-capture.test.js": "ordinary",
     "test/distributed/harness/__tests__/gate-engine.test.js": "ordinary",
+    "test/distributed/harness/__tests__/gcp-bench-host-bootstrap.test.js": "ordinary",
     "test/distributed/harness/__tests__/gcp-provisioner.test.js": "ordinary",
     "test/distributed/harness/__tests__/in-cluster-chaos-injection-scenario.test.js": "ordinary",
     "test/distributed/harness/__tests__/in-run-invariant-monitor.test.js": "ordinary",

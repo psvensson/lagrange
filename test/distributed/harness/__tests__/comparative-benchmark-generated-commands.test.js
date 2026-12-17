@@ -9,12 +9,14 @@
 // (see the quest log), not here: a unit test cannot own files as root.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
-import {execGit} from '../../../../scripts/checks/git-invocation.js';
+import {execGit, spawnGit} from '../../../../scripts/checks/git-invocation.js';
+import {gitProcessEnvironment} from '../../../../scripts/checks/git-process-environment.js';
 
 import {
   COMPARATIVE_SMOKE_PROFILE,
@@ -48,6 +50,7 @@ import {
   stringIncludes,
   stringReplace,
   stringSplit,
+  stringStartsWith,
   stringTrim,
 } from '../real-product-captured-intrinsics.js';
 import {createLocalShell} from './comparative-benchmark-local-shell-fixture.js';
@@ -295,7 +298,9 @@ test('image presence probe, executed: a present image answers its id; an absent 
 
 function git(cwd, args) {
   return stringTrim(execGit(['-c', 'user.name=bench', '-c', 'user.email=b@e',
-    '-c', 'init.defaultBranch=main', ...args], {cwd, encoding: 'utf8'}));
+    '-c', 'init.defaultBranch=main', ...args], {
+    cwd, encoding: 'utf8', env: gitProcessEnvironment(),
+  }));
 }
 
 // A dependency-free controller repository with the layout provisioning uses.
@@ -367,6 +372,161 @@ test('harness commit, executed with real git: pushed over ssh with the campaign\
       error.code === 'provisioning_commit_not_placed' && error.diagnostic.step === 'push');
   }
 });
+
+test('harnessCommitPusher transfers a bounded single-commit shallow pack without ancestor blobs',
+  async () => {
+    const shell = createLocalShell({sshKey: KEY});
+    const controller = path.join(shell.dir, 'controller-history');
+    fs.mkdirSync(controller);
+    controllerRepository(controller);
+    // Commit 1 adds a large historical blob; commit 2 removes it (and is an
+    // unreferenced non-tip ancestor once commit 3 lands on top). Pushing commit 2
+    // must transfer only commit 2 (depth=1), then a repeated push of commit 3
+    // must update the same shallow client checkout cleanly.
+    const bigFile = path.join(controller, 'historical-evidence.bin');
+    fs.writeFileSync(bigFile, Buffer.alloc(1024 * 1024, 0x5a));
+    git(controller, ['add', 'historical-evidence.bin']);
+    git(controller, ['commit', '--quiet', '-m', 'add historical artifact']);
+    const historicalBlob = git(controller, ['rev-parse', 'HEAD:historical-evidence.bin']);
+    fs.unlinkSync(bigFile);
+    git(controller, ['rm', '--quiet', 'historical-evidence.bin']);
+    git(controller, ['commit', '--quiet', '-m', 'remove historical artifact']);
+    const ancestorCommit = git(controller, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(controller, 'tip-marker.txt'), 'tip-commit\n');
+    git(controller, ['add', 'tip-marker.txt']);
+    git(controller, ['commit', '--quiet', '-m', 'advance tip beyond ancestor']);
+    const tipCommit = git(controller, ['rev-parse', 'HEAD']);
+
+    const host = {ip: '127.0.0.1', role: 'client', sshTarget: 'bench@127.0.0.1',
+      repoPath: path.join(shell.dir, 'client-shallow'), nodePath: process.execPath};
+    const makePlan = (harnessCommit) => ({
+      images: {data: [], client: []}, harnessCommit, tarballs: [],
+      vm: {
+        imageFamily: 'f', imageProject: 'p',
+        bootDiskSize: '50GB', bootDiskType: 'pd-ssd', firewallAllow: 'icmp',
+      },
+      nodeMinimum: '22.12.0',
+    });
+    const pushOpts = {
+      controllerRoot: controller,
+      sshCommand: ['ssh', '-o', 'BatchMode=yes', '-i', KEY],
+    };
+
+    const receipt1 = await shell.asController(() =>
+      provisionComparativeHosts({
+        hosts: [host], plan: makePlan(ancestorCommit), sshRun: shell.sshRun, opts: {},
+        pushHarnessCommit: harnessCommitPusher(pushOpts),
+      }));
+    assert.equal(receipt1.client.head, ancestorCommit);
+    assert.equal(git(host.repoPath, ['rev-parse', 'HEAD']), ancestorCommit);
+    assert.equal(git(host.repoPath, ['rev-list', '--count', 'HEAD']), '1');
+    const hasHistoricalBlob = spawnGit(['cat-file', '-e', historicalBlob],
+      {cwd: host.repoPath, env: gitProcessEnvironment()}).status === 0;
+    assert.equal(hasHistoricalBlob, false, 'ancestor historical blob must not be transferred');
+
+    const receipt2 = await shell.asController(() =>
+      provisionComparativeHosts({
+        hosts: [host], plan: makePlan(tipCommit), sshRun: shell.sshRun, opts: {},
+        pushHarnessCommit: harnessCommitPusher(pushOpts),
+      }));
+    assert.equal(receipt2.client.head, tipCommit);
+    assert.equal(git(host.repoPath, ['rev-parse', 'HEAD']), tipCommit);
+
+    const checkout = await prepareLoadGeneratorCheckout({sshRun: shell.sshRun, opts: {}, host,
+      harnessCommit: tipCommit, campaignId: 'bench-shallow'});
+    assert.equal(git(checkout.host.repoPath, ['rev-parse', 'HEAD']), tipCommit);
+    assert.deepEqual(await checkout.release(), {status: 'complete', error: null});
+  });
+
+test('harnessCommitPusher isolates poisoned GIT_DIR, handles linked worktree/spaces, and cleans up stage dirs',
+  async () => {
+    const shell = createLocalShell({sshKey: KEY});
+    const originRepo = path.join(shell.dir, 'origin-repo');
+    fs.mkdirSync(originRepo);
+    const commit = controllerRepository(originRepo);
+    const linkedWorktree = path.join(shell.dir, 'linked worktree with spaces');
+    git(originRepo, ['worktree', 'add', '--detach', '--quiet', linkedWorktree, commit]);
+
+    const poisonRepo = path.join(shell.dir, 'poison-caller-repo');
+    fs.mkdirSync(poisonRepo);
+    controllerRepository(poisonRepo);
+    fs.writeFileSync(path.join(poisonRepo, 'poison-marker.txt'), 'decoy-caller-repo\n');
+    git(poisonRepo, ['add', 'poison-marker.txt']);
+    git(poisonRepo, ['commit', '--quiet', '-m', 'distinct poison head']);
+    const poisonHead = git(poisonRepo, ['rev-parse', 'HEAD']);
+    assert.notEqual(poisonHead, commit);
+    assert.equal(git(poisonRepo, ['rev-list', '--count', 'HEAD']), '2');
+
+    const isolatedTmp = path.join(shell.dir, 'isolated-tmp');
+    fs.mkdirSync(isolatedTmp);
+    const prevTmpDir = process.env.TMPDIR;
+    const prevGitDir = process.env.GIT_DIR;
+    const prevGitWorkTree = process.env.GIT_WORK_TREE;
+    const listStageDirs = () => arrayFilter(
+      fs.readdirSync(isolatedTmp),
+      (name) => stringStartsWith(name, 'lagrange-bench-stage-'),
+    );
+
+    try {
+      process.env.TMPDIR = isolatedTmp;
+      process.env.GIT_DIR = path.join(poisonRepo, '.git');
+      process.env.GIT_WORK_TREE = poisonRepo;
+      assert.equal(os.tmpdir(), isolatedTmp);
+
+      const spacedClient = path.join(shell.dir, 'client repo with spaces');
+      const host = {ip: '127.0.0.1', role: 'client', sshTarget: 'bench@127.0.0.1',
+        repoPath: spacedClient, nodePath: process.execPath};
+      const plan = {
+        images: {data: [], client: []}, harnessCommit: commit, tarballs: [],
+        vm: {
+          imageFamily: 'f', imageProject: 'p',
+          bootDiskSize: '50GB', bootDiskType: 'pd-ssd', firewallAllow: 'icmp',
+        },
+        nodeMinimum: '22.12.0',
+      };
+      const receipt = await shell.asController(() =>
+        provisionComparativeHosts({
+          hosts: [host], plan, sshRun: shell.sshRun, opts: {},
+          pushHarnessCommit: harnessCommitPusher({
+            controllerRoot: linkedWorktree,
+            sshCommand: ['ssh', '-o', 'BatchMode=yes', '-i', KEY],
+          }),
+        }));
+      assert.equal(receipt.client.head, commit);
+      assert.equal(git(spacedClient, ['rev-parse', 'HEAD']), commit);
+      assert.equal(git(spacedClient, ['rev-list', '--count', 'HEAD']), '1');
+      assert.equal(fs.existsSync(path.join(poisonRepo, '.git', 'shallow')), false,
+        'poisoned GIT_DIR must never receive .git/shallow');
+      assert.equal(git(poisonRepo, ['rev-parse', 'HEAD']), poisonHead);
+      assert.equal(git(poisonRepo, ['rev-list', '--count', 'HEAD']), '2');
+
+      const pusher = harnessCommitPusher({
+        controllerRoot: linkedWorktree,
+        sshCommand: ['ssh', '-o', 'BatchMode=yes', '-i', KEY],
+      });
+      await assert.rejects(
+        () => pusher({host, repoPath: spacedClient, harnessCommit: 'not-a-sha'}),
+        /40-character lowercase SHA/u,
+      );
+      await assert.rejects(
+        () => pusher({host, repoPath: spacedClient, harnessCommit: 'f'.repeat(40)}),
+      );
+      await assert.rejects(
+        () => shell.asController(() => harnessCommitPusher({
+          controllerRoot: linkedWorktree,
+          sshCommand: ['ssh', '-o', 'BatchMode=yes'],
+        })({host, repoPath: spacedClient, harnessCommit: commit})),
+      );
+      assert.deepEqual(listStageDirs(), [], 'no lagrange-bench-stage-* temp dirs may leak');
+    } finally {
+      if (prevTmpDir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpDir;
+      if (prevGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prevGitDir;
+      if (prevGitWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+      else process.env.GIT_WORK_TREE = prevGitWorkTree;
+    }
+  });
 
 test('offline install, executed with the real npm and an empty cache: the tarball npm ' +
   'names is a lockfile tarball, and the TiDB arm refuses offline_cache_incomplete naming it',

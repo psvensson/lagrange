@@ -155,9 +155,9 @@ creation. On partial creation the provisioner handles cleanup. Check its
 result and follow [the closure steps](#4-close-and-check).
 
 ```bash
-export SSH_USER="${SSH_USER:?}" SSH_PUBLIC_KEY_FILE="${SSH_PUBLIC_KEY_FILE:?}"
+export SSH_USER="${SSH_USER:?}" SSH_PUBLIC_KEY_FILE="${SSH_PUBLIC_KEY_FILE:?}" SSH_KEY="${SSH_KEY:?}"
 test -r "$SSH_PUBLIC_KEY_FILE"
-test -r "${SSH_KEY:?}"
+test -r "$SSH_KEY"
 test "$(git rev-parse HEAD)" = "$REVISION"
 changes=$(git status --porcelain)
 test -z "$changes"
@@ -171,21 +171,27 @@ cat "$OUT/create.log"
 ```
 
 Check the printed exports against the plan and use them in this shell, with
-the dedicated client last. Compare the printed image ID with the saved one.
-Verify host keys through the provider and check a fresh batch SSH login to
-each exact external IP. Give only the benchmark user Docker access. Retain the
-[provider readbacks](cloud-reproduction-guide.md#step-1---provision-vms)
-for each VM, including auto-delete, lifetime, termination action and effective
-termination timestamp. Set `STOP_EPOCH` to the earliest of those expiries
-and the agreed stop time, in Unix seconds. GNU `date -d "$timestamp" +%s`
-handles the provider's UTC timestamps ending in `Z`.
+the dedicated client last. Compare the printed image ID with the saved one,
+then run `provision-gcp.sh --bootstrap` to retain the
+[provider readbacks](cloud-reproduction-guide.md#step-1---provision-vms),
+compute `STOP_EPOCH` from the earliest provider `terminationTimestamp` and the
+approval expiry, verify SSH host keys through GCP serial port 1 into
+`known_hosts`, grant Docker access only to `$SSH_USER` in an isolated
+(`ControlMaster=no`) SSH session, and authenticate data VMs to Google Artifact
+Registry via the VM metadata token when `$PRODUCT_IMAGE` targets `*.pkg.dev`.
+Do not write ad-hoc SSH or timestamp-parsing glue scripts.
 
 Use the same arguments for the assigned-host preview, placement and measurement.
 The example assumes the prepared image has Node in `/usr/local/bin` and the
 benchmark user has a home in `/home`.
 
 ```bash
+eval "$(grep -E '^export (HOSTS|SSH_HOSTS|SSH_USER|IMAGE_FAMILY|IMAGE_PROJECT|BOOT_DISK_SIZE|BOOT_DISK_TYPE|FIREWALL_ALLOW|VM_HOST_MODE|IMAGE_NAME|IMAGE_ID)=' "$OUT/create.log")"
 test "$IMAGE_ID" = "$expected_image_id"
+"$provision" --bootstrap --readback-dir "$OUT/provider-readback" \
+  --lagrange-image "$PRODUCT_IMAGE" --approval-file "$GCP_SPEND_APPROVAL_FILE" \
+  > "$OUT/bootstrap.log"
+eval "$(grep -E '^export (STOP_EPOCH|STOP_TIMESTAMP)=' "$OUT/bootstrap.log")"
 placed=("${common[@]}" --ssh-key "${SSH_KEY:?}" --client-checkout "/home/$SSH_USER/lagrange"
   --client-node /usr/local/bin/node --lagrange-image "$PRODUCT_IMAGE"
   --lagrange-image-content "${PRODUCT_CONTENT:?}")

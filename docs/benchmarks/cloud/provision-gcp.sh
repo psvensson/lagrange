@@ -5,6 +5,12 @@
 #
 # Usage:
 #   ./docs/benchmarks/cloud/provision-gcp.sh              # creates the VMs and prints HOSTS / SSH_HOSTS
+#   ./docs/benchmarks/cloud/provision-gcp.sh --bootstrap [options]
+#       # canonical post-create, pre-place host bootstrap: reads back provider lifetime/auto-delete
+#       # records, verifies SSH host keys via GCP serial port 1 into known_hosts, grants Docker
+#       # access only to SSH_USER and verifies it in a fresh isolated SSH session (ControlMaster=no),
+#       # authenticates data hosts to Google Artifact Registry (*.pkg.dev) via VM metadata token
+#       # when --lagrange-image targets Artifact Registry, and prints export STOP_EPOCH / STOP_TIMESTAMP.
 #   ./docs/benchmarks/cloud/provision-gcp.sh --teardown   # deletes all cluster VMs, lingering disks, and the firewall rule
 #   ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path> [campaign options]
 #       # places what the campaign checks for and never obtains itself: every image each role
@@ -28,12 +34,16 @@
 # prints that account and the project before creating or deleting anything.
 #
 # Required:
-#   PROJECT_ID           GCP project ID (create, teardown)
-#   SSH_USER             SSH username for the benchmark runner (create, --place)
+#   PROJECT_ID           GCP project ID (create, --bootstrap, teardown)
+#   ZONE                 GCP zone (required for --bootstrap; create/teardown default: us-central1-a)
+#   CLUSTER_PREFIX       Instance name prefix (required for --bootstrap; create/teardown default: lagrange-bench)
+#   SSH_HOSTS            Comma-separated external IPs as printed by create (--bootstrap, --place)
+#   SSH_USER             SSH username for the benchmark runner (create, --bootstrap, --place)
+#   SSH_KEY              Private SSH key matching SSH_PUBLIC_KEY_FILE (--bootstrap)
 #   SSH_PUBLIC_KEY_FILE  public key installed for SSH_USER on every VM (create); it must exist
 #                        and be readable; VMs are never created without it
 #   VM_MAX_RUN_DURATION_SECONDS
-#                        whole seconds each VM may run (create). Every VM is created with
+#                        whole seconds each VM may run (create, --bootstrap). Every VM is created with
 #                        this provider-enforced maximum run duration and Compute Engine
 #                        DELETEs it, boot disk included, when it elapses, whether or not
 #                        --teardown ran. VMs are never created without it: an absent or
@@ -125,6 +135,28 @@ validate_gcp_image_id_token() {
     usage "${var_name} must be a numeric GCP image ID, got '${value}'"
   fi
 }
+
+if [ "${1:-}" = "--bootstrap" ]; then
+  shift
+  for name in PROJECT_ID ZONE CLUSTER_PREFIX SSH_HOSTS SSH_USER SSH_KEY VM_MAX_RUN_DURATION_SECONDS; do
+    [ -n "${!name:-}" ] || usage "${name} is not set: export it before running --bootstrap"
+  done
+  if [[ ! "${CLUSTER_PREFIX}" =~ ^[a-z][-a-z0-9]*$ ]]; then
+    usage "CLUSTER_PREFIX must match ^[a-z][-a-z0-9]*$, got '${CLUSTER_PREFIX}'"
+  fi
+  [ -f "${SSH_KEY}" ] && [ -r "${SSH_KEY}" ] ||
+    usage "SSH_KEY ${SSH_KEY} does not exist or is not readable"
+  echo "[gcp] Bootstrapping provisioned VMs (provider readback, host keys, isolated Docker grant, registry auth)..." >&2
+  exec node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-bench-host-bootstrap.mjs" \
+    --project "${PROJECT_ID}" \
+    --zone "${ZONE}" \
+    --cluster-prefix "${CLUSTER_PREFIX}" \
+    --ssh-hosts "${SSH_HOSTS}" \
+    --ssh-user "${SSH_USER}" \
+    --ssh-key "${SSH_KEY}" \
+    --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
+    "$@"
+fi
 
 if [ "${1:-}" = "--place" ]; then
   shift
@@ -1490,7 +1522,9 @@ fi
 echo ""
 if [ "${VM_HOST_MODE}" = "prepared" ]; then
   echo "Prepared host image ${RESOLVED_IMAGE_NAME} (id ${RESOLVED_IMAGE_ID}) already carries Docker, git, Node and curl."
-  echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), then place what the campaign needs:"
+  echo "Bootstrap host keys, isolated Docker access for \${SSH_USER}, provider readbacks, and optional Artifact Registry auth:"
+  echo "  ./docs/benchmarks/cloud/provision-gcp.sh --bootstrap --readback-dir <dir> [--lagrange-image <repo@sha256:...>] [--approval-file <path>]"
+  echo "Then place what the campaign needs:"
   echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
   echo "Then preview and run with the same options (recording the prepared host image in substrate.hostImage):"
   FAMILY_HINT=""
@@ -1500,8 +1534,9 @@ if [ "${VM_HOST_MODE}" = "prepared" ]; then
   echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\"${FAMILY_HINT} --vm-image-project \"\${IMAGE_PROJECT}\" --dry-run"
   echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\"${FAMILY_HINT} --vm-image-project \"\${IMAGE_PROJECT}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
 else
-  echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), put Node >= 22"
-  echo "on the client VM, then place what the campaign needs (the campaign itself never pulls or fetches):"
+  echo "Bootstrap host keys, isolated Docker access for \${SSH_USER}, and provider readbacks (put Node >= 22 on the client VM first):"
+  echo "  ./docs/benchmarks/cloud/provision-gcp.sh --bootstrap --readback-dir <dir> [--lagrange-image <repo@sha256:...>] [--approval-file <path>]"
+  echo "Then place what the campaign needs (the campaign itself never pulls or fetches):"
   echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
   echo "Then preview and run with the same options:"
   echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --dry-run"

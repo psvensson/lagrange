@@ -148,10 +148,10 @@ gcloud acts as the account of your gcloud configuration; the script prints that 
 project before it creates or deletes anything. In `VM_HOST_MODE=standard` (the preserved default),
 the startup script installs Docker and git from the image's archive (not pinned;
 step 2 records the versions). The script does not open the Docker socket to everyone and does not
-add users to the `docker` group: grant Docker access to the one SSH user the runner connects as
-yourself. Verify each host key through the provider. Check that the runner's SSH user
-can log in non-interactively to the exact external IP with that key trusted. Put Node at the repository's
-engines floor on the client VM. Export the `HOSTS`, `SSH_HOSTS`, `SSH_USER`, `IMAGE_FAMILY`,
+add users to the `docker` group: step 1b (`--bootstrap`) verifies host keys through GCP serial
+port 1, grants Docker access only to `SSH_USER`, and confirms a fresh isolated SSH login
+(`ControlMaster=no`). Put Node at the repository's
+engines floor on the client VM in standard mode. Export the `HOSTS`, `SSH_HOSTS`, `SSH_USER`, `IMAGE_FAMILY`,
 `IMAGE_PROJECT`, `BOOT_DISK_SIZE`, `BOOT_DISK_TYPE` and `FIREWALL_ALLOW` lines the script prints;
 step 2 refuses without any of them and records them for every host.
 
@@ -221,6 +221,30 @@ with the launch evidence. Printed arguments or a successful local test do not ve
 schedule. The bound is a backstop: `--teardown` still owns cleanup after success, partial creation
 or failure.
 
+### Step 1b - Bootstrap the provisioned VMs
+Export the seven required environment variables (`PROJECT_ID`, `ZONE`,
+`CLUSTER_PREFIX`, `SSH_HOSTS`, `SSH_USER`, `SSH_KEY` and
+`VM_MAX_RUN_DURATION_SECONDS`) before running `--bootstrap`:
+
+```sh
+export ZONE="europe-north1-a"
+export CLUSTER_PREFIX="lagrange-bench"
+export SSH_KEY="$HOME/.ssh/id_ed25519"
+./docs/benchmarks/cloud/provision-gcp.sh --bootstrap \
+  --readback-dir /tmp/lagrange-readbacks \
+  --lagrange-image psvensson/lagrange@sha256:<digest> \
+  --approval-file /path/to/approval.json
+```
+This canonical step bridges creation and `--place` without ad-hoc operator glue:
+it retains each VM's provider readback (`name`, `autoDelete`, `DELETE` termination
+action, `maxRunDuration`, addresses and effective `terminationTimestamp`),
+verifies SSH host keys against a closed GCP serial port 1 block before updating
+`known_hosts` atomically, grants Docker access only to `SSH_USER` (`sudo -n`)
+and verifies it in a fresh isolated SSH session (`ControlMaster=no`),
+authenticates data hosts to Google Artifact Registry (`*-docker.pkg.dev`) via the
+VM metadata token when `--lagrange-image` targets Artifact Registry, and prints
+`export STOP_EPOCH=...` and `export STOP_TIMESTAMP=...` for the campaign cutoff.
+
 ### Step 2 - Place what the campaign needs
 ```sh
 ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout /home/$SSH_USER/lagrange \
@@ -234,8 +258,9 @@ on the load generator first (refusing with `provisioning_tool_unavailable` or
 `provisioning_node_below_floor`, never installing anything), then on every VM pulls each
 image its role runs, by the reference the
 campaign checks (the Lagrange image by its `@sha256` digest; the comparator images by their
-pinned tags), pushes this checkout's HEAD (the harness commit) into `--client-checkout` on the
-load generator, checks it out and runs `npm ci` there, and adds every tarball of the reference
+pinned tags), pushes a bounded single-commit shallow pack of this checkout's HEAD (the harness
+commit) into `--client-checkout` on the load generator, checks it out and runs `npm ci` there,
+and adds every tarball of the reference
 client's lockfile (at that commit) to the load generator's npm cache. It then verifies each with
 the campaign's
 own check. A failure names the host and missing input. Preserve the error, check the

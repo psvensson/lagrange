@@ -19,11 +19,17 @@
  * that still refuses) and names host and the missing item; nothing is placed
  * after it, and the campaign never papers over it.
  */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+
 import {
   GIT_OUTPUT_BOUND,
   execGit,
   execGitAsync,
 } from '../../../scripts/checks/git-invocation.js';
+import {gitProcessEnvironment} from '../../../scripts/checks/git-process-environment.js';
 import {
   campaignImagesByRole,
   ensureProductImages,
@@ -101,18 +107,59 @@ function referenceClientTarballs(lock) {
   });
 }
 
+const SHALLOW_STAGE_PREFIX = 'lagrange-bench-stage-';
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/u;
+const ALLOW_ANY_SHA1_UPLOAD_PACK =
+  '--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack';
+
+async function stageShallowHarnessCommit(controllerRoot, harnessCommit) {
+  if (typeof harnessCommit !== 'string' || !COMMIT_SHA_RE.test(harnessCommit)) {
+    throw new Error(`harnessCommit must be a 40-character lowercase SHA, got ${harnessCommit}`);
+  }
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), SHALLOW_STAGE_PREFIX));
+  const cleanGitEnv = gitProcessEnvironment();
+  try {
+    await execGitAsync(['init', '--quiet'], {
+      cwd: stageDir, env: cleanGitEnv, bound: GIT_OUTPUT_BOUND.COMMAND,
+    });
+    const sourceUrl = pathToFileURL(path.resolve(controllerRoot)).href;
+    await execGitAsync([
+      'fetch', '--quiet', '--no-tags', '--depth=1', ALLOW_ANY_SHA1_UPLOAD_PACK,
+      sourceUrl, harnessCommit,
+    ], {cwd: stageDir, env: cleanGitEnv, bound: GIT_OUTPUT_BOUND.COMMAND});
+    return stageDir;
+  } catch (error) {
+    fs.rmSync(stageDir, {recursive: true, force: true});
+    throw error;
+  }
+}
+
 /**
- * The controller's push of the harness commit into a host's checkout: git
- * over ssh with the campaign's own ssh options (GIT_SSH_COMMAND is read by a
- * shell, so every word is quoted), to a ref that is never checked out.
+ * The controller's push of the harness commit into a host's checkout: stages a
+ * single-commit shallow repository (`--depth=1`) under a stripped Git process
+ * environment so historical pack objects in the controller repository are never
+ * transferred over SSH and inherited hook `GIT_DIR` variables cannot corrupt
+ * the caller's repository, then pushes over ssh with the campaign's own ssh
+ * options (`GIT_SSH_COMMAND` is read by a shell, so every word is quoted) to a
+ * ref that is never checked out.
  * @param {{controllerRoot: string, sshCommand: Array<string>}} input
  * @return {Function} ({host, repoPath, harnessCommit}) => Promise
  */
 function harnessCommitPusher({controllerRoot, sshCommand}) {
-  return ({host, repoPath, harnessCommit}) => execGitAsync(['push', '--no-verify', '--quiet',
-    `ssh://${host.sshTarget}${repoPath}`, `+${harnessCommit}:refs/bench/harness`],
-  {cwd: controllerRoot, bound: GIT_OUTPUT_BOUND.COMMAND,
-    env: {...process.env, GIT_SSH_COMMAND: arrayJoin(arrayMap(sshCommand, shellQuote), ' ')}});
+  return async ({host, repoPath, harnessCommit}) => {
+    const stageDir = await stageShallowHarnessCommit(controllerRoot, harnessCommit);
+    const pushEnv = {
+      ...gitProcessEnvironment(),
+      GIT_SSH_COMMAND: arrayJoin(arrayMap(sshCommand, shellQuote), ' '),
+    };
+    try {
+      return await execGitAsync(['push', '--no-verify', '--quiet',
+        `ssh://${host.sshTarget}${repoPath}`, `+${harnessCommit}:refs/bench/harness`],
+      {cwd: stageDir, env: pushEnv, bound: GIT_OUTPUT_BOUND.COMMAND});
+    } finally {
+      fs.rmSync(stageDir, {recursive: true, force: true});
+    }
+  };
 }
 
 /**
@@ -232,7 +279,8 @@ async function remoteStep({sshRun, opts, host, step, command, harnessCommit}) {
 async function placeHarnessCommit({sshRun, opts, host, harnessCommit, pushHarnessCommit}) {
   const repo = shellQuote(host.repoPath);
   await remoteStep({sshRun, opts, host, harnessCommit, step: 'init',
-    command: `mkdir -p ${repo} && cd ${repo} && { [ -d .git ] || git init --quiet; }`});
+    command: `mkdir -p ${repo} && cd ${repo} && { [ -e .git ] || git init --quiet; } && ` +
+      'git config receive.shallowUpdate true'});
   try {
     await pushHarnessCommit({host, repoPath: host.repoPath, harnessCommit});
   } catch (error) {

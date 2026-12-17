@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 253,
     "convergence-topology": 88,
-    "distributed-harness": 254,
+    "distributed-harness": 255,
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 338,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3131,
-  "digest": "fnv1a32-d7c3fcc7",
+  "censusSize": 3132,
+  "digest": "fnv1a32-8208f87d",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0455bc69",
+  "observationDigest": "fnv1a32-14a6777d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1014,6 +1014,7 @@
     "test/distributed/harness/__tests__/fresh-formation-routability-predicate.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/full-node-log-capture.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/gate-engine.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/gcp-bench-host-bootstrap.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/gcp-provisioner.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/in-cluster-chaos-injection-scenario.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/in-run-invariant-monitor.test.js": "distributed-harness",
@@ -9866,10 +9867,13 @@
       ],
       "env": [
         "APPDATA",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_TEST_MACHINE_FACTOR",
         "LAGRANGE_WORKER_THERMAL_MODE",
         "PATH",
+        "TMPDIR",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -10797,6 +10801,14 @@
         "Dockerfile",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json"
+      ]
+    },
+    "test/distributed/harness/__tests__/gcp-bench-host-bootstrap.test.js": {
+      "files": [
+        "docs/benchmarks/cloud/provision-gcp.sh"
+      ],
+      "env": [
+        "PATH"
       ]
     },
     "test/distributed/harness/__tests__/gcp-provisioner.test.js": {
