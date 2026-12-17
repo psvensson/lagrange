@@ -1,0 +1,29 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-transaction-window-cutoff",
+  "class": "fix",
+  "statement": "In Scenario B research runs, the campaign records per-node transaction deltas from the aligned pre-load cursor to the first post-drain observation before final dataset verification. Pin counters and sample bounds across pagination, reject unprovable windows explicitly and preserve verification, accounting and independent service diagnostics.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-transaction-window-cutoff/evidence/receipt.json",
+      "requiredReceipts": [
+        "measurement-cutoff",
+        "page-integrity",
+        "dataset-verification",
+        "campaign-regressions"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Scenario B transaction capture, consumption, witnesses and required metadata only. Preserve product authority, workload, other scenarios, acceptance and durable state."
+    },
+    {
+      "id": "evidence",
+      "statement": "The unit proves per-node measurement attribution. No global snapshot, recovery write attribution, historical performance correction or capacity claim."
+    }
+  ],
+  "sealedAt": "89dadcbe78c0170d5a5c3945ce479c17150b8839"
+}

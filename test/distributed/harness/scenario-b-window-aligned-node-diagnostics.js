@@ -5,9 +5,9 @@
  * service diagnostics capture Scenario A takes
  * (`captureWindowAlignedPreMeasurementCursor` /
  * `captureWindowAlignedPostMeasurementDiagnostics`). The run's
- * windowAlignedTelemetry then carries Scenario A's top-level cursor fields, so
- * the campaign's transaction telemetry collector aligns B's window exactly as
- * it aligns A's, plus a compact per-node pre/post resource diagnostics pair.
+ * windowAlignedTelemetry also carries the transaction page captured on each
+ * node before final dataset verification. Other pages can be collected later
+ * without moving the end of the window.
  *
  * Observation only: nothing here issues workload, moves the measurement
  * boundaries or changes accounting, and a failed node diagnostics capture is
@@ -32,6 +32,7 @@ const UNAVAILABLE = 'unavailable';
 const RAW_NODE_CURSOR_FIELDS = objectFreeze([
   'capturedAt',
   'preMeasurementNodes',
+  'postMeasurementTransactions',
   'postMeasurementResourceDiagnostics',
   'postMeasurementRaftDurabilitySnapshots',
 ]);
@@ -99,6 +100,7 @@ function attachAlignedNodeDiagnostics(callCellWindow, nodeDiagnostics) {
     resourceDiagnostics: summarizeAlignedResourceDiagnostics(nodeDiagnostics),
     capturedAt: nodeDiagnostics.capturedAt,
     preMeasurementNodes: nodeDiagnostics.preMeasurementNodes,
+    postMeasurementTransactions: nodeDiagnostics.postMeasurementTransactions,
     postMeasurementResourceDiagnostics: nodeDiagnostics.postMeasurementResourceDiagnostics,
     postMeasurementRaftDurabilitySnapshots: nodeDiagnostics.postMeasurementRaftDurabilitySnapshots,
   });
@@ -109,13 +111,17 @@ function attachAlignedNodeDiagnostics(callCellWindow, nodeDiagnostics) {
  * @param {Object} [runtime]
  * @return {Promise<Object|null>} B's window-aligned telemetry.
  */
-async function captureScenarioBPostWindow(preWindow, runtime = {}) {
+async function captureScenarioBPostWindow(
+  preWindow, runtime = {}, {captureTransactions = false} = {},
+) {
   if (!preWindow) return null;
   const nodeCursor = preWindow.nodeCursor ?? null;
   const [callCellWindow, nodeDiagnostics] = await Promise.all([
     captureScenarioBPostWindowTelemetry(preWindow.callCells ?? null, runtime),
     nodeCursor && nodeCursor.captureError === undefined ?
-      settleNodeDiagnostics(captureWindowAlignedPostMeasurementDiagnostics(nodeCursor, runtime)) :
+      settleNodeDiagnostics(captureWindowAlignedPostMeasurementDiagnostics(nodeCursor, runtime, {
+        captureTransactions,
+      })) :
       nodeCursor,
   ]);
   return attachAlignedNodeDiagnostics(callCellWindow, nodeDiagnostics);

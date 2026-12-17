@@ -1,0 +1,56 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "89dadcbe78c0170d5a5c3945ce479c17150b8839",
+  "productionFileDigests": {
+    "test/distributed/harness/comparative-benchmark-campaign-runner.js": "47435a5a412a1f1a593f3928e7d6455f5068d336e5bf8ee266423f031a7c18d2",
+    "test/distributed/harness/raw-observation-transaction-telemetry.js": "91a991c47bb6a01a4ca0b30ec1a3b726b8d3e7795afc992667eb36bd992ed302",
+    "test/distributed/harness/real-product-workload-drivers.js": "3ec089610af0d885d0a0c6bfec88ec5fe2c9703be0db85697d2a4dd2d1b11e23",
+    "test/distributed/harness/scenario-b-run.js": "1966ba3ded20a2680c6342d4d1a917fdbb7693657523513c8f6e177e4e975edf",
+    "test/distributed/harness/scenario-b-transaction-window.js": "04d20085e1cd64507529685d4820763f5b5c4fff1eaf37f77cc0ccb9daa3af76",
+    "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js": "a46064425f2a387e4c8ed9ccbcfd3997f6c9d48be740d80adf05897c40ee1348"
+  },
+  "testFileDigests": {
+    "test/distributed/harness/__tests__/scenario-b-transaction-fixture.js": "849537479c221239eaf31a681488becdf9f41c10195acfe19ef558e7b40eb080",
+    "test/distributed/harness/__tests__/scenario-b-transaction-window.test.js": "b2276a3c1a0b650306df4a326674048e1519978df7ce4b87c41d82240f2da882",
+    "test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js": "b3a3c155ae1d6710220b7bbe8cddcee8f49c66e35a944106bef2e2f77fcfd893"
+  },
+  "receipts": [
+    {
+      "id": "measurement-cutoff",
+      "passed": true,
+      "evidence": "runComparativeCampaign with the real collector and workload driver, controlled SQL and node responses. Base with regression returned 107 / 24 / 6 and sequences 11..15. Corrected delta 7 / 4 / 1 and sequences 11..13. Digest preserved."
+    },
+    {
+      "id": "page-integrity",
+      "passed": true,
+      "evidence": "Reordered nodes, racing completions and independent recovery ring. Missing boundary, page cap, identity changes, boot and both epochs, sequence loss, missing page and stalled cursors are unavailable."
+    },
+    {
+      "id": "dataset-verification",
+      "passed": true,
+      "evidence": "Removed one row from the final readback only. Observed the existing mismatch result, immutability false. The baseline produced an undefined final status and failed JSON serialization."
+    },
+    {
+      "id": "campaign-regressions",
+      "passed": true,
+      "evidence": "Final 11 classified files passed after extracting common request options and separating window validation from paging. 129 ordinary and 166 toolchain assertions. Earlier controls exposed decreasing duration and extra capacity requests. No new complexity findings. Ambient calls, lint, impact, shards and size passed. No live product benchmark."
+    }
+  ],
+  "command": "node scripts/check-guideline-ambient-intrinsics.js $(git ls-files -m -o --exclude-standard | grep '\\.js$'); node_modules/.bin/eslint $(git ls-files -m -o --exclude-standard | grep '\\.js$'); npm run test:metadata:refresh; npm run test:complexity; npm run audit:shards; npm run audit:impact-contracts; npm run audit:file-size; git diff --check; node scripts/checks/wait-for-thermal-headroom.js; LAGRANGE_RETRY_FAILED_ONCE=0 npm run test:file -- test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js test/distributed/harness/__tests__/scenario-b-transaction-window.test.js test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js test/distributed/harness/__tests__/scenario-b-crossover-v3-research.test.js test/distributed/harness/__tests__/warm-cluster-research-session.test.js test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js test/distributed/harness/__tests__/comparative-benchmark-scenario-b-research-profile.test.js test/distributed/harness/__tests__/comparative-benchmark-runner-workload-call-site.test.js",
+  "logDigests": {
+    "cutoff-audit.log": "e8eccb45ff852f5ee2fd03ec3b91ea82465151fcbd1e6c8a0ba1b97fd7585e25",
+    "cutoff-complexity.log": "7532bd8c9814b0a5c57027d5b47b00d41b6747159b523b2cf9d7c9cd390380ca",
+    "cutoff-extra-green.log": "5bfc6b7c3591104cab29778498ed18f2ac56852e77c105490e592f0004d7ecbb",
+    "cutoff-extra-red.log": "388ed5b28236f008fe35dbf87ed57631679dc8071552b681312d48cad83e7f13",
+    "cutoff-final.log": "d289b54d41f3ed7f175d7bcb07f4197326da958e8d357ebeab4accc4314aafcd",
+    "cutoff-first.log": "102559bd81be1dd5f2d1193dfce5b4dc1ac61223b87c3e548b7e40d9f26eefc5",
+    "cutoff-guards.log": "a1586e866481ff8f28ef7a3debfd3972cd116b2749e6774bcfc749e21dfc8613",
+    "cutoff-lint.log": "964fe346e0971f131b4812b881d108787eb5a18bb9893b5c24b4be92e8cea34a",
+    "cutoff-metadata.log": "1c53866f3b0d2d862bf6e9d34e8948c8348c52a6fca0c77444c59f0d4183461e",
+    "cutoff-neighbors.log": "738121267b355910e21a858b7f3e9f9208434ac57c4997fc766d4a58b9773f94",
+    "cutoff-protected.log": "52b185a19bb03104d85e6f96531c0fde35303abd36b553e5f0136b2c991a4a45",
+    "cutoff-second.log": "8e1a72a1d303052fccb93a65326a2c3b4c3ca50cf93ccf1f571a144f2df352b5",
+    "cutoff-shard-final.log": "d877b588ab150fe87514900f698543a544c4df7b449ef13344f413c9116c7323"
+  }
+}

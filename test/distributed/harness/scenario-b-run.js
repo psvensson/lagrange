@@ -1198,7 +1198,7 @@ function buildScenarioBCompletedCorrectness({
     semanticGate: null,
     finalState: objectFreeze({
       status: historiesImmutable ?
-        OLTP_RECONCILIATION_STATUS.RECONCILED : OLTP_RECONCILIATION_STATUS.DRIFT_OBSERVED,
+        OLTP_RECONCILIATION_STATUS.RECONCILED : OLTP_RECONCILIATION_STATUS.MISMATCH,
       before: beforeSnapshot, after: afterSnapshot,
     }),
     scenarioBVerification: objectFreeze({
@@ -1344,7 +1344,7 @@ function resolveEffectiveExpectedVerification(adapter, expectedVer) {
 }
 
 async function executeScenarioBMeasurementWindow({
-  adapter, outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime,
+  profile, adapter, outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime,
   resolvedTelemetryNodes, phaseTracker, preMeasurementPartitionLayout,
 }) {
   const beforeSnapshot = await adapter.observeDatasetSnapshot();
@@ -1365,7 +1365,9 @@ async function executeScenarioBMeasurementWindow({
       ...runtime,
     },
   );
-  const rawWindowTelemetry = await captureScenarioBPostWindow(preTelemetry, runtime);
+  const rawWindowTelemetry = await captureScenarioBPostWindow(preTelemetry, runtime, {
+    captureTransactions: profile.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH,
+  });
   const windowAlignedTelemetry = attachPreMeasurementLayoutTelemetry(
     rawWindowTelemetry, preMeasurementPartitionLayout,
   );
@@ -1464,7 +1466,7 @@ async function executeScenarioBRun(runOptions) {
     });
     if (warm.stoppedRun) return warm.stoppedRun;
     const windowRes = await executeScenarioBMeasurementWindow({
-      adapter, outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime,
+      profile, adapter, outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime,
       resolvedTelemetryNodes, phaseTracker,
       preMeasurementPartitionLayout: prep.preMeasurementPartitionLayout,
     });

@@ -43,6 +43,8 @@ const DRIVER_SOURCES = Object.freeze([
   './scenario-b-run.js',
   './scenario-b-call-cell-telemetry.js',
   './scenario-b-window-aligned-node-diagnostics.js',
+  './scenario-b-transaction-window.js',
+  './raw-observation-transaction-telemetry.js',
   './scenario-b-configuration-registry.js',
   './scenario-b-workload-adapters.js',
   './scenario-b-risk-dataset.js',

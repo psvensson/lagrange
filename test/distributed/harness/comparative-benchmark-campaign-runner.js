@@ -564,6 +564,7 @@ async function attachResearchTransactionTelemetry({
       manifest,
       deployment,
       preWindowCursor,
+      requireScenarioBCutoff: run.scenario === BENCHMARK_SCENARIO.B,
       windowAlignedTelemetry,
       signal,
       deadlineAtMs,

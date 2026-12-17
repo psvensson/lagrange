@@ -14,23 +14,8 @@ import {test} from 'node:test';
 
 import {createCallCellTelemetryAnswerBuilder} from
   '../../../../src/admin/admin-call-cell-telemetry-answer.js';
-import {createTransactionTelemetryAnswerBuilder} from
-  '../../../../src/admin/admin-transaction-telemetry-answer.js';
 import {createCallCellTelemetryStore} from
   '../../../../src/diagnostics/call-cell-telemetry.js';
-import {
-  createCoordinatorTelemetryStore,
-  createTransactionTelemetry,
-  distributedTransactionTelemetryReadMethods,
-  finalizeTransactionTelemetry,
-  queueTransactionOperation,
-  settleTransactionOperation,
-  startTransactionOperation,
-} from '../../../../src/query/distributed/distributed-transaction-telemetry.js';
-import {TRANSACTION_OPERATION_KIND} from
-  '../../../../src/diagnostics/transaction-telemetry-collection.js';
-import {createParticipantRequestTelemetryStore} from
-  '../../../../src/query/query-executor-delivery-telemetry.js';
 import {
   createBenchmarkConnectionRegistry,
   createBenchmarkOutcomeAdapter,
@@ -52,7 +37,6 @@ import {
 import {
   createTransactionTelemetryCollectors,
 } from '../raw-observation-transaction-telemetry.js';
-import {COMMITTED_SERVER_OUTCOME} from '../raw-observation-transaction-telemetry-join.js';
 import {executeBenchmarkWorkload} from '../real-product-workload-drivers.js';
 import {
   SCENARIO_B_TELEMETRY_STATUS,
@@ -64,12 +48,16 @@ import {
   captureScenarioBPreWindow,
   recordableScenarioBWindowTelemetry,
 } from '../scenario-b-window-aligned-node-diagnostics.js';
-import {arrayFind, arrayMap, stringIncludes} from '../real-product-captured-intrinsics.js';
+import {
+  arrayFind, arrayFindIndex, arrayIncludes, arrayMap, arrayPush, stringIncludes,
+} from '../real-product-captured-intrinsics.js';
 
-const WHOLE_CURSOR = Object.freeze({sinceSequence: 0, bootIncarnation: 0, telemetryEpoch: 0});
+import {observeSqlPhases, transactionFixture} from './scenario-b-transaction-fixture.js';
+
 const RAW_CURSOR_KEYS = Object.freeze([
   'capturedAt',
   'preMeasurementNodes',
+  'postMeasurementTransactions',
   'postMeasurementResourceDiagnostics',
   'postMeasurementRaftDurabilitySnapshots',
 ]);
@@ -96,37 +84,6 @@ function buildPlacementPayload(nodeIds) {
     }
   }
   return {nodeId: nodeIds[0], partitionsById};
-}
-
-function buildTransactionTelemetryAnswer(nodeId, sampleCount) {
-  const coordinator = {
-    transactionTelemetry: createCoordinatorTelemetryStore(),
-    transactionsBySession: new Map(),
-    ...distributedTransactionTelemetryReadMethods,
-  };
-  for (let i = 0; i < sampleCount; i += 1) {
-    const tx = {
-      sessionId: `sess-${nodeId}`,
-      transactionId: `tx-${nodeId}-${i + 1}`,
-      transactionEpoch: 1,
-    };
-    tx.telemetry = createTransactionTelemetry(
-      coordinator, tx.transactionId, tx.sessionId, tx.transactionEpoch,
-    );
-    coordinator.transactionsBySession.set(tx.sessionId, tx);
-    const op = queueTransactionOperation(coordinator, TRANSACTION_OPERATION_KIND.READ);
-    startTransactionOperation(coordinator, tx.sessionId, op);
-    settleTransactionOperation(coordinator, tx.sessionId, op);
-    finalizeTransactionTelemetry(coordinator, tx, COMMITTED_SERVER_OUTCOME);
-  }
-  const buildAnswer = createTransactionTelemetryAnswerBuilder({nodeId, bootIncarnation: 1});
-  return buildAnswer({
-    sqlQueryEngine: {
-      transactionCoordinator: coordinator,
-      queryExecutor: {participantRequestTelemetry: createParticipantRequestTelemetryStore()},
-    },
-    cursor: WHOLE_CURSOR,
-  }).answer;
 }
 
 function buildServiceDiagnosticsAnswer(sampleId, cpuPercent) {
@@ -194,6 +151,9 @@ function recordWarmPhaseSamples(store, nodeIndex) {
 }
 
 function buildFullNodeDiagnosticsRuntime(nodeSpecs) {
+  const events = [];
+  const transactions = new Map(arrayMap(nodeSpecs, (s) =>
+    [s.address, transactionFixture(s.nodeId)]));
   const stores = new Map();
   const builders = new Map();
   const serviceCallCount = new Map();
@@ -226,24 +186,22 @@ function buildFullNodeDiagnosticsRuntime(nodeSpecs) {
       return {status: 200, json: answer};
     }
     if (stringIncludes(url, '/api/admin/diagnostics/transactions')) {
-      const spec = arrayFind(nodeSpecs, (s) => s.address === address);
-      return {
-        status: 200,
-        json: buildTransactionTelemetryAnswer(spec.nodeId, samplesRecorded ? 2 : 1),
-      };
+      const json = transactions.get(address).answer(url);
+      if (address === nodeSpecs[0].address) arrayPush(events, json.sinceSequence);
+      return {status: 200, json};
     }
     if (stringIncludes(url, '/api/admin/diagnostics/services')) {
       const count = (serviceCallCount.get(address) ?? 0) + 1;
       serviceCallCount.set(address, count);
-      return {status: 200, json: buildServiceDiagnosticsAnswer(count, count === 1 ? 15 : 42)};
+      return {status: 200, json: buildServiceDiagnosticsAnswer(count, samplesRecorded ? 42 : 15)};
     }
     return {status: 404, json: null};
   };
 
-  return {fetchTelemetryHttpJson};
+  return {fetchTelemetryHttpJson, transactions, events};
 }
 
-function buildCampaignDeps(workload, nodeSpecs, fetchHttpJson) {
+function buildCampaignDeps(executeWorkloadRun, nodeSpecs, fetchHttpJson) {
   const appended = [];
   const manifest = buildComparativeCampaignManifest({
     campaignId: 'warm-phase-telemetry-camp',
@@ -298,7 +256,7 @@ function buildCampaignDeps(workload, nodeSpecs, fetchHttpJson) {
     deployRun: async () => deployment,
     inspectProducts: async () => products,
     teardownRun: async () => ({status: 'closed', removed: [], unclosed: [], complete: true}),
-    executeWorkloadRun: async () => workload,
+    executeWorkloadRun,
     captureTransactionTelemetryCursor: collectors.captureTransactionTelemetryCursor,
     collectTransactionTelemetryWindow: collectors.collectTransactionTelemetryWindow,
   };
@@ -373,8 +331,7 @@ test('HTTP ingress records the actual physical node per request and per retry at
     }
   });
 
-test('Scenario B window capture attaches receiverPhases, requestCells and Scenario A-aligned ' +
-  'node/resource diagnostics while persisting only the compact recordable copy', async () => {
+async function runWarmCampaign(drift = false) {
   const evidenceDir = makeTempDir('warm-window-');
   try {
     const nodeSpecs = [
@@ -383,133 +340,168 @@ test('Scenario B window capture attaches receiverPhases, requestCells and Scenar
       {nodeId: 'node-3', address: '10.0.1.3', bootIncarnation: 1},
     ];
     const product = createFakeOltpProduct();
-    const {fetchTelemetryHttpJson} = buildFullNodeDiagnosticsRuntime(nodeSpecs);
-    const workloadResult = await executeBenchmarkWorkload({
-      targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
-      system: 'postgresql',
-      scenario: 'scenarioB',
-      subkind: 'aggregate-mix',
-      connection: {endpoint: {host: '127.0.0.1', port: 5432}},
-      drivers: {createPgClient: product.createPgClient},
-      telemetryNodes: arrayMap(nodeSpecs, ({nodeId, address}) => ({nodeId, address})),
-      runtime: {fetchTelemetryHttpJson},
-      plan: {
-        offeredRatePerSec: 100, repetition: 1, orderIndex: 0, sweepPlanSha256: null,
-        workload: {
-          profileId: 'b0-smoke', seed: 20261130, workers: 1,
-          warmupOperationsPerWorker: 0, measurementOperationsPerWorker: 4,
-          targetGraphShape: 'aggregate-mix',
-        },
-      },
-      evidenceDir,
-    });
-
-    const wat = workloadResult.windowAlignedTelemetry;
-    assert.ok(wat, 'windowAlignedTelemetry is captured around the measurement window');
-    const receiverPhases = wat.callCellTelemetry.clusterDelta.receiverPhases;
-    assert.equal(receiverPhases.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
-    assert.equal(receiverPhases.complete, true);
-    assert.equal(receiverPhases.comparableNodeCount, 3);
-    assert.equal(receiverPhases.clusterTotals.run.total, 3);
-    assert.equal(receiverPhases.clusterTotals.run.histograms.workerCpuMs.sumMs, 1.5 + 2.5 + 3.5);
-    assert.equal(receiverPhases.clusterTotals.reduce.total, 3);
-    assert.equal(receiverPhases.clusterTotals.reduce.histograms.workerCpuMs.sumMs, 1.5);
-
-    const requestCells = wat.callCellTelemetry.clusterDelta.requestCells;
-    assert.equal(requestCells.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
-    assert.equal(requestCells.complete, true);
-    assert.equal(requestCells.clusterTotals.claimedInvocations, 3);
-    assert.equal(requestCells.clusterTotals.completedSettlements, 3);
-    assert.equal(requestCells.clusterTotals.ingressLocal, 1);
-    assert.equal(requestCells.clusterTotals.ingressForwarded, 2);
-    assert.equal(requestCells.clusterTotals.histograms.claimInsertMs.sumMs, 5 + 6 + 7);
-    assert.equal(requestCells.clusterTotals.histograms.settleUpdateMs.sumMs, 6 + 7 + 8);
-
-    assert.equal(wat.resourceDiagnostics.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
-    assert.equal(wat.resourceDiagnostics.measuredNodeCount, 3);
-    assert.equal(wat.resourceDiagnostics.totalNodeCount, 3);
-    assert.equal(wat.resourceDiagnostics.perNode.length, 3);
-    assert.equal(wat.resourceDiagnostics.perNode[0].pre.mainThreadCpuPercent, 15);
-    assert.equal(wat.resourceDiagnostics.perNode[0].post.mainThreadCpuPercent, 42);
-    for (const key of RAW_CURSOR_KEYS) {
-      assert.ok(wat[key] !== undefined,
-        `raw Scenario A cursor field ${key} is present for the transaction telemetry collector`);
-    }
-
-    // Feed through the real campaign runner + real transaction telemetry collector.
-    const identity = describeScenarioBWorkloadIdentity(
-      COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE.workload, 'aggregate-mix',
+    const {fetchTelemetryHttpJson, transactions, events} =
+      buildFullNodeDiagnosticsRuntime(nodeSpecs);
+    const createPgClient = observeSqlPhases(
+      product, transactions.get(nodeSpecs[0].address), events, drift,
     );
-    const campaignWorkload = {
-      plan: {
-        ...COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE,
-        operationSliceDigest: identity.operationSliceDigest,
-        plannedOperationCounts: identity.plannedOperationCounts,
-        warmup: identity.warmup,
-        offeredRatePerSec: 10, repetition: 1, orderIndex: 0,
-      },
-      endpoint: {host: nodeSpecs[0].address, port: 5432},
-      harness: {
-        gitCommit: '0'.repeat(40), checkoutDirty: false,
-        driverSourceSha256: '1'.repeat(64), adapterIds: ['lagrange-scenario-b'],
-      },
-      dataset: workloadResult.deployment.dataset,
-      loadGenerator: {host: '10.0.1.99', nodeVersion: process.version, driverVersions: {}},
-      observations: {
-        ...workloadResult.observations,
-        window: {
-          ...workloadResult.observations.window,
-          startedAt: '2026-12-11T00:00:00.000Z',
-          endedAt: '2026-12-11T00:00:05.000Z',
+    let workloadResult;
+    const executeWorkloadRun = async () => {
+      workloadResult = await executeBenchmarkWorkload({
+        targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+        system: 'postgresql',
+        scenario: 'scenarioB',
+        subkind: COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE.workloadSubkind,
+        connection: {endpoint: {host: '127.0.0.1', port: 5432}},
+        drivers: {createPgClient},
+        telemetryNodes: arrayMap(nodeSpecs, ({nodeId, address}) => ({nodeId, address})),
+        runtime: {fetchTelemetryHttpJson},
+        plan: {
+          offeredRatePerSec: 100, repetition: 1, orderIndex: 0, sweepPlanSha256: null,
+          workload: {
+            profileId: 'b0-smoke', seed: 20261130, workers: 1,
+            warmupOperationsPerWorker: 0, measurementOperationsPerWorker: 4,
+            targetGraphShape: 'aggregate-mix',
+          },
         },
-      },
-      windowAlignedTelemetry: wat,
-      placement: null,
-      correctness: {semanticGate: null, finalState: workloadResult.correctness.finalState},
-      cleanup: {closed: true},
+        evidenceDir,
+      });
+
+      const identity = describeScenarioBWorkloadIdentity(
+        COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE.workload, 'aggregate-mix',
+      );
+      return {
+        plan: {
+          ...COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE,
+          operationSliceDigest: identity.operationSliceDigest,
+          plannedOperationCounts: identity.plannedOperationCounts,
+          warmup: identity.warmup,
+          offeredRatePerSec: 10, repetition: 1, orderIndex: 0,
+        },
+        endpoint: {host: nodeSpecs[0].address, port: 5432},
+        harness: {
+          gitCommit: '0'.repeat(40), checkoutDirty: false,
+          driverSourceSha256: '1'.repeat(64), adapterIds: ['lagrange-scenario-b'],
+        },
+        dataset: workloadResult.deployment.dataset,
+        loadGenerator: {host: '10.0.1.99', nodeVersion: process.version, driverVersions: {}},
+        observations: {
+          ...workloadResult.observations,
+          window: {
+            ...workloadResult.observations.window,
+            startedAt: '2026-12-11T00:00:00.000Z',
+            endedAt: '2026-12-11T00:00:05.000Z',
+          },
+        },
+        windowAlignedTelemetry: workloadResult.windowAlignedTelemetry,
+        placement: null,
+        correctness: {semanticGate: null, finalState: workloadResult.correctness.finalState},
+        cleanup: {closed: true},
+      };
     };
     const {appended, deps, header, manifest} = buildCampaignDeps(
-      campaignWorkload, nodeSpecs, fetchTelemetryHttpJson,
+      executeWorkloadRun, nodeSpecs, fetchTelemetryHttpJson,
     );
     await runComparativeCampaign({manifest, header, deps});
     const runRec = arrayFind(appended, (r) => r.recordType === 'run');
     assert.ok(runRec, 'campaign persisted the run record');
     validateRunRecord(runRec);
-    assert.equal(runRec.observations.transactionTelemetry.status, 'measured',
-      'transaction telemetry collector consumed Scenario B window-aligned node diagnostics');
-    assert.equal(runRec.observations.transactionTelemetry.nodes.length, 3);
-    assert.equal(
-      runRec.observations.transactionTelemetry.nodes[0].resourceDiagnostics.mainThreadCpuPercent,
-      42,
-    );
-
-    const persistedWat = runRec.observations.windowAlignedTelemetry;
-    for (const key of RAW_CURSOR_KEYS) {
-      assert.equal(Object.hasOwn(persistedWat, key), false,
-        `persisted observations.windowAlignedTelemetry drops raw cursor field ${key}`);
-    }
-    assert.equal(persistedWat.resourceDiagnostics.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
-    assert.equal(
-      persistedWat.callCellTelemetry.clusterDelta.receiverPhases.clusterTotals.run.total, 3,
-    );
-    assert.equal(
-      persistedWat.callCellTelemetry.clusterDelta.requestCells.clusterTotals.ingressForwarded, 2,
-    );
-    const tampered = {
-      ...runRec,
-      observations: {
-        ...runRec.observations,
-        windowAlignedTelemetry: {
-          ...persistedWat,
-          resourceDiagnostics: {...persistedWat.resourceDiagnostics, measuredNodeCount: 0},
-        },
-      },
-    };
-    assert.notEqual(computeRunObservationsDigest(tampered), runRec.rawObservationsDigest,
-      'rawObservationsDigest covers the persisted window-aligned diagnostics');
+    return {runRec, workloadResult, events};
   } finally {
     fs.rmSync(evidenceDir, {recursive: true, force: true});
   }
+}
+
+test('Scenario B window capture attaches receiverPhases, requestCells and Scenario A-aligned ' +
+  'node/resource diagnostics while persisting only the compact recordable copy', async () => {
+  const {runRec, workloadResult} = await runWarmCampaign();
+  const wat = workloadResult.windowAlignedTelemetry;
+  assert.ok(wat, 'windowAlignedTelemetry is captured around the measurement window');
+  const receiverPhases = wat.callCellTelemetry.clusterDelta.receiverPhases;
+  assert.equal(receiverPhases.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+  assert.equal(receiverPhases.complete, true);
+  assert.equal(receiverPhases.comparableNodeCount, 3);
+  assert.equal(receiverPhases.clusterTotals.run.total, 3);
+  assert.equal(receiverPhases.clusterTotals.run.histograms.workerCpuMs.sumMs, 1.5 + 2.5 + 3.5);
+  assert.equal(receiverPhases.clusterTotals.reduce.total, 3);
+  assert.equal(receiverPhases.clusterTotals.reduce.histograms.workerCpuMs.sumMs, 1.5);
+  const requestCells = wat.callCellTelemetry.clusterDelta.requestCells;
+  assert.equal(requestCells.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+  assert.equal(requestCells.complete, true);
+  assert.equal(requestCells.clusterTotals.claimedInvocations, 3);
+  assert.equal(requestCells.clusterTotals.completedSettlements, 3);
+  assert.equal(requestCells.clusterTotals.ingressLocal, 1);
+  assert.equal(requestCells.clusterTotals.ingressForwarded, 2);
+  assert.equal(requestCells.clusterTotals.histograms.claimInsertMs.sumMs, 5 + 6 + 7);
+  assert.equal(requestCells.clusterTotals.histograms.settleUpdateMs.sumMs, 6 + 7 + 8);
+  assert.equal(wat.resourceDiagnostics.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+  assert.equal(wat.resourceDiagnostics.measuredNodeCount, 3);
+  assert.equal(wat.resourceDiagnostics.totalNodeCount, 3);
+  assert.equal(wat.resourceDiagnostics.perNode.length, 3);
+  assert.equal(wat.resourceDiagnostics.perNode[0].pre.mainThreadCpuPercent, 15);
+  assert.equal(wat.resourceDiagnostics.perNode[0].post.mainThreadCpuPercent, 42);
+  for (const key of RAW_CURSOR_KEYS) {
+    assert.ok(wat[key] !== undefined,
+      `raw Scenario A cursor field ${key} is present for the transaction telemetry collector`);
+  }
+  assert.equal(runRec.observations.transactionTelemetry.status, 'measured',
+    'transaction telemetry collector consumed Scenario B window-aligned node diagnostics');
+  assert.equal(runRec.observations.transactionTelemetry.nodes.length, 3);
+  assert.equal(
+    runRec.observations.transactionTelemetry.nodes[0].resourceDiagnostics.mainThreadCpuPercent,
+    42,
+  );
+  const persistedWat = runRec.observations.windowAlignedTelemetry;
+  for (const key of RAW_CURSOR_KEYS) {
+    assert.equal(Object.hasOwn(persistedWat, key), false,
+      `persisted observations.windowAlignedTelemetry drops raw cursor field ${key}`);
+  }
+  assert.equal(persistedWat.resourceDiagnostics.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+  assert.equal(
+    persistedWat.callCellTelemetry.clusterDelta.receiverPhases.clusterTotals.run.total, 3,
+  );
+  assert.equal(
+    persistedWat.callCellTelemetry.clusterDelta.requestCells.clusterTotals.ingressForwarded, 2,
+  );
+  const tampered = {
+    ...runRec,
+    observations: {
+      ...runRec.observations,
+      windowAlignedTelemetry: {
+        ...persistedWat,
+        resourceDiagnostics: {...persistedWat.resourceDiagnostics, measuredNodeCount: 0},
+      },
+    },
+  };
+  assert.notEqual(computeRunObservationsDigest(tampered), runRec.rawObservationsDigest,
+    'rawObservationsDigest covers the persisted window-aligned diagnostics');
+});
+
+test('Scenario B pins the transaction window before final readback', async () => {
+  const {runRec, workloadResult, events} = await runWarmCampaign();
+  const tx = runRec.observations.transactionTelemetry;
+  const {delivery, coordinator} = tx.nodes[0].observations;
+  assert.ok(arrayIncludes(events, 'verification'), JSON.stringify(events));
+  assert.deepEqual([
+    delivery['participantRequestMs.QUERY_READ'].count,
+    delivery['participantRequestMs.QUERY_WRITE'].count,
+    coordinator['runMs.RECOVERY'].count,
+    arrayMap(tx.samples, (s) => s.completionSequence),
+  ], [7, 4, 1, [11, 12, 13]], 'exclude the final dataset readback from counters and samples');
+  const loadStart = arrayFindIndex(events, (event) => event === 'load');
+  const cutoff = arrayFindIndex(events, (event) => event === 10);
+  const verification = arrayFindIndex(events, (event) => event === 'verification');
+  assert.ok(loadStart >= 0 && cutoff > loadStart);
+  assert.ok(cutoff < verification);
+  assert.equal(runRec.observations.executedOperationsDigest,
+    workloadResult.observations.executedOperationsDigest);
+});
+
+test('Scenario B still detects drift in the final dataset readback', async () => {
+  const {workloadResult, events} = await runWarmCampaign(true);
+  assert.ok(arrayIncludes(events, 'verification'));
+  assert.equal(workloadResult.correctness.scenarioBVerification.readOnlyHistoryImmutable, false);
+  assert.equal(workloadResult.correctness.finalState.status, 'mismatch');
 });
 
 test('negative controls: older nodes, unreachable nodes and failing node diagnostics surface ' +
@@ -566,7 +558,7 @@ test('behaviour-neutral: capturing window telemetry leaves executedOperationsDig
   const dirB = makeTempDir('warm-neutral-b-');
   try {
     const nodeSpecs = [{nodeId: 'node-1', address: '10.0.3.1', bootIncarnation: 1}];
-    const {fetchTelemetryHttpJson} = buildFullNodeDiagnosticsRuntime(nodeSpecs);
+    const {fetchTelemetryHttpJson, events} = buildFullNodeDiagnosticsRuntime(nodeSpecs);
     const sharedPlan = {
       offeredRatePerSec: 100, repetition: 1, orderIndex: 0, sweepPlanSha256: null,
       workload: {
@@ -586,6 +578,7 @@ test('behaviour-neutral: capturing window telemetry leaves executedOperationsDig
       plan: sharedPlan,
       evidenceDir: dirA,
     });
+    assert.deepEqual(events, [0], 'capacity runs do not request unused post-window pages');
     const productB = createFakeOltpProduct();
     const withoutTelemetry = await executeBenchmarkWorkload({
       targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
