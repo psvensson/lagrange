@@ -7,11 +7,11 @@ PostgreSQL deployed as real product containers on real hosts and driven by the c
 workload from a separate load-generator host. The runner is
 [`cloud/run-comparative-benchmarks.mjs`](cloud/run-comparative-benchmarks.mjs).
 
-The current profile is a named **smoke** profile (`comparative-smoke-v1`): a small canonical
-dataset, two offered rates, two counter-balanced repetitions. It produces raw observation
-records for admission; it makes no capacity claim. Scenario B, Scenario C, scale-out, partition
-sweeps, live movement, RTT sweeps, recovery and backfill are recorded in the campaign manifest as
-`not-measured` (Scenario B for Lagrange as `blocked`) until their execution exists.
+**Measuring Lagrange on GCP?** Start with [Repeat the Lagrange A and B runs](gcp-lagrange-ab.md).
+It fixes the workloads, host counts and disk sizes and shows the offline preview and spend plan.
+
+The default smoke profile checks the deployment and measurement path. Research profiles
+measure a single system. Use a paired capacity profile for comparative claims.
 
 ---
 
@@ -20,26 +20,25 @@ sweeps, live movement, RTT sweeps, recovery and backfill are recorded in the cam
 1. Builds a **frozen manifest** (targets x scenario x subkind x offered rate x repetition, in the
    counter-balanced order of the paired sweep owner, with the dataset, workload, measurement,
    semantic-profile and sweep digests from their canonical owners) and digests it before any run.
-2. Selects the hosts: 3 data hosts (one failure domain per replica) and 1 load-generator host
+2. Selects the data hosts for the target topology and one dedicated load-generator host
    that is never a product host.
-3. For every run: deploys a fresh product arm; waits for readiness by the product's own contract
+3. Starts the product for each fresh deployment. Research trials can share a deployment.
+   Waits for readiness by the product's own contract
    (Lagrange `/readyz`, membership facts, partition leaders and a healthy public PostgreSQL wire
    listener; TiDB 3 Up stores and table placement; PostgreSQL `pg_isready`, streaming standbys
    and `synchronous_standby_names` read back) and fails closed when readiness is exhausted;
    reads product identity from the running containers (`docker inspect` of each container, image
    id, repo digest, entrypoint, mounts) and the product's version report; binds the client
-   endpoint to the container that owns its listening socket; runs the Scenario A semantic proof
-   journey against the arm (Lagrange and PostgreSQL; each proof case on a fresh Lagrange
-   formation, the durability case restarting exactly the endpoint container), with its
-   evidence under `test-output/bench/<campaignId>/<runId>/`; runs the canonical workload with
-   the load-generator CLI (`test/distributed/harness/run-benchmark-workload.js`) from the load
-   generator's own checkout, which must be at the campaign's commit, which
-   loads the canonical dataset and hands it back for verification (all nine canonical tables read
-   through the product's public interface and compared with the generator's digest) before any
-   measurement; re-inspects the containers after the measured window; and tears down only the
+   endpoint to the container that owns its listening socket.
+   Scenario A on Lagrange resets the dataset between semantic cases and checks durability
+   across a node restart. Keep its evidence under `test-output/bench/<campaignId>/<runId>/`.
+   Scenario B uses its own dataset, service and decision checks. The load generator
+   runs the canonical workload from the campaign's commit. The runner re-inspects the
+   containers after the measured window and tears down only the
    containers labelled `lagrange.bench.campaign=<campaignId>`, recording what it could not close.
 4. Appends a campaign header and one v2 record per attempted run (failed runs included) to
-   `data/tidb-comparison/raw-observations.ndjson`, never rewriting earlier campaigns, and writes a
+   the selected store. Research runs use a separate directory under
+   `test-output/research-sessions/`. The runner preserves earlier attempts and writes a
    campaign summary JSON. A campaign watchdog stops issuing at the profile's budget and records
    the remaining runs as `interrupted`.
 
@@ -118,7 +117,11 @@ are part of the campaign header.
 
 ## 3. Explicit: GCP
 
-GCP is used only when asked for, with hosts you provisioned; the runner creates nothing.
+GCP execution requires explicit authorization. For [Lagrange A and B](gcp-lagrange-ab.md),
+use the scenario's own environment and commands throughout. The examples below describe the
+individual tools. The provisioner defaults to six VMs. Set `CLUSTER_VM_COUNT` explicitly,
+including the client. Before creation, [bind the spend plan](gcp-lagrange-ab.md#2-bind-the-image-and-budget-before-creating-vms)
+and supply the account, quota, approval, manifest and shared ledger.
 
 ### Step 1 - Provision VMs
 ```sh
@@ -139,15 +142,15 @@ for a key). Defaults: `ZONE=us-central1-a`,
 and the image `ubuntu-2404-lts-amd64` in `ubuntu-os-cloud` unless you name another with both
 `IMAGE_FAMILY` and `IMAGE_PROJECT` (for example a project's pre-baked `lagrange-distributed-harness`
 family); naming only one is refused, and the script never switches to an image you did not name. It creates the
-VMs (the dedicated client VM last) and an intra-cluster firewall rule; a rule of that name that
-already exists was not created by this run and is refused (run `--teardown`, which deletes it).
+VMs (the dedicated client VM last) and an intra-cluster firewall rule. If the name is
+already in use, stop and resolve ownership. Teardown can delete that existing rule.
 gcloud acts as the account of your gcloud configuration; the script prints that account and the
 project before it creates or deletes anything. In `VM_HOST_MODE=standard` (the preserved default),
 the startup script installs Docker and git from the image's archive (not pinned;
 step 2 records the versions). The script does not open the Docker socket to everyone and does not
 add users to the `docker` group: grant Docker access to the one SSH user the runner connects as
-yourself. SSH host keys are verified as usual; record each VM's host key in `known_hosts` (for
-example with `gcloud compute ssh` once per VM) before the run. Put Node at the repository's
+yourself. Verify each host key through the provider. Check that the runner's SSH user
+can log in non-interactively to the exact external IP with that key trusted. Put Node at the repository's
 engines floor on the client VM. Export the `HOSTS`, `SSH_HOSTS`, `SSH_USER`, `IMAGE_FAMILY`,
 `IMAGE_PROJECT`, `BOOT_DISK_SIZE`, `BOOT_DISK_TYPE` and `FIREWALL_ALLOW` lines the script prints;
 step 2 refuses without any of them and records them for every host.
@@ -196,7 +199,7 @@ In `VM_HOST_MODE=prepared`:
   running Step 2 (`--place`) and Step 3 (`--dry-run` / live run).
 
 Every VM is created with a provider-enforced lifetime bound; there is no unbounded creation.
-`VM_MAX_RUN_DURATION_SECONDS` is the whole number of seconds each VM may run: the six-VM creation
+`VM_MAX_RUN_DURATION_SECONDS` is the whole number of seconds each VM may run: the VM creation
 call passes `--max-run-duration=<seconds>s`, `--instance-termination-action=DELETE` and
 `--boot-disk-auto-delete`, so Compute Engine deletes every VM, boot disk included, when the
 duration has elapsed since the VM last started, whether or not `--teardown` ran. An absent or
@@ -235,16 +238,16 @@ pinned tags), pushes this checkout's HEAD (the harness commit) into `--client-ch
 load generator, checks it out and runs `npm ci` there, and adds every tarball of the reference
 client's lockfile (at that commit) to the load generator's npm cache. It then verifies each with
 the campaign's
-own check. A failure is typed and names the host and what is missing (a `provisioning_*` code,
-or the code of the campaign check that still refuses); fix it and run the step again. Its
+own check. A failure names the host and missing input. Preserve the error, check the
+remaining budget and confirm authority before any retry. Its
 output records, for every host, how the VMs were created (image family and project, boot disk
 size and type, firewall rules, plus `hostMode`, `imageName` and `imageId` in prepared mode),
 the Docker server version and the id of every image it verified, and for the
 load generator the git and Node (and, in prepared mode, curl) versions. This path
 is tested through the real CLI with only `ssh` and `git push` scripted, and its generated
 commands (storage preparation, image probe, commit push/checkout/probe, offline install) are
-executed in tests with the real shell, git and npm; it has not yet been run on GCP: registry
-pulls, `npm cache add` from the registry and `npm ci` on a fresh VM are unproven.
+executed in tests with the real shell, git and npm. Verify registry access and package
+installation on the actual hosts before measuring.
 
 ### Step 3 - Preview and run
 ```sh
@@ -254,7 +257,7 @@ node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp
 node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp \
   --hosts "$HOSTS" --ssh-hosts "$SSH_HOSTS" --ssh-user "$SSH_USER"
 ```
-The first three `--hosts` addresses are the data hosts and the last is the load generator.
+List the data hosts first in `--hosts` and the load generator last. Keep the same order in `--ssh-hosts`.
 A live GCP run also needs the `--client-checkout` and `--client-node` you placed with. When
 running on prepared host VMs, pass `--vm-host-mode "$VM_HOST_MODE" --vm-image-name "$IMAGE_NAME"
 --vm-image-id "$IMAGE_ID" --vm-image-project "$IMAGE_PROJECT"` (and `--vm-image-family "$IMAGE_FAMILY"`
@@ -267,10 +270,10 @@ when non-empty) so `--dry-run` plans and research campaign headers record `subst
 Teardown reports each VM and the firewall rule as deleted, already absent or failed, then asks
 again: it prints `Teardown complete` only when no VM of the prefix remains, and otherwise exits
 non-zero naming what may still be billed.
-Run this cleanup after success, partial creation or failure even when a deletion time was
-requested. A stopped or suspended VM has no active termination timestamp until restarted;
+Verify cleanup after success, partial creation or failure, even with automatic deletion.
+Use teardown only for resources owned by this allocation. A stopped or suspended VM has no active termination timestamp until restarted;
 automatic deletion is therefore a backstop, not proof of closure. Independently confirm that
-the six VMs, their boot disks and the campaign firewall rule are gone. The script's completion
+all campaign VMs, their boot disks and the campaign firewall rule are gone. The script's completion
 message does not include a disk inventory, and a campaign watchdog does not bound allocation
 lifetime.
 
@@ -299,7 +302,7 @@ efficiency research. Its records are never admissible (admission names
 `data/tidb-comparison/`: the default store is
 `test-output/research-sessions/<campaign-id>/raw-observations.ndjson`, and the statement files
 of that session sit beside it as `<runId>/<sha256>.json` (the record's `custody.path` is relative
-to that directory). `--storage-root` is required, and a run needs a passed semantic gate. Every
+to that directory). Scenario A needs `--storage-root` and a passed semantic gate. Every
 research plan and record names its substrate kind, and each kind states what its evidence is for:
 
 - `lab-single-host` (`--substrate lab-single-host --single-host <registered lab host>`): three
