@@ -1,0 +1,29 @@
+{
+  "schema": "solve-quest/2",
+  "id": "canonical-partial-host-byte-count",
+  "class": "fix",
+  "statement": "Avoid encoding temporary UTF-8 byte arrays solely to count host-side partial bytes. Preserve exact wire outputs and all rejections, source and behavior of the emitted guest codec, public calls, schema validation, input, depth, group and contribution budgets.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/canonical-partial-host-byte-count/evidence/receipt.json",
+      "requiredReceipts": [
+        "allocation-work",
+        "unicode-limits",
+        "guest-and-host-parity",
+        "paired-cost"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner",
+      "statement": "Only the canonical partial codec host byte count, tests and required generated metadata. No changes to protocol, arguments, validation, canonical ordering, stage handoff, dispatch, claim or settlement."
+    },
+    {
+      "id": "hypothesis",
+      "statement": "The existing host encodes to allocate buffers just for lengths. Require zero such TextEncoder allocations for the reference workloads, identical guest source and prepared results, boundary and malformed controls, plus repeatably lower isolated fused preparation thread CPU against the same parent. No overall speedup claim."
+    }
+  ],
+  "sealedAt": "e7f4f9b1db0b3d9fb5c8562063f6dd2b813bdf7c"
+}

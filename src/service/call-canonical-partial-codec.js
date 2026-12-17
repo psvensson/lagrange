@@ -92,7 +92,7 @@ const SURROGATE_RANGE = Object.freeze({
   LOW_START: 0xDC00,
 });
 
-const UTF8_TEXT_ENCODER = new globalThis.TextEncoder();
+const UTF8_ENCODING = 'utf8';
 const PARTIAL_CODEC_ERROR_NAME = 'PartialCodecError';
 const ASCII_SPACE_CODE = 32;
 const NEWLINE_CHAR = '\n';
@@ -172,7 +172,7 @@ function failCodec(code, message, options) {
 }
 
 function utf8ByteLength(text) {
-  return UTF8_TEXT_ENCODER.encode(text).byteLength;
+  return Buffer.byteLength(text, UTF8_ENCODING);
 }
 
 function isWellFormedUnicode(text) {
@@ -720,21 +720,24 @@ function decodeCanonicalGroupKey(wireGroupKey, options = {}) {
   return plainKey;
 }
 
-const GUEST_CODEC_FUNCTIONS = Object.freeze([
-  PartialCodecError, createPartialCodecError, failCodec, utf8ByteLength,
-  isWellFormedUnicode, resolveLimit, resolveCodecLimits,
-  compareCanonicalStrings, sortStringsByCodeUnit,
-  validateAndCanonicalizeString, validateAndCanonicalizeNumber, enterContainer,
-  canonicalizeArrayNode, canonicalizeRecordNode, canonicalizeValueNode,
-  serializeCanonicalNode, normalizeRecordSchemaFields,
-  isAdmittedSchemaDescriptor, normalizePartialValueSchema,
-  matchesScalarSchemaType, validateRecordAgainstSchema,
+const GUEST_UTF8_BYTE_LENGTH_SOURCE = [
+  'function utf8ByteLength(text) {',
+  '  return UTF8_TEXT_ENCODER.encode(text).byteLength;',
+  '}',
+].join(NEWLINE_CHAR);
+
+const GUEST_CODEC_ENTRIES = Object.freeze([
+  PartialCodecError, createPartialCodecError, failCodec, GUEST_UTF8_BYTE_LENGTH_SOURCE,
+  isWellFormedUnicode, resolveLimit, resolveCodecLimits, compareCanonicalStrings,
+  sortStringsByCodeUnit, validateAndCanonicalizeString, validateAndCanonicalizeNumber,
+  enterContainer, canonicalizeArrayNode, canonicalizeRecordNode, canonicalizeValueNode,
+  serializeCanonicalNode, normalizeRecordSchemaFields, isAdmittedSchemaDescriptor,
+  normalizePartialValueSchema, matchesScalarSchemaType, validateRecordAgainstSchema,
   validateArrayAgainstSchema, validateValueAgainstSchema, readJsonStringToken,
-  assertWellFormedEscapedStringToken, nextNonWhitespaceChar,
-  pushScannerContainer, recordScannedStringToken,
-  scanWireStructureAndDuplicateKeys, validateCanonicalPartialValue,
-  encodeCanonicalPartialValue, parseJsonOrThrowMalformed,
-  decodeCanonicalPartialValue, encodeCanonicalGroupKey, decodeCanonicalGroupKey,
+  assertWellFormedEscapedStringToken, nextNonWhitespaceChar, pushScannerContainer,
+  recordScannedStringToken, scanWireStructureAndDuplicateKeys, validateCanonicalPartialValue,
+  encodeCanonicalPartialValue, parseJsonOrThrowMalformed, decodeCanonicalPartialValue,
+  encodeCanonicalGroupKey, decodeCanonicalGroupKey,
 ]);
 
 const GUEST_PREDICATE_PREAMBLE = [
@@ -777,7 +780,7 @@ const GUEST_CODEC_SOURCE = [
   `const PARTIAL_CODEC_ERROR_NAME = ${JSON.stringify(PARTIAL_CODEC_ERROR_NAME)};`,
   `const ASCII_SPACE_CODE = ${ASCII_SPACE_CODE};`,
   GUEST_PREDICATE_PREAMBLE,
-  ...GUEST_CODEC_FUNCTIONS.map((fn) => fn.toString()),
+  ...GUEST_CODEC_ENTRIES.map((entry) => entry.toString()),
 ].join(NEWLINE_CHAR);
 
 function renderGuestCanonicalPartialCodecSource() {

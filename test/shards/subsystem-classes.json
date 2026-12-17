@@ -16,7 +16,7 @@
     "query-sql": 264,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 196,
+    "services-runtime": 197,
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
@@ -25,8 +25,8 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3130,
-  "digest": "fnv1a32-1ee74ce7",
+  "censusSize": 3131,
+  "digest": "fnv1a32-d7c3fcc7",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-0455bc69",
   "classes": {
@@ -2859,6 +2859,7 @@
     "test/service/artifact-payload-store.test.js": "services-runtime",
     "test/service/call-activation-lease-renewal-on-hit.test.js": "services-runtime",
     "test/service/call-binding-route-resolver.test.js": "services-runtime",
+    "test/service/call-canonical-partial-byte-length.test.js": "services-runtime",
     "test/service/call-cell-authority-custody-contracts.test.js": "services-runtime",
     "test/service/call-cell-batch-executor.test.js": "services-runtime",
     "test/service/call-cell-invoker-parallel.test.js": "services-runtime",

@@ -1,0 +1,109 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "e7f4f9b1db0b3d9fb5c8562063f6dd2b813bdf7c",
+  "productionFileDigests": {
+    "src/service/call-canonical-partial-codec.js": "6f574eb982748fa5506b881e8d8eb0d426bfbe980b17336dd60f06d6295ac18a"
+  },
+  "testFileDigests": {
+    "test/service/call-canonical-partial-byte-length.test.js": "aae071cf275e9528afdc065469f1b63a4fb76f648c77c8a38103cdb61a89f067"
+  },
+  "receipts": [
+    {
+      "id": "allocation-work",
+      "passed": true,
+      "evidence": "Instrumented synchronous preparation of 1, 4 and 16 structured partials with identical values and digests. TextEncoder.encode calls dropped from 97, 382 and 1522 to zero across four pinned runs per arm."
+    },
+    {
+      "id": "unicode-limits",
+      "passed": true,
+      "evidence": "The new tests exercise multibyte and non-BMP Unicode, malformed, escaped and non-canonical inputs plus group, string, contribution and envelope boundaries. All four focused files passed, 23 reported assertions, including compiled guest and parallel descendant coverage."
+    },
+    {
+      "id": "guest-and-host-parity",
+      "passed": true,
+      "evidence": "Emitted guest source and all prepared-result hashes identical. Six runs with a single shared compiled component and 36 paired iterations per workload matched both results and preserved budget refusals. Each run also checked 400 local fresh invocations and 100 replays, no repeat driver invocation, intent conflict rejection and cancellation refusal."
+    },
+    {
+      "id": "paired-cost",
+      "passed": true,
+      "evidence": "Medians across four component trials per arm with one pinned core reduced fused preparation CPU by 28 to 31 percent. Full host simulation runs on the same cores with identical component bytes showed a smaller shift. The separate independently recompiled trials have different component digests and are excluded from host timing claims."
+    }
+  ],
+  "measurements": {
+    "order": "median control, median candidate, percent lower",
+    "prepareUs": [
+      [
+        192.9295,
+        138.45,
+        28.24
+      ],
+      [
+        691.3182,
+        495.5818,
+        28.31
+      ],
+      [
+        2586.6071,
+        1797.6429,
+        30.5
+      ]
+    ],
+    "guestSourceSha256": "de71b8ac22b5ac98a1604d229f2ac291af10c2650f7fa4b0c3b842c6110d5863",
+    "artifactSha256": "b14615c90957272e44924444d483172e302502d219c175bcaf3b76c2912e9076",
+    "heldFullHost": {
+      "account24Rows": {
+        "wallMs_mean": [
+          7.852,
+          7.635,
+          2.76
+        ],
+        "wallMs_p95": [
+          8.589,
+          8.199,
+          4.54
+        ],
+        "prepareMs_mean": [
+          0.238,
+          0.181,
+          23.95
+        ]
+      },
+      "relatedAccount12Rows": {
+        "wallMs_mean": [
+          6.311,
+          6.174,
+          2.17
+        ],
+        "wallMs_p95": [
+          6.962,
+          6.889,
+          1.05
+        ],
+        "prepareMs_mean": [
+          0.262,
+          0.209,
+          20.23
+        ]
+      }
+    },
+    "fixtureResults": {
+      "account24Rows": "e9fcc51028d00a85b74b7632ac98f9a2e9b3ec5aad78c3bb63b938600c0c72e1",
+      "relatedAccount12Rows": "34b637279f6658cfc8b241ddcc85cbba8e77f08afc5373231e08872721ca6f60"
+    }
+  },
+  "localRunInputs": {
+    "service-focused.log": "de6ef5334064bf48c610aacf0247fb2e46729a77f67fe404701caf55ad56159a",
+    "service-final-audits.log": "34e2c9d171aa5ee78a895f1cb641f08c2e6a791930e9ee03dc590e77ded29a3c",
+    "service-first-red.json": "33fdc8aa44332675b0e95ab077e788c12f1b1360b92a63f59942c2878b650c31",
+    "service-pairs.log": "1aecc1fd6297fc8e72cfa839fd0d8f1723735ea1d60e59cad5005fc00efd3dcc",
+    "service-results.json": "4064c9bb70e7092d334f471f3f7abba33d518667da92dff5f15103d2c76432a7",
+    "review-service.mjs": "64c74ab35f70088fd4023bc08e2488ca7e16ccc2150e638e0e9245609b82e6e7",
+    "neon/profile-service-host-path.mjs": "37ddcbbbe4152b2e06947842e5195c1b9b22573fcd243ecc828313138399ce41",
+    "compare-matched.py": "0eb9d6b08fbf19a54ed96354c85fc209edccb79885779c57647abbfc1461002f",
+    "service-fixed-guest.mjs": "91e1c44f48826973d7a1043e8b8cc0ed0f879249af7f19f8316d7a902003a0d8",
+    "service-matched.log": "6af387a7b06679431f9bb3ec1eb13c54c26a35b23e4609943a706a52a02db3b3",
+    "service-audits.log": "5a2f4cc46a93677ff07fb5b857a1aa850de0ff33719e273e994e3fbb0ec026bb"
+  },
+  "scope": "Component comparison on the same thermally admitted controller. No claim of network, distributed durability or end-to-end throughput improvement."
+}
