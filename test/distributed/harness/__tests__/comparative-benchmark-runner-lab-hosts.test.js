@@ -140,11 +140,17 @@ test('the thermal gate runs the controller\'s thermal owner on every held host t
   const staleRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-thermal-stale-'));
   t.after(() => fs.rmSync(staleRepo, {recursive: true, force: true}));
   const staleGate = path.join(staleRepo, 'scripts/checks/wait-for-thermal-headroom.js');
+  const staleMarker = path.join(staleRepo, 'executed');
   fs.mkdirSync(path.dirname(staleGate), {recursive: true});
-  fs.writeFileSync(staleGate, 'throw new Error("stale source must not execute");');
+  fs.writeFileSync(staleGate,
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(staleMarker)}, 'ran');\n` +
+    'export function waitForThermalHeadroom() { return {outcome: "headroom-ok"}; }\n');
   await assert.rejects(checkLabThermalHeadroom({hosts: [{...hosts[0], repoPath: staleRepo}],
-    sshRun: shell(env), opts: {}}), (error) => error.code === 'thermal_exhausted' &&
-    /thermal gate source differs/u.test(error.message));
+    sshRun: shell(env), opts: {}}), (error) => error.code === 'thermal_unmeasurable' &&
+    error.diagnostic.host === hosts[0].name && error.diagnostic.cause === 'source_mismatch' &&
+    /thermal gate source differs/u.test(error.message) &&
+    /sync the pinned checkout/u.test(error.message));
+  assert.equal(fs.existsSync(staleMarker), false, 'stale thermal gate bytes must never execute');
 });
 
 function inventory(entries) {
@@ -205,15 +211,104 @@ test('only measured headroom admits a held host: exhausted headroom refuses as '
   const hot = decide(sensorsDocument(90));
   assert.equal(hot.outcome, 'headroom-exhausted');
   await assert.rejects(gate(hot), (error) => error.code === 'thermal_exhausted' &&
+    error.diagnostic.host === 'delta' && error.diagnostic.result.reading.cpuCelsius === 90 &&
     /CPU package 90C >= 75C/u.test(error.message));
+  let polls = 0;
+  const nextSample = () => sensorsDocument(polls++ === 0 ? 90 : 71);
+  const cooldown = waitForThermalHeadroom({env: {}, attempts: 2, sleep: () => {},
+    read: () => readThermalHeadroom({sensors: nextSample, sysRoot: noSysfs})});
+  assert.equal(cooldown.outcome, 'headroom-exhausted');
+  await assert.rejects(gate(cooldown), (error) => error.code === 'thermal_exhausted' &&
+    error.diagnostic.host === 'delta' && error.diagnostic.result.reading.cpuCelsius === 71 &&
+    /CPU package 71C > 68C resume/u.test(error.message));
+  const falseCooldown = {...cooldown, reading: {...cooldown.reading, reason: 'no sensors'}};
+  await assert.rejects(gate(falseCooldown), (error) => error.code === 'thermal_unmeasurable');
   for (const blind of [decide(null), decide(sensorsDocument(41), {[THERMAL_SKIP_ENV]: '1'})]) {
     await assert.rejects(gate(blind), (error) => error.code === 'thermal_unmeasurable' &&
       error.diagnostic.host === 'delta' && error.diagnostic.result.outcome === blind.outcome);
   }
-  // An answer that is not the owner's decision record is refused.
+  // An answer that is not the owner's decision record is refused as unmeasurable.
   const old = createScriptedSsh([[/wait-for-thermal-headroom/u, 'thermal: ok cpu 51C']]);
   await assert.rejects(checkLabThermalHeadroom({hosts: [HOSTS[0]], sshRun: old.sshRun,
-    opts: {}}), (error) => error.code === 'thermal_exhausted');
+    opts: {}}), (error) => error.code === 'thermal_unmeasurable' &&
+    error.diagnostic.host === 'delta');
+});
+
+test('the lab gate requires a reading even when the outcome claims headroom', async () => {
+  await assert.rejects(checkLabThermalHeadroom({hosts: [HOSTS[0]], opts: {},
+    sshRun: async () => JSON.stringify({outcome: 'headroom-ok'})}),
+  (error) => error.code === 'thermal_unmeasurable' && error.diagnostic.host === 'delta');
+});
+
+test('malformed thermal refusal reasons still produce a typed host refusal', async () => {
+  for (const outcome of ['headroom-unmeasurable', 'headroom-skipped']) {
+    const reply = {outcome, reading: {reason: {toString: null}}};
+    await assert.rejects(checkLabThermalHeadroom({hosts: [HOSTS[0]], opts: {},
+      sshRun: async () => JSON.stringify(reply)}),
+    (error) => error.code === 'thermal_unmeasurable' && error.diagnostic.host === 'delta');
+  }
+});
+
+test('missing checkout/node, ssh failure and invalid or contradictory thermal answers refuse ' +
+  'as thermal_unmeasurable; a single finite native temperature is admitted', async (t) => {
+  const noSysfs = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-thermal-invalid-'));
+  t.after(() => fs.rmSync(noSysfs, {recursive: true, force: true}));
+  const decide = (document) => waitForThermalHeadroom({env: {}, attempts: 1, sleep: () => {},
+    read: () => readThermalHeadroom({sensors: () => document, sysRoot: noSysfs})});
+  const gate = (result) => checkLabThermalHeadroom({hosts: [HOSTS[0]],
+    sshRun: async () => JSON.stringify(result), opts: {}});
+  const unmeasurable = (pattern) => (error) => error.code === 'thermal_unmeasurable' &&
+    error.diagnostic.host === 'delta' && (!pattern || pattern.test(error.message));
+
+  await assert.rejects(checkLabThermalHeadroom({hosts: [{...HOSTS[0], repoPath: null}],
+    sshRun: async () => '', opts: {}}), unmeasurable(/checkout or node/u));
+  await assert.rejects(checkLabThermalHeadroom({hosts: [{...HOSTS[0], nodePath: null}],
+    sshRun: async () => '', opts: {}}), unmeasurable(/checkout or node/u));
+  await assert.rejects(checkLabThermalHeadroom({hosts: [HOSTS[0]],
+    sshRun: async (_ip, _opts, command) => {
+      throw new Error(`Command failed: ${command}\nssh connection timed out`);
+    }, opts: {}}), (error) => unmeasurable(/ssh connection timed out/u)(error) &&
+      error.diagnostic.cause === 'ssh_failed');
+
+  const cpuOnly = decide({'coretemp-isa-0000': {'Package id 0': {temp1_input: 44}}});
+  assert.equal((await gate(cpuOnly)).delta.reading.cpuCelsius, 44);
+  const cool = decide(sensorsDocument(41));
+  const hot = decide(sensorsDocument(90));
+  const diskOnly = decide({'nvme-pci-0100': {'Composite': {temp1_input: 45}}});
+  assert.equal((await gate(diskOnly)).delta.reading.nvmeCompositeCelsius, 45);
+  const invalidAnswers = [
+    {...cpuOnly, reading: {...cpuOnly.reading, cpuSource: 'unmeasured'}},
+    {...cpuOnly, reading: {...cpuOnly.reading, cpuSource: 'nvme/Composite'}},
+    {...cpuOnly, reading: {...cpuOnly.reading, nvmeSource: 'nvme/Sensor 2'}},
+    {...diskOnly, reading: {...diskOnly.reading, nvmeCompositeSource: 'coretemp/Package id 0'}},
+    {...cool, reading: {...cool.reading, cpuLimits: {CPU_HOLD_C: 99}}},
+    {...cool, reading: {...cool.reading, reason: hot.reading.reason}},
+    {...cool, reading: {...cool.reading, cpuCelsius: '41'}},
+    {...cool, reading: {...cool.reading, cpuSource: ''}},
+    {...cool, reading: {...cool.reading, cpuCelsius: 90}},
+    {...cool, reading: {...cool.reading, state: 'hold'}},
+    {...hot, reading: {...hot.reading, reason: cool.reading.reason}},
+    null,
+    {outcome: 'headroom-ok'},
+    {outcome: 'headroom-ok', reading: {...cool.reading, cpuCelsius: null,
+      nvmeCompositeCelsius: null, nvmeCelsius: null}},
+    {outcome: 'headroom-ok', reading: {state: 'ok', cpuCelsius: 41, reason: 'ok'}},
+    {outcome: 'headroom-ok', reading: {...cool.reading, state: 'hold'}},
+    {outcome: 'headroom-ok', reading: {...hot.reading, state: 'ok'}},
+    {outcome: 'headroom-ok', reading: {...hot.reading, state: 'ok',
+      cpuLimits: {CPU_HOLD_C: 99, CPU_RESUME_C: 95, CPU_ABORT_C: 105}}},
+    {outcome: 'headroom-exhausted'},
+    {outcome: 'headroom-exhausted', reading: {...hot.reading, cpuCelsius: null,
+      nvmeCompositeCelsius: null, nvmeCelsius: null}},
+    {outcome: 'headroom-exhausted', reading: {...hot.reading, state: 'ok'}},
+    {outcome: 'headroom-exhausted', reading: {...cool.reading, state: 'hold',
+      reason: 'CPU package 41C >= 75C'}},
+    {outcome: 'headroom-exhausted', reading: {...hot.reading, reason: ''}},
+    {outcome: 'headroom-unknown', reading: cool.reading},
+  ];
+  for (const answer of invalidAnswers) {
+    await assert.rejects(gate(answer), unmeasurable());
+  }
 });
 
 test('selection requires the probe\'s measured thermal fact, each exclusion typed; fresh ' +

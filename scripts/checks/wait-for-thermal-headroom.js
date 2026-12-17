@@ -750,6 +750,8 @@ function formatThermalOutcome({outcome, reading, attempts, poll}) {
 
 export {
   HEADROOM, PUBLISHER, desktopPackage,
+  CPU_SOURCES, NVME_SOURCES, NVME_COMPOSITE_SOURCES,
+  SELECTION_MODE, SOURCE_SEPARATOR, UNMEASURED, cooldownReason,
   SKIP_ENV as THERMAL_SKIP_ENV,
   THERMAL_REFUSAL,
   THERMAL_REFUSAL_EXIT,

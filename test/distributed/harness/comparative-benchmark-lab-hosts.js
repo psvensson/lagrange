@@ -20,7 +20,21 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
-import {HEADROOM, THERMAL_SOURCE} from '../../../scripts/checks/wait-for-thermal-headroom.js';
+import {
+  CPU_SOURCES,
+  HEADROOM,
+  NVME_COMPOSITE_SOURCES,
+  NVME_SOURCES,
+  SELECTION_MODE,
+  SOURCE_SEPARATOR,
+  THERMAL_SOURCE,
+  THERMAL_STATE,
+  THERMAL_THRESHOLDS,
+  UNMEASURED,
+  classifyThermalReading,
+  cooldownReason,
+  isThermalCooled,
+} from '../../../scripts/checks/wait-for-thermal-headroom.js';
 
 import {LAB_HOLD, holdLabMachine, labHolderText} from '../../../scripts/lab/probe.js';
 import {selectNodesByRole} from '../../../scripts/lab/state.js';
@@ -30,9 +44,12 @@ import {
   arrayFind,
   arrayIncludes,
   arrayMap,
+  numberIsFinite,
   objectHasOwn,
   stringReplace,
+  stringSlice,
   stringSplit,
+  stringStartsWith,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {
@@ -42,6 +59,7 @@ import {
 } from './real-product-deployment-contract.js';
 import {errorText, settleConcurrentBatch, shellQuote} from './real-product-remote-shell.js';
 
+const regExpExec = Function.call.bind(RegExp.prototype.exec);
 const HARNESS_ROLE = 'harness';
 const LINUX = 'linux';
 const BENCH_PURPOSE_PREFIX = 'bench:';
@@ -120,10 +138,13 @@ const REMOTE_THERMAL_GATE = [
   'const [file, expected] = process.argv.slice(1);',
   // The imported owner has a CLI guard; this invocation is a library caller.
   'process.argv = [process.argv[0]];',
-  'if (createHash(\'sha256\').update(fs.readFileSync(file)).digest(\'hex\') !== expected) ' +
-    'throw new Error(\'thermal gate source differs\');',
-  'const owner = await import(pathToFileURL(file).href);',
-  'console.log(JSON.stringify(owner.waitForThermalHeadroom()));',
+  'const actual = createHash(\'sha256\').update(fs.readFileSync(file)).digest(\'hex\');',
+  'if (actual !== expected) {',
+  '  console.log(JSON.stringify({sourceMismatch: actual}));',
+  '} else {',
+  '  const owner = await import(pathToFileURL(file).href);',
+  '  console.log(JSON.stringify(owner.waitForThermalHeadroom()));',
+  '}',
 ].join('\n');
 const HOST_ROLE = Object.freeze({DATA: 'data', CLIENT: 'client'});
 
@@ -404,40 +425,105 @@ async function readLabHolderRecords({hosts, sshRun, opts}) {
   return records;
 }
 
+// Remote lab decisions must carry the same sensor pairs and reason as a
+// default, non-publisher call here. A HOTTEST source can use a device's
+// other input when the preferred label was absent.
+function validSensorPair(celsius, name, sources) {
+  if (celsius === null) return name === UNMEASURED;
+  if (!numberIsFinite(celsius) || typeof name !== 'string') return false;
+  for (const source of sources) {
+    const prefix = source.driver + SOURCE_SEPARATOR;
+    if (!stringStartsWith(name, prefix)) continue;
+    const label = stringSlice(name, prefix.length);
+    if (stringTrim(label) && (source.mode === SELECTION_MODE.HOTTEST ||
+        regExpExec(source.label, label))) return true;
+  }
+  return false;
+}
+
+function hasLabTemperatures(reading) {
+  if (!reading || objectHasOwn(reading, 'cpuLimits')) return false;
+  const {cpuCelsius, nvmeCompositeCelsius, nvmeCelsius} = reading;
+  if (cpuCelsius === null && nvmeCompositeCelsius === null && nvmeCelsius === null) return false;
+  return validSensorPair(cpuCelsius, reading.cpuSource, CPU_SOURCES) &&
+    validSensorPair(nvmeCompositeCelsius, reading.nvmeCompositeSource, NVME_COMPOSITE_SOURCES) &&
+    validSensorPair(nvmeCelsius, reading.nvmeSource, NVME_SOURCES);
+}
+
+function isMeasuredLabDecision(result) {
+  const reading = result?.reading;
+  if (!hasLabTemperatures(reading)) return false;
+  const {cpuCelsius, nvmeCompositeCelsius, nvmeCelsius} = reading;
+  const classified = classifyThermalReading({cpuCelsius, nvmeCompositeCelsius, nvmeCelsius,
+    cpuLimits: THERMAL_THRESHOLDS});
+  if (result.outcome === HEADROOM.OK) {
+    return reading.state === THERMAL_STATE.OK && classified.state === THERMAL_STATE.OK &&
+      reading.reason === classified.reason;
+  }
+  return result.outcome === HEADROOM.EXHAUSTED && reading.state === THERMAL_STATE.HOLD &&
+    !isThermalCooled(classified) && reading.reason === cooldownReason(classified);
+}
+
 // The thermal owner's decision on one held host, from its own checkout; a gate
-// that cannot run there (no checkout, other source bytes, transport) refuses.
+// that cannot run there (no checkout/node, source mismatch, ssh or bad JSON)
+// refuses as thermal_unmeasurable, never as thermal_exhausted.
 async function runThermalGate(host, sshRun, opts) {
   if (!host.repoPath || !host.nodePath) {
-    throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_EXHAUSTED,
-      `lab host ${host.name} has no recorded checkout to run the thermal gate from`,
-      {host: host.name});
+    throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_UNMEASURABLE,
+      `lab host ${host.name} has no recorded checkout or node path to run the thermal gate`,
+      {host: host.name, cause: 'missing_checkout_or_node'});
   }
+  let stdout;
   try {
     const args = arrayMap([THERMAL_GATE, THERMAL_GATE_SOURCE_SHA], shellQuote).join(' ');
-    return JSON.parse(await sshRun(host.ip, opts,
+    stdout = await sshRun(host.ip, opts,
       `cd ${shellQuote(host.repoPath)} && ${shellQuote(host.nodePath)} --input-type=module ` +
-      `-e ${shellQuote(REMOTE_THERMAL_GATE)} ${args}`, THERMAL_GATE_TIMEOUT_MS));
+      `-e ${shellQuote(REMOTE_THERMAL_GATE)} ${args}`, THERMAL_GATE_TIMEOUT_MS);
   } catch (error) {
-    throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_EXHAUSTED,
-      `lab host ${host.name} thermal gate refused: ${errorText(error)}`, {host: host.name});
+    const cause = errorText(error);
+    throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_UNMEASURABLE,
+      `lab host ${host.name} thermal gate could not run: ${cause}`,
+      {host: host.name, cause: 'ssh_failed'});
   }
+  let result;
+  try {
+    result = JSON.parse(stdout);
+  } catch (error) {
+    const detail = errorText(error);
+    throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_UNMEASURABLE,
+      `lab host ${host.name} thermal gate returned invalid JSON: ${detail}`,
+      {host: host.name, cause: 'invalid_json', detail});
+  }
+  if (result?.sourceMismatch) {
+    throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_UNMEASURABLE,
+      `lab host ${host.name} thermal gate source differs. Please sync the pinned checkout`,
+      {host: host.name, cause: 'source_mismatch', expected: THERMAL_GATE_SOURCE_SHA,
+        actual: result.sourceMismatch});
+  }
+  return result;
 }
 
 /**
  * Run the thermal gate on every held host. Only measured headroom admits a
- * host: exhausted headroom refuses the campaign as thermal_exhausted; a gate
- * that measured nothing (no sensors, or skipped) refuses it as
- * thermal_unmeasurable, never silently as a pass.
+ * host: valid exhausted headroom (including hysteresis cooldown) refuses as
+ * thermal_exhausted; unmeasurable, skipped, or invalid/contradictory answers
+ * refuse as thermal_unmeasurable, never silently as a pass.
  */
 async function checkLabThermalHeadroom({hosts, sshRun, opts}) {
   const results = {};
   for (const host of hosts) {
     const result = await runThermalGate(host, sshRun, opts);
-    if (result?.outcome !== HEADROOM.OK) {
-      const code = result?.outcome === HEADROOM.EXHAUSTED ?
-        DEPLOYMENT_FAILURE.THERMAL_EXHAUSTED : DEPLOYMENT_FAILURE.THERMAL_UNMEASURABLE;
-      throw deploymentFailure(code, `lab host ${host.name} thermal gate did not measure ` +
-        `headroom: ${result?.outcome} (${result?.reading?.reason})`, {host: host.name, result});
+    if (!isMeasuredLabDecision(result)) {
+      const reason = typeof result?.reading?.reason === 'string' ?
+        result.reading.reason : 'invalid answer';
+      throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_UNMEASURABLE,
+        `lab host ${host.name} thermal gate has no valid measurement: ${reason}`,
+        {host: host.name, result});
+    }
+    if (result.outcome === HEADROOM.EXHAUSTED) {
+      throw deploymentFailure(DEPLOYMENT_FAILURE.THERMAL_EXHAUSTED,
+        `lab host ${host.name} thermal headroom exhausted: ${result.reading.reason}`,
+        {host: host.name, result});
     }
     results[host.name] = result;
   }
