@@ -28,7 +28,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | System / Configuration | Total Scenario (s) | 1. Cluster Startup & Readiness (s) | 2. Dataset & 9-Part Semantic Gate (s) | 3. Warmup (10 txns) (s) | 4. Measured Workload (100 txns) (s) | 5. Final Verify & Teardown (s) | Max Single-Txn Execution (excl. queue, incl. retries) (s) | Max End-to-End Request Latency (incl. open-loop queue & retries) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.4 (3 nodes, GCP @ 4caab800d, research diagnostic, formation 242.8 s) | 633.27 s | 246.07 s | 235.47 s | 1.68 s | 69.87 s | 80.17 s | 6.919 s | 50.303 s |
+| Lagrange 0.4.5 (3 nodes, GCP @ 579cd83a7, research diagnostic, formation 234.1 s) | 590.29 s | 237.71 s | 205.29 s | 6.06 s | 58.07 s | 83.16 s | 4.260 s | 38.487 s |
 
 ## GCP research - Per-Part Scenario A Time Breakdown (seconds)
 
@@ -36,7 +36,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | System / Configuration | Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s) | Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s) | Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s) | Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s) | Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s) | Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s) | Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s) | Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s) | Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s) | Part 10: Warmup (10 txns) (s) | Part 11: Measured Workload (100 txns) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.4 (3 nodes, GCP @ 4caab800d, research diagnostic, formation 242.8 s) | 98.55 s | 2.37 s | 2.55 s | 3.35 s | 4.23 s | 3.05 s | 3.33 s | 3.80 s | 114.24 s | 1.68 s | 69.87 s |
+| Lagrange 0.4.5 (3 nodes, GCP @ 579cd83a7, research diagnostic, formation 234.1 s) | 56.07 s | 2.28 s | 2.22 s | 2.91 s | 3.57 s | 3.17 s | 2.67 s | 2.41 s | 129.99 s | 6.06 s | 58.07 s |
 
 ## GCP research - Warm-Cluster OLTP Progression & Factorial Attribution
 
@@ -56,6 +56,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | Lagrange 0.4.3 @ 1f148b657 (GCP Scenario A research diagnostic, 1 trial; formation took 255.5 s against the 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 255.5 s vs 240 s target; research profile comparative-research-v1) | 1.593 tx/s | 60.27 s | 1293.2 / 3240.4 ms | 628.6 / 1321.4 ms | 578.3 ms | 23773.3 ms | 5.00 | 244.9 ms | 358.1 ms | 136/136 |
 | Lagrange 0.4.3 @ f16658bc5 (GCP Scenario A research diagnostic, 1 trial; formation 215.6 s within 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 215.6 s <= 240 s target; research profile comparative-research-v1) | 1.309 tx/s | 74.08 s | 1669.9 / 4781.1 ms | 457.7 / 2212.2 ms | 947.7 ms | 30045.0 ms | 5.00 | 277.5 ms | 428.2 ms | 139/139 |
 | Lagrange 0.4.4 @ 4caab800d (GCP Scenario A research diagnostic, 1 trial; formation 242.8 s against 240 s target, 420 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 242.8 s vs 240 s target; research profile comparative-research-v1) | 1.374 tx/s | 69.87 s | 1511.9 / 4398.0 ms | 478.4 / 1319.2 ms | 636.6 ms | 29622.1 ms | 5.00 | 233.5 ms | 441.8 ms | 137/137 |
+| Lagrange 0.4.5 @ 579cd83a7 (GCP Scenario A research diagnostic, 1 trial; formation 234.1 s within 240 s target, 420 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 234.1 s <= 240 s target; research profile comparative-research-v1) | 1.671 tx/s | 58.07 s | 1437.5 / 3406.7 ms | 471.6 / 1074.0 ms | 537.9 ms | 18352.5 ms | 5.00 | 200.9 ms | 342.2 ms | 135/135 |
 
 ## GCP research - Scenario B Colocated Risk-Decision Sweep
 
@@ -83,6 +84,9 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | TiDB + TiKV v8.5.8 @ 8b857efa (GCP Scenario B v3 research sweep, harness 7b1541c9d) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=32 @ 50 dec/s x 256 ops (retained dataset from r001) | 70.672 s | 49.597 dec/s | 37.2 / 63.1 / 66.0 ms | 256/256 |
 | Lagrange 0.4.5-rc @ bc31330a0 (GCP Scenario B v3 research sweep, harness bc31330a0) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=8 @ 10 dec/s x 64 ops (fresh dataset load + verify) | 840.925 s | 3.552 dec/s | 2978.5 / 11736.8 / 11891.6 ms | 64/64 |
 | Lagrange 0.4.5-rc @ bc31330a0 (GCP Scenario B v3 research sweep, harness bc31330a0) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=16 @ 25 dec/s x 128 ops (retained dataset from r001) | 116.490 s | 9.156 dec/s | 3810.3 / 7662.8 / 8425.5 ms | 126/128 |
+| Lagrange 0.4.5 @ 579cd83a7 (GCP Scenario B v3 research sweep, harness 579cd83a7) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=8 @ 10 dec/s x 64 ops (fresh dataset load + verify) | 876.280 s | 1.570 dec/s | 30373.4 / 34137.8 / 34704.7 ms | 64/64 |
+| Lagrange 0.4.5 @ 579cd83a7 (GCP Scenario B v3 research sweep, harness 579cd83a7) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=16 @ 25 dec/s x 128 ops (retained dataset from r001) | 154.609 s | 2.542 dec/s | 32169.1 / 42948.2 / 44780.3 ms | 128/128 |
+| Lagrange 0.4.5 @ 579cd83a7 (GCP Scenario B v3 research sweep, harness 579cd83a7) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=32 @ 50 dec/s x 256 ops (retained dataset from r001) | 157.985 s | 5.651 dec/s | 33381.9 / 38753.3 / 40253.0 ms | 256/256 |
 
 ## Scenario A smoke runs
 
