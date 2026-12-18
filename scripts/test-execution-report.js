@@ -44,7 +44,7 @@ import {
   DELTA_CONTINUATION_COMMAND_LABEL, DELTA_NOT_RECEIPTABLE_CODE, RETRY_FAILED_ONCE_ENABLED,
   RETRY_FAILED_ONCE_ENV, TEST_EXECUTION_OBLIGATION, automaticRunIds, commandObligations,
   continuationOf as admittedContinuation, deltaAutomaticRunIds, deltaContinuationPlan,
-  deltaMergedEntries, outstandingOf as outstandingOfRuns, settledResultsOf, spentBudget,
+  outstandingOf as outstandingOfRuns, settledResultsOf, spentBudget,
   upsertSettledResult,
 } from './test-execution-continuation.js';
 import {
@@ -52,8 +52,8 @@ import {
   retriedPassAdmissionProblems,
 } from './test-retry-policy.js';
 import {
-  canonicalPlanSignature, collectInvocationResults, deriveIndependentInvocationPlan,
-  formatInvocationLabel,
+  canonicalPlanSignature, collectDeltaInvocationResults, collectInvocationResults,
+  deltaPlanRuns, deriveIndependentInvocationPlan, formatInvocationLabel,
 } from './test-execution-invocation-plan.js';
 import {qualificationStructureProblems} from './release-proof-obligations.js';
 
@@ -469,14 +469,16 @@ function resolvedInvocationResults(runs, sha, continuation, inSubject) {
   });
   if (continuation.active && continuation.delta) {
     return {
-      byInvocation: collected.byInvocation,
-      byFile: deltaMergedEntries(runs, continuation, inSubject, mergedResult),
+      byInvocation: collectDeltaInvocationResults({
+        runs, sha, continuation, inSubject, settledResultsOf,
+        laterSide: CONTINUATION_SIDE.LATER, earlierSide: CONTINUATION_SIDE.EARLIER,
+        merge: mergedResult,
+      }),
       identityProblems: collected.identityProblems,
     };
   }
   return {
     byInvocation: collected.byInvocation,
-    byFile: null,
     identityProblems: collected.identityProblems,
   };
 }
@@ -575,17 +577,17 @@ function corpusProblems(report, {
   sha, policy, requiredFiles, requiredInvocations, continuation, inSubject, retryOptions = {},
 }) {
   const resolved = resolvedInvocationResults(report.runs, sha, continuation, inSubject);
+  const planReport = continuation.active && continuation.delta ?
+    {...report, runs: deltaPlanRuns(report.runs, continuation, settledResultsOf)} : report;
   const plan = deriveIndependentInvocationPlan({
-    report, sha, requiredFiles, requiredInvocations,
-    includeStartedRuns: !(continuation.active && continuation.delta),
+    report: planReport, sha, requiredFiles, requiredInvocations,
+    includeStartedRuns: true,
   });
   const problems = [...resolved.identityProblems];
   const qualification = [];
   for (const obligation of plan.obligations) {
     const {identity} = obligation;
-    const rawResult = resolved.byFile !== null ?
-      resolved.byFile.get(identity.file) :
-      resolved.byInvocation.get(identity.invocationId);
+    const rawResult = resolved.byInvocation.get(identity.invocationId);
     const result = obligation.required && !obligation.planned ? undefined : rawResult;
     problems.push(...fileProblems(
       result, formatInvocationLabel(identity), policy, qualification, retryOptions,
@@ -602,7 +604,7 @@ function corpusProblems(report, {
 }
 
 function summaryOf(report, corpus, continuation) {
-  const executedMap = corpus.resolved.byFile ?? corpus.resolved.byInvocation;
+  const executedMap = corpus.resolved.byInvocation;
   let assertions = 0;
   for (const result of executedMap.values()) assertions += Number(result?.assertions) || 0;
   return {

@@ -1388,3 +1388,108 @@ test('Review Items 1-2 Round-2: real executionSections honors argv semantic flag
   assert.equal(budgetCheck.summary.executed, 2);
   assert.equal(budgetCheck.summary.passedOnRetry, 2);
 });
+
+test('Review follow-up: delta invocation accounting (including D1/D2 controls) and v1/v2 identity compatibility', () => {
+  const fromSha = 'a'.repeat(40);
+  const fromTree = '1'.repeat(40);
+  const sha = 'b'.repeat(40);
+  const tree = '2'.repeat(40);
+  const makeDelta = ({
+    missingSeed2 = false, dupReused = false, singleSlot = false, invalidated = true, seeds = [1, 2],
+  } = {}) => {
+    const planned = dupReused ? [REPORT_FILE_A, REPORT_FILE_A, REPORT_FILE_B] :
+      (singleSlot ? [REPORT_FILE_A, REPORT_FILE_B] : [REPORT_FILE_A, REPORT_FILE_B, REPORT_FILE_B]);
+    const deltaRuns = dupReused ? [{
+      runId: 'delta-b', complete: true, checkout: {head: sha, tree, clean: true},
+      argv: [REPORT_FILE_B], planned: [REPORT_FILE_B], exitStatus: 0,
+      results: [{...passingResult(REPORT_FILE_B),
+        invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_B})}],
+    }] : seeds.map((seed) => ({
+      runId: `delta-seed-${seed}`, complete: true, checkout: {head: sha, tree, clean: true},
+      argv: [`--seed=${seed}`, REPORT_FILE_B], planned: [REPORT_FILE_B], exitStatus: 0,
+      results: missingSeed2 && seed === 2 ? [] : [{
+        ...passingResult(REPORT_FILE_B),
+        invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_B, seed}),
+      }],
+    }));
+    const deltaIds = deltaRuns.map((run) => run.runId);
+    return buildExecutionReport({
+      candidate: {sha, tree, clean: true, identity: null},
+      producer: {kind: 'push-gate', id: 'delta-seed-test'},
+      commands: [
+        {label: 'cone', argv: ['node'], exitStatus: 1, obligation: 'test-execution', runs: ['p1']},
+        {label: 'delta-continuation', argv: ['node'], exitStatus: 0,
+          obligation: 'test-execution', runs: deltaIds},
+      ],
+      planned,
+      runs: [
+        {
+          runId: 'p1', complete: true, checkout: {head: fromSha, tree: fromTree, clean: true},
+          argv: [REPORT_FILE_A, REPORT_FILE_B], planned: [REPORT_FILE_A, REPORT_FILE_B],
+          exitStatus: 1,
+          results: [
+            {...passingResult(REPORT_FILE_A),
+              invocation: buildInvocationIdentity({candidateSha: fromSha, file: REPORT_FILE_A})},
+            {file: REPORT_FILE_B, ok: false, assertions: 0,
+              invocation: buildInvocationIdentity({candidateSha: fromSha, file: REPORT_FILE_B}),
+              attempts: [{attempt: 1, ok: false, assertions: 0, status: 1,
+                reasons: ['TAP assertions failed']}]},
+          ],
+        },
+        ...deltaRuns,
+      ],
+      deltaContinuation: {
+        fromSha, fromTree, of: 'd'.repeat(64), changedPaths: ['src/b.js'],
+        priorCommits: [{sha: fromSha, tree: fromTree}],
+        reusedFiles: [{file: REPORT_FILE_A, fromSha, fromTree, runId: 'p1',
+          dependencyDigest: 'c'.repeat(64)}],
+        executedFiles: [REPORT_FILE_B], invalidatedFiles: invalidated ? [REPORT_FILE_B] : [],
+        rounds: [{trigger: 'automatic', runs: deltaIds}],
+      },
+    });
+  };
+  const opts = {sha, tree, allowDelta: true, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED};
+  const both = executionReportProblems(makeDelta(), opts);
+  assert.deepEqual(both.problems, []);
+  assert.equal(both.summary.planned, 3);
+  assert.equal(both.summary.executed, 3);
+  for (const singleSlot of [false, true]) {
+    const missing = executionReportProblems(makeDelta({missingSeed2: true, singleSlot}), opts);
+    assert.equal(missing.summary.planned, 3);
+    assert.equal(missing.summary.executed, 2);
+    assert.ok(missing.problems.some((p) =>
+      p.code === EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED && p.detail.includes('seed=2')));
+  }
+  const washAttempt = executionReportProblems(makeDelta({invalidated: false, seeds: [1]}), opts);
+  assert.ok(washAttempt.problems.some((p) =>
+    p.code === EXECUTION_PROBLEM.PLANNED_FILE_FAILED && p.detail === REPORT_FILE_B),
+  'non-invalidated prior failure must not be washed by switching seed in delta rerun');
+  const ambiguous = executionReportProblems(makeDelta({dupReused: true}), opts);
+  assert.ok(ambiguous.problems.some((p) =>
+    p.code === 'execution-report-continuation-refused' && p.detail.includes('multi-invocation')));
+  const legacyParams = ['--jobs', '4', REPORT_FILE_A, REPORT_FILE_B];
+  const v1Raw = {
+    candidateSha: sha, stage: 'test', file: REPORT_FILE_A,
+    parameters: legacyParams, seed: null, repetition: 1, purpose: 'verification',
+  };
+  const v1Report = validExecutionReport({sha, tree});
+  v1Report.runs[0].argv = legacyParams;
+  v1Report.runs[0].results[0].invocation = {
+    invocationId: createHash('sha256').update(JSON.stringify(v1Raw)).digest('hex'), ...v1Raw,
+  };
+  const v1Opts = {
+    sha, tree, requiredFiles: v1Report.planned, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  };
+  assert.deepEqual(executionReportProblems(v1Report, v1Opts).problems, []);
+  const v1Tampered = structuredClone(v1Report);
+  v1Tampered.runs[0].results[0].invocation.invocationId = '0'.repeat(64);
+  assert.ok(executionReportProblems(v1Tampered, v1Opts).problems.some((p) =>
+    p.code === EXECUTION_PROBLEM.INVOCATION_IDENTITY_MISMATCH));
+  const badVer = validExecutionReport({sha, tree});
+  badVer.runs[0].results[0].invocation = {
+    ...buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A}), identityVersion: 99,
+  };
+  assert.ok(executionReportProblems(badVer, v1Opts).problems.some((p) =>
+    p.code === EXECUTION_PROBLEM.INVOCATION_IDENTITY_MISMATCH &&
+    p.detail.includes('identityVersion=99')));
+});

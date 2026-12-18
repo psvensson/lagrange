@@ -49,6 +49,7 @@ const CONTINUATION_DETAIL = Object.freeze({
   DELTA_OVERLAP: 'delta continuation lists a file as both reused and executed: ',
   DELTA_PLAN_MISMATCH: 'delta continuation coverage does not match planned files: ',
   DELTA_REUSE_UNPROVEN: 'delta continuation cannot prove prior pass for reused file: ',
+  DELTA_AMBIGUOUS_REUSE: 'delta continuation cannot reuse multi-invocation file: ',
   DELTA_PRIOR_CHECKOUT: 'delta continuation carries a prior run outside declared clean commits: ',
   DELTA_EXEC_CHECKOUT: 'delta continuation run executed outside the subject checkout: ',
 });
@@ -362,8 +363,19 @@ function parseDeltaDeclaration(delta, sha) {
   };
 }
 
-function deltaCoverageProblems(parsed, planned) {
+function plannedFileOf(entry) {
+  return typeof entry === 'string' ? entry : (typeof entry?.file === 'string' ? entry.file : null);
+}
+
+function deltaCoverageProblems(parsed, planned, plannedInvocations = []) {
   const problems = [];
+  const plannedCounts = new Map();
+  const entries = listOf(plannedInvocations).length > 0 ?
+    listOf(plannedInvocations) : listOf(planned);
+  for (const entry of entries) {
+    const file = plannedFileOf(entry);
+    if (file) plannedCounts.set(file, (plannedCounts.get(file) ?? 0) + 1);
+  }
   for (const file of parsed.reusedMap.keys()) {
     if (parsed.executedFiles.has(file)) {
       problems.push(refusal(CONTINUATION_DETAIL.DELTA_OVERLAP + file));
@@ -371,8 +383,11 @@ function deltaCoverageProblems(parsed, planned) {
     if (parsed.invalidatedFiles.has(file)) {
       problems.push(refusal(CONTINUATION_DETAIL.DELTA_INVALIDATED_REUSED + file));
     }
+    if ((plannedCounts.get(file) ?? 0) > 1) {
+      problems.push(refusal(CONTINUATION_DETAIL.DELTA_AMBIGUOUS_REUSE + file));
+    }
   }
-  const plannedSet = new Set(listOf(planned));
+  const plannedSet = new Set(plannedCounts.keys());
   const covered = new Set([...parsed.reusedMap.keys(), ...parsed.executedFiles]);
   for (const file of plannedSet) {
     if (!covered.has(file)) problems.push(refusal(CONTINUATION_DETAIL.DELTA_PLAN_MISMATCH + file));
@@ -475,8 +490,13 @@ function verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits, priorDeltaRun
   for (const [file, entry] of parsed.reusedMap) {
     const run = priorById.get(entry.runId);
     const runIndex = priorIndexById.get(entry.runId);
-    const inRun = matchesPriorCheckout(run, entry.fromSha, entry.fromTree) ?
-      settledResultsOf(run).find((result) => result?.file === file) : null;
+    const matchesInRun = matchesPriorCheckout(run, entry.fromSha, entry.fromTree) ?
+      settledResultsOf(run).filter((result) => result?.file === file) : [];
+    if (matchesInRun.length > 1) {
+      problems.push(refusal(CONTINUATION_DETAIL.DELTA_AMBIGUOUS_REUSE + file));
+      continue;
+    }
+    const inRun = matchesInRun[0] ?? null;
     const latest = latestByCommit.get(entry.fromSha)?.get(file)?.result;
     if (!isPassingResult(inRun) || !isPassingResult(latest) || otherCommitsBlockReuse({
       parsed, file, entry, runIndex, latestByCommit, priorDeltaRunIds,
@@ -485,7 +505,8 @@ function verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits, priorDeltaRun
       continue;
     }
     reusedByFile.set(file, {
-      entry, earlier: priorResultsBefore(priorRuns, entry, runIndex, file), result: inRun, runIndex,
+      entry, run, earlier: priorResultsBefore(priorRuns, entry, runIndex, file),
+      result: inRun, runIndex,
     });
   }
   return {problems, reusedByFile};
@@ -554,19 +575,35 @@ function priorAutomaticReruns(counts, file) {
 }
 
 function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject,
-  priorDeltaRunIds}) {
+  priorDeltaRunIds, sha = null}) {
   const problems = [];
   const counts = priorAttemptCounts(priorRuns, isAllowedPrior, {priorDeltaRunIds});
-  const deltaSpentUnchanged = automaticReruns(deltaRuns,
-    {inSubject, automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: true})});
-  const deltaSpentChanged = automaticReruns(deltaRuns,
-    {inSubject, automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: false})});
-  for (const file of parsed.executedFiles) {
-    const deltaAuto = deltaSpentUnchanged.get(file) ?? 0;
-    const effective = parsed.invalidatedFiles.has(file) ? (deltaSpentChanged.get(file) ?? 0) :
+  const deltaSpentUnchanged = automaticRerunsByInvocation({
+    runs: deltaRuns, inSubject, settledResultsOf, sha,
+    automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: true}),
+  });
+  const deltaSpentChanged = automaticRerunsByInvocation({
+    runs: deltaRuns, inSubject, settledResultsOf, sha,
+    automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: false}),
+  });
+  const checkedFiles = new Set();
+  for (const [id, {identity, count: deltaAuto}] of deltaSpentUnchanged) {
+    const {file} = identity;
+    if (!parsed.executedFiles.has(file)) continue;
+    checkedFiles.add(file);
+    const effective = parsed.invalidatedFiles.has(file) ?
+      (deltaSpentChanged.get(id)?.count ?? 0) :
       (deltaAuto > 0 ? priorAutomaticReruns(counts, file) + deltaAuto :
         (counts.inRunRetries.get(file) ?? 0));
     if (effective > AUTOMATIC_RERUNS_PER_FILE) {
+      problems.push(
+        refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + formatInvocationLabel(identity)),
+      );
+    }
+  }
+  for (const file of parsed.executedFiles) {
+    const priorInRun = counts.inRunRetries.get(file) ?? 0;
+    if (!checkedFiles.has(file) && priorInRun > AUTOMATIC_RERUNS_PER_FILE) {
       problems.push(refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + file));
     }
   }
@@ -655,12 +692,13 @@ function deltaContinuationOf(report, {sha, inSubject, allowDelta}) {
   const priorDeltaRunIds = priorDeltaCommandRunIds(report.commands, parsed.runIds);
   const verifiedReuse = verifyDeltaReusedFiles(parsed, priorRuns, parsed.commits, priorDeltaRunIds);
   const problems = [
-    ...deltaCoverageProblems(parsed, report.planned), ...verifiedReuse.problems,
+    ...deltaCoverageProblems(parsed, report.planned, report.plannedInvocations),
+    ...verifiedReuse.problems,
     ...deltaRuns.filter((run) => !inSubject(run))
       .map((run) => refusal(CONTINUATION_DETAIL.DELTA_EXEC_CHECKOUT + String(run?.runId))),
     ...runProblems(deltaRuns, parsed.executedFiles, inSubject),
     ...deltaBudgetProblems({
-      priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject, priorDeltaRunIds,
+      priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject, priorDeltaRunIds, sha,
     }),
   ];
   if (problems.length > 0) return {...NO_CONTINUATION, problems, runIds: parsed.runIds};
@@ -726,38 +764,6 @@ function upsertSettledResult(settled, next) {
   return [...list.slice(0, index), next, ...list.slice(index + 1)];
 }
 
-function deltaRunSide(run, continuation, inSubject) {
-  if (continuation.runIds.has(run?.runId) && inSubject(run)) return CONTINUATION_SIDE.LATER;
-  return continuation.allowedPriorRuns.has(run?.runId) ? CONTINUATION_SIDE.EARLIER : null;
-}
-
-function collectDeltaExecuted(runs, continuation, inSubject, byFile) {
-  const executed = new Map();
-  for (const run of runs) {
-    const side = deltaRunSide(run, continuation, inSubject);
-    if (side === null) continue;
-    for (const result of settledResultsOf(run)) {
-      if (byFile.has(result?.file)) continue;
-      const held = executed.get(result?.file) || {earlier: [], later: []};
-      held[side].push(result);
-      executed.set(result?.file, held);
-    }
-  }
-  return executed;
-}
-
-function deltaMergedEntries(runs, continuation, inSubject, merge) {
-  const byFile = new Map();
-  for (const [file, {earlier, result}] of continuation.reusedByFile) {
-    byFile.set(file, earlier.length > 0 ? merge(file, earlier, [result]) : merge(file, [result]));
-  }
-  for (const [file, {earlier, later}] of collectDeltaExecuted(runs, continuation, inSubject,
-    byFile)) {
-    byFile.set(file, merge(file, earlier, later, !continuation.invalidatedFiles.has(file)));
-  }
-  return byFile;
-}
-
 function deltaContinuationPlan(report, {sha, inSubject, allowDelta, root, outstanding}) {
   const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
   if (allowDelta !== true) return refuse(CONTINUATION_REFUSAL.DELTA_RECEIPT_REQUIRED);
@@ -785,6 +791,6 @@ export {
   DELTA_NOT_RECEIPTABLE_CODE, NO_CONTINUATION, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
   TEST_EXECUTION_OBLIGATION, allowedDeltaCommits, automaticReruns, automaticRunIds,
   commandObligations, continuationOf, deltaAutomaticRunIds, deltaContinuationPlan,
-  deltaMergedEntries, deltaSpentBudget, isCleanPriorCheckout, outstandingOf, priorAttemptCounts,
+  deltaSpentBudget, isCleanPriorCheckout, outstandingOf, priorAttemptCounts,
   priorAutomaticReruns, settledResultsOf, spentBudget, upsertSettledResult,
 };

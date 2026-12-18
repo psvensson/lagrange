@@ -17,6 +17,8 @@ const ARG_TERMINATOR = '--';
 const SPACE = ' ';
 const FIELD_SEPARATOR = ', ';
 const DIGEST_MISMATCH_TEXT = 'invocationId digest mismatch';
+const INVOCATION_IDENTITY_VERSION = 2;
+const LEGACY_INVOCATION_IDENTITY_VERSION = 1;
 const INVOCATION_PLAN_LEVEL = Object.freeze({
   INVOCATION: 'invocation-level',
   HISTORICAL_FILE: 'historical-file-level',
@@ -151,46 +153,26 @@ function extractSemanticInvocationFromArgv(argv) {
   return {...extracted, parameters: semantic};
 }
 
-/**
- * Build a stable invocation identity binding candidate, stage, purpose,
- * normalized file path, semantic parameters, seed, and repetition. Excludes
- * scheduling flags, worker order, and unrelated batch test file members.
- * @param {Object} fields
- * @return {Object}
- */
 export function buildInvocationIdentity({
-  candidateSha = null,
-  stage = undefined,
-  file,
-  parameters = [],
-  seed = undefined,
-  repetition = undefined,
-  purpose = undefined,
+  candidateSha = null, stage = undefined, file, parameters = [],
+  seed = undefined, repetition = undefined, purpose = undefined,
 } = {}) {
   const fromParams = extractSemanticInvocationFromArgv(parameters);
   const resolvedStage = stage !== undefined && stage !== null ?
-    nonEmptyStringOr(String(stage), DEFAULT_STAGE) :
-    (fromParams.stage ?? DEFAULT_STAGE);
+    nonEmptyStringOr(String(stage), DEFAULT_STAGE) : (fromParams.stage ?? DEFAULT_STAGE);
   const resolvedPurpose = purpose !== undefined && purpose !== null ?
-    nonEmptyStringOr(String(purpose), DEFAULT_PURPOSE) :
-    (fromParams.purpose ?? DEFAULT_PURPOSE);
+    nonEmptyStringOr(String(purpose), DEFAULT_PURPOSE) : (fromParams.purpose ?? DEFAULT_PURPOSE);
   const resolvedSeed = seed !== undefined ? normalizeSeedValue(seed) : fromParams.seed;
   const resolvedRepetition = repetition !== undefined && repetition !== null ?
-    positiveRepetition(repetition) :
-    (fromParams.repetition ?? 1);
+    positiveRepetition(repetition) : (fromParams.repetition ?? 1);
   const normalized = {
-    candidateSha: candidateSha ?? null,
-    stage: resolvedStage,
-    file: normalizePosixPath(file),
-    parameters: fromParams.parameters,
-    seed: resolvedSeed,
-    repetition: resolvedRepetition,
-    purpose: resolvedPurpose,
+    candidateSha: candidateSha ?? null, stage: resolvedStage, file: normalizePosixPath(file),
+    parameters: fromParams.parameters, seed: resolvedSeed,
+    repetition: resolvedRepetition, purpose: resolvedPurpose,
   };
   const invocationId = createHash(DIGEST_ALGORITHM)
-    .update(JSON.stringify(normalized))
-    .digest(DIGEST_ENCODING);
-  return Object.freeze({invocationId, ...normalized});
+    .update(JSON.stringify(normalized)).digest(DIGEST_ENCODING);
+  return Object.freeze({invocationId, identityVersion: INVOCATION_IDENTITY_VERSION, ...normalized});
 }
 
 /**
@@ -271,10 +253,50 @@ export function formatInvocationLabel(identity) {
     `${identity.file} [${qualifiers.join(FIELD_SEPARATOR)}]`;
 }
 
+function computeLegacyV1InvocationDigest(carried) {
+  const rawNormalized = {
+    candidateSha: carried.candidateSha ?? null,
+    stage: nonEmptyStringOr(String(carried.stage || ''), DEFAULT_STAGE),
+    file: normalizePosixPath(carried.file ?? ''),
+    parameters: Array.isArray(carried.parameters) ? carried.parameters.map(String) : [],
+    seed: carried.seed ?? null,
+    repetition: positiveRepetition(carried.repetition),
+    purpose: nonEmptyStringOr(String(carried.purpose || ''), DEFAULT_PURPOSE),
+  };
+  return createHash(DIGEST_ALGORITHM)
+    .update(JSON.stringify(rawNormalized))
+    .digest(DIGEST_ENCODING);
+}
+
+function resolveIdentityVersionCompatibility(carried, recomputed) {
+  const version = carried.identityVersion;
+  if (version === INVOCATION_IDENTITY_VERSION) {
+    const rawParams = Array.isArray(carried.parameters) ? carried.parameters.map(String) : [];
+    const digestOk = typeof carried.invocationId === 'string' &&
+      carried.invocationId === recomputed.invocationId &&
+      arraysEqual(rawParams, recomputed.parameters);
+    return {version: INVOCATION_IDENTITY_VERSION, unsupported: false, digestOk};
+  }
+  if (version === undefined) {
+    const digestMatchesV2 = typeof carried.invocationId === 'string' &&
+      carried.invocationId === recomputed.invocationId;
+    const digestMatchesV1 = typeof carried.invocationId === 'string' &&
+      carried.invocationId === computeLegacyV1InvocationDigest(carried);
+    return {
+      version: digestMatchesV2 ? INVOCATION_IDENTITY_VERSION : LEGACY_INVOCATION_IDENTITY_VERSION,
+      unsupported: false,
+      digestOk: digestMatchesV2 || digestMatchesV1,
+    };
+  }
+  return {version, unsupported: true, digestOk: false};
+}
+
 function collectIdentityMismatches(carried, recomputed, expected) {
   const mismatches = [];
-  if (typeof carried.invocationId !== 'string' ||
-      carried.invocationId !== recomputed.invocationId) {
+  const compat = resolveIdentityVersionCompatibility(carried, recomputed);
+  if (compat.unsupported) {
+    mismatches.push(`unsupported identityVersion=${String(compat.version)}`);
+  } else if (!compat.digestOk) {
     mismatches.push(DIGEST_MISMATCH_TEXT);
   }
   if (expected.sha && recomputed.candidateSha !== expected.sha) {
@@ -644,14 +666,6 @@ export function automaticRerunsByInvocation({
   return spent;
 }
 
-/**
- * Compute outstanding obligations keyed by canonical semantic `invocationId`
- * across subject runs (preserving re-batched settled work and distinct seeds,
- * stages, purposes, and repetitions).
- * @param {Object} input
- * @return {{failed: string[], interrupted: string[], unexecuted: string[],
- *   files: string[], invocations: Object[], failedInvocations: Object[]}}
- */
 export function computeOutstandingObligations({
   planned, runs, inSubject, settledResultsOf, creditResult, automatic = new Set(), sha = null,
   includeStartedRuns = true,
@@ -697,4 +711,73 @@ export function computeOutstandingObligations({
   return {...outstanding, files};
 }
 
-export {INVOCATION_PLAN_LEVEL};
+function deltaRunSideOf(run, continuation, inSubject, laterSide, earlierSide) {
+  if (continuation.runIds.has(run?.runId) && inSubject(run)) return laterSide;
+  return continuation.allowedPriorRuns.has(run?.runId) ? earlierSide : null;
+}
+
+function addPriorPlanFile(byRun, run, file) {
+  if (!run || !file) return;
+  const files = byRun.get(run) || new Set();
+  files.add(file);
+  byRun.set(run, files);
+}
+
+export function deltaPlanRuns(runs, continuation, settledResultsOf) {
+  const planRuns = listOf(runs).filter((run) => continuation.runIds.has(run?.runId));
+  const priorFilesByRun = new Map();
+  for (const [file, {run}] of continuation.reusedByFile) {
+    addPriorPlanFile(priorFilesByRun, run, file);
+  }
+  for (const run of listOf(runs)) {
+    if (!continuation.allowedPriorRuns.has(run?.runId)) continue;
+    for (const res of settledResultsOf(run)) {
+      const keepFailed = res?.ok !== true && !continuation.reusedByFile.has(res?.file) &&
+        !continuation.invalidatedFiles.has(res?.file);
+      if (keepFailed) addPriorPlanFile(priorFilesByRun, run, res.file);
+    }
+  }
+  for (const [run, files] of priorFilesByRun) planRuns.push({...run, planned: [...files]});
+  return planRuns;
+}
+
+function mergeDeltaExecuted(executed, continuation, merge, byInvocation) {
+  for (const [id, {identity, earlier, later}] of executed) {
+    const keepEarlier = !continuation.invalidatedFiles.has(identity.file);
+    if (later.length === 0) {
+      if (keepEarlier && earlier.length > 0 && earlier.at(-1)?.ok !== true) {
+        byInvocation.set(id, {...merge(identity.file, earlier, []), invocation: identity});
+      }
+      continue;
+    }
+    const merged = merge(identity.file, earlier, later, keepEarlier);
+    byInvocation.set(id, {...merged, invocation: identity});
+  }
+}
+
+export function collectDeltaInvocationResults({
+  runs, sha, continuation, inSubject, settledResultsOf, laterSide, earlierSide, merge,
+}) {
+  const byInvocation = new Map();
+  for (const [file, {run, earlier, result}] of continuation.reusedByFile) {
+    const identity = invocationIdentityOfResult(result, run, sha);
+    const merged = earlier.length > 0 ? merge(file, earlier, [result]) : merge(file, [result]);
+    byInvocation.set(identity.invocationId, {...merged, invocation: identity});
+  }
+  const executed = new Map();
+  for (const run of listOf(runs)) {
+    const side = deltaRunSideOf(run, continuation, inSubject, laterSide, earlierSide);
+    if (side === null) continue;
+    for (const result of settledResultsOf(run)) {
+      if (continuation.reusedByFile.has(result?.file)) continue;
+      const identity = invocationIdentityOfResult(result, run, sha);
+      const held = executed.get(identity.invocationId) || {identity, earlier: [], later: []};
+      held[side].push(result);
+      executed.set(identity.invocationId, held);
+    }
+  }
+  mergeDeltaExecuted(executed, continuation, merge, byInvocation);
+  return byInvocation;
+}
+
+export {INVOCATION_IDENTITY_VERSION, INVOCATION_PLAN_LEVEL};
