@@ -13,6 +13,26 @@ import {
 // is a full holder execution, not a poll); past it the timed retry owns
 // the evidence.
 const EXECUTOR_OUTCOME_REDRIVE_MAX_LANE_WAITS = 50;
+// Bound consecutive CDC wake-triggered immediate reruns inside one redrive
+// hold; past it any armed retry timer keeps ownership without spinning.
+const EXECUTOR_OUTCOME_REDRIVE_MAX_WAKE_RERUNS = 4;
+
+function markPendingWake(owner, operationId) {
+  owner.executorOutcomeRedrivePendingWakeByOperationId?.add(operationId);
+}
+
+function consumePendingWake(owner, operationId) {
+  const pending = owner.executorOutcomeRedrivePendingWakeByOperationId;
+  if (!pending || !pending.has(operationId)) {
+    return false;
+  }
+  pending.delete(operationId);
+  return true;
+}
+
+function clearPendingWake(owner, operationId) {
+  owner.executorOutcomeRedrivePendingWakeByOperationId?.delete(operationId);
+}
 
 /**
  * CL-029: apply retained executor-outcome evidence under the operation
@@ -100,6 +120,32 @@ async function stepExecutorOutcomeRedrive(owner, operationId, laneWait = 0) {
   return stepExecutorOutcomeRedrive(owner, operationId, laneWait + 1);
 }
 
+function shouldContinuePendingWakeRedrive(owner, operationId, wakeReruns) {
+  if (!consumePendingWake(owner, operationId)) {
+    return false;
+  }
+  if (
+    owner.isShuttingDown ||
+    !owner.isInitialized ||
+    !owner.executorOutcomeRetryPayloadByOperationId.has(operationId)
+  ) {
+    return false;
+  }
+  return wakeReruns < EXECUTOR_OUTCOME_REDRIVE_MAX_WAKE_RERUNS;
+}
+
+async function runExecutorOutcomeRedriveCycle(owner, operationId, wakeReruns = 0) {
+  await stepExecutorOutcomeRedrive(owner, operationId, 0);
+  if (!shouldContinuePendingWakeRedrive(owner, operationId, wakeReruns)) {
+    return;
+  }
+  // Cancel the armed retry timer strictly after deciding to re-enter
+  // synchronously inside the held in-flight guard so the evidence always
+  // keeps an owner and never hits the microtask window before finally.
+  owner.cancelExecutorOutcomeRetryTimer(operationId);
+  return runExecutorOutcomeRedriveCycle(owner, operationId, wakeReruns + 1);
+}
+
 async function redriveExecutorOutcomeReconcile(owner, operationId) {
   if (
     !operationId ||
@@ -109,8 +155,9 @@ async function redriveExecutorOutcomeReconcile(owner, operationId) {
   }
   owner.executorOutcomeRedriveInFlightByOperationId.add(operationId);
   try {
-    await stepExecutorOutcomeRedrive(owner, operationId, 0);
+    await runExecutorOutcomeRedriveCycle(owner, operationId, 0);
   } finally {
+    clearPendingWake(owner, operationId);
     owner.executorOutcomeRedriveInFlightByOperationId.delete(operationId);
   }
 }
@@ -136,6 +183,13 @@ function matchesRetainedRuntimeCreateOutcome(payload, record) {
 }
 
 function redriveWokenRuntimeCreateOutcome(owner, operationId) {
+  if (owner.executorOutcomeRedriveInFlightByOperationId.has(operationId)) {
+    // Never destroy an active retry timer while a redrive already owns the
+    // operation; record a pending wake so the active redrive consumes it
+    // atomically before releasing the in-flight guard (CL-029).
+    markPendingWake(owner, operationId);
+    return;
+  }
   owner.cancelExecutorOutcomeRetryTimer(operationId);
   owner.redriveExecutorOutcomeReconcile(operationId).catch((error) => {
     const retryOutcome =

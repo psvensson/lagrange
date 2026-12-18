@@ -511,10 +511,7 @@ function isAutoAllocatedRuntimeAdd(context) {
   return !move?.replicaId && !move?.replicaIntentId && !move?.entryId;
 }
 
-function isRetryableRuntimeClaimCollision(error, attemptedReplicaId, canRetry) {
-  if (!canRetry) {
-    return false;
-  }
+function isRetryableRuntimeClaimCollision(error, attemptedReplicaId) {
   return error?.failureCode === PLACEMENT_REFUSAL.TARGET_CLAIM_TAKEN &&
     typeof attemptedReplicaId === LOCAL_STR_STRING &&
     attemptedReplicaId.length > 0;
@@ -539,7 +536,7 @@ async function admitRuntimeAddWithClaimReallocation(
     });
   } catch (error) {
     const canReallocate = remainingAttempts > 1 &&
-      isRetryableRuntimeClaimCollision(error, attemptedReplicaId, true);
+      isRetryableRuntimeClaimCollision(error, attemptedReplicaId);
     if (!canReallocate) {
       throw error;
     }

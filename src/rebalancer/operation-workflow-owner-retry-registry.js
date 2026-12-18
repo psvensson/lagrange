@@ -125,12 +125,11 @@ class OperationWorkflowOwnerRetryRegistry extends
     });
     this.executorOutcomeRetryTimerByOperationId = new Map();
     this.executorOutcomeRetryPayloadByOperationId = new Map();
-    // CL-029: per-operation re-drive guard + retry backoff for executor
-    // outcome evidence (retained payloads must keep a driver until applied).
+    // CL-029: per-operation re-drive guard, pending wake & retry backoff.
     this.executorOutcomeRedriveInFlightByOperationId = new Set();
+    this.executorOutcomeRedrivePendingWakeByOperationId = new Set();
     this.executorOutcomeRetryDelayMsByOperationId = new Map();
-    // Terminal-transition repair: retained terminal projections whose
-    // post-commit visibility confirmation failed or deferred, re-asserted
+    // Terminal-transition repair: retained terminal projections re-asserted
     // with backoff until authoritatively visible (run-21 ghost-row class).
     this.terminalTransitionRepairTimerByOperationId = new Map();
     this.terminalTransitionRepairStateByOperationId = new Map();
@@ -248,6 +247,7 @@ class OperationWorkflowOwnerRetryRegistry extends
     this.executorOutcomeRetryTimerByOperationId.clear();
     this.executorOutcomeRetryPayloadByOperationId.clear();
     this.executorOutcomeRedriveInFlightByOperationId.clear();
+    this.executorOutcomeRedrivePendingWakeByOperationId.clear();
     this.executorOutcomeRetryDelayMsByOperationId.clear();
     for (const timerHandle of this.terminalTransitionRepairTimerByOperationId.values()) {
       this.clearTimeoutFn(timerHandle);

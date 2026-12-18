@@ -871,6 +871,209 @@ test('4A-4a: SERVICES ACTIVE CDC wakes retained executor outcome immediately', a
   }
 });
 
+test('4A-4a-race: mid-flight and post-timer-arming SERVICES ACTIVE CDC wakes ' +
+  'never orphan the retry timer or drop immediate redrive (CL-029)', async () => {
+  // Case 1: SERVICES ACTIVE CDC arrives mid-flight while reconcileExecutorOutcome
+  // is awaiting visibility RPC; the active redrive consumes the pending wake
+  // immediately on return without waiting for the 250ms retry timer.
+  const cache1 = new SystemTableCache();
+  const targetReplicaId = `${SERVICE_ID}-r5`;
+  const authoritativeRow = createRuntimeReplicaRow(
+    SERVICE_ID, targetReplicaId, EXCESS_HOST_A, ReplicaStatus.ACTIVE,
+  );
+  const operation = {
+    operationId: 'op-cdc-wake-inflight-r5',
+    entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+    entityId: SERVICE_ID,
+    partitionId: SERVICE_ID,
+    type: OperationType.ADD,
+    sourceNodeId: 'coord-node',
+    targetNodeId: EXCESS_HOST_A,
+    replicaId: targetReplicaId,
+    coordinatorNodeId: 'coord-node',
+    ownerNodeId: 'coord-node',
+    createdBy: 'coord-node',
+    status: ReplicaStatus.PENDING,
+    workflowStep: WORKFLOW_STEP.CREATING,
+  };
+  const coordinator1 = createTestCoordinator({
+    nodeId: 'coord-node',
+    systemTableCache: cache1,
+    cdcIntegrationService: {
+      refreshTableFromAuthoritative: async () => ({
+        rows: cache1.getAll(SYSTEM_TABLE_NAME.SERVICES),
+      }),
+    },
+  });
+  const completedOpIds1 = [];
+  let visibilityCalls = 0;
+  let releaseFirstVisibility = null;
+  const firstVisibilityEntered = new Promise((resolve) => {
+    coordinator1.repository.getOperationByIdVisibilityObservation = async () => {
+      visibilityCalls += 1;
+      if (visibilityCalls === 1) {
+        resolve();
+        await new Promise((res) => {
+          releaseFirstVisibility = res;
+        });
+      }
+      return {
+        state: 'present',
+        operation,
+        deferredOutcome: null,
+        retryAfterMs: null,
+      };
+    };
+  });
+  coordinator1.workflowOwner.completeOperation = async (op) => {
+    completedOpIds1.push(op.operationId);
+    return buildOperationTransitionOutcome({
+      persisted: true,
+      disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED,
+      operation: {
+        ...op,
+        workflowStep: WORKFLOW_STEP.ACTIVE,
+        status: ReplicaStatus.ACTIVE,
+        createdAt: BASE_NOW_MS,
+        updatedAt: BASE_NOW_MS,
+        completedAt: BASE_NOW_MS,
+        stepsHistory: [],
+      },
+    });
+  };
+  const outcome = Object.freeze({
+    [EXECUTOR_OUTCOME_FIELD.OPERATION_ID]: operation.operationId,
+    [EXECUTOR_OUTCOME_FIELD.OUTCOME_TYPE]:
+      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_ACTIVE,
+    [EXECUTOR_OUTCOME_FIELD.WORKFLOW_STEP]: WORKFLOW_STEP.ACTIVE,
+    [EXECUTOR_OUTCOME_FIELD.REPLICA_ID]: targetReplicaId,
+    [EXECUTOR_OUTCOME_FIELD.PARTITION_ID]: SERVICE_ID,
+    [EXECUTOR_OUTCOME_FIELD.TIMESTAMP]: BASE_NOW_MS,
+  });
+  try {
+    coordinator1.workflowOwner.executorOutcomeRetryPayloadByOperationId.set(
+      operation.operationId, outcome,
+    );
+    const redrivePromise =
+      coordinator1.workflowOwner.redriveExecutorOutcomeReconcile(operation.operationId);
+    await firstVisibilityEntered;
+    assert.equal(
+      coordinator1.workflowOwner.executorOutcomeRedriveInFlightByOperationId.has(
+        operation.operationId,
+      ),
+      true,
+      'redrive holds in-flight guard during async visibility RPC',
+    );
+    // Simulate first authoritative handoff returning false (stale RPC) while
+    // SERVICES ACTIVE CDC arrives mid-flight before the first redrive releases!
+    let refreshCount = 0;
+    coordinator1.repository.refreshAuthoritativeReplicaCacheRow = async () => {
+      refreshCount += 1;
+      if (refreshCount === 1) {
+        // Deliver SERVICES ACTIVE CDC while first redrive is still in flight;
+        // pending wake must be recorded without destroying the retry timer,
+        // and consumed atomically on return so pass 2 completes immediately.
+        cache1.applySystemTableChange(
+          SYSTEM_TABLE_NAME.SERVICES,
+          CDC_OPERATION.UPSERT,
+          authoritativeRow,
+        );
+        await flushMicrotasks(4);
+        return false;
+      }
+      return true;
+    };
+    releaseFirstVisibility();
+    await redrivePromise;
+    assert.equal(refreshCount, 1, 'second pass observes SERVICES ACTIVE directly in cache');
+    assert.deepEqual(
+      completedOpIds1,
+      [operation.operationId],
+      'mid-flight SERVICES ACTIVE CDC wake immediately re-drives and completes without timer wait',
+    );
+    assert.equal(
+      coordinator1.workflowOwner.executorOutcomeRetryTimerByOperationId.size,
+      0,
+      'zero timers left after immediate pending-wake completion',
+    );
+    assert.equal(
+      coordinator1.workflowOwner.executorOutcomeRedriveInFlightByOperationId.size,
+      0,
+      'in-flight guard cleanly released',
+    );
+  } finally {
+    await coordinator1.shutdown();
+  }
+
+  // Case 2: SERVICES ACTIVE CDC arrives repeatedly right after timer arming
+  // while redrive is in flight and handoff stays unaligned: bounded wake-rerun
+  // cap terminates cleanly AND preserves the armed retry timer (CL-029 owner
+  // never orphaned with 0 active timers).
+  const cache2 = new SystemTableCache();
+  const coordinator2 = createTestCoordinator({
+    nodeId: 'coord-node',
+    systemTableCache: cache2,
+    cdcIntegrationService: {
+      refreshTableFromAuthoritative: async () => ({rows: []}),
+    },
+  });
+  coordinator2.repository.getOperationByIdVisibilityObservation = async () => ({
+    state: 'present',
+    operation,
+    deferredOutcome: null,
+    retryAfterMs: null,
+  });
+  coordinator2.workflowOwner.confirmActiveReplicaTerminalHandoff = async () => false;
+  try {
+    coordinator2.workflowOwner.executorOutcomeRetryPayloadByOperationId.set(
+      operation.operationId, outcome,
+    );
+    const origSchedule =
+      coordinator2.workflowOwner.scheduleRetainedExecutorOutcomeRetry.bind(
+        coordinator2.workflowOwner,
+      );
+    let scheduleCalls = 0;
+    coordinator2.workflowOwner.scheduleRetainedExecutorOutcomeRetry = (p, obs) => {
+      const result = origSchedule(p, obs);
+      scheduleCalls += 1;
+      // Fire a CDC wake right after timer arming while in-flight guard is held!
+      coordinator2.workflowOwner.handleObservedReplicaStateChange(
+        SYSTEM_TABLE_NAME.SERVICES,
+        CDC_OPERATION.UPSERT,
+        authoritativeRow,
+      );
+      return result;
+    };
+    await coordinator2.workflowOwner.redriveExecutorOutcomeReconcile(operation.operationId);
+    await flushMicrotasks(8);
+    assert.ok(
+      scheduleCalls >= 2 && scheduleCalls <= 10,
+      `bounded wake reruns capped cleanly (scheduleCalls=${scheduleCalls})`,
+    );
+    assert.equal(
+      coordinator2.workflowOwner.executorOutcomeRetryPayloadByOperationId.has(
+        operation.operationId,
+      ),
+      true,
+      'retained payload preserved when authoritative handoff still lags',
+    );
+    assert.equal(
+      coordinator2.workflowOwner.executorOutcomeRetryTimerByOperationId.has(
+        operation.operationId,
+      ),
+      true,
+      'active retry timer MUST remain armed after wake-rerun cap (CL-029 owner preserved)',
+    );
+    assert.equal(
+      coordinator2.workflowOwner.executorOutcomeRedriveInFlightByOperationId.size,
+      0,
+      'in-flight guard cleanly released after cap',
+    );
+  } finally {
+    await coordinator2.shutdown();
+  }
+});
+
 test('4A-4b: CallCellInvoker wakes immediately on SERVICES ACTIVE CDC below retry ceiling ' +
   'and cleans up listeners on abort',
 async () => {
