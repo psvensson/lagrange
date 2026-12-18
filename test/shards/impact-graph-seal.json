@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "importGraphSchemaVersion": "global-owner-debt-import-graph-v2",
-  "sourceDigest": "0b6a048398448b959365b568ebea50cff5f3ea7e15ff6732f952798f51cf220c",
-  "producerInputDigest": "2c3482377ccadf28c766a3c5ca23c2773c23d1897878d337c5f846f348325915",
+  "sourceDigest": "057e78e2ec4b249f6232fc4b2f9d83feedf82834421d02647a36e50a27ae41b6",
+  "producerInputDigest": "e74bceb7047410c82ab99a53a689ad85ba76bcf0088016b45ccc295dc65469d6",
   "resolverStateDigest": "1dcda623bf10144f1564534ff7fc470e034c641191586453a860cd3b2c9af998",
-  "snapshotDigest": "c5b3bdf5693250fdb7b6ff1433d1daed77abfd143b01e2f11ef20ed60a7c76a9"
+  "snapshotDigest": "f0a42479a63f63427ed8dbff003c56045d51cf2719eacee52de82d33c24d3223"
 }
