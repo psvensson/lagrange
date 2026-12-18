@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -35,8 +36,11 @@ import {
   normalizeOracleTopN,
   runMovieLens3NodeE2e,
   selectDeterministicRatingsPrefix,
+  stepPgwireAndCallBinding,
+  stepVerifyReadiness,
   tailNodeLogs,
 } from '../../examples/service-data-affinity/run-movielens-3node-e2e.js';
+import {MOVIELENS_CALL_SERVICE_ID} from '../../examples/service-data-affinity/affinity-demo-binding-service.js';
 
 const EXPECTED_NODE_COUNT = 3;
 const PORTS_PER_NODE = 3;
@@ -429,4 +433,153 @@ test('tailNodeLogs bounds output and runMovieLens3NodeE2e refuses under LAGRANGE
         process.env[PROBE_ENV_KEY] = priorProbe;
       }
     }
+  });
+
+test('stopLocalNodes wakes immediately on process exit events across nodes in parallel',
+  async () => {
+    const makeEmitterNode = (index) => {
+      const proc = new EventEmitter();
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.kill = (signal) => {
+        if (signal === 'SIGTERM') {
+          setTimeout(() => {
+            proc.exitCode = 0;
+            proc.emit('exit', 0, null);
+          }, 10);
+        }
+      };
+      return {index, process: proc};
+    };
+    const startedAt = Date.now();
+    await stopLocalNodes([makeEmitterNode(0), makeEmitterNode(1), makeEmitterNode(2)], {
+      graceMs: 2000,
+    });
+    assert.ok(Date.now() - startedAt < 200,
+      'event-driven exit wait finishes promptly without 250ms serial polling');
+  });
+
+test('stepVerifyReadiness tracks slow staged transitions and retains lastState on timeout',
+  async () => {
+    const nodes = [
+      {nodeId: 'n1', restUrl: 'http://127.0.0.1:18080'},
+      {nodeId: 'n2', restUrl: 'http://127.0.0.1:18084'},
+      {nodeId: 'n3', restUrl: 'http://127.0.0.1:18088'},
+    ];
+    const cluster = {target: 'ws://127.0.0.1:18081/api/admin/stream', nodes};
+    const budgets = {...buildE2eBudgets(1), readinessMs: 5000, pollIntervalMs: 1};
+    let poll = 0;
+    const result = await stepVerifyReadiness(cluster, budgets, {
+      sleep: async () => {},
+      probeNodeHttpHealth: async (node) => ({
+        nodeId: node.nodeId, liveOk: true, readyOk: poll >= 2,
+        livezStatus: 200, readyzStatus: poll >= 2 ? 200 : 503,
+        readyzReasons: poll >= 2 ? [] : ['booting'],
+      }),
+      queryRows: async (_target, sql) => {
+        if (sql.includes('FROM nodes')) {
+          poll += 1;
+          return nodes.map((n) => ({node_id: n.nodeId, status: 'active'}));
+        }
+        if (sql.includes('control_plane_publications')) {
+          return poll >= 3 ? [{
+            publication_id: 'pub-3', publication_kind: 'cluster_membership',
+            publication_epoch: 3, status: 'PUBLISHED',
+            published_active_node_ids: JSON.stringify(nodes.map((n) => n.nodeId)),
+          }] : [];
+        }
+        return poll >= 4 ? [{type: 'ADD', status: 'active', workflow_step: 'ACTIVE'}] :
+          [{type: 'ADD', status: 'syncing', workflow_step: 'SYNCING'}];
+      },
+    });
+    assert.equal(result.substeps.pollCount, 4);
+    assert.equal(typeof result.substeps.activeNodesMs, 'number');
+    assert.equal(typeof result.substeps.httpHealthMs, 'number');
+    assert.equal(typeof result.substeps.publishedMembershipMs, 'number');
+    assert.equal(typeof result.substeps.replicaOpsSettledMs, 'number');
+
+    await assert.rejects(
+      () => stepVerifyReadiness(cluster, {...budgets, readinessMs: 15, pollIntervalMs: 5}, {
+        probeNodeHttpHealth: async (node) => ({
+          nodeId: node.nodeId, liveOk: true, readyOk: false,
+          livezStatus: 200, readyzStatus: 503, readyzReasons: ['stuck-readyz'],
+        }),
+        queryRows: async () => [],
+      }),
+      /Timed out waiting for cluster health[\s\S]*stuck-readyz/u,
+    );
+  });
+
+test('stepPgwireAndCallBinding deduplicates scale, reuses session, and closes on binding failure',
+  async () => {
+    const cluster = {target: 'ws://127.0.0.1:18081/api/admin/stream', dataRoot: '/tmp/e2e-fake'};
+    const budgets = {
+      ...buildE2eBudgets(1), callBindingMs: 200, attributionMs: 200, pollIntervalMs: 1,
+    };
+    const oracleTopN = Array.from({length: TOP_N}, (_, i) => ({
+      rank: i + 1, group_key: i + 1, agg_value: 5 - i * 0.1,
+    }));
+    const rawTopN = oracleTopN.map((r) => ({movie_id: r.group_key, score: r.agg_value}));
+    let scaleCalls = 0;
+    let sessionOpens = 0;
+    let sessionCloses = 0;
+    const makeSession = () => {
+      sessionOpens += 1;
+      let closed = false;
+      return {
+        nodeId: 'n1', host: '127.0.0.1', port: 5432,
+        client: {query: async () => ({rows: [{row_count: '4800'}]})},
+        close: async () => {
+          if (!closed) {
+            closed = true;
+            sessionCloses += 1;
+          }
+        },
+      };
+    };
+    let invokeAttempts = 0;
+    let receivedSkipScale = false;
+    let receivedPreparedDir = null;
+    const ok = await stepPgwireAndCallBinding(cluster, oracleTopN, 4800, budgets, {
+      sleep: async () => {},
+      scaleListener: async () => {
+        scaleCalls += 1;
+      },
+      openSession: async () => makeSession(),
+      prebuiltArtifactsPromise: Promise.resolve({projectDirectory: '/tmp/e2e-fake/prebuilt'}),
+      deployBinding: async (opts) => {
+        receivedSkipScale = opts.skipScale === true;
+        receivedPreparedDir = opts.preparedProjectDirectory;
+        return {bindingName: 'movielens--call--topn', packageId: 'pkg-1', serviceId: MOVIELENS_CALL_SERVICE_ID};
+      },
+      invokeBinding: async () => {
+        invokeAttempts += 1;
+        if (invokeAttempts === 1) throw new Error('transient call cell warmup');
+        return rawTopN;
+      },
+      queryRows: async () => [{
+        node_id: 'n1', service_id: MOVIELENS_CALL_SERVICE_ID, access_json: '{"p1":{"read":1}}',
+      }],
+    });
+    assert.equal(scaleCalls, 1, 'scales sys-postgres-wire exactly once');
+    assert.equal(receivedSkipScale, true, 'deploy skips redundant second scale');
+    assert.equal(receivedPreparedDir, '/tmp/e2e-fake/prebuilt', 'uses overlapped prebuilt dir');
+    assert.equal(sessionOpens, 2, 'reuses initial session then reopens once after invoke error');
+    assert.equal(sessionCloses, 2, 'closes every opened session cleanly');
+    assert.equal(ok.attribution.rowCount, 1);
+
+    // Failed binding deployment must surface the failure and still close the PG session.
+    const closesBeforeFail = sessionCloses;
+    await assert.rejects(
+      () => stepPgwireAndCallBinding(cluster, oracleTopN, 4800, budgets, {
+        sleep: async () => {},
+        scaleListener: async () => {},
+        openSession: async () => makeSession(),
+        deployBinding: async () => {
+          throw new Error('binding deploy refused');
+        },
+      }),
+      /binding deploy refused/u,
+    );
+    assert.equal(sessionCloses, closesBeforeFail + 1, 'deploy failure still closes session');
   });

@@ -9,40 +9,27 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {Client} from 'pg';
 import {AdminWsClient} from '../../scripts/examples/admin-ws-client.js';
-import {
-  resolveTestMachineFactor, scaleByMachineFactor,
-} from '../../scripts/test-machine-factor.js';
+import {resolveTestMachineFactor, scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 import {BOOTSTRAP_API_ROUTE} from '../../src/bootstrap/bootstrap-api-constants.js';
 import {HTTP_STATUS, SERVICE_TYPE, STATE, TABLES} from '../../src/constants/index.js';
 import {META_SERVICE_ID} from '../../src/constants/wasm-meta.js';
-import {
-  SERVICE_INSTALL_CATALOG_MESSAGE,
-} from '../../src/control-plane/owners/service-install-catalog-contract.js';
-import {
-  CONTROL_PLANE_PUBLICATION_STATUS,
-} from '../../src/control-plane/publication-owner-constants.js';
-import {
-  isTerminalReplicaOperationRecord,
-} from '../../src/rebalancer/replica-operation-progress.js';
+import {SERVICE_INSTALL_CATALOG_MESSAGE} from '../../src/control-plane/owners/service-install-catalog-contract.js';
+import {CONTROL_PLANE_PUBLICATION_STATUS} from '../../src/control-plane/publication-owner-constants.js';
+import {isTerminalReplicaOperationRecord} from '../../src/rebalancer/replica-operation-progress.js';
 import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {readUpperStateField} from '../../src/utils/state-field-read.js';
 import {EP_COL} from '../../src/wasm-service/service-endpoint-builder.js';
-import {
-  WASM_SERVICE_HEALTH_STATUS, WASM_SERVICE_PROTOCOL,
-} from '../../src/wasm-service/wasm-service-constants.js';
+import {WASM_SERVICE_HEALTH_STATUS, WASM_SERVICE_PROTOCOL} from '../../src/wasm-service/wasm-service-constants.js';
 import {
   DEMO_PGWIRE_AUTH, MOVIELENS_CALL_BINDING_NAME, MOVIELENS_CALL_SERVICE_ID,
-  deployMovieLensCallBinding, invokeMovieLensCallBinding, scalePostgresWireListener,
+  buildMovieLensServiceArtifacts, deployMovieLensCallBinding,
+  invokeMovieLensCallBinding, scalePostgresWireListener,
 } from './affinity-demo-binding-service.js';
 import {topNRowsEqual} from './affinity-demo-evidence.js';
 import {queryRows, startLocalCluster} from './cluster-harness.js';
 import {createRatingsTableWithRetry} from './lagrange-loader.js';
-import {
-  RATINGS_AGGREGATE_SQL, RATINGS_FILE, TOP_N, rankMovieQuality,
-} from './movie-ranking.js';
-import {
-  loadMovielensPublicRequestDataset,
-} from './movielens-public-request-workload-dataset.js';
+import {RATINGS_AGGREGATE_SQL, RATINGS_FILE, TOP_N, rankMovieQuality} from './movie-ranking.js';
+import {loadMovielensPublicRequestDataset} from './movielens-public-request-workload-dataset.js';
 
 const NODE_COUNT = 3;
 const LOOPBACK_HOST = '127.0.0.1';
@@ -100,7 +87,7 @@ const REFERENCE_BUDGET_MS = Object.freeze({
   SCHEMA_CREATE: 90_000, CROSS_NODE_COUNT: 45_000, REPLICA_SPREAD: 60_000,
   PGWIRE_READY: 90_000, CALL_BINDING: 90_000, ATTRIBUTION: 60_000,
   STOP_GRACE: 15_000, QUERY_TIMEOUT: 20_000, HTTP_FETCH_TIMEOUT: 10_000,
-  POLL_INTERVAL: 1_000,
+  POLL_INTERVAL: 1_000, CONNECT_POLL_INTERVAL: 250,
 });
 
 function buildE2eBudgets(machineFactor = resolveTestMachineFactor()) {
@@ -120,6 +107,7 @@ function buildE2eBudgets(machineFactor = resolveTestMachineFactor()) {
     queryTimeoutMs: scale(REFERENCE_BUDGET_MS.QUERY_TIMEOUT),
     httpFetchTimeoutMs: scale(REFERENCE_BUDGET_MS.HTTP_FETCH_TIMEOUT),
     pollIntervalMs: REFERENCE_BUDGET_MS.POLL_INTERVAL,
+    connectPollIntervalMs: REFERENCE_BUDGET_MS.CONNECT_POLL_INTERVAL,
   });
 }
 
@@ -229,7 +217,7 @@ function tailNodeLogs(nodeLogs, maxLines = LOG_TAIL_LINES) {
   });
 }
 
-async function pollUntil(label, timeoutMs, pollIntervalMs, probe) {
+async function pollUntil(label, timeoutMs, pollIntervalMs, probe, sleepImpl = sleep) {
   const deadline = Date.now() + timeoutMs;
   let lastState = null;
   let lastError = null;
@@ -242,7 +230,8 @@ async function pollUntil(label, timeoutMs, pollIntervalMs, probe) {
     } catch (error) {
       lastError = error.message;
     }
-    await sleep(pollIntervalMs);
+    if (Date.now() >= deadline) break;
+    await sleepImpl(pollIntervalMs);
   }
   const detailText = lastError ? `lastError=${lastError}` : `lastState=${JSON.stringify(lastState)}`;
   throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms (${detailText})`);
@@ -276,33 +265,53 @@ async function probeNodeHttpHealth(node, timeoutMs) {
   };
 }
 
-async function stepVerifyReadiness(cluster, budgets) {
+function recordMilestone(milestones, key, condition, elapsed) {
+  if (condition && milestones[key] === null) milestones[key] = elapsed;
+}
+
+async function stepVerifyReadiness(cluster, budgets, deps = {}) {
+  const queryImpl = deps.queryRows || queryRows;
+  const probeHttp = deps.probeNodeHttpHealth || probeNodeHttpHealth;
+  const sleepImpl = deps.sleep || sleep;
   const expectedNodeIds = cluster.nodes.map((node) => node.nodeId);
   const expectedSet = new Set(expectedNodeIds);
+  const startedAt = Date.now();
+  const milestones = {
+    activeNodesMs: null, httpHealthMs: null,
+    publishedMembershipMs: null, replicaOpsSettledMs: null, pollCount: 0,
+  };
   return pollUntil(
     'cluster health, published membership, and settled replica_operations',
     budgets.readinessMs, budgets.pollIntervalMs,
     async () => {
+      milestones.pollCount += 1;
       const [nodeRows, publicationRows, operationRows, httpChecks] = await Promise.all([
-        queryRows(cluster.target, SQL_QUERY.ACTIVE_NODES, budgets.queryTimeoutMs),
-        queryRows(cluster.target, SQL_QUERY.PUBLICATIONS, budgets.queryTimeoutMs),
-        queryRows(cluster.target, SQL_QUERY.REPLICA_OPERATIONS, budgets.queryTimeoutMs),
-        Promise.all(cluster.nodes.map((n) => probeNodeHttpHealth(n, budgets.httpFetchTimeoutMs))),
+        queryImpl(cluster.target, SQL_QUERY.ACTIVE_NODES, budgets.queryTimeoutMs),
+        queryImpl(cluster.target, SQL_QUERY.PUBLICATIONS, budgets.queryTimeoutMs),
+        queryImpl(cluster.target, SQL_QUERY.REPLICA_OPERATIONS, budgets.queryTimeoutMs),
+        Promise.all(cluster.nodes.map((n) => probeHttp(n, budgets.httpFetchTimeoutMs))),
       ]);
+      const elapsed = Date.now() - startedAt;
       const activeIds = nodeRows
         .filter((r) => r.status === NODE_STATUS_ACTIVE && expectedSet.has(r.node_id))
         .map((r) => r.node_id);
       const allHttpReady = httpChecks.every((check) => check.liveOk && check.readyOk);
       const membership = evaluatePublishedMembership(publicationRows, expectedNodeIds);
       const inFlightOps = countInFlightReplicaOperations(operationRows);
-      const ready = activeIds.length === expectedNodeIds.length &&
-        allHttpReady && membership.ready && inFlightOps === 0;
+      const allActive = activeIds.length === expectedNodeIds.length;
+      recordMilestone(milestones, 'activeNodesMs', allActive, elapsed);
+      recordMilestone(milestones, 'httpHealthMs', allHttpReady, elapsed);
+      recordMilestone(milestones, 'publishedMembershipMs', membership.ready, elapsed);
+      recordMilestone(milestones, 'replicaOpsSettledMs', inFlightOps === 0, elapsed);
+      const ready = allActive && allHttpReady && membership.ready && inFlightOps === 0;
       const summary = {
         activeNodeCount: activeIds.length, httpChecks, membership,
         totalReplicaOperations: operationRows.length, inFlightReplicaOperations: inFlightOps,
+        substeps: milestones,
       };
       return {ready, value: summary, detail: summary};
     },
+    sleepImpl,
   );
 }
 
@@ -378,19 +387,25 @@ async function verifyRatingsReplicaSpread(cluster, budgets) {
 }
 
 async function stepLoadAndVerifyRatings(cluster, rowLimit, budgets) {
-  const dataset = await loadMovielensPublicRequestDataset(RATINGS_FILE);
+  const substeps = {};
+  const dataset = await measureStep('datasetLoadMs', substeps, () =>
+    loadMovielensPublicRequestDataset(RATINGS_FILE));
   const rowsToLoad = selectDeterministicRatingsPrefix(dataset.ratings, rowLimit);
-  await createRatingsTableWithRetry({target: cluster.target, timeoutMs: budgets.schemaCreateMs});
-  await insertRatingsBatches(
+  await measureStep('schemaCreateMs', substeps, () =>
+    createRatingsTableWithRetry({target: cluster.target, timeoutMs: budgets.schemaCreateMs}));
+  await measureStep('insertBatchesMs', substeps, () => insertRatingsBatches(
     `${cluster.target}${LOAD_LANE_SUFFIX}`, rowsToLoad, budgets.queryTimeoutMs,
-  );
-  const crossNodeCounts = await verifyCrossNodeRatingsCount(cluster, rowsToLoad.length, budgets);
-  const replicaSpread = await verifyRatingsReplicaSpread(cluster, budgets);
+  ));
+  const crossNodeCounts = await measureStep('crossNodeCountMs', substeps, () =>
+    verifyCrossNodeRatingsCount(cluster, rowsToLoad.length, budgets));
+  const replicaSpread = await measureStep('replicaSpreadMs', substeps, () =>
+    verifyRatingsReplicaSpread(cluster, budgets));
   return {
     datasetDigest: dataset.digest,
     loadedRows: rowsToLoad.length,
     crossNodeCounts,
     replicaSpread,
+    substeps,
   };
 }
 
@@ -496,7 +511,7 @@ async function connectFirstCandidate(candidates) {
 function createPgSessionOpener(budgets) {
   return async ({target, timeoutMs = budgets.pgwireReadyMs}) => pollUntil(
     'reachable authenticated sys-postgres-wire listener',
-    timeoutMs, budgets.pollIntervalMs,
+    timeoutMs, budgets.connectPollIntervalMs ?? budgets.pollIntervalMs,
     async () => {
       const candidates = await discoverPgwireCandidates(target, budgets.queryTimeoutMs);
       const {session, lastError} = await connectFirstCandidate(candidates);
@@ -509,13 +524,16 @@ function createPgSessionOpener(budgets) {
   );
 }
 
-async function verifyPgwireRatingsCount(target, openSession, expectedCount, budgets) {
-  await scalePostgresWireListener({
-    target, replicaCount: NODE_COUNT, timeoutMs: budgets.pgwireReadyMs,
-  });
-  const session = await openSession({target, timeoutMs: budgets.pgwireReadyMs});
+async function openAndVerifyPgwireRatingsCount(
+  target, openSession, expectedCount, budgets, substeps, scaleListener,
+) {
+  await measureStep('pgwireScaleMs', substeps, () =>
+    scaleListener({target, replicaCount: NODE_COUNT, timeoutMs: budgets.pgwireReadyMs}));
+  const session = await measureStep('pgwireConnectMs', substeps, () =>
+    openSession({target, timeoutMs: budgets.pgwireReadyMs}));
   try {
-    const result = await session.client.query(SQL_QUERY.RATINGS_COUNT);
+    const result = await measureStep('pgwireCountQueryMs', substeps, () =>
+      session.client.query(SQL_QUERY.RATINGS_COUNT));
     const observedCount = Number(result.rows?.[0]?.row_count);
     if (observedCount !== expectedCount) {
       throw new Error(
@@ -523,36 +541,56 @@ async function verifyPgwireRatingsCount(target, openSession, expectedCount, budg
       );
     }
     return {
-      nodeId: session.nodeId, host: session.host, port: session.port, ratingCount: observedCount,
+      session,
+      pgwire: {
+        nodeId: session.nodeId, host: session.host,
+        port: session.port, ratingCount: observedCount,
+      },
     };
-  } finally {
-    await session.close();
+  } catch (error) {
+    await session.close().catch(() => {});
+    throw error;
   }
 }
 
-async function invokeCallBindingWithRetry(target, queryRowsSqlFirst, openSession, budgets) {
+async function invokeCallBindingWithRetry(
+  target, queryRowsSqlFirst, openSession, sessionRef, budgets, invokeBinding, sleepImpl,
+) {
   return pollUntil(
     `CALL BINDING ${MOVIELENS_CALL_BINDING_NAME}`,
     budgets.callBindingMs, budgets.pollIntervalMs,
     async () => {
-      const rawRows = await invokeMovieLensCallBinding({
-        target, queryRows: queryRowsSqlFirst, openSession,
-      });
-      const normalized = normalizeCallBindingTopN(rawRows);
-      return {
-        ready: normalized.length === TOP_N,
-        value: normalized, detail: {returnedRows: normalized.length},
-      };
+      if (!sessionRef.current) {
+        sessionRef.current = await openSession({target, timeoutMs: budgets.pgwireReadyMs});
+      }
+      try {
+        const rawRows = await invokeBinding({
+          target, queryRows: queryRowsSqlFirst, openSession, session: sessionRef.current,
+        });
+        const normalized = normalizeCallBindingTopN(rawRows);
+        return {
+          ready: normalized.length === TOP_N,
+          value: normalized, detail: {returnedRows: normalized.length},
+        };
+      } catch (error) {
+        const broken = sessionRef.current;
+        sessionRef.current = null;
+        await broken?.close?.().catch(() => {});
+        throw error;
+      }
     },
+    sleepImpl,
   );
 }
 
-async function waitForServiceAttribution(cluster, budgets) {
+async function waitForServiceAttribution(
+  cluster, budgets, queryImpl = queryRows, sleepImpl = sleep,
+) {
   return pollUntil(
     `service_partition_access attribution for ${MOVIELENS_CALL_SERVICE_ID}`,
     budgets.attributionMs, budgets.pollIntervalMs,
     async () => {
-      const rows = await queryRows(cluster.target, SQL_QUERY.ATTRIBUTION, budgets.queryTimeoutMs);
+      const rows = await queryImpl(cluster.target, SQL_QUERY.ATTRIBUTION, budgets.queryTimeoutMs);
       const matching = rows.filter(
         (row) => row.service_id === MOVIELENS_CALL_SERVICE_ID &&
           typeof row.access_json === 'string' && row.access_json.length > 0,
@@ -563,28 +601,50 @@ async function waitForServiceAttribution(cluster, budgets) {
         detail: {matchingRows: matching.length, totalRows: rows.length},
       };
     },
+    sleepImpl,
   );
 }
 
-async function stepPgwireAndCallBinding(cluster, oracleTopN, expectedCount, budgets) {
-  const queryRowsSqlFirst = (sql, targetUrl) => queryRows(targetUrl, sql, budgets.queryTimeoutMs);
-  const openSession = createPgSessionOpener(budgets);
-  const pgwire = await verifyPgwireRatingsCount(
-    cluster.target, openSession, expectedCount, budgets,
+async function stepPgwireAndCallBinding(
+  cluster, oracleTopN, expectedCount, budgets, options = {},
+) {
+  const substeps = {};
+  const {
+    queryRows: queryImpl = queryRows, sleep: sleepImpl = sleep,
+    scaleListener = scalePostgresWireListener, deployBinding = deployMovieLensCallBinding,
+    invokeBinding = invokeMovieLensCallBinding,
+  } = options;
+  const queryRowsSqlFirst = (sql, targetUrl) => queryImpl(targetUrl, sql, budgets.queryTimeoutMs);
+  const openSession = options.openSession || createPgSessionOpener(budgets);
+  const {session, pgwire} = await openAndVerifyPgwireRatingsCount(
+    cluster.target, openSession, expectedCount, budgets, substeps, scaleListener,
   );
-  const deployed = await deployMovieLensCallBinding({
-    target: cluster.target,
-    queryRows: queryRowsSqlFirst,
-    replicaCount: NODE_COUNT,
-    artifactsBaseDir: resolve(cluster.dataRoot, SERVICE_ARTIFACTS_DIRNAME),
-    openSession,
-  });
-  const callBindingTopN = await invokeCallBindingWithRetry(
-    cluster.target, queryRowsSqlFirst, openSession, budgets,
-  );
-  assertTopNMatch(oracleTopN, callBindingTopN);
-  const attribution = await waitForServiceAttribution(cluster, budgets);
-  return {pgwire, deployed, callBindingTopN, attribution};
+  const sessionRef = {current: session};
+  try {
+    const prebuilt = options.prebuiltArtifactsPromise ?
+      await measureStep('serviceArtifactsWaitMs', substeps, () =>
+        options.prebuiltArtifactsPromise) : null;
+    const deployed = await deployBinding({
+      target: cluster.target, queryRows: queryRowsSqlFirst, replicaCount: NODE_COUNT,
+      artifactsBaseDir: resolve(cluster.dataRoot, SERVICE_ARTIFACTS_DIRNAME),
+      openSession, skipScale: true, timings: substeps,
+      preparedProjectDirectory: prebuilt?.projectDirectory ?? null, session: sessionRef.current,
+    });
+    const callBindingTopN = await measureStep('serviceCallMs', substeps, () =>
+      invokeCallBindingWithRetry(
+        cluster.target, queryRowsSqlFirst, openSession, sessionRef,
+        budgets, invokeBinding, sleepImpl,
+      ));
+    assertTopNMatch(oracleTopN, callBindingTopN);
+    const attribution = await measureStep('attributionMs', substeps, () =>
+      waitForServiceAttribution(cluster, budgets, queryImpl, sleepImpl));
+    return {pgwire, deployed, callBindingTopN, attribution, substeps};
+  } finally {
+    if (sessionRef.current) {
+      await sessionRef.current.close().catch(() => {});
+      sessionRef.current = null;
+    }
+  }
 }
 
 async function measureStep(stepName, timings, action) {
@@ -612,13 +672,13 @@ async function runMovieLens3NodeE2e(options = {}) {
   let currentStep = 'bootCluster';
   let cluster = null;
   let startupFailureLogs = null;
+  const overlappedBuildTimings = {};
+  let prebuiltArtifactsPromise = null;
 
   try {
     cluster = await measureStep('bootCluster', steps, () =>
       startLocalCluster({
-        nodeCount: NODE_COUNT,
-        ephemeralPorts: true,
-        host: LOOPBACK_HOST,
+        nodeCount: NODE_COUNT, ephemeralPorts: true, host: LOOPBACK_HOST,
         nodeHostIds: SYNTHETIC_HOST_IDS,
         env: {
           PGWIRE_AUTH_DATABASE: DEMO_PGWIRE_AUTH.DATABASE,
@@ -630,47 +690,57 @@ async function runMovieLens3NodeE2e(options = {}) {
         onStartupFailure: (logs) => {
           startupFailureLogs = logs;
         },
-        adminTimeoutMs: budgets.adminReadyMs,
-        clusterFormTimeoutMs: budgets.clusterFormMs,
+        adminTimeoutMs: budgets.adminReadyMs, clusterFormTimeoutMs: budgets.clusterFormMs,
         stopGraceMs: budgets.stopGraceMs,
       }));
+    prebuiltArtifactsPromise = buildMovieLensServiceArtifacts({
+      artifactsBaseDir: resolve(cluster.dataRoot, SERVICE_ARTIFACTS_DIRNAME),
+      timings: overlappedBuildTimings,
+    });
+    prebuiltArtifactsPromise.catch(() => {});
 
     currentStep = 'readiness';
     const readiness = await measureStep('readiness', steps, () =>
       stepVerifyReadiness(cluster, budgets));
-
     currentStep = 'loadAndVerify';
     const loadAndVerify = await measureStep('loadAndVerify', steps, () =>
       stepLoadAndVerifyRatings(cluster, rowLimit, budgets));
-
     currentStep = 'distributedSqlOracle';
     const oracle = await measureStep('distributedSqlOracle', steps, () =>
       stepDistributedSqlOracle(cluster, budgets));
-
     currentStep = 'pgwireAndCallBinding';
     const serviceResult = await measureStep('pgwireAndCallBinding', steps, () =>
-      stepPgwireAndCallBinding(cluster, oracle.oracleTopN, rowLimit, budgets));
+      stepPgwireAndCallBinding(
+        cluster, oracle.oracleTopN, rowLimit, budgets, {prebuiltArtifactsPromise},
+      ));
+    currentStep = 'cleanup';
+    await measureStep('cleanup', steps, () => cluster.stop());
 
     return {
-      status: RUN_STATUS.PASS,
-      machineFactor: budgets.machineFactor,
-      totalElapsedMs: Date.now() - totalStartedAt,
-      rowCount: loadAndVerify.loadedRows,
-      nodes: cluster.nodes.map((node) => ({
-        index: node.index, nodeId: node.nodeId, restPort: node.restPort,
-        adminPort: node.adminPort, transportPort: node.transportPort,
+      status: RUN_STATUS.PASS, machineFactor: budgets.machineFactor,
+      totalElapsedMs: Date.now() - totalStartedAt, rowCount: loadAndVerify.loadedRows,
+      nodes: cluster.nodes.map((n) => ({
+        index: n.index, nodeId: n.nodeId, restPort: n.restPort,
+        adminPort: n.adminPort, transportPort: n.transportPort,
       })),
       steps,
+      substeps: {
+        bootCluster: {
+          adminReadyMs: cluster.adminReadyMs ?? null,
+          clusterFormationMs: cluster.clusterFormationMs ?? null,
+        },
+        readiness: readiness.substeps, loadAndVerify: loadAndVerify.substeps,
+        distributedSqlOracle: {sqlMs: steps.distributedSqlOracle},
+        overlappedServiceBuild: overlappedBuildTimings,
+        pgwireAndCallBinding: serviceResult.substeps, cleanup: {stopMs: steps.cleanup},
+      },
       verification: {
-        readiness,
-        datasetDigest: loadAndVerify.datasetDigest,
+        readiness, datasetDigest: loadAndVerify.datasetDigest,
         crossNodeCounts: loadAndVerify.crossNodeCounts,
         replicaSpread: loadAndVerify.replicaSpread,
         sqlOracleAggregateRows: oracle.aggregateRowCount,
-        pgwire: serviceResult.pgwire,
-        deployedBinding: serviceResult.deployed,
-        top10ExactMatch: true,
-        attribution: serviceResult.attribution,
+        pgwire: serviceResult.pgwire, deployedBinding: serviceResult.deployed,
+        top10ExactMatch: true, attribution: serviceResult.attribution,
       },
       top10: serviceResult.callBindingTopN,
     };
@@ -685,6 +755,7 @@ async function runMovieLens3NodeE2e(options = {}) {
     };
     throw error;
   } finally {
+    if (prebuiltArtifactsPromise) await Promise.allSettled([prebuiltArtifactsPromise]);
     if (cluster) await cluster.stop();
   }
 }
@@ -713,5 +784,6 @@ export {
   DEFAULT_ROW_LIMIT, NODE_COUNT, SYNTHETIC_HOST_IDS, assertTopNMatch,
   buildE2eBudgets, countInFlightReplicaOperations, evaluatePublishedMembership,
   normalizeCallBindingTopN, normalizeOracleTopN, runMovieLens3NodeE2e,
-  selectDeterministicRatingsPrefix, tailNodeLogs,
+  selectDeterministicRatingsPrefix, stepPgwireAndCallBinding,
+  stepVerifyReadiness, tailNodeLogs,
 };

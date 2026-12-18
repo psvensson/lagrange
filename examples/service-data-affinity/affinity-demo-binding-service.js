@@ -344,6 +344,27 @@ function createMovieLensServicePipeline() {
   };
 }
 
+async function buildMovieLensServiceArtifacts({
+  artifactsBaseDir,
+  pipeline = createMovieLensServicePipeline(),
+  timings = null,
+}) {
+  const measure = async (key, action) => {
+    const startedAt = Date.now();
+    const value = await action();
+    if (timings) timings[key] = Date.now() - startedAt;
+    return value;
+  };
+  const {artifactsRoot, projectDirectory} = await measure(
+    'servicePrepareProjectMs',
+    () => prepareMovieLensServiceProject(artifactsBaseDir),
+  );
+  const writeOutput = async () => {};
+  await measure('serviceGenerateMs', () => pipeline.runGenerate({projectDirectory, writeOutput}));
+  await measure('serviceBuildMs', () => pipeline.runBuild({projectDirectory, writeOutput}));
+  return {artifactsRoot, projectDirectory};
+}
+
 async function deployMovieLensCallBinding({
   target,
   queryRows,
@@ -353,37 +374,56 @@ async function deployMovieLensCallBinding({
   openSession = openFirstReachablePgSession,
   scaleListener = scalePostgresWireListener,
   sleep = defaultSleep,
+  timings = null,
+  skipScale = false,
+  preparedProjectDirectory = null,
+  session: existingSession = null,
 }) {
-  await scaleListener({target, replicaCount, sleep});
-  const {projectDirectory} = await prepareMovieLensServiceProject(
-    artifactsBaseDir,
-  );
+  const measure = async (key, action) => {
+    const startedAt = Date.now();
+    const value = await action();
+    if (timings) timings[key] = Date.now() - startedAt;
+    return value;
+  };
+  if (!skipScale) {
+    await measure('deployScaleMs', () => scaleListener({target, replicaCount, sleep}));
+  }
   const writeOutput = async () => {};
-  await pipeline.runGenerate({projectDirectory, writeOutput});
-  await pipeline.runBuild({projectDirectory, writeOutput});
-  const session = await openSession({queryRows, target, sleep});
+  let projectDirectory = preparedProjectDirectory;
+  if (!projectDirectory) {
+    ({projectDirectory} = await buildMovieLensServiceArtifacts({
+      artifactsBaseDir, pipeline, timings,
+    }));
+  }
+  const ownsSession = !existingSession;
+  const session = existingSession || await measure(
+    'deployConnectMs',
+    () => openSession({queryRows, target, sleep}),
+  );
   try {
     const publishFn = pipeline.runPublish || runPublish;
-    const published = await publishFn({
+    const published = await measure('servicePublishMs', () => publishFn({
       createSqlClient: () => session,
       projectDirectory,
       writeOutput,
-    });
-    const deployed = await pipeline.runDeploy({
+    }));
+    const deployed = await measure('serviceDeployMs', () => pipeline.runDeploy({
       createSqlClient: () => session,
       idempotencyKey: IDEMPOTENCY_KEY,
       projectDirectory,
       receiptPath: published?.receiptPath,
       registration: published?.registration,
       writeOutput,
-    });
+    }));
     return {
       bindingName: MOVIELENS_CALL_BINDING_NAME,
       packageId: deployed.packageId,
       serviceId: MOVIELENS_CALL_SERVICE_ID,
     };
   } finally {
-    await session.close();
+    if (ownsSession) {
+      await measure('deployCloseSessionMs', () => session.close());
+    }
   }
 }
 
@@ -393,8 +433,10 @@ async function invokeMovieLensCallBinding({
   bindingName = MOVIELENS_CALL_BINDING_NAME,
   openSession = openFirstReachablePgSession,
   sleep = defaultSleep,
+  session: existingSession = null,
 }) {
-  const session = await openSession({queryRows, target, sleep});
+  const ownsSession = !existingSession;
+  const session = existingSession || await openSession({queryRows, target, sleep});
   try {
     const payload = JSON.stringify({
       arguments: {},
@@ -408,7 +450,9 @@ async function invokeMovieLensCallBinding({
       [];
     return Array.isArray(parsed) ? parsed : [];
   } finally {
-    await session.close();
+    if (ownsSession) {
+      await session.close();
+    }
   }
 }
 
@@ -418,6 +462,7 @@ export {
   DEMO_PGWIRE_AUTH,
   MOVIELENS_CALL_BINDING_NAME,
   MOVIELENS_CALL_SERVICE_ID,
+  buildMovieLensServiceArtifacts,
   createMovieLensServicePipeline,
   deployMovieLensCallBinding,
   deriveMovielensCallServiceId,

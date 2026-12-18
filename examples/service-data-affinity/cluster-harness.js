@@ -27,9 +27,9 @@ const CLUSTER_DATA_ROOT = 'data/examples/movielens-lagrange-cluster';
 const TEMP_DATA_ROOT_PREFIX = 'lagrange-local-cluster-';
 const ADMIN_QUERY_TIMEOUT_MS = 10_000;
 const ADMIN_WAIT_TIMEOUT_MS = 60_000;
-const ADMIN_POLL_INTERVAL_MS = 1_000;
+const ADMIN_POLL_INTERVAL_MS = 250;
 const CLUSTER_FORM_TIMEOUT_MS = 180_000;
-const CLUSTER_POLL_INTERVAL_MS = 2_000;
+const CLUSTER_POLL_INTERVAL_MS = 1_000;
 const STOP_GRACE_MS = 15_000;
 const STOP_POLL_INTERVAL_MS = 250;
 const FORCE_KILL_REAP_MS = 5_000;
@@ -328,7 +328,34 @@ function isNodeProcessRunning(node) {
   );
 }
 
+function waitForProcessEventOrDeadline(proc, remainingMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      proc.removeListener?.('exit', finish);
+      proc.removeListener?.('close', finish);
+      resolve();
+    };
+    timer = setTimeout(finish, remainingMs);
+    timer.unref?.();
+    proc.once('exit', finish);
+    proc.once('close', finish);
+    if (proc.exitCode !== null || proc.signalCode !== null) finish();
+  });
+}
+
 async function waitForNodeExit(node, deadlineMs) {
+  if (!isNodeProcessRunning(node)) return;
+  const remainingMs = Math.max(0, deadlineMs - Date.now());
+  if (remainingMs === 0) return;
+  if (typeof node.process.once === 'function') {
+    await waitForProcessEventOrDeadline(node.process, remainingMs);
+    return;
+  }
   while (isNodeProcessRunning(node) && Date.now() < deadlineMs) {
     await sleep(STOP_POLL_INTERVAL_MS);
   }
@@ -352,17 +379,17 @@ async function stopLocalNodes(nodes, options = {}) {
     }
   }
   const graceDeadline = Date.now() + graceMs;
-  for (const node of nodes) {
+  await Promise.all(nodes.map(async (node) => {
     await waitForNodeExit(node, graceDeadline);
     if (isNodeProcessRunning(node)) {
       node.process.kill(SIGNAL_KILL);
     }
-  }
+  }));
   const reapDeadline = Date.now() + FORCE_KILL_REAP_MS;
-  for (const node of nodes) {
+  await Promise.all(nodes.map(async (node) => {
     await waitForNodeExit(node, reapDeadline);
     closeNodeLogStream(node);
-  }
+  }));
   if (options.removeDataRoot === true && options.dataRoot) {
     await rm(options.dataRoot, {recursive: true, force: true});
   }
@@ -548,7 +575,9 @@ async function startLocalCluster(
       buildNodeLaunchOptions(request, 0),
     ));
     console.log('Waiting for seed admin endpoint...');
+    const adminWaitStartedAt = Date.now();
     await awaitAdmin(request.target, request.adminTimeoutMs);
+    const adminReadyMs = Date.now() - adminWaitStartedAt;
 
     for (let index = 1; index < request.nodeCount; index += 1) {
       nodes.push(await startNode(
@@ -584,6 +613,7 @@ async function startLocalCluster(
       dataRoot: request.dataRoot,
       ownsDataRoot: request.ownsDataRoot,
       nodes: Object.freeze(nodes.map(toPublicNodeDescriptor)),
+      adminReadyMs,
       clusterFormationMs,
       getNodeLogs: () => readLocalNodeLogs(nodes, request.dataRoot),
       stop,
