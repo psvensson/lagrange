@@ -268,6 +268,8 @@ test('real pre-push hook admits valid research archive without running product s
   fs.mkdirSync(stubBin, {recursive: true});
   writeFile(dir, '.githooks/pre-push', fs.readFileSync(path.join(REPO_ROOT, '.githooks/pre-push'), UTF8), 0o755);
   for (const rel of [
+    'scripts/checks/validate-research-archive-constants.js',
+    'scripts/checks/validate-research-archive-payloads.js',
     'scripts/checks/validate-research-archive-push.js',
     'scripts/checks/git-invocation.js',
     'scripts/checks/git-process-environment.js',
@@ -320,7 +322,13 @@ test('real pre-push hook admits valid research archive without running product s
 });
 
 test('proof-obligations.json declares benchmark paths to skip unrelated JS audits while failing closed on unknown paths', () => {
-  const {inputsByCommand} = loadProofObligationsRegistry();
+  loadProofObligationsRegistry();
+  const rawRegistry = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'test/manifests/proof-obligations.json'), UTF8),
+  );
+  const inputsByCommand = new Map(rawRegistry.obligations.map((entry) => [entry.command, {
+    inputs: entry.inputs, wholeTree: entry.wholeTree === true,
+  }]));
   const benchChanges = [
     'data/tidb-comparison/multi-system-matrix.json',
     'docs/benchmarks/README.md',
@@ -334,11 +342,13 @@ test('proof-obligations.json declares benchmark paths to skip unrelated JS audit
 });
 
 test('guard-test-scenario-runner preserves failure-window TAP tail even after large prefix output', (t) => {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'step6b-guard-tail-'));
+  const scratchParent = path.join(REPO_ROOT, 'test-output');
+  fs.mkdirSync(scratchParent, {recursive: true});
+  const scratch = fs.mkdtempSync(path.join(scratchParent, 'step6b-guard-tail-'));
   t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
-  const failingFixture = path.join(scratch, 'noisy-failing-guard.test.js');
+  const failingFixture = path.relative(REPO_ROOT, path.join(scratch, 'noisy-failing-guard.test.js'));
   const reportDir = path.join(scratch, 'reports');
-  fs.writeFileSync(failingFixture, [
+  fs.writeFileSync(path.join(REPO_ROOT, failingFixture), [
     'import assert from "node:assert/strict";',
     'import {test} from "node:test";',
     'for (let i = 0; i < 40; i += 1) console.log(`# noisy-init-line-${i} ${"x".repeat(60)}`);',

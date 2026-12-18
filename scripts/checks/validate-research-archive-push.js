@@ -255,9 +255,11 @@ function collectNonResearchEntries(entries, nonResearchPaths) {
 function inspectRangeShape(root, baseSha, headSha) {
   const net = listDiffEntries(root, baseSha, headSha);
   if (!net.ok) return {ok: false, error: REASON.NET_DIFF_FAILED};
-  if (net.entries.length === ZERO) return {ok: false, error: REASON.EMPTY_RANGE};
   const perCommit = listCommitDiffEntries(root, baseSha, headSha);
   if (!perCommit.ok) return {ok: false, error: REASON.COMMIT_INSPECT_FAILED};
+  if (net.entries.length === ZERO && perCommit.commits.length === ZERO) {
+    return {ok: false, error: REASON.EMPTY_RANGE};
+  }
   const nonResearchPaths = new Set();
   collectNonResearchEntries(net.entries, nonResearchPaths);
   for (const commit of perCommit.commits) {
@@ -375,6 +377,9 @@ function validatePureResearchRange(root, baseSha, headSha, shape, maxFileBytes, 
       files.push(outcome.record);
       totalBytes += outcome.record.bytes;
     }
+  }
+  if (files.length === ZERO && violations.length === ZERO) {
+    violations.push(REASON.EMPTY_RANGE);
   }
   if (totalBytes > maxTotalBytes) {
     violations.push(
