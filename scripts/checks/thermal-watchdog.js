@@ -26,7 +26,9 @@ const WATCHDOG_ABORT_REASON = objectFreeze({
 });
 const DEFAULT_WATCHDOG_INTERVAL_MS = 5000;
 const DEFAULT_WATCHDOG_MAX_HOLD_MS = 600_000;
-const DEFAULT_TERMINATE_GRACE_MS = 1500;
+// Exceeds run-test-files.js's 10s stop drain so settled sections flush cleanly
+// before escalating to SIGKILL on thermal abort or operator cancellation.
+const DEFAULT_TERMINATE_GRACE_MS = 15000;
 const CFG = objectFreeze({
   WIN: 'win32', TERM: 'SIGTERM', KILL: 'SIGKILL', ESRCH: 'ESRCH', CLOSE: 'close', EXIT: 'exit',
   ERROR: 'error', ABORT: 'abort', INHERIT: 'inherit', NL: '\n', FLAG: '--supervise',
@@ -34,6 +36,7 @@ const CFG = objectFreeze({
   SIGNALS: objectFreeze(['SIGINT', 'SIGTERM', 'SIGHUP']),
   INTERVAL_ENV: 'LAGRANGE_THERMAL_WATCHDOG_INTERVAL_MS',
   MAX_HOLD_ENV: 'LAGRANGE_THERMAL_WATCHDOG_MAX_HOLD_MS',
+  TERMINATE_GRACE_ENV: 'LAGRANGE_THERMAL_WATCHDOG_TERMINATE_GRACE_MS',
   SYS_ROOT_ENV: 'LAGRANGE_THERMAL_WATCHDOG_SYS_ROOT',
   HOLD_PREFIX: 'thermal: watchdog hold - ', COOL_LINE: 'thermal: watchdog cooled - resuming',
   ABORT_PREFIX: `thermal: ${THERMAL_REFUSAL} - watchdog abort (`, ABORT_INFIX: '): ',
@@ -195,10 +198,14 @@ async function runSuperviseCli(argv) {
     return CFG.USAGE_EXIT;
   }
   const {
-    [CFG.INTERVAL_ENV]: _i, [CFG.MAX_HOLD_ENV]: _m, [CFG.SYS_ROOT_ENV]: sysRoot, ...childEnv
+    [CFG.INTERVAL_ENV]: _i, [CFG.MAX_HOLD_ENV]: _m,
+    [CFG.TERMINATE_GRACE_ENV]: _g, [CFG.SYS_ROOT_ENV]: sysRoot, ...childEnv
   } = process.env;
   const intervalMs = parseEnvInt(process.env, CFG.INTERVAL_ENV, DEFAULT_WATCHDOG_INTERVAL_MS);
   const maxHoldMs = parseEnvInt(process.env, CFG.MAX_HOLD_ENV, DEFAULT_WATCHDOG_MAX_HOLD_MS);
+  const terminateGraceMs = parseEnvInt(
+    process.env, CFG.TERMINATE_GRACE_ENV, DEFAULT_TERMINATE_GRACE_MS,
+  );
   const child = spawn(argv[0], arraySlice(argv, 1), {
     stdio: CFG.INHERIT, detached: process.platform !== CFG.WIN, env: childEnv,
   });
@@ -211,7 +218,7 @@ async function runSuperviseCli(argv) {
     log: (line) => process.stderr.write(`${line}${CFG.NL}`),
     onAbort: () => {
       thermalAborted = true;
-      abortWait = terminateChildProcessGroup(child);
+      abortWait = terminateChildProcessGroup(child, {graceMs: terminateGraceMs});
     },
   });
   const handlers = [];
@@ -219,7 +226,8 @@ async function runSuperviseCli(argv) {
     const sig = CFG.SIGNALS[i];
     const fn = () => {
       watchdog.stop();
-      terminateChildProcessGroup(child).finally(() => process.exit(signalExitCode(sig)));
+      terminateChildProcessGroup(child, {graceMs: terminateGraceMs})
+        .finally(() => process.exit(signalExitCode(sig)));
     };
     process.on(sig, fn);
     arrayPush(handlers, [sig, fn]);

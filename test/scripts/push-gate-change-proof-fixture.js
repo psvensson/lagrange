@@ -106,12 +106,25 @@ function emitPassingSections(files, options = {}, checkoutRoot = process.cwd()) 
   return 0;
 }
 
+function corpusCandidateCheckout(t) {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), UTF8));
+  const fx = candidateCheckout(t, {
+    '.gitignore': 'test-output/\ntest\n',
+    'package.json': JSON.stringify({type: 'module', scripts: {'test:all': pkg.scripts['test:all']}}) + '\n',
+  });
+  fs.rmSync(path.join(fx.root, 'test'), {recursive: true, force: true});
+  const sha = commitAll(fx.root, 'configure isolated corpus fixture');
+  fs.symlinkSync(path.resolve('test'), path.join(fx.root, 'test'));
+  return {...fx, sha};
+}
+
 export {
   FAILING_TEST,
   FIXTURE_FILES,
   PASSING_TEST,
   candidateCheckout,
   commitAll,
+  corpusCandidateCheckout,
   emitPassingSections,
   testOf,
   writeFiles,

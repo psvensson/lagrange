@@ -7,6 +7,7 @@ import {
   DEFAULT_ACCEPTANCE_MANIFEST,
   acceptanceArtifactIdentity,
   runAcceptanceManifest,
+  runAcceptanceManifestAsync,
   writeAcceptanceReport,
 } from './checks/acceptance-proof-manifest-runner.js';
 import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
@@ -115,13 +116,7 @@ export function renderRunSummary(run, root) {
   return `${lines.join(NEWLINE)}${NEWLINE}`;
 }
 
-export function runProjectHardeningAcceptance(options = {}) {
-  const root = path.resolve(options.root || process.cwd());
-  const run = runAcceptanceManifest({
-    root,
-    manifestPath: options.manifestPath || DEFAULT_ACCEPTANCE_MANIFEST,
-    execute: options.execute,
-  });
+function finalizeProjectHardeningAcceptance(root, run, options) {
   const receiptPath = writeAcceptanceReport(
     root,
     run,
@@ -145,6 +140,26 @@ export function runProjectHardeningAcceptance(options = {}) {
   return {run, receiptPath, scenarioPath};
 }
 
+export function runProjectHardeningAcceptance(options = {}) {
+  const root = path.resolve(options.root || process.cwd());
+  const run = runAcceptanceManifest({
+    root,
+    manifestPath: options.manifestPath || DEFAULT_ACCEPTANCE_MANIFEST,
+    execute: options.execute,
+  });
+  return finalizeProjectHardeningAcceptance(root, run, options);
+}
+
+export async function runProjectHardeningAcceptanceAsync(options = {}) {
+  const root = path.resolve(options.root || process.cwd());
+  const run = await runAcceptanceManifestAsync({
+    root,
+    manifestPath: options.manifestPath || DEFAULT_ACCEPTANCE_MANIFEST,
+    execute: options.execute,
+  });
+  return finalizeProjectHardeningAcceptance(root, run, options);
+}
+
 function parseArgs(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 1) {
@@ -160,7 +175,7 @@ function parseArgs(argv) {
 
 if (isDirectExecution(import.meta.url)) {
   try {
-    const result = runProjectHardeningAcceptance(parseArgs(process.argv.slice(2)));
+    const result = await runProjectHardeningAcceptanceAsync(parseArgs(process.argv.slice(2)));
     process.exitCode = result.run.passed ? 0 : 1;
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

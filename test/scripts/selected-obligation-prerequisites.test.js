@@ -671,7 +671,8 @@ test('B1: classified runner reads >128 KB --stdin without EAGAIN and run-quest-p
   for (const link of [
     'node_modules', 'package.json', 'package-lock.json', 'scripts/checks', 'scripts/lab',
     'scripts/entrypoint-identity.js', 'scripts/test-retry-policy.js',
-    'scripts/release-proof-obligations.js',
+    'scripts/predecessor-progress-constants.js', 'scripts/predecessor-progress-binding.js',
+    'scripts/predecessor-progress-retention.js', 'scripts/release-proof-obligations.js',
     'scripts/plan-test-lane.js', 'scripts/run-test-files.js', 'scripts/test-dispatch-gate.js',
     'scripts/test-machine-factor.js', 'scripts/test-execution-report.js',
     'scripts/proof-authority.js',

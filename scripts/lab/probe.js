@@ -1,4 +1,5 @@
 import {discoverNative, nativeShard, workspaceLinks} from './harnessd.js';
+import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} from './placement-deadline-policy.js';
 import {finishLocally, needsController, priceBatches, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
 import {spawn, spawnSync} from 'node:child_process';
@@ -1481,12 +1482,7 @@ function deadlineFor(shard) {
   return Math.max(PLACEMENT_DEADLINE_FLOOR_MS, PLACEMENT_DEADLINE_FACTOR * shard.loadMs);
 }
 
-// The files a finished shard reports red, among the files it was given.
-// What a lab machine proved, file by file, from its runner's own verdict
-// lines on stdout - never from its exit status. A file with an `ok` line (or
-// a retried-once pass, the controller's own policy) and no unretried `not ok`
-// line is proved there. Final failures stay failed. Only confirmed refusals
-// release unreported files. An uncertain wrapper exit still blocks the run.
+// A shard's file verdicts from stdout lines (never from exit status alone).
 function logVerdicts(files, log) {
   const given = new Set(files);
   const green = new Set();
@@ -1514,15 +1510,13 @@ function logVerdicts(files, log) {
   };
 }
 
-// A host whose runner refused as too hot is a typed placement outcome: its
-// runner's own refusal line, relayed in its stream.
+// A host whose runner refused as too hot, relayed in its stream.
 function reportThermalUnfit(name, lines, write) {
   if (!lines.some((line) => THERMAL_REFUSAL_LINE.test(line))) return;
   write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.THERMAL_UNFIT}${name}`);
 }
 
-// A host another agent held for the whole of the shard's wait is a typed
-// placement outcome, naming the holder its lab shell relayed.
+// A host another agent held for the whole shard wait, naming its holder.
 function reportHostBusy(name, lines, write) {
   const holder = busyHolder(lines);
   write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.HOST_BUSY}${name}` + (holder ?
@@ -1530,18 +1524,21 @@ function reportHostBusy(name, lines, write) {
       `${holder.startedAt ?? LAB_HOLDER_UNKNOWN}` : PLACEMENT_TEXT.NO_HOLDER));
 }
 
-// Start one lab shard, telling other agents what it is and how long it
-// expects to hold the machine: its lanes and its own estimate, which is also
-// the longest it waits for the machine lock.
-function startShard(shard, {deps, sha, forward, costs, executionReportFile}) {
+function startShard(shard, {deps, sha, forward, costs, executionReportFile, env, now}) {
+  const budget = alignedShardDeadlineMs({baseDeadlineMs: deadlineFor(shard), env, now});
+  if (!budget.allowed) {
+    return {
+      done: Promise.resolve({status: DEADLINE_EXIT_CODE, reason: budget.reason, log: EMPTY}),
+      abort: () => {},
+    };
+  }
   const lanes = costs.filter((cost) => shard.files.includes(cost.file)).map((cost) => cost.lane);
-  return deps.runRemote(shard, {sha, deadlineMs: deadlineFor(shard), forward,
+  return deps.runRemote(shard, {sha, deadlineMs: budget.deadlineMs, forward,
     ...executionReportOption(executionReportFile),
     holder: {purpose: labTestPurpose(lanes), expectedMs: shard.loadMs}});
 }
 
-// The next ready host for files whose host refused them: the fastest this
-// run has not tried that takes every one, charged its setup and its speed.
+// The next ready host for files whose host refused them.
 function nextHostFor(files, {machines, tried, costs}) {
   const priced = costs.filter((cost) => files.includes(cost.file));
   const machine = machines.filter((one) => !tried.has(one.name)).sort(bySpeed)
@@ -1551,9 +1548,7 @@ function nextHostFor(files, {machines, tried, costs}) {
     priced.reduce((sum, cost) => sum + cost.ms / jobsOn(machine, cost), 0) * machine.speed};
 }
 
-// Whether a lab host refused its shard, as a typed placement outcome: held
-// by another agent for the whole wait (the lab shell's busy exit), or too
-// hot to run (its runner's thermal refusal). Reported once; null if it ran.
+// Whether a lab host refused its shard as busy or too hot; null if it ran.
 function hostRefusal(shard, outcome, started, write) {
   const lines = String(outcome.log || EMPTY).split(PLACEMENT_LINE);
   if (!started && outcome.status === PLACEMENT_EXIT.BUSY) {
@@ -1565,15 +1560,18 @@ function hostRefusal(shard, outcome, started, write) {
   return PLACEMENT_TEXT.REFUSED_HOT;
 }
 
-// Only move unfinished files after a confirmed refusal. Retire the host.
+// Only move unfinished files after a confirmed closed refusal. Retire the host.
 async function followShard(shard, run, context) {
   const outcome = await run.done;
   if (context.cancelled) return [];
   const {unreported} = logVerdicts(shard.files, outcome.log);
   const started = workerStarted(outcome, unreported.length < shard.files.length);
-  const refusal = hostRefusal(shard, outcome, started, context.write);
+  const refusal = isConfirmedWorkerClosed(outcome) ?
+    hostRefusal(shard, outcome, started, context.write) : null;
   if (!refusal) {
-    return [{shard, outcome, setup: !started && outcome.status === PLACEMENT_EXIT.SETUP}];
+    const setup = isConfirmedWorkerClosed(outcome) && !started &&
+      outcome.status === PLACEMENT_EXIT.SETUP;
+    return [{shard, outcome, setup}];
   }
   const ran = {shard: {...shard, files: shard.files.filter((file) => !unreported.includes(file))},
     outcome, assigned: shard.files};
@@ -1662,9 +1660,8 @@ export async function runPlacedTestFiles(files, deps) {
   if (executionReportFile) {
     appendExecutionSection(executionReportFile, {kind: SECTION_KIND.GATE, placed: true});
   }
-  const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
-    executionReportFile, machines: fleet.machines,
-    ready: new Set(),
+  const context = {deps, sha, env, now: deps.now, forward: forwardedPolicy(env, checkBase), costs,
+    write, executionReportFile, machines: fleet.machines, ready: new Set(),
     tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
   return drainPlacement([...remote, ...shards.filter((s) => s.machine.controller)], context);
 }

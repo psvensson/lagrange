@@ -4,6 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  classifyCommandDiagnostic,
+  effectiveDrainReserve,
+  executeCommandWithAlignedDeadline,
+  parsePositiveIntEnv,
+} from './acceptance-command-deadline.js';
+import {
   ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
   ACCEPTANCE_PROOF,
   DEFAULT_ACCEPTANCE_MANIFEST,
@@ -19,6 +25,8 @@ import {
 export {
   ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
   DEFAULT_ACCEPTANCE_MANIFEST,
+  classifyCommandDiagnostic,
+  executeCommandWithAlignedDeadline,
 };
 
 const CAPTURED_OUTPUT = 'captured-output';
@@ -39,9 +47,17 @@ const FORBIDDEN_SHELL_EXECUTABLES = Object.freeze([
 const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const NO_COMMAND_FAILURE_REASONS = Object.freeze([]);
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayJoin = Function.call.bind(Array.prototype.join);
+const arrayMap = Function.call.bind(Array.prototype.map);
 const ARTIFACT_NOT_PRODUCED_PREFIX =
   'required artifact is stale or was not produced or updated: ';
 const NEWLINE = '\n';
+const MIN_EFFECTIVE_TIMEOUT_MS = 1;
+const LIST_SEPARATOR = ', ';
+const VALIDATION_LABEL = 'validation';
+const INVALID_MANIFEST_REASON = 'invalid-manifest';
+const NO_TERMINATION_REASON = null;
 
 function sha256(value) {
   return createHash(ACCEPTANCE_PROOF.HASH_ALGORITHM)
@@ -192,11 +208,13 @@ function commandEnvironment(manifestEnvironment) {
 }
 
 function defaultExecute(command, options) {
+  const timeout = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 ?
+    options.timeoutMs : command.timeoutMs;
   return spawnSync(command.executable, command.argv, {
     cwd: options.root,
     env: options.env,
     encoding: ACCEPTANCE_PROOF.TEXT_ENCODING,
-    timeout: command.timeoutMs,
+    timeout,
     maxBuffer: MAX_BUFFER_BYTES,
   });
 }
@@ -285,31 +303,9 @@ function commandFailureReasons(command, execution, beforeIdentity, identity) {
   return reasons;
 }
 
-function executeManifestCommand({
-  root,
-  manifestPath,
-  manifestSha256,
-  command,
-  env,
-  execute,
+function finalizeManifestCommandResult({
+  root, manifestPath, manifestSha256, command, execution, beforeIdentity, startedAt,
 }) {
-  const artifactPath = rootRelativePath(root, command.requiredArtifact.path);
-  const beforeIdentity = acceptanceArtifactIdentity(
-    root,
-    command.requiredArtifact.path,
-  );
-  if (command.requiredArtifact.mode === CAPTURED_OUTPUT && artifactPath) {
-    fs.rmSync(artifactPath.absolute, {force: true});
-    fs.rmSync(`${artifactPath.absolute}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`, {force: true});
-  }
-  const startedAtMs = Date.now();
-  const startedAt = new Date(startedAtMs).toISOString();
-  let execution;
-  try {
-    execution = execute(command, {root, env});
-  } catch (error) {
-    execution = {status: null, signal: null, stdout: '', stderr: '', error};
-  }
   if (command.requiredArtifact.mode === CAPTURED_OUTPUT) {
     try {
       captureCommandOutput(root, command, execution, startedAt);
@@ -318,12 +314,7 @@ function executeManifestCommand({
     }
   }
   const identity = acceptanceArtifactIdentity(root, command.requiredArtifact.path);
-  const reasons = commandFailureReasons(
-    command,
-    execution,
-    beforeIdentity,
-    identity,
-  );
+  const reasons = commandFailureReasons(command, execution, beforeIdentity, identity);
   if (manifestSnapshot(root, manifestPath).sha256 !== manifestSha256) {
     reasons.push(ACCEPTANCE_PROOF.MANIFEST_DRIFT_REASON);
   }
@@ -339,9 +330,79 @@ function executeManifestCommand({
     startedAt,
     finishedAt: new Date().toISOString(),
     reasons,
+    ...(passed ? {} : {diagnosticClass: classifyCommandDiagnostic(execution)}),
     artifactBeforeIdentity: beforeIdentity,
     artifactIdentity: identity,
   };
+}
+
+function buildCommandRunContext({root, command, env, now, deadlineAtMs, drainReserveMs}) {
+  const artifactPath = rootRelativePath(root, command.requiredArtifact.path);
+  const beforeIdentity = acceptanceArtifactIdentity(root, command.requiredArtifact.path);
+  if (command.requiredArtifact.mode === CAPTURED_OUTPUT && artifactPath) {
+    fs.rmSync(artifactPath.absolute, {force: true});
+    fs.rmSync(`${artifactPath.absolute}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`, {force: true});
+  }
+  const startedAtMs = now();
+  const startedAt = new Date(startedAtMs).toISOString();
+  const reserveMs = effectiveDrainReserve(command.timeoutMs, drainReserveMs);
+  const commandDeadlineAtMs = deadlineAtMs !== null ?
+    Math.min(deadlineAtMs, startedAtMs + command.timeoutMs) :
+    startedAtMs + command.timeoutMs;
+  const timeoutMs = Math.max(MIN_EFFECTIVE_TIMEOUT_MS, commandDeadlineAtMs - startedAtMs);
+  const alignedEnv = {
+    ...env,
+    [ACCEPTANCE_PROOF.PARENT_DEADLINE_AT_MS_ENV]: String(commandDeadlineAtMs),
+    [ACCEPTANCE_PROOF.DRAIN_RESERVE_MS_ENV]: String(reserveMs),
+  };
+  return {beforeIdentity, startedAt, timeoutMs, commandDeadlineAtMs, reserveMs, alignedEnv};
+}
+
+function executeManifestCommand({
+  root, manifestPath, manifestSha256, command, env, execute,
+  now, deadlineAtMs, drainReserveMs,
+}) {
+  const ctx = buildCommandRunContext({root, command, env, now, deadlineAtMs, drainReserveMs});
+  let execution;
+  try {
+    execution = execute(command, {
+      root,
+      env: ctx.alignedEnv,
+      timeoutMs: ctx.timeoutMs,
+      deadlineAtMs: ctx.commandDeadlineAtMs,
+      drainReserveMs: ctx.reserveMs,
+    });
+  } catch (error) {
+    execution = {status: null, signal: null, stdout: '', stderr: '', error};
+  }
+  return finalizeManifestCommandResult({
+    root, manifestPath, manifestSha256, command, execution,
+    beforeIdentity: ctx.beforeIdentity, startedAt: ctx.startedAt,
+  });
+}
+
+async function executeManifestCommandAsync({
+  root, manifestPath, manifestSha256, command, env, execute,
+  now, deadlineAtMs, drainReserveMs, terminateGraceMs,
+}) {
+  const ctx = buildCommandRunContext({root, command, env, now, deadlineAtMs, drainReserveMs});
+  let execution;
+  try {
+    execution = await execute(command, {
+      root,
+      env: ctx.alignedEnv,
+      timeoutMs: ctx.timeoutMs,
+      deadlineAtMs: ctx.commandDeadlineAtMs,
+      drainReserveMs: ctx.reserveMs,
+      terminateGraceMs,
+    });
+  } catch (error) {
+    execution = {status: null, signal: null, stdout: '', stderr: '', error};
+  }
+  return finalizeManifestCommandResult({
+    root, manifestPath, manifestSha256, command, execution,
+    beforeIdentity: ctx.beforeIdentity, startedAt: ctx.startedAt,
+  });
 }
 
 function defaultWaitForThermal(cmdEnv) {
@@ -369,16 +430,19 @@ function thermalRefusedCommand(command, thermalResult) {
     startedAt: timestamp,
     finishedAt: timestamp,
     reasons: [formatThermalOutcome(thermalResult)],
+    diagnosticClass: ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.THERMAL_HOLD,
     artifactBeforeIdentity: null,
     artifactIdentity: null,
   };
 }
 
-function notRunCommand(command) {
+function notRunCommand(command, reason = ACCEPTANCE_PROOF.PRIOR_COMMAND_FAILED,
+  diagnosticClass = null) {
   return {
     id: command.id,
     status: ACCEPTANCE_PROOF.STATUS_NOT_RUN,
-    reasons: [ACCEPTANCE_PROOF.PRIOR_COMMAND_FAILED],
+    reasons: [reason],
+    ...(diagnosticClass ? {diagnosticClass} : {}),
     artifactIdentity: null,
   };
 }
@@ -395,14 +459,32 @@ function commandSummary(commands) {
   };
 }
 
-export function runAcceptanceManifest(options = {}) {
-  const root = path.resolve(options.root || process.cwd());
-  const manifestPath = options.manifestPath || DEFAULT_ACCEPTANCE_MANIFEST;
+function finalizeReportOutcome(report, {incomplete, terminationReason}) {
+  report.summary = commandSummary(report.commands);
+  report.passed = report.summary.total > 0 &&
+    report.summary.passed === report.summary.total;
+  report.incomplete = Boolean(incomplete);
+  report.terminationReason = terminationReason ?? NO_TERMINATION_REASON;
+  if (!report.passed) {
+    const failedOrPending = arrayFilter(
+      report.commands, (command) => command.status !== ACCEPTANCE_PROOF.STATUS_PASS,
+    );
+    const outstanding = arrayMap(failedOrPending, (command) => command.id);
+    report.nextAction = incomplete ?
+      `inspect retained progress and rerun outstanding command(s): ${arrayJoin(outstanding, LIST_SEPARATOR)}` :
+      `inspect first failure (${outstanding[0] ?? VALIDATION_LABEL}) before retrying`;
+  } else {
+    report.nextAction = NO_TERMINATION_REASON;
+  }
+  return report;
+}
+
+function initAcceptanceReport(root, manifestPath, now) {
   const initial = manifestSnapshot(root, manifestPath);
   const validationProblems = initial.manifest ?
     validateAcceptanceManifest(initial.manifest) :
     [`manifest cannot be read: ${initial.error || manifestPath}`];
-  const timestamp = new Date().toISOString();
+  const timestamp = new Date(now()).toISOString();
   const report = {
     schemaVersion: 1,
     timestamp,
@@ -417,40 +499,147 @@ export function runAcceptanceManifest(options = {}) {
     commands: [],
     summary: {total: 0, passed: 0, failed: 0, notRun: 0},
     passed: false,
+    incomplete: false,
+    terminationReason: null,
+    nextAction: null,
   };
-  if (validationProblems.length > 0) return report;
+  return {initial, validationProblems, report};
+}
 
-  const execute = options.execute || defaultExecute;
-  const waitForThermal = options.waitForThermal ??
-    (options.execute ? null : defaultWaitForThermal);
-  const env = commandEnvironment(initial.manifest.environment);
-  let stopped = false;
-  for (const command of initial.manifest.commands) {
-    if (stopped) {
-      report.commands.push(notRunCommand(command));
-      continue;
-    }
-    const thermalResult = waitForThermal ? waitForThermal(env, command) : null;
-    if (thermalResult?.outcome === HEADROOM.EXHAUSTED) {
-      report.commands.push(thermalRefusedCommand(command, thermalResult));
-      stopped = true;
-      continue;
-    }
-    const result = executeManifestCommand({
-      root,
-      manifestPath,
-      manifestSha256: initial.sha256,
-      command,
-      env,
-      execute,
-    });
-    report.commands.push(result);
-    stopped = result.status !== ACCEPTANCE_PROOF.STATUS_PASS;
+function resolveDeadlineOptions(options, env) {
+  const now = typeof options.now === 'function' ? options.now : Date.now;
+  const deadlineAtMs = Number.isFinite(options.deadlineAtMs) ?
+    options.deadlineAtMs :
+    parsePositiveIntEnv(env, ACCEPTANCE_PROOF.PARENT_DEADLINE_AT_MS_ENV);
+  const drainReserveMs = Number.isFinite(options.drainReserveMs) ?
+    options.drainReserveMs :
+    (parsePositiveIntEnv(env, ACCEPTANCE_PROOF.DRAIN_RESERVE_MS_ENV) ??
+      ACCEPTANCE_PROOF.DEFAULT_DRAIN_RESERVE_MS);
+  const terminateGraceMs = Number.isFinite(options.terminateGraceMs) ?
+    options.terminateGraceMs : ACCEPTANCE_PROOF.DEFAULT_TERMINATE_GRACE_MS;
+  return {now, deadlineAtMs, drainReserveMs, terminateGraceMs};
+}
+
+function deadlineExhaustedFor(command, {now, deadlineAtMs, drainReserveMs}) {
+  if (deadlineAtMs === null) return false;
+  const reserveMs = effectiveDrainReserve(command.timeoutMs, drainReserveMs);
+  return now() + reserveMs >= deadlineAtMs;
+}
+
+function isIncompleteDiagnostic(diagnosticClass) {
+  return diagnosticClass === ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.DEADLINE_DRAIN ||
+    diagnosticClass === ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.THERMAL_HOLD ||
+    diagnosticClass === ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.LOCK_WAIT;
+}
+
+function deadlineStopDecision(command) {
+  const diagnostic = ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.DEADLINE_DRAIN;
+  return {
+    stop: true, incomplete: true, terminationReason: diagnostic,
+    stopReason: ACCEPTANCE_PROOF.DEADLINE_EXHAUSTED_REASON, stopClass: diagnostic,
+    entry: notRunCommand(command, ACCEPTANCE_PROOF.DEADLINE_EXHAUSTED_REASON, diagnostic),
+  };
+}
+
+function stepBeforeCommand(command, deadline, waitForThermal, env) {
+  if (deadlineExhaustedFor(command, deadline)) return deadlineStopDecision(command);
+  const thermalResult = waitForThermal ? waitForThermal(env, command) : null;
+  if (thermalResult?.outcome === HEADROOM.EXHAUSTED) {
+    return {
+      stop: true, incomplete: true,
+      terminationReason: ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.THERMAL_HOLD,
+      stopReason: ACCEPTANCE_PROOF.PRIOR_COMMAND_FAILED, stopClass: NO_TERMINATION_REASON,
+      entry: thermalRefusedCommand(command, thermalResult),
+    };
   }
-  report.summary = commandSummary(report.commands);
-  report.passed = report.summary.total > 0 &&
-    report.summary.passed === report.summary.total;
-  return report;
+  return deadlineExhaustedFor(command, deadline) ? deadlineStopDecision(command) : {stop: false};
+}
+
+function createLoopState() {
+  return {
+    stopped: false, incomplete: false, terminationReason: NO_TERMINATION_REASON,
+    stopReason: ACCEPTANCE_PROOF.PRIOR_COMMAND_FAILED, stopClass: NO_TERMINATION_REASON,
+  };
+}
+
+function recordCompletedStep(report, loopState, result) {
+  report.commands.push(result);
+  if (result.status !== ACCEPTANCE_PROOF.STATUS_PASS) {
+    const reason = result.diagnosticClass ?? ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.UNKNOWN;
+    Object.assign(loopState, {
+      stopped: true, terminationReason: reason,
+      incomplete: loopState.incomplete || isIncompleteDiagnostic(reason),
+    });
+  }
+}
+
+function prepareManifestRun(options, defaultExec) {
+  const root = path.resolve(options.root || process.cwd());
+  const manifestPath = options.manifestPath || DEFAULT_ACCEPTANCE_MANIFEST;
+  const deadline = resolveDeadlineOptions(options, process.env);
+  const {initial, validationProblems, report} = initAcceptanceReport(
+    root, manifestPath, deadline.now,
+  );
+  if (validationProblems.length > 0) {
+    return {
+      invalid: finalizeReportOutcome(
+        report, {incomplete: false, terminationReason: INVALID_MANIFEST_REASON},
+      ),
+    };
+  }
+  return {
+    invalid: null, root, manifestPath, deadline, initial, report,
+    execute: options.execute || defaultExec,
+    waitForThermal: options.waitForThermal ?? (options.execute ? null : defaultWaitForThermal),
+    env: commandEnvironment(initial.manifest.environment),
+    loopState: createLoopState(),
+  };
+}
+
+function handlePreCommandGate(ctx, command) {
+  if (ctx.loopState.stopped) {
+    ctx.report.commands.push(
+      notRunCommand(command, ctx.loopState.stopReason, ctx.loopState.stopClass),
+    );
+    return true;
+  }
+  const gate = stepBeforeCommand(command, ctx.deadline, ctx.waitForThermal, ctx.env);
+  if (!gate.stop) return false;
+  ctx.report.commands.push(gate.entry);
+  Object.assign(ctx.loopState, {
+    stopped: true, incomplete: gate.incomplete, terminationReason: gate.terminationReason,
+    stopReason: gate.stopReason, stopClass: gate.stopClass,
+  });
+  return true;
+}
+
+export function runAcceptanceManifest(options = {}) {
+  const ctx = prepareManifestRun(options, defaultExecute);
+  if (ctx.invalid) return ctx.invalid;
+  for (const command of ctx.initial.manifest.commands) {
+    if (handlePreCommandGate(ctx, command)) continue;
+    recordCompletedStep(ctx.report, ctx.loopState, executeManifestCommand({
+      root: ctx.root, manifestPath: ctx.manifestPath, manifestSha256: ctx.initial.sha256,
+      command, env: ctx.env, execute: ctx.execute, now: ctx.deadline.now,
+      deadlineAtMs: ctx.deadline.deadlineAtMs, drainReserveMs: ctx.deadline.drainReserveMs,
+    }));
+  }
+  return finalizeReportOutcome(ctx.report, ctx.loopState);
+}
+
+export async function runAcceptanceManifestAsync(options = {}) {
+  const ctx = prepareManifestRun(options, executeCommandWithAlignedDeadline);
+  if (ctx.invalid) return ctx.invalid;
+  for (const command of ctx.initial.manifest.commands) {
+    if (handlePreCommandGate(ctx, command)) continue;
+    recordCompletedStep(ctx.report, ctx.loopState, await executeManifestCommandAsync({
+      root: ctx.root, manifestPath: ctx.manifestPath, manifestSha256: ctx.initial.sha256,
+      command, env: ctx.env, execute: ctx.execute, now: ctx.deadline.now,
+      deadlineAtMs: ctx.deadline.deadlineAtMs, drainReserveMs: ctx.deadline.drainReserveMs,
+      terminateGraceMs: ctx.deadline.terminateGraceMs,
+    }));
+  }
+  return finalizeReportOutcome(ctx.report, ctx.loopState);
 }
 
 export function writeAcceptanceReport(root, report, directory, prefix) {

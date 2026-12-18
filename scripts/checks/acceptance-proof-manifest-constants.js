@@ -1,3 +1,11 @@
+import {
+  DEADLINE_EXHAUSTED_REASON,
+  DEFAULT_DRAIN_RESERVE_MS,
+  DEFAULT_TERMINATE_GRACE_MS,
+  DRAIN_RESERVE_MS_ENV,
+  PARENT_DEADLINE_AT_MS_ENV,
+} from '../predecessor-progress-constants.js';
+
 export const ACCEPTANCE_MANIFEST_SCHEMA_VERSION = 1;
 export const DEFAULT_ACCEPTANCE_MANIFEST =
   'test/manifests/project-hardening-proof-manifest.json';
@@ -41,4 +49,17 @@ export const ACCEPTANCE_PROOF = Object.freeze({
   FLAG_MANIFEST: '--manifest',
   FLAG_SCENARIO: '--scenario',
   FLAG_RECEIPT_DIR: '--receipt-dir',
+  PARENT_DEADLINE_AT_MS_ENV,
+  DRAIN_RESERVE_MS_ENV,
+  DEFAULT_DRAIN_RESERVE_MS,
+  DEFAULT_TERMINATE_GRACE_MS,
+  DEADLINE_EXHAUSTED_REASON,
+  DIAGNOSTIC_CLASS: Object.freeze({
+    THERMAL_HOLD: 'thermal-hold',
+    LOCK_WAIT: 'lock-wait',
+    LOST_TELEMETRY: 'lost-telemetry',
+    DEADLINE_DRAIN: 'deadline-drain',
+    TEST_FAILURE: 'test-failure',
+    UNKNOWN: 'unknown',
+  }),
 });

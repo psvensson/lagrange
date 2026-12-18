@@ -71,6 +71,13 @@ import {
   workerAdmission, workerLaneStdio,
 } from './test-dispatch-gate.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
+import {
+  DEADLINE_BUDGET_EXHAUSTED,
+  DEADLINE_EXIT_CODE,
+  DEFAULT_DRAIN_RESERVE_MS,
+  DRAIN_RESERVE_MS_ENV,
+  PARENT_DEADLINE_AT_MS_ENV,
+} from './predecessor-progress-constants.js';
 import {isDirectExecution} from './entrypoint-identity.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
@@ -447,7 +454,7 @@ function runnerOptions(options) {
 
 // A host's ceiling on any lane's workers: none unless the runner's own env
 // names one, and garbage is refused rather than read as no cap.
-function laneJobsCap(env) {
+export function laneJobsCap(env) {
   const value = env[LANE_JOBS_CAP_ENV];
   if (value === undefined) return NO_LANE_JOBS_CAP;
   if (typeof value !== 'string' || !regExpExec(LANE_JOBS_CAP_PATTERN, value)) {
@@ -596,8 +603,24 @@ function settleBatch(firstFailure, batch, failFast) {
     status: firstFailure === 0 ? batch.status : firstFailure};
 }
 
+const POSITIVE_DEADLINE_PATTERN = /^[1-9]\d*$/u;
+
+function parseDeadlineMs(env, key) {
+  const raw = env?.[key];
+  if (typeof raw !== 'string' || !regExpExec(POSITIVE_DEADLINE_PATTERN, raw)) return null;
+  return numberParseInt(raw, DECIMAL_RADIX);
+}
+
+function parentDeadlineExhausted(env, now) {
+  const deadlineAtMs = parseDeadlineMs(env, PARENT_DEADLINE_AT_MS_ENV);
+  if (deadlineAtMs === null) return false;
+  const reserveMs = parseDeadlineMs(env, DRAIN_RESERVE_MS_ENV) ?? DEFAULT_DRAIN_RESERVE_MS;
+  return now() + reserveMs >= deadlineAtMs;
+}
+
 export function runClassifiedTestFiles(inputFiles, options = {}) {
   const run = runnerOptions(options);
+  const now = typeof options.now === 'function' ? options.now : Date.now;
   const plan = planClassifiedTestFiles(run.root, inputFiles);
   const cap = laneJobsCap(run.env);
   const gateIntervalMs = parseDispatchGateIntervalMs(run.env) ??
@@ -608,6 +631,10 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
   run.write(`${formatPlannedLine(inputFiles.length)}${NEWLINE}`);
   let firstFailure = 0;
   for (let laneIndex = 0; laneIndex < plan.length; laneIndex += 1) {
+    if (parentDeadlineExhausted(run.env, now)) {
+      reportNotRun(plan, laneIndex, 0, run.write, DEADLINE_BUDGET_EXHAUSTED);
+      return firstFailure === 0 ? DEADLINE_EXIT_CODE : firstFailure;
+    }
     const lane = plan[laneIndex];
     const jobs = laneJobs(lane, cap);
     run.write(
@@ -615,6 +642,10 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
       `jobs=${jobs}${NEWLINE}`,
     );
     const admission = gate();
+    if (admission.decision === GATE_DECISION.PROCEED && parentDeadlineExhausted(run.env, now)) {
+      reportNotRun(plan, laneIndex, 0, run.write, DEADLINE_BUDGET_EXHAUSTED);
+      return firstFailure === 0 ? DEADLINE_EXIT_CODE : firstFailure;
+    }
     const checkThermal = !run.env[THERMAL_SKIP_ENV] &&
       admission.thermalOutcome === HEADROOM.OK;
     const outcome = admission.decision === GATE_DECISION.PROCEED ?

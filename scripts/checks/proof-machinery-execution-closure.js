@@ -76,6 +76,12 @@ const EXECUTION_CLOSURE_ROOTS = Object.freeze([
   CHECKOUT_PREPARATION,
   RESOURCE_CONSTANTS,
 ]);
+// Progress persistence was introduced in Step 3 Stage 1; include it in the
+// closure whenever present in the extracted base directory so older bases
+// remain readable while Stage 1+ bases enforce its byte-identical closure.
+const OPTIONAL_EXECUTION_CLOSURE_ROOTS = Object.freeze([
+  'scripts/predecessor-progress-retention.js',
+]);
 const SPAWNED_ROOT_PROPERTIES = Object.freeze({
   [CHECKOUT_PREPARATION]: 'producer',
   [RESOURCE_CONSTANTS]: 'fetchScript',
@@ -649,6 +655,9 @@ function collectExecutionClosure(directory) {
   if (!manifest.ok) return manifest;
   const visited = new Set();
   const queue = [...EXECUTION_CLOSURE_ROOTS];
+  for (const optionalRoot of OPTIONAL_EXECUTION_CLOSURE_ROOTS) {
+    if (fs.existsSync(path.join(realDirectory, optionalRoot))) queue.push(optionalRoot);
+  }
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
     const current = queue[cursor];
     if (visited.has(current)) continue;

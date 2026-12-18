@@ -42,6 +42,14 @@ import {
   predecessorExecutionClosureIdentical,
 } from './proof-machinery-execution-closure.js';
 import {canonicalizeDirectoryPath} from '../entrypoint-identity.js';
+import {
+  LIVE_PHASE_STATUS,
+  PREDECESSOR_PROGRESS_CAPABILITY,
+  PREDECESSOR_PROGRESS_CONSUME_ENABLED,
+  PREDECESSOR_PROGRESS_STAGE,
+} from '../predecessor-progress-constants.js';
+
+export {PREDECESSOR_PROGRESS_CONSUME_ENABLED, PREDECESSOR_PROGRESS_STAGE};
 
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const objectValues = Object.values;
@@ -97,6 +105,17 @@ const MODULE = Object.freeze({
   RUNNER: 'scripts/run-classified-test-files.js',
   REPORT: 'scripts/test-execution-report.js',
 });
+const PROGRESS_MODULE = 'scripts/predecessor-progress-retention.js';
+const PROGRESS_EXPORTS = Object.freeze([
+  'buildPredecessorProgressBinding',
+  'persistPredecessorProgress',
+  'updatePredecessorLivePhase',
+  'validatePredecessorProgress',
+  'loadPredecessorProgress',
+]);
+const LIVE_CHECK_NAME = 'movielens-3node';
+const PREDECESSOR_ROUTE = 'predecessor';
+const NO_PERSISTED_STATE = null;
 // The classified runner launches this leaf by its repository-relative path; the
 // predecessor's leaf runs instead of the candidate's.
 const LEAF_RUNNER = 'scripts/run-test-files.js';
@@ -178,7 +197,31 @@ async function importModules(directory) {
   }
   const missing = arrayFilter(REQUIRED_EXPORTS, ([relative, name]) =>
     typeof modules[relative][name] !== 'function');
-  return {modules, missing: arrayMap(missing, ([relative, name]) => `${relative} ${name}`)};
+  let progress = null;
+  const progressFile = path.join(directory, PROGRESS_MODULE);
+  if (fs.existsSync(progressFile)) {
+    try {
+      const loadedProgress = await import(pathToFileURL(progressFile).href);
+      const missingProgress = arrayFilter(
+        PROGRESS_EXPORTS, (name) => typeof loadedProgress[name] !== 'function',
+      );
+      if (missingProgress.length > 0) {
+        return {
+          modules,
+          progress: null,
+          missing: arrayMap(missingProgress, (name) => `${PROGRESS_MODULE} ${name}`),
+        };
+      }
+      progress = loadedProgress;
+    } catch (error) {
+      return {modules, progress: null, missing: [`${PROGRESS_MODULE} (${error.message})`]};
+    }
+  }
+  return {
+    modules,
+    progress,
+    missing: arrayMap(missing, ([relative, name]) => `${relative} ${name}`),
+  };
 }
 
 // The classified runner spawns its leaf by relative path from the checkout it
@@ -216,7 +259,7 @@ const isNonEmptyString = (value) => typeof value === 'string' && value.length > 
  * @return {Promise<{predecessor?: Object, problem?: string}>}
  */
 export async function predecessorIn({directory, root, base, changedPaths, vanishedPaths}) {
-  const {modules, missing} = await importModules(directory);
+  const {modules, progress, missing} = await importModules(directory);
   if (missing.length > 0) {
     return {problem: `${PROBLEM.NO_EXPORT} ${arrayJoin(missing, LIST_SEPARATOR)} (${base})`};
   }
@@ -228,6 +271,9 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
     base,
     directory,
     hasPlacedRunner,
+    hasProgressSupport: progress !== null,
+    progressCapability: progress ? PREDECESSOR_PROGRESS_CAPABILITY : null,
+    progress,
     plan: () => modules[MODULE.SELECTION].selectDailyProofPlan(
       {root, changedPaths, vanishedPaths}),
     planTestPaths: modules[MODULE.PLAN].planTestPaths,
@@ -251,21 +297,26 @@ export async function loadPredecessor({root, base, changedPaths, vanishedPaths})
   if (!base) return {problem: PROBLEM.NO_BASE};
   const directory = predecessorDirectory(root);
   const remove = () => fs.rmSync(directory, {recursive: true, force: true});
-  const failure = extract(root, base, directory);
-  const loaded = failure === null ?
-    await predecessorIn({directory, root, base, changedPaths, vanishedPaths}) :
-    {problem: `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(failure)}`};
-  let retained = null;
   try {
-    retained = loaded.problem ? null : retainedObligations({root, base});
+    const failure = extract(root, base, directory);
+    const loaded = failure === null ?
+      await predecessorIn({directory, root, base, changedPaths, vanishedPaths}) :
+      {problem: `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(failure)}`};
+    let retained = null;
+    try {
+      retained = loaded.problem ? null : retainedObligations({root, base});
+    } catch (error) {
+      loaded.problem = `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(error.message)}`;
+    }
+    if (loaded.problem) {
+      remove();
+      return {problem: loaded.problem};
+    }
+    return {predecessor: {...loaded.predecessor, retained, remove}};
   } catch (error) {
-    loaded.problem = `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(error.message)}`;
-  }
-  if (loaded.problem) {
     remove();
-    return {problem: loaded.problem};
+    throw error;
   }
-  return {predecessor: {...loaded.predecessor, retained, remove}};
 }
 
 function git(root, args) {
@@ -371,9 +422,51 @@ function executePredecessorTests(predecessor, tests, {checkoutRoot, checkout, sh
   return predecessor.runPlacedFiles(tests, {root: checkoutRoot, env});
 }
 
+function persistSettledPredecessorState({
+  predecessor, tests, checkoutRoot, checkout, sha, tree, sections, runLiveE2e,
+  nonTestObligations = {}, status, now, progressDirectory,
+}) {
+  const progress = predecessor?.progress;
+  if (!progress || !hasCleanCandidateCheckout(checkout, sha, tree)) return NO_PERSISTED_STATE;
+  const retained = predecessor?.retained?.required ?? [];
+  const liveChecks = runLiveE2e ? [LIVE_CHECK_NAME] : [];
+  const {binding, bindingDigest} = progress.buildPredecessorProgressBinding({
+    checkoutRoot,
+    baseSha: predecessor.base,
+    candidateSha: sha,
+    candidateTree: tree,
+    planned: tests,
+    retained,
+    liveChecks,
+    route: PREDECESSOR_ROUTE,
+  });
+  const persisted = progress.persistPredecessorProgress({
+    checkoutRoot,
+    sectionsFile: sections,
+    binding,
+    bindingDigest,
+    planned: tests,
+    retained,
+    nonTestObligations,
+    livePhase: {
+      required: runLiveE2e === true,
+      status: runLiveE2e === true ? LIVE_PHASE_STATUS.PENDING : LIVE_PHASE_STATUS.NOT_REQUIRED,
+    },
+    activeWorkers: [],
+    incomplete: status !== EXIT_SUCCESS,
+    terminationReason: status === EXIT_SUCCESS ? null : `exit-${status}`,
+    now: typeof now === 'function' ? now() : Date.now(),
+    directory: progressDirectory ?? null,
+  });
+  return persisted.ok ? {directory: persisted.directory, bindingDigest} : NO_PERSISTED_STATE;
+}
+
 // The predecessor's runner executes `tests` once; its report owner writes and
 // validates the report. The problems that refuse admission, none when admitted.
-function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say}) {
+function executeAndAdmit(predecessor, tests, {
+  checkoutRoot, reportRoot, sha, say, runLiveE2e = false, nonTestObligations = {},
+  now, progressDirectory = null,
+}) {
   const {report} = predecessor;
   const sections = report.openExecutionSections(
     path.resolve(reportRoot, report.EXECUTION_SECTIONS_PATH));
@@ -382,6 +475,10 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say
   const env = {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections};
   const status = executePredecessorTests(predecessor, tests,
     {checkoutRoot, checkout, sha, tree, env, say});
+  const persisted = persistSettledPredecessorState({
+    predecessor, tests, checkoutRoot, checkout, sha, tree, sections,
+    runLiveE2e, nonTestObligations, status, now, progressDirectory,
+  });
   const runs = report.readExecutionRuns(sections);
   const execution = report.buildExecutionReport({
     candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
@@ -395,9 +492,10 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say
     runs,
   });
   report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
-  return report.executionReportProblems(execution, {sha,
+  const problems = report.executionReportProblems(execution, {sha,
     tree, retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
     requiredFiles: tests, allowPlacement: true}).problems;
+  return {problems, persisted};
 }
 
 /**
@@ -430,7 +528,8 @@ export function selectPredecessorProof({predecessor, candidateTests}) {
  * @return {{status: number, tests: string[], runLiveE2e?: boolean}}
  */
 export function provePredecessor({predecessor, candidateTests, checkoutRoot, reportRoot,
-  sha, write = (line) => process.stdout.write(line), selected = null}) {
+  sha, write = (line) => process.stdout.write(line), selected = null, now = Date.now,
+  candidateRunLiveE2e = false, nonTestObligations = {}, progressDirectory = null}) {
   const say = (line) => write(`${LOG_PREFIX} ${line}${NEWLINE}`);
   const resolved = selected ?? selectPredecessorProof({predecessor, candidateTests});
   if (!resolved.ready) {
@@ -438,12 +537,23 @@ export function provePredecessor({predecessor, candidateTests, checkoutRoot, rep
     return {status: EXIT_FAILURE, tests: []};
   }
   const {tests, ownCount, retainedCount, runLiveE2e} = resolved;
+  const effectiveLive = candidateRunLiveE2e === true || runLiveE2e === true;
   say(`${TEXT.PLAN} ${predecessor.base}: ${tests.length} ${TEXT.UNION} ${ownCount}, ` +
     `${retainedCount} ${TEXT.RETAINED}`);
-  const problems = executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say});
+  const {problems, persisted} = executeAndAdmit(
+    predecessor, tests, {
+      checkoutRoot, reportRoot, sha, say, runLiveE2e: effectiveLive,
+      nonTestObligations, now, progressDirectory,
+    },
+  );
   for (const found of problems) say(`${PROBLEM.NOT_ADMITTED} ${found.code} ${found.detail}`);
   if (problems.length === 0) say(`${TEXT.ADMITTED} ${tests.length} test(s) at ${sha}`);
-  return {status: problems.length === 0 ? EXIT_SUCCESS : EXIT_FAILURE, tests, runLiveE2e};
+  return {
+    status: problems.length === 0 ? EXIT_SUCCESS : EXIT_FAILURE,
+    tests,
+    runLiveE2e,
+    ...(persisted ? {progressState: persisted} : {}),
+  };
 }
 
 export {TEXT as PROOF_MACHINERY_TEXT, predecessorExecutionClosureIdentical};

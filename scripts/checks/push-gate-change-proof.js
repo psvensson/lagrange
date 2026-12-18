@@ -36,8 +36,6 @@ import {
   appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
-  PACKAGE_LOCKFILE_PATH,
-  PACKAGE_MANIFEST_PATH,
   PROOF_MODE,
   PUSH_FULL_CORPUS_ENV,
   REFUSAL_RELEASE_PROOF_REQUIRED,
@@ -58,6 +56,11 @@ import {
   PROOF_MACHINERY_TEXT, loadPredecessor, proofMachineryChanges, provePredecessor,
   selectPredecessorProof,
 } from './proof-machinery.js';
+import {
+  buildEffectivePushProofPlan,
+  isDuplicationRequired,
+} from './push-gate-effective-plan.js';
+import {LIVE_PHASE_STATUS} from '../predecessor-progress-retention.js';
 import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
 import {continuedReportInput, executeWithContinuation} from '../test-execution-retention.js';
 import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
@@ -79,6 +82,7 @@ const root = path.resolve(
 const NEWLINE = '\n';
 const INDENT = '  ';
 const EXPLAIN_FLAG = '--explain';
+const PLAN_JSON_FLAG = '--plan-json';
 const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
   'Run npm run check:release and record the result.';
 const LOG_PREFIX = '[push-gate-change-proof]';
@@ -326,25 +330,11 @@ function treeIsCommit(sha, options = {}) {
     stringTrim(String(status.stdout || EMPTY_TEXT)) === EMPTY_TEXT;
 }
 
-const DUPLICATION_CONTRACT_PATTERN =
-  /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/run-static-audits)\.js$/u;
-
-function hasDuplicationContractChange(changedPaths) {
-  for (let index = 0; index < changedPaths.length; index += 1) {
-    if (DUPLICATION_CONTRACT_PATTERN.test(changedPaths[index])) return true;
-  }
-  return false;
-}
-
 // Full proof retains the whole-tree ratchet. Package, lockfile and duplication
 // contract edits can change the analyzer or its report provenance even on a
 // scoped test plan.
 function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
-  if (fullCorpus || arrayIncludes(changedPaths, PACKAGE_MANIFEST_PATH) ||
-      arrayIncludes(changedPaths, PACKAGE_LOCKFILE_PATH) ||
-      hasDuplicationContractChange(changedPaths)) {
-    return run();
-  }
+  if (isDuplicationRequired(fullCorpus, changedPaths)) return run();
   return EXIT_SUCCESS;
 }
 
@@ -468,7 +458,9 @@ function executeProof(ops) {
   }
   const proved = provePredecessor({predecessor: ops.predecessor,
     candidateTests: selectedPlanTestPaths(plan), checkoutRoot: ops.checkoutRoot,
-    reportRoot: ops.reportRoot, sha, write: ops.write, selected});
+    reportRoot: ops.reportRoot, sha, write: ops.write, selected, now: ops.now,
+    candidateRunLiveE2e: plan.runLiveE2e === true,
+    nonTestObligations: ops.nonTestObligations ?? {}});
   return {
     status: proved.status === EXIT_SUCCESS && fullCorpus ?
       reportedGateRun({checkoutRoot: ops.checkoutRoot, reportRoot: ops.reportRoot,
@@ -479,6 +471,7 @@ function executeProof(ops) {
     scope: {fullCorpus: false, plan: {...plan, runLiveE2e: plan.runLiveE2e === true ||
       proved.runLiveE2e === true, tests: arrayMap(proved.tests, (file) => ({path: file}))}},
     records: false,
+    progressState: proved.progressState ?? null,
   };
 }
 
@@ -512,11 +505,34 @@ export function runDecision(plan, decision, runners = {}) {
   const duplicationStatus = runRequiredDuplicationCheck(
     fullCorpus, plan.changedPaths, ops.runDuplication);
   if (duplicationStatus !== EXIT_SUCCESS) return duplicationStatus;
-  const executed = executeProof({...ops, fullCorpus, plan, sha, selected});
+  const executed = executeProof({
+    ...ops,
+    fullCorpus,
+    plan,
+    sha,
+    selected,
+    nonTestObligations: {
+      preparation: LIVE_PHASE_STATUS.PASSED,
+      duplication: LIVE_PHASE_STATUS.PASSED,
+    },
+  });
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
   if (executed.status !== EXIT_SUCCESS) return executed.status;
   const liveE2eStatus = runDecisionLiveE2e(executed.scope.plan, ops.runLiveE2e);
+  if (executed.progressState && ops.predecessor?.progress?.updatePredecessorLivePhase) {
+    ops.predecessor.progress.updatePredecessorLivePhase({
+      directory: executed.progressState.directory,
+      bindingDigest: executed.progressState.bindingDigest,
+      livePhase: {
+        required: executed.scope.plan.runLiveE2e === true,
+        status: executed.scope.plan.runLiveE2e === true ?
+          (liveE2eStatus === EXIT_SUCCESS ? LIVE_PHASE_STATUS.PASSED : LIVE_PHASE_STATUS.FAILED) :
+          LIVE_PHASE_STATUS.NOT_REQUIRED,
+      },
+      now: ops.now(),
+    });
+  }
   if (liveE2eStatus !== EXIT_SUCCESS) return liveE2eStatus;
   ops.writeScope({head: sha, ...executed.scope});
   if (executed.records) ops.record(sha, {reportRoot: ops.reportRoot});
@@ -605,12 +621,39 @@ function buildPushProofPlan(records) {
   });
 }
 
+async function emitMachinePlan({range, records, plan, decision}) {
+  const machinery = proofMachineryChanges(plan.changedPaths ?? []).length > 0;
+  const loaded = machinery && decision.mode !== PROOF_MODE.REFUSED ?
+    await loadPredecessor({root, base: range.base, changedPaths: semanticPaths(records),
+      vanishedPaths: vanishedPaths(records)}) : {};
+  try {
+    const effective = buildEffectivePushProofPlan({
+      root,
+      range,
+      plan,
+      decision,
+      predecessor: loaded.predecessor ?? null,
+      predecessorProblem: loaded.problem ?? null,
+      env: process.env,
+    });
+    process.stdout.write(`${JSON.stringify(effective, null, 2)}${NEWLINE}`);
+    process.exitCode = effective.exitCode;
+  } finally {
+    loaded.predecessor?.remove?.();
+  }
+}
+
 async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
+  const planJson = arrayIncludes(process.argv, PLAN_JSON_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
   const records = changedRecords({root, base: range.base});
   const plan = buildPushProofPlan(records);
   const decision = decidePushProof({plan, env: process.env});
+  if (planJson) {
+    await emitMachinePlan({range, records, plan, decision});
+    return;
+  }
   process.stdout.write(renderDecision(range, plan, decision));
   // Explanation inspects the decision without running its obligations.
   if (explain) return;

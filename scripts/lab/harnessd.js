@@ -10,6 +10,9 @@ const CLIENT = '.local/share/harnessd/native-work-v1/scripts/native-lab-work.mjs
 const HOSTS = 'hosts';
 const RUN = 'run';
 const SIGNAL = 'SIGTERM';
+const HARD_KILL = 'SIGKILL';
+const ABORT_KILL_GRACE_MS = 5000;
+const ESRCH = 'ESRCH';
 const SECONDS = 1000;
 const PROBE_SECONDS = 60;
 const BUNDLE_CHUNK = 64 * 1024;
@@ -41,11 +44,31 @@ function request(body, signal) {
       cwd: home, detached: true, stdio: CLIENT_STDIO,
       env: {HOME: home, PATH: CLIENT_PATH},
     });
-    const abort = () => child.kill(SIGNAL);
+    let killTimer = null;
+    const signalGroup = (sig) => {
+      if (!child.pid) return;
+      try {
+        process.kill(-child.pid, sig);
+      } catch (error) {
+        if (error?.code !== ESRCH && child.exitCode === null && child.signalCode === null) {
+          child.kill(sig);
+        }
+      }
+    };
+    const abort = () => {
+      signalGroup(SIGNAL);
+      if (killTimer === null) {
+        killTimer = setTimeout(() => signalGroup(HARD_KILL), ABORT_KILL_GRACE_MS);
+        killTimer.unref?.();
+      }
+    };
     const chunks = [];
     let bytes = 0;
     signal?.addEventListener(EVENT.ABORT, abort, {once: true});
-    child.once(EVENT.ERROR, reject);
+    child.once(EVENT.ERROR, (error) => {
+      if (killTimer !== null) clearTimeout(killTimer);
+      reject(error);
+    });
     child.stdin.once(EVENT.ERROR, reject);
     child.stdout.on(EVENT.DATA, (data) => {
       bytes += data.length;
@@ -53,6 +76,7 @@ function request(body, signal) {
       else chunks.push(data);
     });
     child.once(EVENT.CLOSE, (status) => {
+      if (killTimer !== null) clearTimeout(killTimer);
       signal?.removeEventListener(EVENT.ABORT, abort);
       if (status || status === null || bytes > OUTPUT_BOUND) return reject(new Error(BAD_RESPONSE));
       try {

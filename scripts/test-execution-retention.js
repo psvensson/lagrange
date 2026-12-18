@@ -63,14 +63,14 @@ const SIGNAL_EXIT_BASE = 128;
 
 // Files that decide and carry out a continuation; ranges changing one cannot use it.
 const CONTINUATION_OWNERS = Object.freeze([
-  'scripts/test-execution-thermal.js', 'scripts/lab/placement-batches.js',
+  'scripts/test-execution-thermal.js', 'scripts/lab/placement-batches.js', 'scripts/lab/placement-deadline-policy.js',
   'scripts/checks/wait-for-thermal-headroom.js', 'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
   'scripts/run-classified-test-files.js', 'scripts/test-execution-report.js',
   'scripts/test-execution-continuation.js', 'scripts/test-execution-retention.js',
   'scripts/test-execution-sections.js', 'scripts/test-execution-delta.js',
   'scripts/test-dispatch-gate.js', 'scripts/run-test-files.js', 'scripts/entrypoint-identity.js',
-  'scripts/test-retry-policy.js', 'scripts/release-proof-obligations.js',
-  'scripts/checks/push-gate-change-proof.js', 'scripts/checks/push-gate-corpus-worktree.js',
+  'scripts/test-retry-policy.js', 'scripts/predecessor-progress-retention.js', 'scripts/predecessor-progress-binding.js', 'scripts/predecessor-progress-constants.js', 'scripts/release-proof-obligations.js',
+  'scripts/checks/push-gate-change-proof.js', 'scripts/checks/push-gate-effective-plan.js', 'scripts/checks/push-gate-corpus-worktree.js',
   'scripts/checks/proof-machinery.js', 'scripts/lab/placement-execution-report-relay.js',
   'scripts/lab/placement-worker.js', 'scripts/publish-head.js',
   'scripts/checks/local-corpus-observation.js', 'scripts/checks/local-corpus-execution.js',
