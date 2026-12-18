@@ -103,6 +103,7 @@ const TEMPLATE_SEED_SCRIPTS = Object.freeze([
   'scripts/run-test-files.js',
   'scripts/lab/probe.js',
   'scripts/lab/placement-worker.js',
+  'scripts/lab/placement-subreaper.py',
   'scripts/checks/wait-for-thermal-headroom.js',
   'scripts/checks/thermal-watchdog.js',
   'scripts/checks/census-pre-kill-flush.js',
