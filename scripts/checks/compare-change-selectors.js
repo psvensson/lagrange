@@ -114,8 +114,7 @@ const EVALUATION_MODE = Object.freeze({
   HISTORICAL_RECONSTRUCTION: 'historical-sealed-graph-reconstruction',
 });
 const RANGE_SOURCE = Object.freeze({
-  ACTUAL_PUSH_RANGES: 'actual-push-ranges',
-  FIRST_PARENT_COMMITS: 'first-parent-commits',
+  ACTUAL_PUSH_RANGES: 'actual-push-ranges', FIRST_PARENT_COMMITS: 'first-parent-commits',
 });
 const RANGE_SOURCE_DETAIL = Object.freeze({
   EXPLICIT_PUSH_RANGES: 'explicit-push-ranges',
@@ -123,15 +122,13 @@ const RANGE_SOURCE_DETAIL = Object.freeze({
   GIT_FIRST_PARENT_LOG: 'git-first-parent-log',
 });
 const MISSING_RANGE_REASON = Object.freeze({
-  INVALID_SHA: 'invalid-sha',
-  BASE_COMMIT_UNRESOLVABLE: 'base-commit-unresolvable',
+  INVALID_SHA: 'invalid-sha', BASE_COMMIT_UNRESOLVABLE: 'base-commit-unresolvable',
   HEAD_COMMIT_UNRESOLVABLE: 'head-commit-unresolvable',
-  GIT_DIFF_UNAVAILABLE: 'git-diff-unavailable',
-  INSUFFICIENT_HISTORY: 'insufficient-history',
+  GIT_DIFF_UNAVAILABLE: 'git-diff-unavailable', INSUFFICIENT_HISTORY: 'insufficient-history',
+  MALFORMED_PUBLISH_RECEIPT: 'malformed-publish-receipt',
 });
-const RECONSTRUCTION_STATUS = Object.freeze({
-  UNAVAILABLE: 'unavailable',
-});
+const RECEIPT_STATUS = Object.freeze({VALID: 'valid', IGNORED: 'ignored', MALFORMED: 'malformed'});
+const RECONSTRUCTION_STATUS = Object.freeze({UNAVAILABLE: 'unavailable'});
 
 function gitLines(root, args) {
   const result = spawnGit(args, {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
@@ -442,20 +439,34 @@ function resolvePublishReceiptsDir(root, explicitDir) {
   return path.join(path.resolve(root, commonDir), PUBLISH_RECEIPTS_DIR);
 }
 
-function readPublishReceiptCandidate(filePath) {
+function parseReceiptJson(filePath) {
   try {
-    const rec = jsonParse(fs.readFileSync(filePath, UTF8));
-    if (!rec || typeof rec !== 'object' || rec.remoteRef !== MAIN_REMOTE_REF) return null;
-    if (!isValidFullSha(rec.remoteBefore) || !isValidFullSha(rec.remoteAfter) ||
-        rec.remoteBefore === rec.remoteAfter) return null;
-    return {
+    return {ok: true, value: jsonParse(fs.readFileSync(filePath, UTF8))};
+  } catch (error) {
+    return {ok: false, error: error?.message || ''};
+  }
+}
+
+function readPublishReceiptCandidate(filePath) {
+  const file = path.basename(filePath);
+  const parsed = parseReceiptJson(filePath);
+  const rec = parsed.ok && parsed.value && typeof parsed.value === 'object' &&
+    !Array.isArray(parsed.value) ? parsed.value : null;
+  const validShas = Boolean(
+    rec && isValidFullSha(rec.remoteBefore) && isValidFullSha(rec.remoteAfter),
+  );
+  const status = !rec ? RECEIPT_STATUS.MALFORMED :
+    rec.remoteRef !== MAIN_REMOTE_REF ? RECEIPT_STATUS.IGNORED :
+      !validShas ? RECEIPT_STATUS.MALFORMED :
+        rec.remoteBefore === rec.remoteAfter ? RECEIPT_STATUS.IGNORED : RECEIPT_STATUS.VALID;
+  return status !== RECEIPT_STATUS.VALID ? {status, file} : {
+    status,
+    range: {
       baseSha: rec.remoteBefore, headSha: rec.remoteAfter,
       publishedAt: typeof rec.publishedAt === 'string' ? rec.publishedAt : null,
       label: typeof rec.head === 'string' ? stringSlice(rec.head, 0, SHORT_SHA_LEN) : null,
-    };
-  } catch {
-    return null;
-  }
+    },
+  };
 }
 
 function compareReceiptsDesc(left, right) {
@@ -467,15 +478,20 @@ function compareReceiptsDesc(left, right) {
 
 function loadLocalPublishPushRanges({root, ref, pushCount, publishReceiptsDir}) {
   const dir = resolvePublishReceiptsDir(root, publishReceiptsDir);
-  if (!dir || !fs.existsSync(dir)) return [];
+  if (!dir || !fs.existsSync(dir)) return {candidates: [], malformedReceipts: []};
   const lineage = new Set(gitLines(root, [...GIT_REV_LIST_LINEAGE_ARGS, ref]) || []);
-  if (lineage.size === 0) return [];
+  if (lineage.size === 0) return {candidates: [], malformedReceipts: []};
   const candidates = [];
+  const malformedReceipts = [];
   for (const name of fs.readdirSync(dir)) {
     if (!stringEndsWith(name, JSON_SUFFIX)) continue;
     const parsed = readPublishReceiptCandidate(path.join(dir, name));
-    if (parsed && lineage.has(parsed.headSha)) candidates.push(parsed);
+    if (parsed.status === RECEIPT_STATUS.MALFORMED) malformedReceipts.push(parsed.file);
+    else if (parsed.status === RECEIPT_STATUS.VALID && lineage.has(parsed.range.headSha)) {
+      candidates.push(parsed.range);
+    }
   }
+  arraySort(malformedReceipts);
   arraySort(candidates, compareReceiptsDesc);
   const seen = new Set();
   const deduped = [];
@@ -485,7 +501,7 @@ function loadLocalPublishPushRanges({root, ref, pushCount, publishReceiptsDir}) 
     seen.add(key);
     deduped.push(candidates[index]);
   }
-  return deduped;
+  return {candidates: deduped, malformedReceipts};
 }
 
 function loadFirstParentCommitRanges({root, ref, pushCount}) {
@@ -506,8 +522,10 @@ function loadFirstParentCommitRanges({root, ref, pushCount}) {
   return ranges;
 }
 
-function rangeSelection(rangeSource, rangeSourceDetail, requested, candidates) {
-  return {rangeSource, rangeSourceDetail, requested, candidates};
+function rangeSelection(
+  rangeSource, rangeSourceDetail, requested, candidates, malformedReceipts = [],
+) {
+  return {rangeSource, rangeSourceDetail, requested, candidates, malformedReceipts};
 }
 
 function resolveCandidateRanges({
@@ -526,10 +544,10 @@ function resolveCandidateRanges({
     const receipts = loadLocalPublishPushRanges({
       root, ref, pushCount: effectiveCount, publishReceiptsDir,
     });
-    if (receipts.length > 0) {
+    if (receipts.candidates.length > 0 || receipts.malformedReceipts.length > 0) {
       return rangeSelection(
         RANGE_SOURCE.ACTUAL_PUSH_RANGES, RANGE_SOURCE_DETAIL.LOCAL_PUBLISH_RECEIPTS,
-        effectiveCount, receipts,
+        effectiveCount, receipts.candidates, receipts.malformedReceipts,
       );
     }
   }
@@ -541,11 +559,10 @@ function resolveCandidateRanges({
 
 function missingRangeRecord(index, candidate, reason) {
   return {
-    index,
+    index, reason,
     baseSha: typeof candidate?.baseSha === 'string' ? candidate.baseSha : null,
     headSha: typeof candidate?.headSha === 'string' ? candidate.headSha : null,
     label: typeof candidate?.label === 'string' ? candidate.label : null,
-    reason,
   };
 }
 
@@ -621,7 +638,8 @@ function comparePushRanges({
     root, ref, pushCount, pushRanges, publishReceiptsDir, useFirstParentCommits,
   });
   const entries = [];
-  const missingRanges = [];
+  const missingRanges = arrayMap(resolved.malformedReceipts, (file) =>
+    missingRangeRecord(null, {label: file}, MISSING_RANGE_REASON.MALFORMED_PUBLISH_RECEIPT));
   const totals = {
     baseline: 0, proposed: 0, baselineMs: 0, proposedMs: 0, removed: 0, commits: 0,
   };
@@ -662,23 +680,16 @@ function comparePushRanges({
 function buildHistoricalReconstructionSection(rangeSummary) {
   const missingRanges = [
     ...arrayMap(rangeSummary.entries, (entry) => ({
-      baseSha: entry.fullBaseSha,
-      headSha: entry.fullHeadSha,
+      baseSha: entry.fullBaseSha, headSha: entry.fullHeadSha,
       reason: HISTORICAL_RECONSTRUCTION_UNAVAILABLE_REASON,
     })),
-    ...arrayMap(rangeSummary.missingRanges, (entry) => ({
-      baseSha: entry.baseSha,
-      headSha: entry.headSha,
-      reason: entry.reason,
-    })),
+    ...arrayMap(rangeSummary.missingRanges, ({baseSha, headSha, reason}) =>
+      ({baseSha, headSha, reason})),
   ];
   return {
-    mode: EVALUATION_MODE.HISTORICAL_RECONSTRUCTION,
-    available: false,
-    status: RECONSTRUCTION_STATUS.UNAVAILABLE,
-    reason: HISTORICAL_RECONSTRUCTION_UNAVAILABLE_REASON,
-    evaluatedRanges: 0,
-    missingRanges,
+    mode: EVALUATION_MODE.HISTORICAL_RECONSTRUCTION, available: false,
+    status: RECONSTRUCTION_STATUS.UNAVAILABLE, reason: HISTORICAL_RECONSTRUCTION_UNAVAILABLE_REASON,
+    evaluatedRanges: 0, missingRanges,
   };
 }
 

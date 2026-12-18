@@ -17,7 +17,8 @@ import {
   readNightlyConvergenceProbes, recordNightlyConvergenceProbes,
 } from '../../scripts/lab/nightly-execution.js';
 import {
-  planNightlyCatchUp, runNightlyCatchUp, runNightlyCatchUpCli, runNightlyControllerCatchUp,
+  planNightlyCatchUp, probeNightlyWorkerStates, runNightlyCatchUp, runNightlyCatchUpCli,
+  runNightlyControllerCatchUp,
 } from '../../scripts/lab/nightly-catchup.js';
 import {
   classifyNightlyObservationExecution, retryNightlyDelivery,
@@ -1220,14 +1221,14 @@ test('finding 6 & 9: date traversal refused before fs access, untrusted approval
     if (process.platform !== 'linux') return;
     const fx = makeFixture(t);
     const workers = makeFleet();
-    const states = healthyStates(workers);
-    // Finding 6: path traversal and invalid calendar dates rejected before touching filesystem.
+    const catchUpBase = {
+      directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
+      approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
+      mainSha: () => SHA_A, workers, workerStates: healthyStates(workers),
+    };
     for (const badDate of ['../escape', '../../etc', '2026-02-31']) {
       await assert.rejects(() => runNightlyCatchUp({
-        directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
-        approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
-        targetDate: badDate, now: () => new Date('2026-12-18T01:00:00.000Z'),
-        mainSha: () => SHA_A, workers, workerStates: states,
+        ...catchUpBase, targetDate: badDate, now: () => new Date('2026-12-18T01:00:00.000Z'),
       }), {code: 'invalid-nightly-catchup-date'});
       assert.throws(() => recordNightlyConvergenceProbes({
         directory: fx.observations, date: badDate, sha: SHA_A,
@@ -1242,35 +1243,24 @@ test('finding 6 & 9: date traversal refused before fs access, untrusted approval
     // Finding 9a: untrusted world-writable approval file rethrows instead of silent refusal.
     fs.chmodSync(fx.approval, 0o666);
     await assert.rejects(() => runNightlyCatchUp({
-      directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
-      approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
-      now: () => new Date('2026-12-18T01:00:00.000Z'), mainSha: () => SHA_A,
-      workers, workerStates: states,
+      ...catchUpBase, now: () => new Date('2026-12-18T01:00:00.000Z'),
     }), /nightly-admission-file-untrusted/u);
     fs.chmodSync(fx.approval, 0o600);
 
     // Finding 9b: dead-PID stale lockfile is recovered while live-PID lockfile stays contended.
     const lockFile = path.join(fx.locks, '2026-12-18.catchup.lock');
-    fs.writeFileSync(lockFile, JSON.stringify({
-      pid: process.pid, date: '2026-12-18', acquiredAt: '2026-12-18T00:01:00.000Z',
+    const writeLock = (pid) => fs.writeFileSync(lockFile, JSON.stringify({
+      pid, date: '2026-12-18', acquiredAt: '2026-12-18T00:01:00.000Z',
     }) + '\n', {mode: 0o600});
+    writeLock(process.pid);
     const liveContended = await runNightlyCatchUp({
-      directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
-      approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
-      now: () => new Date('2026-12-18T01:00:00.000Z'), mainSha: () => SHA_A,
-      workers, workerStates: states,
+      ...catchUpBase, now: () => new Date('2026-12-18T01:00:00.000Z'),
     });
     assert.equal(liveContended.decision, NIGHTLY_CATCHUP_DECISION.REFUSED);
     assert.equal(liveContended.reason, NIGHTLY_CATCHUP_REASON.LOCK_CONTENDED);
-
-    fs.writeFileSync(lockFile, JSON.stringify({
-      pid: 99999999, date: '2026-12-18', acquiredAt: '2026-12-18T00:01:00.000Z',
-    }) + '\n', {mode: 0o600});
+    writeLock(99999999);
     const recovered = await runNightlyCatchUp({
-      directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
-      approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
-      now: () => new Date('2026-12-18T01:05:00.000Z'), mainSha: () => SHA_A,
-      workers, workerStates: states,
+      ...catchUpBase, now: () => new Date('2026-12-18T01:05:00.000Z'),
     });
     assert.equal(recovered.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
     assert.equal(recovered.admitted, true);
@@ -1281,12 +1271,9 @@ test('finding 6 & 9: date traversal refused before fs access, untrusted approval
       directory: fx.observations, date: '2026-12-18', sha: SHA_A,
       observedAt: '2026-12-18T01:10:00.000Z', ownerUid: fx.uid, repoRoot: REPO_ROOT,
       probes: [{
-        path: EXPECTED_PROBES[0],
-        disposition: CONVERGENCE_PROBE_DISPOSITION.FAILED,
+        path: EXPECTED_PROBES[0], disposition: CONVERGENCE_PROBE_DISPOSITION.FAILED,
         reason: 'probe failed Authorization: Bearer super-secret-reason-token',
-        elapsedMs: 100,
-        attempts: 1,
-        firstFailure: null,
+        elapsedMs: 100, attempts: 1, firstFailure: null,
       }],
     });
     assert.doesNotMatch(savedProbes.probes[0].reason, /super-secret-reason-token/u);
@@ -1298,9 +1285,8 @@ const V045_SUBJECT_SHA = '9e176795ea91807c12f60d754b3c494dcbb94485';
 
 function seedRealV045TagIntoRepo(repo, oid, refName) {
   const raw = execGit(['-C', REPO_ROOT, 'cat-file', 'tag', oid], {encoding: 'utf8'});
-  const writtenOid = execGit(['-C', repo, 'hash-object', '-t', 'tag', '-w', '--stdin'], {
-    input: raw, encoding: 'utf8',
-  }).trim();
+  const writtenOid = execGit(['-C', repo, 'hash-object', '-t', 'tag', '-w', '--stdin'],
+    {input: raw, encoding: 'utf8'}).trim();
   execGit(['-C', repo, 'update-ref', refName, writtenOid]);
   return writtenOid;
 }
@@ -1314,13 +1300,11 @@ test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean
     execGit(['init', '-q', '-b', 'main', repo]);
     const cleanSha = commitInRepo(repo, 'src/clean.js', 'export const ok = 1;\n',
       '2026-12-14T00:00:00Z', 'earlier clean commit');
-    const corpusOid = seedRealV045TagIntoRepo(
-      repo, V045_CORPUS_TAG_OID, `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${V045_SUBJECT_SHA}`,
-    );
-    seedRealV045TagIntoRepo(
-      repo, V045_RELEASE_TAG_OID, `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${V045_SUBJECT_SHA}`,
-    );
+    const corpusRef = `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${V045_SUBJECT_SHA}`;
+    const releaseRef = `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${V045_SUBJECT_SHA}`;
+    const corpusOid = seedRealV045TagIntoRepo(repo, V045_CORPUS_TAG_OID, corpusRef);
     assert.equal(corpusOid, V045_CORPUS_TAG_OID);
+    seedRealV045TagIntoRepo(repo, V045_RELEASE_TAG_OID, releaseRef);
 
     // Real v0.4.5 pair alone: lastCleanProof MUST stay unknown/null while lastQualifiedProof advances.
     const v045Only = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
@@ -1334,8 +1318,7 @@ test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean
 
     // With an earlier truly clean proof, v0.4.5 still NEVER advances lastCleanProof.
     writeCanonicalProofTag(repo, {
-      proofId: PROOF.CORPUS_FULL,
-      sha: cleanSha,
+      proofId: PROOF.CORPUS_FULL, sha: cleanSha,
       receipt: buildReceipt({
         proofId: PROOF.CORPUS_FULL, sha: cleanSha, completedAt: '2026-12-14T06:00:00.000Z',
       }),
@@ -1346,16 +1329,11 @@ test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean
     assert.equal(withEarlierClean.lastQualifiedProofSha, V045_SUBJECT_SHA);
 
     // Incomplete citation history (v0.4.5 release tag without its cited corpus tag): never advances clean!
-    const incompleteRepo = path.join(fx.root, 'v045-missing-citation');
-    fs.mkdirSync(incompleteRepo);
-    execGit(['init', '-q', '-b', 'main', incompleteRepo]);
-    seedRealV045TagIntoRepo(
-      incompleteRepo, V045_RELEASE_TAG_OID,
-      `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${V045_SUBJECT_SHA}`,
-    );
-    const incomplete = summarizeProofFreshness({
-      now, repoRoot: incompleteRepo, readGitProofs: true,
-    });
+    const incRepo = path.join(fx.root, 'v045-missing-citation');
+    fs.mkdirSync(incRepo);
+    execGit(['init', '-q', '-b', 'main', incRepo]);
+    seedRealV045TagIntoRepo(incRepo, V045_RELEASE_TAG_OID, releaseRef);
+    const incomplete = summarizeProofFreshness({now, repoRoot: incRepo, readGitProofs: true});
     assert.equal(incomplete.lastCleanProofSha, null);
     assert.equal(incomplete.lastCleanProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
     assert.equal(incomplete.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
@@ -1383,13 +1361,13 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     execGit(['init', '-q', '-b', 'main', repo]);
     const baseSha = commitInRepo(repo, 'test/shards/convergence-probes.txt', probeShard,
       '2026-12-16T00:00:00Z', 'base');
-    const cliArgs = [
-      '--repo', repo, '--lookback', '2',
-      '--admissions', fx.admissions, '--observations', fx.observations, '--custody', fx.custody,
-    ];
-    const uidOverrides = {
-      now, admissionUid: fx.uid, observerUid: fx.uid, evidenceUid: fx.uid,
-    };
+    const cliArgs = ['--repo', repo, '--lookback', '2',
+      '--admissions', fx.admissions, '--observations', fx.observations, '--custody', fx.custody];
+    const uidOverrides = {now, admissionUid: fx.uid, observerUid: fx.uid, evidenceUid: fx.uid};
+    const corpusTag = (completedAt, extra = {}) => writeCanonicalProofTag(repo, {
+      proofId: PROOF.CORPUS_FULL, sha: baseSha,
+      receipt: {...buildReceipt({proofId: PROOF.CORPUS_FULL, sha: baseSha, completedAt}), ...extra},
+    });
 
     // No proof tags yet: state=unknown, hasBehavioralChanges=null (NOT false!), earlyWarning NOT suppressed.
     const noProofs = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
@@ -1398,18 +1376,22 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     assert.equal(noProofs.report.outstandingChanges.reason,
       NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_BASE_PROOF);
     assert.equal(noProofs.report.earlyWarning, true);
-    assert.equal(noProofs.report.earlyWarningReason,
-      NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY);
+    assert.equal(noProofs.report.earlyWarningReason, NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY);
     assert.match(noProofs.output, /outstandingChanges=unknown\(missing-base-proof-sha\)/u);
 
-    // Add clean proof at HEAD: CLI resolves HEAD + Git proof by default -> known, hasBehavioralChanges=false.
-    writeCanonicalProofTag(repo, {
-      proofId: PROOF.CORPUS_FULL,
-      sha: baseSha,
-      receipt: buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: baseSha, completedAt: '2026-12-18T06:00:00.000Z',
-      }),
+    // Qualified-only proof at HEAD (zero clean proofs): MUST NOT silence earlyWarning!
+    corpusTag('2026-12-18T05:00:00.000Z', {
+      outcome: NIGHTLY_PROOF_OUTCOME_CLEAN, execution: {summary: {passedOnRetry: 1}},
     });
+    const qualOnly = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
+    assert.equal(qualOnly.report.proofFreshness.lastCleanProofSha, null);
+    assert.equal(qualOnly.report.proofFreshness.lastQualifiedProofSha, baseSha);
+    assert.equal(qualOnly.report.outstandingChanges.state, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(qualOnly.report.earlyWarning, true);
+    assert.equal(qualOnly.report.earlyWarningReason, NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY);
+
+    // Add clean proof at HEAD: CLI resolves HEAD + Git proof by default -> known, hasBehavioralChanges=false.
+    corpusTag('2026-12-18T06:00:00.000Z');
     const atCleanHead = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
     assert.equal(atCleanHead.report.outstandingChanges.state, NIGHTLY_FRESHNESS_STATE.KNOWN);
     assert.equal(atCleanHead.report.outstandingChanges.hasBehavioralChanges, false);
@@ -1418,8 +1400,7 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     assert.match(atCleanHead.output, /outstandingChanges=known\(behavioral=false,paths=0\)/u);
 
     // Behavioral commit >24h old triggers 24h warning; 2 missed closed nights keep investigation escalation.
-    commitInRepo(repo, 'src/engine.js', 'export const v = 2;\n',
-      '2026-12-17T06:00:00Z', 'behavioral change >24h');
+    commitInRepo(repo, 'src/engine.js', 'export const v = 2;\n', '2026-12-17T06:00:00Z', 'old');
     const staleCli = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
     assert.equal(staleCli.report.outstandingChanges.hasBehavioralChanges, true);
     assert.equal(staleCli.report.earlyWarning, true);
@@ -1428,60 +1409,82 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     assert.equal(staleCli.report.investigationRequired, true);
   });
 
-test('item 4.3: controller-wired catch-up entrypoint handles window wake, double invocation, cutoff refusal, and slept-through midnight',
+test('item 4.3: controller-wired catch-up probes workers by default and enforces window, double-call, cutoff, and slept-through rules',
   async (t) => {
     if (process.platform !== 'linux') return;
     const fx = makeFixture(t);
     const workers = makeFleet();
     const states = healthyStates(workers);
     const dispatched = [];
+    const cliFlags = ['--json', '--admissions', fx.admissions, '--observations', fx.observations,
+      '--locks', fx.locks, '--approval', fx.approval];
     const baseOpts = {
       directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
       approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
-      mainSha: () => SHA_A, readWorkers: () => workers, workerStates: states,
-      dispatch: async ({admission}) => {
-        dispatched.push({date: admission.date, sha: admission.sha});
-      },
+      mainSha: () => SHA_A, readWorkers: () => workers,
+      dispatch: async ({admission}) => dispatched.push({date: admission.date, sha: admission.sha}),
     };
-
-    // 1. Wake inside approved window (00:05 Stockholm on 2026-12-18) admits & dispatches once.
-    const wake = await runNightlyControllerCatchUp({
-      ...baseOpts, now: () => new Date('2026-12-17T23:05:00.000Z'),
+    const wireProbe = (replyFor) => (input) => probeNightlyWorkerStates({
+      ...input, runSsh: async (worker, reqJson) => replyFor(worker, JSON.parse(reqJson)),
     });
-    assert.equal(wake.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
-    assert.equal(wake.admitted, true);
-    assert.equal(wake.executed, true);
+    const at = (iso) => () => new Date(iso);
+
+    // 0. Unreachable workers via SSH inspect probe fail closed with missing-telemetry (no synthetic workerStates).
+    const unreachable = await runNightlyCatchUpCli(cliFlags, {
+      ...baseOpts, now: at('2026-12-17T23:05:00.000Z'),
+      probeWorkerStates: wireProbe(() => ({status: 255, stdout: ''})),
+    });
+    assert.equal(unreachable.exitCode, 1);
+    assert.equal(unreachable.result.decision, NIGHTLY_CATCHUP_DECISION.REFUSED);
+    assert.equal(unreachable.result.reason, NIGHTLY_CATCHUP_REASON.MISSING_TELEMETRY);
+    assert.equal(dispatched.length, 0);
+
+    // 1. Healthy SSH inspect probe admits & dispatches once inside approved window (00:05 Stockholm).
+    let probeCalls = 0;
+    const healthyProbe = wireProbe((_worker, request) => ({
+      status: 0,
+      stdout: JSON.stringify({
+        schema: 'nightly-lab-worker/1', eligible: (probeCalls += 1) > 0,
+        cleanup: {outcome: 'complete', reason: 'resources-released'},
+        request, observedAt: '2026-12-17T23:05:01.000Z',
+      }),
+    }));
+    const wake = await runNightlyCatchUpCli(cliFlags, {
+      ...baseOpts, now: at('2026-12-17T23:05:00.000Z'), probeWorkerStates: healthyProbe,
+    });
+    assert.equal(wake.exitCode, 0);
+    assert.equal(wake.result.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
+    assert.equal(wake.result.admitted, true);
+    assert.equal(wake.result.executed, true);
+    assert.equal(probeCalls, 1);
+    assert.equal(wake.result.plan.missingTelemetryWorkers.length, 4);
     assert.deepEqual(dispatched, [{date: '2026-12-18', sha: SHA_A}]);
 
-    // 2. Double invocation via CLI in the same window prevents duplicate admission & dispatch.
-    const dup = await runNightlyCatchUpCli(
-      ['--json', '--admissions', fx.admissions, '--observations', fx.observations,
-        '--locks', fx.locks, '--approval', fx.approval],
-      {...baseOpts, now: () => new Date('2026-12-18T00:30:00.000Z')},
-    );
+    // 2. Double invocation via CLI prevents duplicate admission, dispatch, and redundant probing.
+    const dup = await runNightlyCatchUpCli(cliFlags, {
+      ...baseOpts, now: at('2026-12-18T00:30:00.000Z'), probeWorkerStates: healthyProbe,
+    });
     assert.equal(dup.exitCode, 0);
     assert.equal(dup.result.decision, NIGHTLY_CATCHUP_DECISION.VALID_REUSE);
     assert.equal(dup.result.reason, NIGHTLY_CATCHUP_REASON.ALREADY_ADMITTED);
     assert.equal(dup.result.duplicatePrevented, true);
+    assert.equal(probeCalls, 1);
     assert.equal(dispatched.length, 1);
 
-    // 3. Refusal after 06:00 Stockholm cutoff on next day: exit 1, zero admissions, zero dispatches.
+    // 3. Refusal after 06:00 Stockholm cutoff on next day: exit 1, zero admissions/dispatches.
     const afterCutoff = await runNightlyCatchUpCli([], {
-      ...baseOpts, now: () => new Date('2026-12-19T05:05:00.000Z'),
+      ...baseOpts, now: at('2026-12-19T05:05:00.000Z'), workerStates: states,
     });
     assert.equal(afterCutoff.exitCode, 1);
     assert.equal(afterCutoff.result.decision, NIGHTLY_CATCHUP_DECISION.REFUSED);
     assert.equal(afterCutoff.result.reason, NIGHTLY_CATCHUP_REASON.WINDOW_CLOSED);
     assert.equal(fs.existsSync(path.join(fx.admissions, '2026-12-19.json')), false);
-    assert.equal(dispatched.length, 1);
 
     // 4. Slept-through midnight (wakes 03:30 Stockholm on 2026-12-20): admits & dispatches once.
     const slept = await runNightlyControllerCatchUp({
-      ...baseOpts, now: () => new Date('2026-12-20T02:30:00.000Z'),
+      ...baseOpts, now: at('2026-12-20T02:30:00.000Z'), workerStates: states,
     });
     assert.equal(slept.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
     assert.equal(slept.reason, NIGHTLY_CATCHUP_REASON.SLEPT_THROUGH_MIDNIGHT);
-    assert.equal(slept.admitted, true);
-    assert.equal(dispatched.length, 2);
-    assert.deepEqual(dispatched[1], {date: '2026-12-20', sha: SHA_A});
+    assert.deepEqual(dispatched, [{date: '2026-12-18', sha: SHA_A}, {date: '2026-12-20', sha: SHA_A}]);
   });

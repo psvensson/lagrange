@@ -13,6 +13,7 @@
  *   and concurrent catch-up calls produce at most one admission and reuse
  *   already-completed evidence.
  */
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -27,7 +28,8 @@ import {
   NIGHTLY_UNSTAFFED_REASON, readNightlyObservation,
 } from '../nightly-lab-observation.js';
 import {requestNightlyDispatch} from './nightly-dispatch.js';
-import {nightlyDeadline, readNightlyWorkers} from './nightly-worker-config.js';
+import {workerResult} from './nightly-execution.js';
+import {nightlyDeadline, nightlySshArgs, readNightlyWorkers} from './nightly-worker-config.js';
 import {THERMAL_STATE} from '../checks/wait-for-thermal-headroom.js';
 import {
   NIGHTLY_CATCHUP_DECISION, NIGHTLY_CATCHUP_LOCK_SUFFIX, NIGHTLY_CATCHUP_PLAN_SCHEMA,
@@ -57,21 +59,29 @@ const LOCK_MAX_BYTES = 512;
 const INVALID_DATE_ERROR = 'invalid-nightly-catchup-date';
 const CANONICAL_MAIN_UNAVAILABLE_MESSAGE = 'nightly-admission-canonical-main-unavailable';
 const CLI_FLAG = Object.freeze({
-  JSON: '--json',
-  ADMISSIONS: '--admissions',
-  OBSERVATIONS: '--observations',
-  LOCKS: '--locks',
-  APPROVAL: '--approval',
-  DATE: '--date',
+  JSON: '--json', ADMISSIONS: '--admissions', OBSERVATIONS: '--observations',
+  LOCKS: '--locks', APPROVAL: '--approval', DATE: '--date',
 });
 const JSON_INDENT = 2;
 const EXIT_SUCCESS = 0;
 const EXIT_REFUSED = 1;
+const SSH_PROBE = Object.freeze({
+  BIN: '/usr/bin/ssh',
+  ENV: Object.freeze({PATH: '/usr/bin:/bin', HOME: '/nonexistent'}),
+  CWD: '/',
+  STDIO: Object.freeze(['pipe', 'pipe', 'ignore']),
+  OPERATION: 'inspect',
+  PHASES: Object.freeze(['corpus', 'static', 'models']),
+  TIMEOUT_MS: 15_000,
+  OUTPUT_LIMIT: 65_536,
+  KILL: 'SIGKILL',
+  BUSY_REASON: 'worker-busy',
+  THERMAL_REASON: 'worker-thermal',
+  DATA: 'data', ERROR: 'error', CLOSE: 'close',
+});
+const EMPTY_STRING = '';
 const WORKER_READINESS = Object.freeze({
-  ELIGIBLE: 'eligible',
-  BUSY: 'busy',
-  MISSING_TELEMETRY: 'missing-telemetry',
-  HOT: 'hot',
+  ELIGIBLE: 'eligible', BUSY: 'busy', MISSING_TELEMETRY: 'missing-telemetry', HOT: 'hot',
 });
 const PRESENT_KIND = 'present';
 const ABSENT_KIND = 'absent';
@@ -161,6 +171,7 @@ function classifyWorkerReadiness(worker, workerStates) {
   if (!observed || typeof observed !== 'object') return WORKER_READINESS.MISSING_TELEMETRY;
   if (observed.reachable === false) return WORKER_READINESS.MISSING_TELEMETRY;
   if (observed.busy === true) return WORKER_READINESS.BUSY;
+  if (observed.inspectedEligible === true) return WORKER_READINESS.ELIGIBLE;
   const telemetry = observed.telemetry;
   if (!telemetry || typeof telemetry !== 'object') return WORKER_READINESS.MISSING_TELEMETRY;
   if (telemetry.state === THERMAL_STATE.HOLD) return WORKER_READINESS.HOT;
@@ -303,6 +314,7 @@ const CATCHUP_PLAN_DEFAULTS = Object.freeze({
   requiredRoles: NIGHTLY_EXECUTION_PHASES,
   physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
   workerStates: null,
+  probeWorkerStates: null,
   requireFullStaff: false,
   requireCompleteTelemetry: false,
   proofFreshness: null,
@@ -526,48 +538,24 @@ function buildCatchUpResult({
   duplicatePrevented,
 }) {
   return {
-    schema: NIGHTLY_CATCHUP_RESULT_SCHEMA,
-    decision,
-    reason,
-    date,
-    sha,
-    plan,
-    admission,
-    observation,
-    admitted,
-    executed,
-    duplicatePrevented,
+    schema: NIGHTLY_CATCHUP_RESULT_SCHEMA, decision, reason, date, sha, plan,
+    admission, observation, admitted, executed, duplicatePrevented,
     paidCloudExecutionStarted: false,
   };
 }
 
 const CATCHUP_RUNNER_DEFAULTS = Object.freeze({
-  directory: NIGHTLY_ADMISSIONS_DIRECTORY,
-  observationsDirectory: NIGHTLY_OBSERVATIONS_DIRECTORY,
-  lockDirectory: null,
-  approval: APPROVAL_PATH,
-  approvalUid: 0,
-  now: () => new Date(),
-  targetDate: null,
-  mainSha: canonicalMainSha,
-  workers: Object.freeze([]),
-  requiredRoles: NIGHTLY_EXECUTION_PHASES,
-  physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
-  workerStates: null,
-  requireFullStaff: false,
-  requireCompleteTelemetry: false,
-  proofFreshness: null,
-  observe: null,
+  directory: NIGHTLY_ADMISSIONS_DIRECTORY, observationsDirectory: NIGHTLY_OBSERVATIONS_DIRECTORY,
+  lockDirectory: null, approval: APPROVAL_PATH, approvalUid: 0, now: () => new Date(),
+  targetDate: null, mainSha: canonicalMainSha, workers: Object.freeze([]),
+  requiredRoles: NIGHTLY_EXECUTION_PHASES, physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
+  workerStates: null, probeWorkerStates: null, requireFullStaff: false,
+  requireCompleteTelemetry: false, proofFreshness: null, observe: null,
 });
 
 function catchUpRunnerOptions(options) {
   const uid = process.getuid();
-  const merged = {
-    ...CATCHUP_RUNNER_DEFAULTS,
-    ownerUid: uid,
-    observerUid: uid,
-    ...options,
-  };
+  const merged = {...CATCHUP_RUNNER_DEFAULTS, ownerUid: uid, observerUid: uid, ...options};
   return {...merged, lockDirectory: merged.lockDirectory ?? merged.directory};
 }
 
@@ -592,6 +580,87 @@ function contendedLockResult(opts, date) {
   });
 }
 
+const INSPECT_REFUSAL_STATES = Object.freeze({
+  [SSH_PROBE.BUSY_REASON]: Object.freeze({reachable: true, busy: true, telemetry: null}),
+  [SSH_PROBE.THERMAL_REASON]: Object.freeze({
+    reachable: true, busy: false, telemetry: Object.freeze({state: THERMAL_STATE.HOLD}),
+  }),
+});
+
+function inspectResultToWorkerState(parsed) {
+  if (parsed?.eligible === true) {
+    return {reachable: true, busy: false, inspectedEligible: true, observedAt: parsed.observedAt};
+  }
+  const mapped = INSPECT_REFUSAL_STATES[parsed?.verdict?.reason];
+  return mapped ?? {reachable: false, telemetry: null};
+}
+
+function defaultRunSshInspect(worker, requestJson, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(SSH_PROBE.BIN, nightlySshArgs(worker), {
+      env: SSH_PROBE.ENV, cwd: SSH_PROBE.CWD, stdio: SSH_PROBE.STDIO,
+      timeout: timeoutMs, killSignal: SSH_PROBE.KILL,
+    });
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      const stdout = bytes <= SSH_PROBE.OUTPUT_LIMIT ?
+        Buffer.concat(chunks).toString(UTF8) : EMPTY_STRING;
+      resolve({status, stdout});
+    };
+    child.stdout.on(SSH_PROBE.DATA, (chunk) => {
+      bytes += chunk.length;
+      if (bytes <= SSH_PROBE.OUTPUT_LIMIT) chunks.push(chunk);
+      else child.kill(SSH_PROBE.KILL);
+    });
+    child.stdin.on(SSH_PROBE.ERROR, () => {});
+    child.once(SSH_PROBE.ERROR, () => finish(null));
+    child.once(SSH_PROBE.CLOSE, (status) => finish(status));
+    child.stdin.end(requestJson);
+  });
+}
+
+/**
+ * Probe commissioned nightly workers using the canonical SSH `inspect` wire
+ * protocol (`nightlySshArgs` + `workerResult`), failing closed whenever any
+ * worker cannot be verified.
+ * @param {Object} input
+ * @return {Promise<Object>}
+ */
+export async function probeNightlyWorkerStates({
+  workers, date, sha, now, deadline, runSsh = defaultRunSshInspect,
+}) {
+  if (!Array.isArray(workers) || workers.length === 0) return {};
+  const startedMs = toInstantDate(now).getTime();
+  if (!isValidSha(sha) || startedMs >= deadline) return {};
+  const admittedAt = new Date(startedMs).toISOString();
+  const timeoutMs = Math.min(SSH_PROBE.TIMEOUT_MS, Math.max(1, deadline - startedMs));
+  const entries = await Promise.all(workers.map(async (worker) => {
+    const phase = Array.isArray(worker?.roles) ?
+      worker.roles.find((role) => SSH_PROBE.PHASES.includes(role)) : null;
+    if (!phase) return [worker.name, {reachable: false, telemetry: null}];
+    const request = {
+      date, sha, files: [], phase, operation: SSH_PROBE.OPERATION, worker: worker.name,
+    };
+    const {status, stdout} = await runSsh(worker, JSON.stringify(request) + NEWLINE, timeoutMs);
+    return [worker.name, inspectResultToWorkerState(
+      workerResult(stdout, status, request, admittedAt, deadline),
+    )];
+  }));
+  return Object.fromEntries(entries);
+}
+
+async function resolveProbedWorkerStates(probe, input) {
+  try {
+    return readResult(PRESENT_KIND, await probe(input));
+  } catch (error) {
+    return {kind: ABSENT_KIND, value: null, error: error?.message || EMPTY_STRING};
+  }
+}
+
 async function executeLockedCatchUp(opts, clock, current, today, date) {
   const existing = readOptionalAdmission(opts.directory, date, opts.ownerUid);
   const existingObservation = existing.kind === PRESENT_KIND ?
@@ -603,11 +672,18 @@ async function executeLockedCatchUp(opts, clock, current, today, date) {
   const approvedSha = needsSourceCheck ?
     readOptionalApprovedSha(opts.approval, opts.approvalUid).value : null;
   const canonicalMain = needsSourceCheck ? readOptionalMainSha(opts.mainSha).value : null;
+  const needsProbe = needsSourceCheck && opts.workerStates === null &&
+    typeof opts.probeWorkerStates === 'function' &&
+    isValidSha(approvedSha) && approvedSha === canonicalMain &&
+    Array.isArray(opts.workers) && opts.workers.length > 0;
+  const probed = needsProbe ? await resolveProbedWorkerStates(opts.probeWorkerStates, {
+    workers: opts.workers, date, sha: approvedSha, now: current, deadline: nightlyDeadline(date),
+  }) : readResult(PRESENT_KIND, opts.workerStates);
   const plan = planNightlyCatchUp({
     now: current, targetDate: date, existingAdmission: existing.value, existingObservation,
     approvedSha, canonicalMainSha: canonicalMain, workers: opts.workers,
     requiredRoles: opts.requiredRoles, physicalHostsRequired: opts.physicalHostsRequired,
-    workerStates: opts.workerStates, requireFullStaff: opts.requireFullStaff,
+    workerStates: probed.value, requireFullStaff: opts.requireFullStaff,
     requireCompleteTelemetry: opts.requireCompleteTelemetry, proofFreshness: opts.proofFreshness,
   });
   if (plan.decision !== NIGHTLY_CATCHUP_DECISION.ADMIT) {
@@ -667,6 +743,7 @@ export async function runNightlyCatchUp(options = {}) {
 export async function runNightlyControllerCatchUp(options = {}) {
   const {
     readWorkers = readNightlyWorkers,
+    probeWorkerStates = probeNightlyWorkerStates,
     dispatch = ({admission}) => requestNightlyDispatch(admission),
     workers = null,
     ...rest
@@ -675,6 +752,7 @@ export async function runNightlyControllerCatchUp(options = {}) {
   return runNightlyCatchUp({
     ...rest,
     workers: commissionedWorkers,
+    probeWorkerStates,
     observe: async ({admission, plan, now}) => (await dispatch({admission, plan, now})) ?? null,
   });
 }

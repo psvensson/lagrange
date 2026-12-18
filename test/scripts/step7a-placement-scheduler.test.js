@@ -19,7 +19,7 @@ import {
   simulateAssignedShards,
 } from '../../scripts/lab/placement-scheduler.js';
 import {
-  placeTestFiles, placementScript, planLabSplit, runPlacedTestFiles,
+  PLACEMENT_EXIT, placeTestFiles, placementScript, planLabSplit, runPlacedTestFiles,
 } from '../../scripts/lab/probe.js';
 
 const CONTROLLER = {name: '(controller)', controller: true, speed: 1, cores: 20, memKiB: 32e6};
@@ -329,7 +329,8 @@ test('preflight fails closed on missing/unknown facts and refuses oversized nati
       },
     ).done;
     assert.equal(remoteCalls, 0, 'oversized delta never invokes remote Harnessd');
-    assert.equal(outcome.status, 1);
+    assert.equal(outcome.status, PLACEMENT_EXIT.SETUP);
+    assert.equal(outcome.preDispatchRefusal, true);
     assert.equal(outcome.reason, `Harnessd native preflight refused: ${PREFLIGHT_REASON.BUNDLE_TOO_LARGE}`);
     assert.equal(fs.existsSync(bundlePath), false, 'temporary bundle cleaned up on refusal');
   });
@@ -479,3 +480,27 @@ test('batch-aware scheduler beats legacy assignment on multi-batch makespan and 
     assert.ok(proposedSim.simulatedMakespanMs <= legacySim.simulatedMakespanMs,
       `proposed simulated makespan (${proposedSim.simulatedMakespanMs}ms) must not exceed legacy (${legacySim.simulatedMakespanMs}ms)`);
   });
+
+test('unused busy hosts report 0ms and are excluded from predicted and simulated makespan', () => {
+  const busyTier1 = labHost('busy-tier1', 1.2, {tier: 1, waitMs: 180_000});
+  const costs = [{file: 'test/ten-sec.test.js', ms: 10_000, jobs: 1, lane: 'exclusive'}];
+  assert.equal(estimateShardWallMs(busyTier1, [], {jobsOn, coldSetupMs: 25_000}), 0);
+
+  const {shards, refused} = assignShardsBySchedule(costs, [CONTROLLER, busyTier1], {
+    fits: () => true, jobsOn, coldSetupMs: 25_000,
+  });
+  assert.deepEqual(refused, []);
+  const unusedShard = shards.find((s) => s.machine.name === 'busy-tier1');
+  assert.equal(unusedShard.files.length, 0);
+  assert.equal(unusedShard.loadMs, 0);
+
+  const sim = simulateAssignedShards(
+    shards, new Map(costs.map((c) => [c.file, c])), {jobsOn, coldSetupMs: 25_000},
+  );
+  assert.equal(sim.predictedMakespanMs, 10_000);
+  assert.equal(sim.simulatedMakespanMs, 10_000);
+  const unusedRow = sim.perHost.find((h) => h.name === 'busy-tier1');
+  assert.deepEqual(unusedRow, {
+    name: 'busy-tier1', fileCount: 0, batchCount: 0, predictedMs: 0, simulatedMs: 0,
+  });
+});

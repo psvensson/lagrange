@@ -1,6 +1,7 @@
-import {discoverNative, nativeShard, workspaceLinks} from './harnessd.js';
+import {discoverNative, nativeShard, refreshNativeMachine, workspaceLinks} from './harnessd.js';
 import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} from './placement-deadline-policy.js';
-import {finishLocally, needsController, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
+import {collectShardRequirements as shardReqs, finishLocally, needsController,
+  refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
 import {
   assignShardsBySchedule as scheduleShards, costsForPlannedLanes, effectiveFileMs as costMs,
   effectiveSpeedForCost as costSpeed, estimateShardWallMs as shardWallMs,
@@ -1499,15 +1500,14 @@ function reportHostBusy(name, lines, write) {
 function startShard(shard, {deps, sha, forward, costs, executionReportFile, env, now}) {
   const budget = alignedShardDeadlineMs({baseDeadlineMs: deadlineFor(shard), env, now});
   if (!budget.allowed) {
-    return {
-      done: Promise.resolve({status: DEADLINE_EXIT_CODE, reason: budget.reason, log: EMPTY}),
-      abort: () => {},
-    };
+    return {done: Promise.resolve({status: DEADLINE_EXIT_CODE, reason: budget.reason, log: EMPTY}),
+      abort: () => {}};
   }
-  const lanes = costs.filter((cost) => shard.files.includes(cost.file)).map((cost) => cost.lane);
-  return deps.runRemote(shard, {sha, deadlineMs: budget.deadlineMs, forward,
-    ...executionReportOption(executionReportFile),
-    holder: {purpose: labTestPurpose(lanes), expectedMs: shard.loadMs}});
+  const matched = costs.filter((cost) => shard.files.includes(cost.file));
+  const requiredTools = shard.requires ?? shardReqs(matched);
+  const holder = {purpose: labTestPurpose(matched.map((c) => c.lane)), expectedMs: shard.loadMs};
+  return deps.runRemote({...shard, requires: requiredTools}, {sha, deadlineMs: budget.deadlineMs,
+    forward, now, requiredTools, ...executionReportOption(executionReportFile), holder});
 }
 
 // The next ready host for files whose host refused them.
@@ -1517,7 +1517,7 @@ function nextHostFor(files, {machines, tried, costs}) {
     .find((one) => priced.every((cost) => fits(one, cost)));
   if (!machine) return null;
   const loadMs = shardWallMs(machine, priced, {jobsOn, coldSetupMs: PLACEMENT_REMOTE_SETUP_MS});
-  return {machine, files, loadMs};
+  return {machine, files, loadMs, requires: shardReqs(priced)};
 }
 
 // Whether a lab host refused its shard as busy or too hot; null if it ran.
@@ -1542,7 +1542,7 @@ async function followShard(shard, run, context) {
     hostRefusal(shard, outcome, started, context.write) : null;
   if (!refusal) {
     const setup = isConfirmedWorkerClosed(outcome) && !started &&
-      outcome.status === PLACEMENT_EXIT.SETUP;
+      (outcome.status === PLACEMENT_EXIT.SETUP || outcome.preDispatchRefusal === true);
     return [{shard, outcome, setup}];
   }
   const ran = {shard: {...shard, files: shard.files.filter((file) => !unreported.includes(file))},
@@ -1632,7 +1632,7 @@ export async function runPlacedTestFiles(files, deps) {
     appendExecutionSection(executionReportFile, {kind: SECTION_KIND.GATE, placed: true});
   }
   const context = {deps, sha, env, now: deps.now, forward: forwardedPolicy(env, checkBase), costs,
-    write, executionReportFile, machines: fleet.machines, ready: new Set(),
+    write, executionReportFile, machines: fleet.machines, ready: new Set(), refreshed: new Map(),
     tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
   return drainPlacement([...remote, ...shards.filter((s) => s.machine.controller)], context);
 }
@@ -1662,8 +1662,8 @@ async function drainPlacement(shards, context) {
       retired = status !== 0;
       return !retired;
     }
-    if (!shard.machine.target && context.ready.has(shard.machine.name)) {
-      shard.machine = {...shard.machine, repoHead: context.sha};
+    if (context.ready.has(shard.machine.name)) {
+      shard.machine = await refreshNativeMachine(shard.machine, context);
     }
     const worker = await startShard(shard, context);
     context.runs.push(worker);
@@ -2725,8 +2725,7 @@ export function formatLabController({assignments, controller}) {
     `${controller.reserve ? CONTROLLER_ROLE_TEXT.UNFIT : EMPTY}`;
 }
 
-// A lab machine's estimate for a share, as its shard announces it and waits
-// for the lock: its setup, then its files' cost scaled by its speed.
+// A lab machine's share estimate: setup plus lane-sequential file wall time.
 function labShareEstimateMs(machine, lanes, costOf) {
   return shardWallMs({...machine, waitMs: 0}, costsForPlannedLanes(lanes, costOf),
     {jobsOn, coldSetupMs: PLACEMENT_REMOTE_SETUP_MS});
@@ -2829,12 +2828,12 @@ function startLabShare({machine, lanes}, {commit, deps, forward, results, execut
     return {machine, files, lines,
       run: deps.runLocalChild(files, {onLine, checkBase: forward.checkBase})};
   }
+  const requires = shardReqs(costsForPlannedLanes(lanes, costOf));
   const loadMs = labShareEstimateMs(machine, lanes, costOf);
-  const run = deps.runRemote({machine, files}, {sha: commit.sha, gitRoot: commit.gitRoot,
-    deadlineMs: deadlineFor({loadMs}), forward, results, onLine,
-    ...executionReportOption(executionReportFile),
-    holder: {purpose: labTestPurpose(lanes.map((lane) => lane.resourceClass)),
-      expectedMs: loadMs}});
+  const holder = {purpose: labTestPurpose(lanes.map((l) => l.resourceClass)), expectedMs: loadMs};
+  const run = deps.runRemote({machine, files, requires}, {sha: commit.sha, gitRoot: commit.gitRoot,
+    deadlineMs: deadlineFor({loadMs}), forward, results, onLine, requiredTools: requires,
+    ...executionReportOption(executionReportFile), holder});
   return {machine, files, lines, run};
 }
 

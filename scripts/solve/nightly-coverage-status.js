@@ -268,7 +268,7 @@ export function readNightlyCoverageStatus(options = {}) {
     now: nowDate, proofReceipts: opts.proofReceipts, repoRoot: opts.repoRoot,
     readGitProofs: opts.readGitProofs, git: opts.git,
   });
-  const baseProofSha = proofFreshness.lastCleanProofSha ?? proofFreshness.lastQualifiedProofSha;
+  const baseProofSha = proofFreshness.lastCleanProofSha;
   const outstandingChanges = summarizeOutstandingChanges({
     repoRoot: opts.repoRoot, baseProofSha, headSha: opts.headSha,
     changedCommits: opts.changedCommits, changedPaths: opts.changedPaths,

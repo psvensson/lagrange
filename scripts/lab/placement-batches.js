@@ -37,6 +37,17 @@ function needsController(file) {
   return SENSITIVE.has(file);
 }
 
+function collectShardRequirements(fileCosts) {
+  const required = new Set();
+  for (const cost of fileCosts) {
+    if (!Array.isArray(cost?.requires)) continue;
+    for (const item of cost.requires) {
+      if (typeof item === 'string' && item.length > 0) required.add(item);
+    }
+  }
+  return [...required].sort();
+}
+
 function splitPlan(shards, costs, setupMs, jobsOn) {
   const batches = [];
   for (const {machine, files} of shards) {
@@ -48,7 +59,7 @@ function splitPlan(shards, costs, setupMs, jobsOn) {
   function assign(machine, files) {
     const fileCosts = files.map((file) => costs.get(file) ?? {file, jobs: 1, unknown: true});
     const loadMs = estimateShardWallMs(machine, fileCosts, {jobsOn, coldSetupMs: setupMs});
-    return {machine, files, loadMs};
+    return {machine, files, loadMs, requires: collectShardRequirements(fileCosts)};
   }
   return {batches, assign};
 }
@@ -78,4 +89,7 @@ async function runBatches({shards, costs, fits, jobsOn, setupMs, run, cancelled}
   return batches.flatMap((batch) => batch.files);
 }
 
-export {finishLocally, needsController, refusedForHeat, runBatches, workerStarted};
+export {
+  collectShardRequirements, finishLocally, needsController, refusedForHeat, runBatches,
+  workerStarted,
+};

@@ -818,6 +818,30 @@ test('Step 4.6b: compareChangeSelectors supports multi-commit push ranges, repor
   assert.equal(fromReceipts.currentGraphProjection.ranges.totalCommitsSpanned, 3);
   assert.equal(fromReceipts.currentGraphProjection.ranges.missingRanges[0].reason, 'insufficient-history');
 
+  // 2b. Corrupted / malformed .json receipts in publish-receipts/ are surfaced in missingRanges, never swallowed.
+  fs.writeFileSync(path.join(receiptsDir, 'corrupt.json'), '{not-valid-json');
+  fs.writeFileSync(path.join(receiptsDir, 'bad-sha.json'), JSON.stringify({
+    remoteRef: 'refs/heads/main', remoteBefore: 'invalid', remoteAfter: c3,
+  }));
+  const withMalformed = compareChangeSelectors({root: dir, pushCount: 1, ref: 'HEAD'});
+  assert.equal(withMalformed.currentGraphProjection.ranges.evaluated, 1);
+  assert.deepEqual(
+    withMalformed.currentGraphProjection.ranges.missingRanges.map(
+      (entry) => ({label: entry.label, reason: entry.reason}),
+    ),
+    [
+      {label: 'bad-sha.json', reason: 'malformed-publish-receipt'},
+      {label: 'corrupt.json', reason: 'malformed-publish-receipt'},
+    ],
+  );
+  fs.rmSync(path.join(receiptsDir, `${c3}.json`));
+  const onlyMalformed = compareChangeSelectors({root: dir, pushCount: 1, ref: 'HEAD'});
+  assert.equal(onlyMalformed.currentGraphProjection.ranges.rangeSource, 'actual-push-ranges');
+  assert.equal(onlyMalformed.currentGraphProjection.ranges.evaluated, 0);
+  assert.ok(onlyMalformed.currentGraphProjection.ranges.missingRanges.some(
+    (entry) => entry.label === 'corrupt.json' && entry.reason === 'malformed-publish-receipt',
+  ));
+
   // 3. Without publish receipts (or with useFirstParentCommits), explicitly labels first-parent-commits.
   fs.rmSync(receiptsDir, {recursive: true, force: true});
   const firstParent = compareChangeSelectors({root: dir, pushCount: 3, ref: 'HEAD'});

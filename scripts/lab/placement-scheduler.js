@@ -109,9 +109,7 @@ function estimateShardWallMs(machine, fileCosts, options) {
   } = options;
   const resolvedWarm = resolveWarmSetupMs(coldSetupMs, warmSetupMs);
   const waitMs = machine.controller ? ZERO : (machine.waitMs ?? ZERO);
-  if (fileCosts.length === ZERO) {
-    return waitMs + resolveBatchSetupMs(machine, ZERO, coldSetupMs, resolvedWarm);
-  }
+  if (fileCosts.length === ZERO) return ZERO;
   if (machine.controller) {
     return batchWallMs(machine, fileCosts, jobsOn, options);
   }
@@ -126,7 +124,7 @@ function estimateShardWallMs(machine, fileCosts, options) {
   return totalMs;
 }
 
-function createShardState(machine, coldSetupMs, warmSetupMs) {
+function createShardState(machine) {
   const waitMs = machine.controller ? ZERO : (machine.waitMs ?? ZERO);
   return {
     machine,
@@ -137,7 +135,7 @@ function createShardState(machine, coldSetupMs, warmSetupMs) {
     currentBatchLanes: new Map(),
     currentBatchWallMs: ZERO,
     batchIndex: ZERO,
-    loadMs: waitMs + resolveBatchSetupMs(machine, ZERO, coldSetupMs, warmSetupMs),
+    loadMs: ZERO,
   };
 }
 
@@ -245,7 +243,7 @@ function assignShardsBySchedule(costs, machines, options) {
     unknownUncertainty = DEFAULT_UNKNOWN_UNCERTAINTY,
   } = options;
   const resolvedWarm = resolveWarmSetupMs(coldSetupMs, warmSetupMs);
-  const states = machines.map((machine) => createShardState(machine, coldSetupMs, resolvedWarm));
+  const states = machines.map((machine) => createShardState(machine));
   const weight = (cost) => effectiveFileMs(cost, {unknownFileMs, unknownUncertainty}) /
     Math.max(MIN_JOBS, cost.jobs || MIN_JOBS);
   const ordered = [...costs].sort((left, right) =>
@@ -271,7 +269,7 @@ function assignShardsBySchedule(costs, machines, options) {
   const shards = states.map((state) => ({
     machine: state.machine,
     files: state.files,
-    loadMs: state.loadMs,
+    loadMs: state.files.length === ZERO ? ZERO : state.loadMs,
   }));
   return {shards, refused};
 }
@@ -341,6 +339,16 @@ function simulateAssignedShards(shards, costByFile, options) {
   let simulatedMakespanMs = ZERO;
   for (const shard of shards) {
     const machine = shard.machine;
+    if (shard.files.length === ZERO) {
+      perHost.push({
+        name: machine.name,
+        fileCount: ZERO,
+        batchCount: ZERO,
+        predictedMs: ZERO,
+        simulatedMs: ZERO,
+      });
+      continue;
+    }
     const waitMs = machine.controller ? ZERO : (machine.waitMs ?? ZERO);
     let simulatedMs = waitMs;
     const batches = machine.controller ?

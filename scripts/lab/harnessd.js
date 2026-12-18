@@ -41,6 +41,7 @@ const CLIENT_STDIO = ['pipe', 'pipe', 'inherit'];
 const CLIENT_PATH = '/usr/bin:/bin';
 const EVENT = Object.freeze({ABORT: 'abort', ERROR: 'error', CLOSE: 'close', DATA: 'data'});
 const PLACEMENT_LOG_PARENT = 'test-output/placement';
+const PREFLIGHT_SETUP_EXIT = 97;
 const PREFLIGHT_REFUSED = 'Harnessd native preflight refused';
 const REASON_SEP = ', ';
 const BUNDLE_HASH = 'sha256';
@@ -118,16 +119,17 @@ async function discoverNative({state, root, requirement, discoverFleet, localPro
   const nodes = [...targets.keys()].map((name) => ({...state.nodes[name], name, ssh: name}));
   const stop = new AbortController();
   const abort = () => stop.abort();
-  const probe = async (input) => {
+  const runProbe = async (input, signal) => {
     if (!input.sshTarget) return localProbe(input);
     const target = targets.get(input.sshTarget);
     const argv = [SHELL, COMMAND, script, SHELL, input.repoPath, input.nodeMajor];
-    const result = await call({op: RUN, target, argv, timeoutSeconds: PROBE_SECONDS}, stop.signal);
+    const result = await call({op: RUN, target, argv, timeoutSeconds: PROBE_SECONDS}, signal);
     if (result.status !== 0) throw new Error(result.errors || BAD_RESPONSE);
     const cap = parse(result.log);
     if (!cap.bootId) throw new Error(BAD_RESPONSE);
     return cap;
   };
+  const probe = (input) => runProbe(input, stop.signal);
   for (const name of SIGNALS) process.on(name, abort);
   let fleet;
   try {
@@ -153,6 +155,11 @@ async function discoverNative({state, root, requirement, discoverFleet, localPro
     target: targets.get(machine.name),
     readiness: fleetByName.get(machine.name)?.readiness ?? null,
     requirement: pinnedRequirement,
+    refreshTelemetry: targets.has(machine.name) ? () => runProbe({
+      sshTarget: machine.name,
+      repoPath: machine.repoPath,
+      nodeMajor: machine.nodeMajor,
+    }) : null,
   }))};
 }
 
@@ -294,6 +301,42 @@ function deriveNativePreflightInput(shard, options, {root, bundleBytes}) {
   };
 }
 
+function isValidRefreshedCapability(refreshed, machine, options) {
+  if (!refreshed || typeof refreshed !== 'object') return false;
+  if (!nonEmptyText(refreshed.bootId) || refreshed.bootId !== machine?.capability?.bootId) {
+    return false;
+  }
+  return isTelemetryFresh({...machine, capability: {...machine.capability, ...refreshed}}, options);
+}
+
+async function probeTelemetrySafely(refresh, machine) {
+  try {
+    return {ok: true, capability: await refresh(machine)};
+  } catch (error) {
+    return {ok: false, error: error?.message || BAD_RESPONSE};
+  }
+}
+
+async function refreshNativeMachine(machine, context) {
+  if (!machine?.target) return {...machine, repoHead: context.sha};
+  const cached = context.refreshed?.get(machine.name);
+  const current = cached ? {...machine, capability: cached} : machine;
+  const timeOptions = {now: context.now, maxTelemetryAgeMs: context.maxTelemetryAgeMs};
+  if (isTelemetryFresh(current, timeOptions)) return current;
+  const refresh = context.deps?.refreshTelemetry ?? current.refreshTelemetry;
+  if (typeof refresh !== 'function') return current;
+  const probed = await probeTelemetrySafely(refresh, current);
+  if (!probed.ok || !isValidRefreshedCapability(probed.capability, current, timeOptions)) {
+    const bootChanged = probed.ok && nonEmptyText(probed.capability?.bootId) &&
+      probed.capability.bootId !== current.capability?.bootId;
+    const bootId = bootChanged ? EMPTY : current.capability?.bootId;
+    return {...current, capability: {...current.capability, bootId, probedAt: Number.NaN}};
+  }
+  const merged = {...current.capability, ...probed.capability};
+  context.refreshed?.set(machine.name, merged);
+  return {...current, capability: merged};
+}
+
 function nativeShard(shard, options, {root, script, bundleFor, args, call = request}) {
   const controller = new AbortController();
   const {machine, files} = shard;
@@ -309,7 +352,14 @@ function nativeShard(shard, options, {root, script, bundleFor, args, call = requ
         deriveNativePreflightInput(shard, options, {root, bundleBytes}),
       );
       if (!preflight.ok) {
-        throw new Error(`${PREFLIGHT_REFUSED}: ${preflight.reasons.join(REASON_SEP)}`);
+        return {
+          status: PREFLIGHT_SETUP_EXIT,
+          reason: `${PREFLIGHT_REFUSED}: ${preflight.reasons.join(REASON_SEP)}`,
+          log: EMPTY,
+          preDispatchRefusal: true,
+          confirmedClosed: true,
+          preflightReasons: preflight.reasons,
+        };
       }
       bundle = file ? fs.readFileSync(file) : Buffer.alloc(0);
     } finally {
@@ -373,4 +423,4 @@ function workspaceLinks(marker) {
   return [...LINKS, `cat > "$list" <<'${marker}'`];
 }
 
-export {discoverNative, nativeShard, workspaceLinks};
+export {discoverNative, nativeShard, refreshNativeMachine, workspaceLinks};

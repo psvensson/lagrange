@@ -5,12 +5,15 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {estimateFileCosts} from '../../scripts/run-classified-test-files.js';
 import {discoverNative, nativeShard} from '../../scripts/lab/harnessd.js';
+import {runBatches} from '../../scripts/lab/placement-batches.js';
 import {
   DEFAULT_MAX_TELEMETRY_AGE_MS,
   NATIVE_MAX_BUNDLE_BYTES,
   PREFLIGHT_REASON,
 } from '../../scripts/lab/placement-scheduler.js';
-import {placementMachines, placementScript, runPlacedTestFiles} from '../../scripts/lab/probe.js';
+import {
+  PLACEMENT_EXIT, placementMachines, placementScript, runPlacedTestFiles,
+} from '../../scripts/lab/probe.js';
 import {fakeInventory} from './test-placement-fixtures.js';
 
 const sha = 'a'.repeat(40);
@@ -236,7 +239,9 @@ test('native preflight refuses missing, stale, or incompatible discovery facts b
         return {status: 0, log: `placement-head=${sha}`};
       }, [file], {machine: entry.machine, requires: entry.requires}).done;
       assert.equal(calls, 0, `${entry.label}: transport must NOT be invoked`);
-      assert.equal(result.status, 1, `${entry.label}: expected refusal`);
+      assert.equal(result.status, PLACEMENT_EXIT.SETUP, `${entry.label}: expected setup refusal`);
+      assert.equal(result.preDispatchRefusal, true);
+      assert.equal(result.confirmedClosed, true);
       assert.ok(result.reason.includes(entry.expectedReason),
         `${entry.label}: expected ${entry.expectedReason}, got ${result.reason}`);
     }
@@ -252,7 +257,8 @@ test('native preflight refuses missing, stale, or incompatible discovery facts b
       return {status: 0, log: `placement-head=${sha}`};
     }, [file], {bundleFor: () => oversized}).done;
     assert.equal(bundleCalls, 0);
-    assert.equal(bundleResult.status, 1);
+    assert.equal(bundleResult.status, PLACEMENT_EXIT.SETUP);
+    assert.equal(bundleResult.preDispatchRefusal, true);
     assert.ok(bundleResult.reason.includes(PREFLIGHT_REASON.BUNDLE_TOO_LARGE));
 
     // Positive control: complete valid discovery facts (including WSL2 thermal=unmeasurable) dispatch cleanly.
@@ -264,4 +270,149 @@ test('native preflight refuses missing, stale, or incompatible discovery facts b
     }, [file], {machine: wslMachine}).done;
     assert.equal(dispatched, 1);
     assert.equal(ok.status, 0, ok.reason);
+  });
+
+function okBatchLog(files) {
+  return [`placement-head=${sha}`, ...files.map((f) => `ok ${f} (1 assertions, 10ms)`)].join('\n');
+}
+
+function makeSixtyFileRun(t, {refreshTelemetry}) {
+  let nowMs = FIXED_NOW_MS;
+  const files = Array.from({length: 60}, (_, i) => `test/batch-${String(i).padStart(2, '0')}.test.js`);
+  const worker = validMachine({
+    capability: {probedAt: nowMs},
+    speed: 1,
+  });
+  worker.refreshTelemetry = refreshTelemetry ? () => refreshTelemetry(nowMs) : null;
+  let remoteCalls = 0;
+  const remoteFiles = [];
+  const localFiles = [];
+  const root = mkdtempSync(join(tmpdir(), 'harnessd-multibatch-'));
+  t.after(() => rmSync(root, {force: true, recursive: true}));
+  const run = runPlacedTestFiles(files, {
+    env: {}, write: () => {}, checkBase: () => sha, commitAt: () => sha,
+    now: () => nowMs,
+    controllerHeadroom: () => ({fit: false, reason: 'hot'}),
+    discover: async () => ({machines: [worker]}),
+    planCosts: () => files.map((name) => ({file: name, jobs: 1, ms: 20_000, lane: 'ordinary'})),
+    runLocal: (list) => {
+      localFiles.push(...list); return 0;
+    },
+    runRemote: (batch, options) => nativeShard(batch, options, {
+      root, args: ['', '', '', '', ''], bundleFor: () => null,
+      script: (list, head) => placementScript(list, true, head),
+      call: async () => {
+        remoteCalls += 1;
+        remoteFiles.push(...batch.files);
+        if (remoteCalls === 1) nowMs += 6 * 60_000;
+        return {status: 0, log: okBatchLog(batch.files)};
+      },
+    }),
+  });
+  return run.then((status) => ({
+    status, files, remoteFiles, localFiles, get remoteCalls() {
+      return remoteCalls;
+    },
+  }));
+}
+
+test('multi-batch native runs >5m refresh live telemetry cleanly and fail closed without uncertain corruption when refresh fails',
+  async (t) => {
+    // 1. Live refresh succeeds after 6-minute Batch 1 -> Batch 2 runs remotely and exits 0.
+    let refreshes = 0;
+    const healthy = await makeSixtyFileRun(t, {
+      refreshTelemetry: async (nowMs) => {
+        refreshes += 1;
+        return {bootId: 'boot', thermal: 'measured', probedAt: nowMs};
+      },
+    });
+    assert.equal(healthy.status, 0);
+    assert.equal(refreshes, 1);
+    assert.equal(healthy.remoteCalls, 2);
+    assert.equal(healthy.remoteFiles.length, 60);
+    assert.deepEqual(healthy.localFiles, []);
+
+    // 2. Refresh fails / returns stale telemetry -> Batch 2 refused BEFORE call(...) and finishes locally (exit 0).
+    const staleRefresh = await makeSixtyFileRun(t, {
+      refreshTelemetry: async (nowMs) => ({
+        bootId: 'boot', thermal: 'measured', probedAt: nowMs - DEFAULT_MAX_TELEMETRY_AGE_MS - 10_000,
+      }),
+    });
+    assert.equal(staleRefresh.status, 0);
+    assert.equal(staleRefresh.remoteCalls, 1, 'stale Batch 2 must refuse preflight BEFORE call(...)');
+    assert.equal(staleRefresh.remoteFiles.length, 48);
+    assert.equal(staleRefresh.localFiles.length, 12);
+    assert.deepEqual([...staleRefresh.remoteFiles, ...staleRefresh.localFiles].sort(),
+      [...staleRefresh.files].sort());
+
+    // 3. Refresh reports rebooted bootId -> Batch 2 refused BEFORE call(...) and finishes locally (exit 0).
+    const rebooted = await makeSixtyFileRun(t, {
+      refreshTelemetry: async (nowMs) => ({
+        bootId: 'boot-after-reboot', thermal: 'measured', probedAt: nowMs,
+      }),
+    });
+    assert.equal(rebooted.status, 0);
+    assert.equal(rebooted.remoteCalls, 1, 'mismatched bootId must refuse preflight BEFORE call(...)');
+    assert.equal(rebooted.localFiles.length, 12);
+  });
+
+test('production assign/startShard threads per-shard requires into nativeShard requiredTools and refuses missing tools before transport',
+  async (t) => {
+    const costs = [
+      {file: 'test/needs-psql.test.js', jobs: 1, ms: 120_000, lane: 'external-toolchain', requires: ['exec:psql', 'exec:helm']},
+      {file: 'test/needs-helm.test.js', jobs: 1, ms: 120_000, lane: 'external-toolchain', requires: ['exec:helm']},
+      {file: 'test/plain.test.js', jobs: 1, ms: 120_000, lane: 'ordinary'},
+    ];
+    const workerWithPsql = validMachine({capability: {tools: {git: true, helm: true, psql: true}}});
+    const workerMissingPsql = validMachine({
+      capability: {tools: {git: true, helm: true, psql: false}},
+    });
+
+    // 1. runBatches assign attaches deduplicated sorted requires onto the shard.
+    const assigned = [];
+    await runBatches({
+      shards: [{machine: workerMissingPsql, files: costs.map((c) => c.file)}],
+      costs, fits: () => true, jobsOn: () => 1, setupMs: 0, cancelled: () => false,
+      run: async (batch) => {
+        assigned.push(batch); return true;
+      },
+    });
+    assert.deepEqual(assigned[0].requires, ['exec:helm', 'exec:psql']);
+
+    // 2. Real runPlacedTestFiles -> runBatches/assign -> startShard -> nativeShard forwards requiredTools
+    //    and refuses missing tools BEFORE call(...), cleanly routing unstarted files to controller.
+    const root = mkdtempSync(join(tmpdir(), 'harnessd-req-tools-'));
+    t.after(() => rmSync(root, {force: true, recursive: true}));
+    let transportCalls = 0;
+    const seenRequiredTools = [];
+    const localRan = [];
+    const status = await runPlacedTestFiles(costs.map((c) => c.file), {
+      env: {}, write: () => {}, checkBase: () => sha, commitAt: () => sha,
+      now: () => FIXED_NOW_MS,
+      controllerHeadroom: () => ({fit: false, reason: 'hot'}),
+      controllerCapability: {tools: {git: true, helm: true, psql: true}},
+      discover: async () => ({machines: [workerWithPsql]}),
+      planCosts: () => costs,
+      runLocal: (list) => {
+        localRan.push(...list); return 0;
+      },
+      runRemote: (batch, options) => {
+        seenRequiredTools.push({shardRequires: batch.requires, optionTools: options.requiredTools});
+        return nativeShard({...batch, machine: workerMissingPsql}, options, {
+          root, args: ['', '', '', '', ''], bundleFor: () => null,
+          script: (list, head) => placementScript(list, true, head),
+          call: async () => {
+            transportCalls += 1;
+            return {status: 0, log: okBatchLog(batch.files)};
+          },
+        });
+      },
+    });
+    assert.equal(status, 0);
+    assert.equal(transportCalls, 0, 'nativeShard must refuse missing shard tool BEFORE invoking call(...)');
+    assert.deepEqual(seenRequiredTools, [{
+      shardRequires: ['exec:helm', 'exec:psql'],
+      optionTools: ['exec:helm', 'exec:psql'],
+    }]);
+    assert.deepEqual(localRan.sort(), costs.map((c) => c.file).sort());
   });
