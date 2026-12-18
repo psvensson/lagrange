@@ -27,6 +27,7 @@ import {
   checkSemanticGate,
   validateCanonicalDurabilityCaseRecord,
 } from '../distributed/harness/benchmark-claim-admission.js';
+import {OPERATION_OUTCOME} from '../distributed/harness/benchmark-operation-outcome.js';
 import {
   OLTP_RECONCILIATION_STATUS,
   reconcileOltpFinalState,
@@ -39,6 +40,15 @@ import {
   buildBenchmarkLoadAdmissionSnapshot,
   resolveBenchmarkPartitionConvergenceState,
 } from '../distributed/harness/benchmark-partition-convergence.js';
+import {
+  CANONICAL_SCENARIO_A_CASE_PROOF_IDS,
+  CANONICAL_SCENARIO_A_PROOF_IDS,
+  OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS,
+} from '../distributed/harness/oltp-scenario-a-semantic-gate.js';
+import {
+  STORAGE_KIND,
+  buildCanonicalSemanticGateCaseRecord,
+} from '../distributed/harness/raw-observation-record.js';
 
 const REPO_ROOT = process.cwd();
 const PRIMARY_CLASSES_PATH = path.join(REPO_ROOT, 'test/shards/primary-classes.json');
@@ -138,20 +148,20 @@ function checkTransactionUnknownOutcomeInvariant(reconcileRows) {
   const op1 = {
     operationId: 'op-committed-1',
     operationKind: 'new_order',
-    outcome: 'committed',
-    attempts: [{attempt: 1, status: 'committed'}],
+    outcome: OPERATION_OUTCOME.COMMITTED,
+    attempts: [{attempt: 1, status: OPERATION_OUTCOME.COMMITTED}],
     effectSummary: {lineCount: 3},
   };
   const delayedReplyOp = {
     operationId: 'op-delayed-reply-2',
     operationKind: 'new_order',
-    outcome: 'unresolved',
-    attempts: [{attempt: 1, status: 'unknown', reason: 'commit-reply-delayed'}],
+    outcome: OPERATION_OUTCOME.UNRESOLVED,
+    attempts: [{attempt: 1, status: OPERATION_OUTCOME.UNRESOLVED, reason: 'commit-reply-delayed'}],
     effectSummary: null,
   };
 
-  // Client preserves unknown/unresolved outcome; independent state read sees the delayed op landed once.
-  assert.equal(delayedReplyOp.outcome, 'unresolved');
+  // Independent state reconciliation accepts a single eventual apply of the unresolved op
+  // without coercing it into committedEffects, and rejects duplicate effects past maxExcess.
   const afterEventualSingleApply = {orders: 102, history: 50, new_order: 22, order_line: 406};
   const reconciled = reconcileRows([op1, delayedReplyOp], before, afterEventualSingleApply, scale);
   assert.equal(
@@ -273,62 +283,151 @@ test('Invariant 4: formation retains stalled vs converging schedules and tracks 
   );
 });
 
-function checkScenarioFaultAndReadbackInvariant(checkGate, validateDurability, reconcileFinal) {
-  const sampleRun = {
-    targetId: 'lagrange-3node-rf3',
-    identity: {
-      products: [{
-        nodeId: 'node-1',
-        containerId: 'c'.repeat(64),
-        imageRef: 'europe-north1-docker.pkg.dev/p/lagrange/lagrange:sha-abc',
-      }],
-    },
-    deployment: {
-      hosts: [{hostId: 'gcp-host-1', bootId: 'boot-uuid-1'}],
-    },
+function buildValidScenarioADurabilityRun() {
+  const campaignId = 'step7b-campaign-001';
+  const imageId = `sha256:${'d'.repeat(64)}`;
+  const roles = ['a', 'b', 'c'].map((ch, idx) => ({
+    role: 'lagrange-node',
+    host: `gcp-host-${idx + 1}`,
+    containerId: ch.repeat(64),
+  }));
+  const products = roles.map((r) => ({
+    nodeId: r.containerId,
+    containerId: r.containerId,
+    role: r.role,
+    host: r.host,
+    imageId,
+    imageRef: 'europe-north1-docker.pkg.dev/p/lagrange/lagrange:sha-abc',
+  }));
+  const endpoint = {host: roles[0].host, port: 5432, containerId: roles[0].containerId};
+  const binding = {
+    campaignId,
+    containerId: endpoint.containerId,
+    imageId,
+    endpoint: `${endpoint.host}:${endpoint.port}`,
   };
-
-  // Unengaged failure injection: durability case marked skipped/not-executed must fail admission.
-  const unengagedRun = {
-    ...sampleRun,
-    correctness: {
-      semanticGate: {
-        status: 'passed',
+  const targetRole = roles[1];
+  const faultEvidence = {
+    containerId: targetRole.containerId,
+    host: targetRole.host,
+    faultTarget: {
+      nodeId: targetRole.containerId,
+      role: targetRole.role,
+      host: targetRole.host,
+      isDataReplica: true,
+      pgHostOnly: false,
+    },
+    startedAtBefore: '2026-12-18T10:00:00.000Z',
+    startedAtAfter: '2026-12-18T10:01:00.000Z',
+    beforeIncarnation: `${targetRole.containerId}:2026-12-18T10:00:00.000Z`,
+    afterIncarnation: `${targetRole.containerId}:2026-12-18T10:01:00.000Z`,
+    storageContinuity: 'preserved',
+    retainedObligations: ['committed_payment_rows', 'full_oltp_state_sha256'],
+  };
+  const caseIds = [
+    'new-order-contention', 'visibility', 'payment', 'order-status', 'delivery',
+    'stock-level', 'failure-atomicity', 'retryable-conflict', 'durability',
+  ];
+  const cases = JSON.parse(JSON.stringify(caseIds.map((caseId) => {
+    const proofIds = [...CANONICAL_SCENARIO_A_CASE_PROOF_IDS[caseId]];
+    return buildCanonicalSemanticGateCaseRecord({
+      proofCase: {id: caseId, proofIds},
+      binding,
+      evaluation: {passed: true, failures: []},
+      proofRecord: {
+        evidenceId: `lagrange-${caseId}`,
         system: 'lagrange',
-        cases: [{
-          caseId: 'durability-leader-kill',
-          proofIds: ['A-DUR-01'],
-          status: 'not-executed',
-          faultEvidence: {faultTarget: null},
-        }],
+        status: 'passed',
+        artifactSha256: 'e'.repeat(64),
+        proofIds,
       },
-    },
+      ...(caseId === 'durability' ? {faultEvidence} : {}),
+    });
+  })));
+  const semanticGate = {
+    system: 'lagrange',
+    status: OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS.PASSED,
+    passed: [...CANONICAL_SCENARIO_A_PROOF_IDS],
+    failed: [],
+    missing: [],
+    passedCount: CANONICAL_SCENARIO_A_PROOF_IDS.length,
+    failedCount: 0,
+    missingCount: 0,
+    binding,
+    bindings: [binding],
+    cases,
+    proofs: cases.map((c) => c.proofRecord),
   };
+  return {
+    campaignId,
+    targetId: 'lagrange',
+    plan: {profileClass: 'capacity'},
+    identity: {products},
+    deployment: {
+      endpoint,
+      hosts: roles.map((r, idx) => ({ip: r.host, hostId: r.host, bootId: `boot-${idx + 1}`})),
+      roles,
+      products: products.map((p) => ({...p})),
+      storage: roles.map((r) => ({
+        role: r.role, host: r.host, containerId: r.containerId,
+        mount: '/data', kind: STORAGE_KIND.HOST_VOLUME,
+      })),
+    },
+    correctness: {semanticGate},
+  };
+}
+
+function checkUnengagedFaultGate(checkGate, validRun) {
+  // Positive control: canonical bound run passes semantic gate with zero reasons.
+  assert.deepEqual(checkGate(validRun), [], 'valid canonical bound Scenario A run must pass gate');
+
+  // Single mutation: mark durability case not-executed -> must reject as incomplete/not-passed (NOT unbound).
+  const unengagedRun = structuredClone(validRun);
+  const durCase = unengagedRun.correctness.semanticGate.cases.find((c) => c.caseId === 'durability');
+  durCase.status = 'not-executed';
   const gateReasons = checkGate(unengagedRun);
+  assert.equal(
+    gateReasons.includes(ADMISSION_REASON.SEMANTIC_GATE_UNBOUND),
+    false,
+    `bound fixture must reach case inspection rather than short-circuiting as unbound: [${gateReasons.join(', ')}]`,
+  );
   assert.ok(
     gateReasons.includes(ADMISSION_REASON.SEMANTIC_GATE_INCOMPLETE) ||
-    gateReasons.includes(ADMISSION_REASON.SEMANTIC_GATE_NOT_PASSED) ||
-    gateReasons.includes(ADMISSION_REASON.SEMANTIC_GATE_UNBOUND),
+    gateReasons.includes(ADMISSION_REASON.SEMANTIC_GATE_NOT_PASSED),
     `unengaged failure injection must be rejected: [${gateReasons.join(', ')}]`,
   );
+}
 
-  // Unbound durability fault target (claimed passed without deployment join) must be rejected.
-  const unboundFaultCase = validateDurability({
-    caseId: 'durability-leader-kill',
-    proofIds: ['A-DUR-01'],
-    status: 'passed',
-    faultEvidence: {
-      action: 'kill-leader',
-      faultTarget: {nodeId: 'wrong-node-99', containerId: 'f'.repeat(64)},
-    },
-  }, sampleRun);
-  assert.equal(unboundFaultCase.valid, false, 'unbound fault injection target must be refused');
+function checkUnboundDurabilityTarget(validateDurability, validRun) {
+  // Positive control: canonical durability case bound to deployment role[1] passes validation.
+  const validDurCase = validRun.correctness.semanticGate.cases.find((c) => c.caseId === 'durability');
+  const okVerdict = validateDurability(validDurCase, validRun);
+  assert.equal(
+    okVerdict.valid,
+    true,
+    `canonical bound durability case must pass: [${(okVerdict.reasons || []).join(', ')}]`,
+  );
 
-  // Incomplete independent readback (missing after snapshot) must never reconcile.
+  // Single mutation: point faultTarget to a ghost container/node absent from deployment -> durability_fault_target_unbound.
+  const ghostDurCase = structuredClone(validDurCase);
+  const ghostId = 'f'.repeat(64);
+  ghostDurCase.faultEvidence.containerId = ghostId;
+  ghostDurCase.faultEvidence.faultTarget.nodeId = ghostId;
+  ghostDurCase.faultEvidence.beforeIncarnation = `${ghostId}:2026-12-18T10:00:00.000Z`;
+  ghostDurCase.faultEvidence.afterIncarnation = `${ghostId}:2026-12-18T10:01:00.000Z`;
+  const badVerdict = validateDurability(ghostDurCase, validRun);
+  assert.equal(badVerdict.valid, false, 'unbound fault injection target must be refused');
+  assert.ok(
+    badVerdict.reasons.includes('durability_fault_target_unbound'),
+    `expected durability_fault_target_unbound, got [${badVerdict.reasons.join(', ')}]`,
+  );
+}
+
+function checkIncompleteReadback(reconcileFinal) {
   const incompleteReadback = reconcileFinal(
     [{
       operationKind: 'new_order',
-      outcome: 'committed',
+      outcome: OPERATION_OUTCOME.COMMITTED,
       attempts: [{attempt: 1}, {attempt: 2}],
       effectSummary: {lineCount: 2},
     }],
@@ -336,23 +435,32 @@ function checkScenarioFaultAndReadbackInvariant(checkGate, validateDurability, r
     {snapshot: null, error: 'after-readback-unavailable'},
     {districtsPerWarehouse: 10},
   );
-  assert.equal(incompleteReadback.status, OLTP_RECONCILIATION_STATUS.UNOBSERVED);
+  assert.equal(
+    incompleteReadback.status,
+    OLTP_RECONCILIATION_STATUS.UNOBSERVED,
+    'incomplete readback must never reconcile',
+  );
 }
 
-test('Invariant 5: Scenario A/B rejects unengaged failure injection and incomplete independent readback', () => {
-  checkScenarioFaultAndReadbackInvariant(
-    checkSemanticGate,
-    validateCanonicalDurabilityCaseRecord,
-    reconcileOltpFinalState,
-  );
+test('Invariant 5: Scenario A/B rejects unengaged failure injection, unbound fault targets, and incomplete readback', () => {
+  const validRun = buildValidScenarioADurabilityRun();
 
-  // Deliberately broken variant that ignores unengaged fault cases fails the check.
+  // Real owners pass all three positive+negative controls.
+  checkUnengagedFaultGate(checkSemanticGate, validRun);
+  checkUnboundDurabilityTarget(validateCanonicalDurabilityCaseRecord, validRun);
+  checkIncompleteReadback(reconcileOltpFinalState);
+
+  // Each deliberately broken variant is verified to fail its own check independently.
   assert.throws(
-    () => checkScenarioFaultAndReadbackInvariant(
-      () => [],
-      () => ({valid: true, reasons: []}),
-      () => ({status: OLTP_RECONCILIATION_STATUS.RECONCILED}),
-    ),
+    () => checkUnengagedFaultGate(() => [], validRun),
     /unengaged failure injection must be rejected/u,
+  );
+  assert.throws(
+    () => checkUnboundDurabilityTarget(() => ({valid: true, reasons: []}), validRun),
+    /unbound fault injection target must be refused/u,
+  );
+  assert.throws(
+    () => checkIncompleteReadback(() => ({status: OLTP_RECONCILIATION_STATUS.RECONCILED})),
+    /incomplete readback must never reconcile/u,
   );
 });

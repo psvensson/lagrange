@@ -259,6 +259,8 @@ export function applyPlacementNiceLevel(child) {
 const PID_NAMESPACE = '/usr/bin/unshare --user --map-current-user --pid --fork ' +
   '--mount-proc --kill-child=KILL';
 const SUPERVISOR = 'scripts/lab/placement-worker.js';
+const SUBREAPER = 'scripts/lab/placement-subreaper.py';
+const PYTHON_BIN = 'python3';
 const REMOTE_NODE = `${PID_NAMESPACE} node ${SUPERVISOR}`;
 const LOCAL_NODE = 'node';
 const CONTAINED = 'contained=1';
@@ -276,7 +278,8 @@ const CHECK_PREPARATION = '  if [ "$status" != 0 ]; then ' +
 // checkout. Local loopback fixtures use the ordinary controller contract.
 export function placementPreparationLines(remote, graph, setupExit) {
   const preflight = remote ? [
-    `if [ ! -r ${SUPERVISOR} ] || ! ${PID_NAMESPACE} /usr/bin/true; then`,
+    `if [ ! -r ${SUPERVISOR} ] || [ ! -r ${SUBREAPER} ] || ` +
+      `! command -v ${PYTHON_BIN} >/dev/null 2>&1 || ! ${PID_NAMESPACE} /usr/bin/true; then`,
     `  echo "thermal: ${THERMAL_REFUSAL} - worker containment unavailable"`,
     `  exit ${THERMAL_REFUSAL_EXIT}`,
     PLACEMENT_SHELL_FI, CONTAINED,

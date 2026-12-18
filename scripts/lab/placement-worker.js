@@ -54,6 +54,7 @@ const NOOP = () => {};
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const ARGV_START = 2;
 const SUBREAPER_BINARY = 'python3';
+const SUBREAPER_NO_BYTECODE_FLAG = '-B';
 const SUBREAPER_SCRIPT_PATH = fileURLToPath(new URL('./placement-subreaper.py', import.meta.url));
 const SUBREAPER_SEPARATOR = '--';
 
@@ -153,7 +154,13 @@ export function supervisePlacement(args, {
     delete env[THERMAL_SKIP_ENV];
     child = spawn(
       SUBREAPER_BINARY,
-      [SUBREAPER_SCRIPT_PATH, SUBREAPER_SEPARATOR, process.execPath, ...childArgs],
+      [
+        SUBREAPER_NO_BYTECODE_FLAG,
+        SUBREAPER_SCRIPT_PATH,
+        SUBREAPER_SEPARATOR,
+        process.execPath,
+        ...childArgs,
+      ],
       {env, stdio: prepare ? PREPARE_STDIO : WORKER_STDIO},
     );
     // A lane or retry can encounter heat between ticks. Consume the pipe

@@ -28,6 +28,14 @@ FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 def enable_subreaper() -> None:
     libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    ]
+    libc.prctl.restype = ctypes.c_int
     rc = libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     if rc != 0:
         err = ctypes.get_errno()
@@ -83,7 +91,11 @@ def main() -> None:
 
     child_pid = os.fork()
     if child_pid == 0:
-        os.execv(cmd[0], cmd)
+        try:
+            os.execv(cmd[0], cmd)
+        except OSError as exc:
+            sys.stderr.write(f"placement-subreaper: execv({cmd[0]!r}) failed: {exc}\n")
+            os._exit(127)
 
     close_parent_stop_pipe()
 
@@ -113,7 +125,10 @@ def main() -> None:
         sys.exit(1)
     if os.WIFSIGNALED(child_status):
         sig = os.WTERMSIG(child_status)
-        signal.signal(sig, signal.SIG_DFL)
+        try:
+            signal.signal(sig, signal.SIG_DFL)
+        except (OSError, ValueError):
+            pass
         os.kill(os.getpid(), sig)
         sys.exit(128 + sig)
     if os.WIFEXITED(child_status):

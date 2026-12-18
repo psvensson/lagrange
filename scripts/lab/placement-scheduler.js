@@ -11,8 +11,6 @@ const MIN_JOBS = 1;
 const KIB = 1024;
 const NATIVE_MAX_BUNDLE_KIB = 720;
 const NATIVE_MAX_BUNDLE_BYTES = NATIVE_MAX_BUNDLE_KIB * KIB;
-const POLICY_LEGACY = 'legacy';
-const POLICY_BATCH_AWARE = 'batch-aware';
 const PREFLIGHT_REASON = Object.freeze({
   BUNDLE_TOO_LARGE: 'bundle-exceeds-native-limit',
   MISSING_OBJECTS: 'missing-git-objects',
@@ -235,17 +233,20 @@ function assignShardsBySchedule(costs, machines, options) {
 
 function simulateExactBatchWallMs(machine, batchCosts, jobsOn, options) {
   if (batchCosts.length === ZERO) return ZERO;
-  const maxJobs = Math.max(MIN_JOBS, jobsOn(machine, batchCosts[ZERO]));
-  const slots = new Array(maxJobs).fill(ZERO);
   const durations = batchCosts
     .map((cost) => ({
       ms: effectiveFileMs(cost, options) * effectiveSpeedForCost(machine, cost),
-      serial: Math.max(MIN_JOBS, jobsOn(machine, cost)) === ONE,
+      jobs: Math.max(MIN_JOBS, jobsOn(machine, cost)),
     }))
     .sort((left, right) => right.ms - left.ms);
+  let maxParallelJobs = MIN_JOBS;
+  for (const item of durations) {
+    if (item.jobs > maxParallelJobs) maxParallelJobs = item.jobs;
+  }
+  const slots = new Array(maxParallelJobs).fill(ZERO);
   let serialTailMs = ZERO;
   for (const item of durations) {
-    if (item.serial) {
+    if (item.jobs === ONE) {
       serialTailMs += item.ms;
       continue;
     }
@@ -330,7 +331,9 @@ const PREFLIGHT_FLAG_CHECKS = Object.freeze([
 function preflightNativeShard(input = {}) {
   const bundleBytes = input.bundleBytes ?? ZERO;
   const maxBundleBytes = input.maxBundleBytes ?? NATIVE_MAX_BUNDLE_BYTES;
-  const checks = bundleBytes > maxBundleBytes ? [PREFLIGHT_REASON.BUNDLE_TOO_LARGE] : [];
+  const invalidSize = !Number.isFinite(bundleBytes) || bundleBytes < ZERO ||
+    bundleBytes > maxBundleBytes;
+  const checks = invalidSize ? [PREFLIGHT_REASON.BUNDLE_TOO_LARGE] : [];
   for (const [flag, reason] of PREFLIGHT_FLAG_CHECKS) {
     if (input[flag] === false) checks.push(reason);
   }
@@ -341,10 +344,7 @@ export {
   DEFAULT_MAX_FILES_PER_BATCH,
   DEFAULT_UNKNOWN_FILE_MS,
   DEFAULT_UNKNOWN_UNCERTAINTY,
-  DEFAULT_WARM_SETUP_RATIO,
   NATIVE_MAX_BUNDLE_BYTES,
-  POLICY_BATCH_AWARE,
-  POLICY_LEGACY,
   PREFLIGHT_REASON,
   assignShardsBySchedule,
   effectiveFileMs,

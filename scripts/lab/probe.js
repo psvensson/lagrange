@@ -1,7 +1,10 @@
 import {discoverNative, nativeShard, workspaceLinks} from './harnessd.js';
 import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} from './placement-deadline-policy.js';
 import {finishLocally, needsController, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
-import {assignShardsBySchedule} from './placement-scheduler.js';
+import {
+  assignShardsBySchedule as scheduleShards, effectiveFileMs as costMs,
+  effectiveSpeedForCost as costSpeed, estimateShardWallMs as shardWallMs,
+} from './placement-scheduler.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -1339,10 +1342,7 @@ export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETU
 }
 
 function assignByCost(costs, machines, setupMs) {
-  const {shards, refused} = assignShardsBySchedule(costs, machines, {
-    fits, jobsOn, coldSetupMs: setupMs,
-  });
-  // Every file no machine fits is named at once, never only the first.
+  const {shards, refused} = scheduleShards(costs, machines, {fits, jobsOn, coldSetupMs: setupMs});
   if (refused.length > 0) throw new PlacementRefusal(unplaceableRefusals(machines, refused));
   return shards;
 }
@@ -1352,14 +1352,14 @@ function jobsOn(machine, cost) {
   return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 
-// Every host must meet the requirements. Remote hosts also have timing and isolation limits.
 function fits(machine, cost) {
   if (unmetRequirements(machine.capability, cost.requires ?? []).length > 0) return false;
   if (machine.controller) return true;
-  if (cost.controllerOnly) return false;
-  if (machine.sshTarget && cost.requires?.includes(REQUIRES_DOCKER)) return false;
+  if (cost.controllerOnly || (machine.sshTarget && cost.requires?.includes(REQUIRES_DOCKER))) {
+    return false;
+  }
   return !machine.avoid?.includes(cost.file) &&
-    cost.ms * machine.speed <= PLACEMENT_FILE_FIT_MS;
+    costMs(cost) * costSpeed(machine, cost) <= PLACEMENT_FILE_FIT_MS;
 }
 
 // What a routing miss is remembered against: the machine's gaps and node.
@@ -1516,8 +1516,8 @@ function nextHostFor(files, {machines, tried, costs}) {
   const machine = machines.filter((one) => !tried.has(one.name)).sort(bySpeed)
     .find((one) => priced.every((cost) => fits(one, cost)));
   if (!machine) return null;
-  return {machine, files, loadMs: PLACEMENT_REMOTE_SETUP_MS +
-    priced.reduce((sum, cost) => sum + cost.ms / jobsOn(machine, cost), 0) * machine.speed};
+  const loadMs = shardWallMs(machine, priced, {jobsOn, coldSetupMs: PLACEMENT_REMOTE_SETUP_MS});
+  return {machine, files, loadMs};
 }
 
 // Whether a lab host refused its shard as busy or too hot; null if it ran.
@@ -1600,7 +1600,7 @@ export async function runPlacedTestFiles(files, deps) {
   if (failFast) return local(PLACEMENT_TEXT.FAIL_FAST);
   const costs = deps.planCosts(files).map((cost) =>
     needsController(cost.file) ? {...cost, controllerOnly: true} : cost);
-  const aloneMs = costs.reduce((sum, cost) => sum + cost.ms / cost.jobs, 0);
+  const aloneMs = costs.reduce((sum, cost) => sum + costMs(cost) / cost.jobs, 0);
   if (aloneMs < PLACEMENT_MIN_PLAN_MS) return local(null);
   const sha = deps.commitAt();
   if (!sha) return local(PLACEMENT_TEXT.NOT_A_COMMIT);
@@ -2729,14 +2729,14 @@ export function formatLabController({assignments, controller}) {
 // for the lock: its setup, then its files' cost scaled by its speed.
 function labShareEstimateMs(machine, files, costOf) {
   return PLACEMENT_REMOTE_SETUP_MS +
-    files.reduce((sum, file) => sum + (costOf.get(file) || 0), 0) * machine.speed;
+    files.reduce((sum, f) => sum + (costOf.get(f) ?? costMs({unknown: true})), 0) * machine.speed;
 }
 
 // The plan's files spread by cost, each machine's share as its own lanes.
 function splitLanes(plan, candidates, costs) {
   const costOf = new Map(costs.map((cost) => [cost.file, cost]));
-  const priced = plan.flatMap((lane) => lane.files.map((file) =>
-    costOf.get(file) ?? {file, lane: lane.name, jobs: lane.jobs, unknown: true}));
+  const priced = plan.flatMap((lane) => lane.files.map((file) => costOf.get(file) ??
+    {file, lane: lane.resourceClass ?? lane.name, jobs: lane.jobs, unknown: true}));
   return placeTestFiles(priced, candidates).map((shard) => {
     const files = new Set(shard.files);
     return {machine: shard.machine, loadMs: shard.loadMs,

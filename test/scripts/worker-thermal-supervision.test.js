@@ -781,3 +781,13 @@ test('private worker PID-2 subreaper reaps orphaned detached grandchildren so pr
     assert.equal(status, 0, 'orphaned grandchild must be reaped to ESRCH, not left as zombie: ' + getLog());
     assert.equal(fs.readFileSync(verifiedFile, 'utf8'), 'reaped');
   });
+
+test('private worker PID-2 subreaper preserves fatal SIGKILL as exit 137 rather than crashing with OSError',
+  async (t) => {
+    const {root} = fixture(t);
+    const runner = 'process.kill(process.pid, "SIGKILL");';
+    const command = buildSuperviseCommand(runner, root, 'intervalMs:100,maxHoldMs:5000');
+    const {result, getLog} = spawnPrivateWorker(t, root, command, 5000);
+    const [status] = await result;
+    assert.equal(status, 137, `SIGKILL primary child must surface as 137 (128+9): ${getLog()}`);
+  });
