@@ -218,6 +218,25 @@ function evidenceStepOutcome(ok, assetUrl, failure) {
   return {ok, assetUrl, failure};
 }
 
+function recordUploadFailure({
+  custody, date, sha, evidenceUid, executionDisposition, failureReason, retryable, recordedAt,
+}) {
+  recordNightlyDeliveryState({
+    custody, date, sha, uid: evidenceUid,
+    disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
+    stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD,
+    evidenceUploaded: false, receiptVerified: false, statusDelivered: false,
+    assetUrl: null, failureReason, recordedAt,
+  });
+  const failure = buildDeliveryRetryResult({
+    date, sha, disposition: NIGHTLY_DISPOSITION.DELIVERY_FAILURE, executionDisposition,
+    stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD, evidenceUploaded: false,
+    receiptVerified: false, statusDelivered: false, assetUrl: null,
+    statusResult: null, retryable, failureReason,
+  });
+  return evidenceStepOutcome(false, null, failure);
+}
+
 function ensureEvidenceDelivered({
   date, sha, executionDisposition, admissionUid, observerUid, evidenceUid,
   directory, observations, custody, run, recordedAt,
@@ -232,27 +251,24 @@ function ensureEvidenceDelivered({
   if (custodyCheck.state === NIGHTLY_CUSTODY_STATE.VERIFIED) {
     return evidenceStepOutcome(true, custodyCheck.url, null);
   }
+  if (custodyCheck.state === NIGHTLY_CUSTODY_STATE.INVALID) {
+    return recordUploadFailure({
+      custody, date, sha, evidenceUid, executionDisposition,
+      failureReason: custodyCheck.reason ?? EVIDENCE_UPLOAD_FAILED,
+      retryable: false, recordedAt,
+    });
+  }
   try {
     const assetUrl = publishNightlyEvidence({
       date, admissionUid, observerUid, evidenceUid, directory, observations, custody, run,
     });
     return evidenceStepOutcome(true, assetUrl, null);
   } catch (error) {
-    const failureReason = safeUploadFailureReason(error);
-    recordNightlyDeliveryState({
-      custody, date, sha, uid: evidenceUid,
-      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
-      stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD,
-      evidenceUploaded: false, receiptVerified: false, statusDelivered: false,
-      assetUrl: null, failureReason, recordedAt,
+    return recordUploadFailure({
+      custody, date, sha, evidenceUid, executionDisposition,
+      failureReason: safeUploadFailureReason(error),
+      retryable: true, recordedAt,
     });
-    const failure = buildDeliveryRetryResult({
-      date, sha, disposition: NIGHTLY_DISPOSITION.DELIVERY_FAILURE, executionDisposition,
-      stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD, evidenceUploaded: false,
-      receiptVerified: false, statusDelivered: false, assetUrl: null,
-      statusResult: null, retryable: true, failureReason,
-    });
-    return evidenceStepOutcome(false, null, failure);
   }
 }
 

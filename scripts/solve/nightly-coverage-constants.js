@@ -81,13 +81,6 @@ export const NIGHTLY_CATCHUP_REASON = Object.freeze({
   NO_COMMISSIONED_WORKERS: 'no-commissioned-workers',
 });
 
-export const NIGHTLY_TELEMETRY_STATE = Object.freeze({
-  OK: 'ok',
-  HOT: 'hot',
-  MISSING: 'missing',
-  UNAVAILABLE: 'unavailable',
-});
-
 export const NIGHTLY_WARNING_REASON = Object.freeze({
   BEHAVIORAL_UNVERIFIED_24H: 'behavioral-changes-unverified-24h',
   UNKNOWN_PROOF_AGE_WITH_BEHAVIORAL_CHANGES: 'unknown-proof-age-with-behavioral-changes',

@@ -230,6 +230,25 @@ function hasValidDeliveryBooleans(record) {
     typeof record.statusDelivered === 'boolean';
 }
 
+function isDeliveredRecordComplete(record, hasAssetUrl) {
+  return record.stage === NIGHTLY_DELIVERY_STAGE.COMPLETE && record.evidenceUploaded &&
+    record.receiptVerified && record.statusDelivered && hasAssetUrl &&
+    record.failureReason === null;
+}
+
+function hasConsistentDeliveryFields(record) {
+  const hasAssetUrl = typeof record.assetUrl === 'string' && record.assetUrl.length > 0;
+  if (record.receiptVerified && (!record.evidenceUploaded || !hasAssetUrl)) return false;
+  if (record.statusDelivered &&
+      (!record.receiptVerified || record.disposition !== NIGHTLY_DELIVERY_DISPOSITION.DELIVERED)) {
+    return false;
+  }
+  if (record.disposition === NIGHTLY_DELIVERY_DISPOSITION.DELIVERED) {
+    return isDeliveredRecordComplete(record, hasAssetUrl);
+  }
+  return true;
+}
+
 function hasValidDeliveryHeader(record, date, sha) {
   return Boolean(record) && typeof record === 'object' && !Array.isArray(record) &&
     record.schema === NIGHTLY_DELIVERY_STATE_SCHEMA &&
@@ -239,7 +258,8 @@ function hasValidDeliveryHeader(record, date, sha) {
 }
 
 function validateDeliveryState(record, date, sha) {
-  if (!hasValidDeliveryHeader(record, date, sha) || !hasValidDeliveryBooleans(record)) {
+  if (!hasValidDeliveryHeader(record, date, sha) || !hasValidDeliveryBooleans(record) ||
+      !hasConsistentDeliveryFields(record)) {
     throw invalidDeliveryStateError();
   }
   const instant = new Date(record.recordedAt);

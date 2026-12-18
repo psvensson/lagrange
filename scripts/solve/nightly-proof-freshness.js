@@ -18,7 +18,10 @@ import {
   evaluateCoupledPairGuards, loadImpactContractRegistry,
 } from '../checks/impact-contract-registry.js';
 import {spawnGit} from '../checks/git-invocation.js';
-import {parseAnnotatedTag} from '../release-proof-obligations.js';
+import {PROOF, RECEIPT_SCHEMA, REUSE} from '../proof-authority.js';
+import {
+  parseAnnotatedTag, summarizeEffectiveReceiptVerdict,
+} from '../release-proof-obligations.js';
 import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -32,10 +35,10 @@ const GIT_LIST_PROOFS = Object.freeze([
   'for-each-ref', '--format=%(refname)%09%(objectname)', PROOF_REF_PREFIX,
 ]);
 const GIT_CAT_TAG = Object.freeze(['cat-file', 'tag']);
-const GIT_LOG_FORMAT = '--format=%H%x09%cI%x09%s';
+const GIT_LOG_FORMAT = '--format=%x1e%H%x09%cI%x09%s';
+const GIT_LOG_ARGS = Object.freeze(['log', GIT_LOG_FORMAT, '--name-only']);
 const GIT_DIFF_NAME_ONLY = Object.freeze(['diff', '--name-only']);
-const GIT_LOG_COMMAND = 'log';
-const GIT_MAX_COUNT_FLAG = '-n';
+const GIT_RECORD_SEPARATOR = '\x1e';
 const GIT_RANGE_DOTS = '..';
 const GIT_ENV = Object.freeze({
   PATH: '/usr/bin:/bin',
@@ -45,9 +48,10 @@ const GIT_ENV = Object.freeze({
   GIT_TERMINAL_PROMPT: '0',
 });
 const GIT_TIMEOUT_MS = 15_000;
-const RECEIPT_SCHEMA = 'lagrange-proof-receipt/v1';
+const TAG_OBJECT_TYPE_COMMIT = 'commit';
 const ROUND_SCALE = 100;
 const EMPTY_PROBES_ERROR = 'convergence probes shard is empty';
+const BEHAVIORAL_PROOF_IDS = new Set([PROOF.CORPUS_FULL, PROOF.RELEASE_FULL]);
 const ALLOWED_PROOF_OUTCOMES = new Set([
   NIGHTLY_PROOF_OUTCOME_CLEAN,
   NIGHTLY_PROOF_OUTCOME_QUALIFIED,
@@ -90,26 +94,28 @@ export function loadCanonicalConvergenceProbes(repoRoot = REPO_ROOT) {
   return Object.freeze(probes);
 }
 
-function extractReceiptSha(entry) {
-  if (isValidSha(entry.sha)) return entry.sha;
-  return isValidSha(entry.subject?.sha) ? entry.subject.sha : null;
-}
-
 function normalizeProofReceipt(entry, nowMs) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-  const sha = extractReceiptSha(entry);
+  if (!BEHAVIORAL_PROOF_IDS.has(entry.proofId)) return null;
+  if (entry.reuse !== REUSE.IMMUTABLE_SHA) return null;
+  if (!isValidSha(entry.subjectSha)) return null;
   const completedMs = typeof entry.completedAt === 'string' ? Date.parse(entry.completedAt) : NaN;
-  if (!sha || !ALLOWED_PROOF_OUTCOMES.has(entry.outcome) ||
-      !Number.isFinite(completedMs) || completedMs > nowMs) {
-    return null;
-  }
+  if (!Number.isFinite(completedMs) || completedMs > nowMs) return null;
+  const effective = summarizeEffectiveReceiptVerdict(entry).effectiveVerdict;
+  if (!ALLOWED_PROOF_OUTCOMES.has(effective)) return null;
   return {
-    proofId: typeof entry.proofId === 'string' ? entry.proofId : null,
-    sha,
-    outcome: entry.outcome,
+    proofId: entry.proofId,
+    sha: entry.subjectSha,
+    outcome: effective,
     completedAt: new Date(completedMs).toISOString(),
     completedMs,
   };
+}
+
+function validProofTagHeaders(parsed) {
+  if (!parsed.ok || parsed.receipt?.schema !== RECEIPT_SCHEMA) return false;
+  return parsed.headers?.type === TAG_OBJECT_TYPE_COMMIT &&
+    parsed.headers?.object === parsed.receipt?.subjectSha;
 }
 
 function parseTagProofLine(line, repoRoot, git, nowMs) {
@@ -118,8 +124,7 @@ function parseTagProofLine(line, repoRoot, git, nowMs) {
   const tagRead = git([...GIT_CAT_TAG, parts[1]], {cwd: repoRoot});
   if (tagRead.status !== 0 || typeof tagRead.stdout !== 'string') return null;
   const parsed = parseAnnotatedTag(tagRead.stdout);
-  if (!parsed.ok || parsed.receipt?.schema !== RECEIPT_SCHEMA) return null;
-  if (parsed.headers?.object !== parsed.receipt?.subject?.sha) return null;
+  if (!validProofTagHeaders(parsed)) return null;
   return normalizeProofReceipt(parsed.receipt, nowMs);
 }
 
@@ -179,8 +184,17 @@ function formatProofWindow(receipt, nowMs) {
  * @param {Object} [options]
  * @return {Object}
  */
+function mergeDefined(defaults, options) {
+  const merged = {...defaults};
+  if (!options) return merged;
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
 export function summarizeProofFreshness(options = {}) {
-  const opts = {...PROOF_FRESHNESS_DEFAULTS, ...options};
+  const opts = mergeDefined(PROOF_FRESHNESS_DEFAULTS, options);
   const nowMs = toInstantDate(opts.now).getTime();
   const rawReceipts = loadRawReceipts(opts, nowMs);
   const clean = formatProofWindow(
@@ -242,28 +256,37 @@ function normalizeCommitRecord(entry) {
   };
 }
 
+function parseGitCommitRecord(chunk) {
+  const lines = chunk.split(NEWLINE);
+  const header = lines[0] ?? '';
+  const firstTab = header.indexOf(TAB);
+  const secondTab = firstTab >= 0 ? header.indexOf(TAB, firstTab + 1) : -1;
+  if (firstTab < 0 || secondTab < 0) return null;
+  const paths = [];
+  for (let index = 1; index < lines.length; index += 1) {
+    const file = lines[index].trim();
+    if (file.length > 0) paths.push(file);
+  }
+  return {
+    sha: header.slice(0, firstTab),
+    committedAt: header.slice(firstTab + 1, secondTab),
+    subject: header.slice(secondTab + 1),
+    paths,
+  };
+}
+
 function readGitOutstandingData({repoRoot, baseProofSha, headSha, git}) {
   const range = `${baseProofSha}${GIT_RANGE_DOTS}${headSha}`;
   const diffResult = git([...GIT_DIFF_NAME_ONLY, baseProofSha, headSha], {cwd: repoRoot});
   if (diffResult.status !== 0 || typeof diffResult.stdout !== 'string') return null;
   const paths = diffResult.stdout.split(NEWLINE).map((line) => line.trim()).filter(Boolean);
-  const logResult = git([
-    GIT_LOG_COMMAND, GIT_MAX_COUNT_FLAG, String(NIGHTLY_MAX_OUTSTANDING_COMMITS),
-    GIT_LOG_FORMAT, range,
-  ], {cwd: repoRoot});
+  const logResult = git([...GIT_LOG_ARGS, range], {cwd: repoRoot});
   if (logResult.status !== 0 || typeof logResult.stdout !== 'string') return null;
   const commits = [];
-  for (const line of logResult.stdout.split(NEWLINE)) {
-    if (!line.trim()) continue;
-    const firstTab = line.indexOf(TAB);
-    const secondTab = firstTab >= 0 ? line.indexOf(TAB, firstTab + 1) : -1;
-    if (firstTab < 0 || secondTab < 0) continue;
-    commits.push({
-      sha: line.slice(0, firstTab),
-      committedAt: line.slice(firstTab + 1, secondTab),
-      subject: line.slice(secondTab + 1),
-      paths: null,
-    });
+  for (const chunk of logResult.stdout.split(GIT_RECORD_SEPARATOR)) {
+    if (!chunk.trim()) continue;
+    const record = parseGitCommitRecord(chunk);
+    if (record) commits.push(record);
   }
   return {commits, paths};
 }
@@ -272,16 +295,16 @@ function assembleOutstandingChanges({baseProofSha, headSha, commits, paths, nowM
   const uniquePaths = [...new Set(paths)].sort();
   const behavioralPaths = uniquePaths.filter((file) => !isInertPath(file));
   const hasBehavioralChanges = behavioralPaths.length > 0;
-  const normalizedCommits = commits.slice(0, NIGHTLY_MAX_OUTSTANDING_COMMITS)
-    .map(normalizeCommitRecord);
-  const earliestMs = hasBehavioralChanges ? earliestBehavioralCommitMs(normalizedCommits, nowMs) :
+  const normalizedAll = commits.map(normalizeCommitRecord);
+  const earliestMs = hasBehavioralChanges ? earliestBehavioralCommitMs(normalizedAll, nowMs) :
     null;
+  const preview = normalizedAll.slice(0, NIGHTLY_MAX_OUTSTANDING_COMMITS);
   return {
     state: NIGHTLY_FRESHNESS_STATE.KNOWN,
     baseProofSha,
     headSha,
-    commitCount: commits.length,
-    commits: normalizedCommits.map(({sha, subject, committedAt}) => ({sha, subject, committedAt})),
+    commitCount: normalizedAll.length,
+    commits: preview.map(({sha, subject, committedAt}) => ({sha, subject, committedAt})),
     pathCount: uniquePaths.length,
     paths: uniquePaths.slice(0, NIGHTLY_MAX_OUTSTANDING_PATHS),
     behavioralPathCount: behavioralPaths.length,
@@ -317,7 +340,7 @@ function explicitOutstandingData(changedCommits, changedPaths) {
  * @return {Object}
  */
 export function summarizeOutstandingChanges(options = {}) {
-  const opts = {...OUTSTANDING_CHANGES_DEFAULTS, ...options};
+  const opts = mergeDefined(OUTSTANDING_CHANGES_DEFAULTS, options);
   const nowMs = toInstantDate(opts.now).getTime();
   if (Array.isArray(opts.changedCommits) || Array.isArray(opts.changedPaths)) {
     const data = explicitOutstandingData(opts.changedCommits, opts.changedPaths);

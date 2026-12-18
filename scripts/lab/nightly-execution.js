@@ -139,6 +139,20 @@ function invalidProbesError() {
   return Object.assign(new Error(INVALID_PROBES_MESSAGE), {code: INVALID_PROBES_CODE});
 }
 
+function isValidProbeCalendarDate(value) {
+  if (typeof value !== 'string' || !PROBE_DATE_PATTERN.test(value)) return false;
+  const [year, month, day] = value.split(SEPARATOR).map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day;
+}
+
+function assertValidProbeIdentity(date, sha) {
+  if (!isValidProbeCalendarDate(date) || typeof sha !== 'string' || !PROBE_SHA_PATTERN.test(sha)) {
+    throw invalidProbesError();
+  }
+}
+
 function optionalNonNegativeInt(value) {
   if (value === null || value === undefined) return null;
   if (!Number.isSafeInteger(value) || value < 0) throw invalidProbesError();
@@ -154,13 +168,15 @@ function normalizeProbeEntry(entry, allowedProbes, seen) {
       typeof entry.reason !== 'string' || !entry.reason.length) {
     throw invalidProbesError();
   }
+  const scrubbedReason = scrubDiagnosticExcerpt(entry.reason, NIGHTLY_MAX_EXCERPT_CHARS);
+  if (!scrubbedReason) throw invalidProbesError();
   const elapsedMs = optionalNonNegativeInt(entry.elapsedMs);
   const attempts = optionalNonNegativeInt(entry.attempts);
   seen.add(entry.path);
   return {
     path: entry.path,
     disposition: entry.disposition,
-    reason: entry.reason,
+    reason: scrubbedReason,
     elapsedMs,
     attempts,
     firstFailure: scrubProbeFailure(entry.firstFailure),
@@ -173,9 +189,9 @@ function validIsoInstant(value) {
 }
 
 function validateProbeDocument(record, {date, sha, repoRoot = REPO_ROOT}) {
+  assertValidProbeIdentity(date, sha);
   const validHeader = Boolean(record) && typeof record === 'object' && !Array.isArray(record) &&
     record.schema === NIGHTLY_CONVERGENCE_PROBES_SCHEMA &&
-    PROBE_DATE_PATTERN.test(date) && PROBE_SHA_PATTERN.test(sha) &&
     record.date === date && record.sha === sha && Array.isArray(record.probes);
   if (!validHeader || !validIsoInstant(record.observedAt)) throw invalidProbesError();
   const allowedProbes = new Set(readShardProbes(repoRoot));
@@ -199,6 +215,7 @@ export function recordNightlyConvergenceProbes({
   ownerUid = process.getuid(),
   repoRoot = REPO_ROOT,
 }) {
+  assertValidProbeIdentity(date, sha);
   const normalized = validateProbeDocument(
     {schema: NIGHTLY_CONVERGENCE_PROBES_SCHEMA, date, sha, observedAt, probes},
     {date, sha, repoRoot},
@@ -217,6 +234,7 @@ export function readNightlyConvergenceProbes({
   ownerUid,
   repoRoot = REPO_ROOT,
 }) {
+  assertValidProbeIdentity(date, sha);
   const runDir = path.join(directory, RUNS, date);
   const raw = readNightlyFile(runDir, NIGHTLY_CONVERGENCE_PROBES_FILE, ownerUid,
     PROBE_RECORD_LIMIT);
@@ -224,9 +242,7 @@ export function readNightlyConvergenceProbes({
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    if (error instanceof SyntaxError) {
-      throw Object.assign(new Error(INVALID_PROBES_MESSAGE), {code: INVALID_PROBES_CODE});
-    }
+    if (error instanceof SyntaxError) throw invalidProbesError();
     throw error;
   }
   return validateProbeDocument(parsed, {date, sha, repoRoot});

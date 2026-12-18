@@ -20,10 +20,11 @@ import {
 import {classifyNightlyObservationExecution} from './nightly-admission-status.js';
 import {
   CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CUSTODY_STATE, NIGHTLY_DELIVERY_DISPOSITION,
-  NIGHTLY_DISPOSITION, NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY, NIGHTLY_MAX_EXCERPT_CHARS,
-  NIGHTLY_MAX_FIRST_FAILURES, NIGHTLY_NOT_OBSERVED_REASON, NIGHTLY_PHASE_DISPOSITION,
-  NIGHTLY_STAFF_UNAVAILABLE_REASONS, NIGHTLY_SUMMARY_SCHEMA, NIGHTLY_UNSTAFFED_REASONS,
-  NIGHTLY_VALIDATED_CORPUS_PROOF, NIGHTLY_WINDOW_CLOSE_HOUR,
+  NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION, NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
+  NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_FIRST_FAILURES, NIGHTLY_NOT_OBSERVED_REASON,
+  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_STAFF_UNAVAILABLE_REASONS,
+  NIGHTLY_SUMMARY_SCHEMA, NIGHTLY_UNSTAFFED_REASONS, NIGHTLY_VALIDATED_CORPUS_PROOF,
+  NIGHTLY_WINDOW_CLOSE_HOUR,
 } from './nightly-coverage-constants.js';
 import {
   loadCanonicalConvergenceProbes, summarizeDeferredWitnesses, summarizeOutstandingChanges,
@@ -48,11 +49,14 @@ const PHASE_OUTCOME_FAILURE = 'failure';
 const PHASE_OUTCOME_ERROR = 'error';
 const EXECUTION_INTERRUPTED_REASON = 'execution-interrupted';
 const CORPUS_PHASE = 'corpus';
+const PHYSICAL_PHASE = 'physical';
 const CONVERGENCE_PHASE_LABEL = 'convergence-probes';
 const CLEANUP_PHASE_LABEL = 'cleanup';
 const PROBE_PASSED_REASON = 'observed-probe-pass';
 const PROBE_FAILED_REASON = 'observed-probe-failure';
 const PROBE_UNREADABLE_REASON = 'invalid-probe-record';
+const INVALID_DELIVERY_STATE_REASON = 'invalid-delivery-state';
+const STATUS_DELIVERY_MISSING_REASON = 'status-delivery-unconfirmed';
 const MAX_FAILURE_REASONS = 10;
 const LABEL_NONE = 'none';
 const LABEL_UNKNOWN = 'unknown';
@@ -172,11 +176,18 @@ function singlePlannedFile(run) {
   return typeof run.planned[0] === 'string' ? run.planned[0] : null;
 }
 
-function probeRunEntry(run) {
+function probeItemForRun(run, expectedSha) {
+  if (!expectedSha || run?.checkout?.head !== expectedSha) return null;
   const file = singlePlannedFile(run);
   if (!file || !Array.isArray(run.results)) return null;
   const item = run.results.find((entry) => entry?.file === file);
-  if (!item || typeof item.ok !== 'boolean') return null;
+  return item && typeof item.ok === 'boolean' ? {file, item} : null;
+}
+
+function probeRunEntry(run, expectedSha) {
+  const matched = probeItemForRun(run, expectedSha);
+  if (!matched) return null;
+  const {file, item} = matched;
   return {
     path: file,
     disposition: item.ok ? CONVERGENCE_PROBE_DISPOSITION.PASSED :
@@ -188,11 +199,16 @@ function probeRunEntry(run) {
   };
 }
 
-function probeRunLookup(corpusReport) {
+function validCorpusReportForSha(corpusReport, expectedSha, corpusProblem) {
+  if (corpusProblem || !expectedSha || !corpusReport) return false;
+  return corpusReport.candidate?.sha === expectedSha && Array.isArray(corpusReport.runs);
+}
+
+function probeRunLookup(corpusReport, expectedSha, corpusProblem) {
   const byPath = new Map();
-  if (!corpusReport || !Array.isArray(corpusReport.runs)) return byPath;
+  if (!validCorpusReportForSha(corpusReport, expectedSha, corpusProblem)) return byPath;
   for (const run of corpusReport.runs) {
-    const entry = probeRunEntry(run);
+    const entry = probeRunEntry(run, expectedSha);
     if (entry) byPath.set(entry.path, entry);
   }
   return byPath;
@@ -217,16 +233,30 @@ function missingProbeEntry(probePath, corpusPhase, probeStateInvalid) {
   };
 }
 
-function summarizeConvergenceProbes({
-  canonicalProbes, recordedProbes, probeStateInvalid, corpusReport, corpusPhase,
-}) {
+function recordedProbeMap(recordedProbes) {
   const byRecorded = new Map();
-  if (Array.isArray(recordedProbes)) {
-    for (const entry of recordedProbes) {
-      if (entry && typeof entry.path === 'string') byRecorded.set(entry.path, entry);
-    }
+  if (!Array.isArray(recordedProbes)) return byRecorded;
+  for (const entry of recordedProbes) {
+    if (entry && typeof entry.path === 'string') byRecorded.set(entry.path, entry);
   }
-  const fromCorpus = probeRunLookup(corpusReport);
+  return byRecorded;
+}
+
+function tallyProbeDisposition(counts, disposition) {
+  if (disposition === CONVERGENCE_PROBE_DISPOSITION.PASSED) counts.passed += 1;
+  else if (disposition === CONVERGENCE_PROBE_DISPOSITION.FAILED) counts.failed += 1;
+  else if (disposition === CONVERGENCE_PROBE_DISPOSITION.UNSTAFFED) counts.unstaffed += 1;
+  else counts.outstanding += 1;
+}
+
+function summarizeConvergenceProbes(input) {
+  const {
+    canonicalProbes, recordedProbes, probeStateInvalid, corpusReport, corpusPhase,
+  } = input;
+  const byRecorded = recordedProbeMap(recordedProbes);
+  const fromCorpus = probeRunLookup(
+    corpusReport, input.expectedSha ?? null, input.corpusProblem ?? null,
+  );
   const probes = [];
   const counts = {passed: 0, failed: 0, outstanding: 0, unstaffed: 0};
   for (const probePath of canonicalProbes) {
@@ -235,10 +265,7 @@ function summarizeConvergenceProbes({
     else if (fromCorpus.has(probePath)) entry = fromCorpus.get(probePath);
     else entry = missingProbeEntry(probePath, corpusPhase, probeStateInvalid);
     probes.push(entry);
-    if (entry.disposition === CONVERGENCE_PROBE_DISPOSITION.PASSED) counts.passed += 1;
-    else if (entry.disposition === CONVERGENCE_PROBE_DISPOSITION.FAILED) counts.failed += 1;
-    else if (entry.disposition === CONVERGENCE_PROBE_DISPOSITION.UNSTAFFED) counts.unstaffed += 1;
-    else counts.outstanding += 1;
+    tallyProbeDisposition(counts, entry.disposition);
   }
   return {sourceShard: CONVERGENCE_PROBES_SHARD_PATH, total: probes.length, ...counts, probes};
 }
@@ -247,7 +274,8 @@ function pushBoundedFailure(failures, entry) {
   if (failures.length < NIGHTLY_MAX_FIRST_FAILURES) failures.push(entry);
 }
 
-function corpusFailureFromRun(run) {
+function corpusFailureFromRun(run, expectedSha) {
+  if (!expectedSha || run?.checkout?.head !== expectedSha) return NO_FAILURE_DETAIL;
   const file = singlePlannedFile(run);
   if (!file) return NO_FAILURE_DETAIL;
   const first = extractFirstFailureFromRun(run, file);
@@ -263,18 +291,20 @@ function corpusFailureFromRun(run) {
   };
 }
 
-function collectCorpusFirstFailures(corpusReport, publicEvidence, failures) {
-  const runs = Array.isArray(corpusReport?.runs) ? corpusReport.runs : [];
+function collectCorpusFirstFailures(corpusReport, publicEvidence, expectedSha, failures) {
+  const corpusProblem = publicEvidence?.corpus?.problem ?? null;
+  const runs = validCorpusReportForSha(corpusReport, expectedSha, corpusProblem) ?
+    corpusReport.runs : [];
   for (const run of runs) {
     if (failures.length >= NIGHTLY_MAX_FIRST_FAILURES) break;
-    const entry = corpusFailureFromRun(run);
+    const entry = corpusFailureFromRun(run, expectedSha);
     if (entry) pushBoundedFailure(failures, entry);
   }
-  if (publicEvidence?.corpus?.problem) {
+  if (corpusProblem) {
     pushBoundedFailure(failures, {
       phase: CORPUS_PHASE, identity: CORPUS_PHASE, attempt: 1,
-      failureClass: publicEvidence.corpus.problem, firstFailureLine: null,
-      reasons: [publicEvidence.corpus.problem], elapsedMs: null,
+      failureClass: corpusProblem, firstFailureLine: null,
+      reasons: [corpusProblem], elapsedMs: null,
     });
   }
 }
@@ -343,9 +373,11 @@ function collectProbeAndPhaseFailures({convergenceProbes, phases, cleanup, failu
   }
 }
 
-function collectFirstFailures({publicEvidence, corpusReport, phases, cleanup, convergenceProbes}) {
+function collectFirstFailures({
+  publicEvidence, corpusReport, expectedSha, phases, cleanup, convergenceProbes,
+}) {
   const collected = Array.from(NO_FIRST_FAILURES);
-  collectCorpusFirstFailures(corpusReport, publicEvidence, collected);
+  collectCorpusFirstFailures(corpusReport, publicEvidence, expectedSha, collected);
   collectCheckFirstFailures(publicEvidence, collected);
   collectProbeAndPhaseFailures({convergenceProbes, phases, cleanup, failures: collected});
   return collected;
@@ -363,6 +395,7 @@ function buildDeliveryRecord({
 
 function deliveryFromSavedAndCustody(savedRecord, custodyCheck) {
   const validCustody = custodyCheck.state === NIGHTLY_CUSTODY_STATE.VERIFIED;
+  const invalidCustody = custodyCheck.state === NIGHTLY_CUSTODY_STATE.INVALID;
   const delivered = savedRecord.disposition === NIGHTLY_DELIVERY_DISPOSITION.DELIVERED &&
     validCustody;
   let failureReason = NO_DELIVERY_FAILURE_REASON;
@@ -378,8 +411,29 @@ function deliveryFromSavedAndCustody(savedRecord, custodyCheck) {
     receiptVerified: savedRecord.receiptVerified && validCustody,
     statusDelivered: delivered,
     assetUrl: validCustody ? custodyCheck.url : null,
-    retryable: !delivered,
+    retryable: !delivered && !invalidCustody,
     failureReason,
+  });
+}
+
+function deliveryWithoutSavedRecord(custodyCheck) {
+  if (custodyCheck.state === NIGHTLY_CUSTODY_STATE.VERIFIED) {
+    return buildDeliveryRecord({
+      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
+      stage: NIGHTLY_DELIVERY_STAGE.STATUS_REPORT,
+      evidenceUploaded: true,
+      receiptVerified: true,
+      statusDelivered: false,
+      assetUrl: custodyCheck.url,
+      retryable: true,
+      failureReason: STATUS_DELIVERY_MISSING_REASON,
+    });
+  }
+  return buildDeliveryRecord({
+    disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
+    stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD,
+    retryable: custodyCheck.state === NIGHTLY_CUSTODY_STATE.MISSING,
+    failureReason: custodyCheck.reason,
   });
 }
 
@@ -413,32 +467,35 @@ function summarizeDelivery({
   const saved = optionalRead(() => readNightlyDeliveryState({
     custody: custodyDirectory, date: admission.date, sha: admission.sha, ownerUid: evidenceUid,
   }));
-  if (saved.state === PRESENT_STATE) return deliveryFromSavedAndCustody(saved.record, custodyCheck);
-  if (custodyCheck.state === NIGHTLY_CUSTODY_STATE.VERIFIED) {
+  if (saved.state === INVALID_STATE) {
     return buildDeliveryRecord({
-      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERED, evidenceUploaded: true,
-      receiptVerified: true, statusDelivered: true, assetUrl: custodyCheck.url, retryable: false,
+      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
+      retryable: false,
+      failureReason: INVALID_DELIVERY_STATE_REASON,
     });
   }
-  return buildDeliveryRecord({
-    disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE, retryable: true,
-    failureReason: custodyCheck.reason,
-  });
+  if (saved.state === PRESENT_STATE) return deliveryFromSavedAndCustody(saved.record, custodyCheck);
+  return deliveryWithoutSavedRecord(custodyCheck);
 }
 
-function unstaffedPhaseMap(workers) {
+function unstaffedPhaseMap(workers, physicalHostsRequired) {
   const byPhase = {};
   const hasWorkers = Array.isArray(workers);
   for (const phase of NIGHTLY_EXECUTION_PHASES) {
-    byPhase[phase] = hasWorkers ?
-      !workers.some((worker) => Array.isArray(worker.roles) && worker.roles.includes(phase)) :
-      false;
+    if (!hasWorkers) {
+      byPhase[phase] = false;
+      continue;
+    }
+    const staffedCount = workers.filter((worker) =>
+      Array.isArray(worker.roles) && worker.roles.includes(phase)).length;
+    byPhase[phase] = phase === PHYSICAL_PHASE ? staffedCount < physicalHostsRequired :
+      staffedCount === 0;
   }
   return byPhase;
 }
 
-function buildUnobservedPhases(reason, outcome, workers) {
-  const unstaffedFlags = unstaffedPhaseMap(workers);
+function buildUnobservedPhases(reason, outcome, workers, physicalHostsRequired) {
+  const unstaffedFlags = unstaffedPhaseMap(workers, physicalHostsRequired);
   const phases = {};
   for (const phase of NIGHTLY_EXECUTION_PHASES) {
     phases[phase] = {
@@ -477,12 +534,14 @@ function combineNightDisposition(executionDisposition, delivery) {
 }
 
 function buildIncompleteNightSummary({
-  date, admission, ctx, repoRoot, workers, executionDisposition, phaseReason,
+  date, admission, ctx, repoRoot, workers, physicalHostsRequired, executionDisposition, phaseReason,
   phaseOutcome, deliveryDisposition,
 }) {
   const sha = admission ? admission.sha : null;
   const outstandingChanges = ctx.resolveChanges(sha);
-  const {phases, cleanup} = buildUnobservedPhases(phaseReason, phaseOutcome, workers);
+  const {phases, cleanup} = buildUnobservedPhases(
+    phaseReason, phaseOutcome, workers, physicalHostsRequired,
+  );
   const convergenceProbes = summarizeConvergenceProbes({
     canonicalProbes: ctx.canonicalProbes, recordedProbes: null, probeStateInvalid: false,
     corpusReport: null, corpusPhase: phases[CORPUS_PHASE],
@@ -544,6 +603,7 @@ const SUMMARY_DEFAULTS = Object.freeze({
   deliveryState: null,
   checkCustody: true,
   workers: null,
+  physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
   repoRoot: REPO_ROOT,
 });
 
@@ -591,9 +651,11 @@ function buildObservedNightSummary({date, admission, publicEvidence, ctx, opts})
     probeStateInvalid: probesResult.state === INVALID_STATE,
     corpusReport,
     corpusPhase: phases[CORPUS_PHASE],
+    expectedSha: admission.sha,
+    corpusProblem: publicEvidence?.corpus?.problem ?? null,
   });
   const firstFailures = collectFirstFailures({
-    publicEvidence, corpusReport, phases, cleanup, convergenceProbes,
+    publicEvidence, corpusReport, expectedSha: admission.sha, phases, cleanup, convergenceProbes,
   });
   const delivery = summarizeDelivery({
     admission, observationsDirectory: opts.observationsDirectory,
@@ -630,6 +692,7 @@ function summarizeMissingObservation({date, admission, evidenceState, ctx, opts}
     stockholmDate(ctx.nowDate) === date && stockholmHour(ctx.nowDate) < NIGHTLY_WINDOW_CLOSE_HOUR;
   return buildIncompleteNightSummary({
     date, admission, ctx, repoRoot: opts.repoRoot, workers: opts.workers,
+    physicalHostsRequired: opts.physicalHostsRequired,
     executionDisposition: inOpenWindow ? NIGHTLY_DISPOSITION.IN_PROGRESS :
       NIGHTLY_DISPOSITION.FAILED_EXECUTION,
     phaseReason: inOpenWindow ? NIGHTLY_DISPOSITION.IN_PROGRESS : EXECUTION_INTERRUPTED_REASON,
@@ -654,6 +717,7 @@ export function buildNightlySummary(options) {
     const missing = admissionResult.state === MISSING_STATE;
     return buildIncompleteNightSummary({
       date, admission: null, ctx, repoRoot: opts.repoRoot, workers: opts.workers,
+      physicalHostsRequired: opts.physicalHostsRequired,
       executionDisposition: missing ? NIGHTLY_DISPOSITION.MISSED_ADMISSION :
         NIGHTLY_DISPOSITION.FAILED_EXECUTION,
       phaseReason: missing ? NIGHTLY_DISPOSITION.MISSED_ADMISSION : EXECUTION_INTERRUPTED_REASON,

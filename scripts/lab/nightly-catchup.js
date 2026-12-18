@@ -25,15 +25,17 @@ import {
   NIGHTLY_UNSTAFFED_REASON, readNightlyObservation,
 } from '../nightly-lab-observation.js';
 import {nightlyDeadline} from './nightly-worker-config.js';
+import {THERMAL_STATE} from '../checks/wait-for-thermal-headroom.js';
 import {
   NIGHTLY_CATCHUP_DECISION, NIGHTLY_CATCHUP_LOCK_SUFFIX, NIGHTLY_CATCHUP_PLAN_SCHEMA,
   NIGHTLY_CATCHUP_REASON, NIGHTLY_CATCHUP_RESULT_SCHEMA, NIGHTLY_EARLY_WARNING_HOURS,
-  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_TELEMETRY_STATE,
-  NIGHTLY_WINDOW_CLOSE_HOUR,
+  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_WINDOW_CLOSE_HOUR,
 } from '../solve/nightly-coverage-constants.js';
 
 const APPROVAL_PATH = '/etc/lagrange-nightly/reviewed-main-sha';
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const DATE_SEPARATOR = '-';
 const PHYSICAL_ROLE = 'physical';
 const STOCKHOLM_HOUR_FORMAT = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Stockholm',
@@ -44,7 +46,13 @@ const LOCK_MODE = 0o600;
 const EXCLUSIVE_CREATE = 'wx';
 const EXISTS_CODE = 'EEXIST';
 const NOT_FOUND_CODE = 'ENOENT';
+const NO_PROCESS_CODE = 'ESRCH';
+const PERMISSION_DENIED_CODE = 'EPERM';
+const UTF8 = 'utf8';
 const NEWLINE = '\n';
+const LOCK_MAX_BYTES = 512;
+const INVALID_DATE_ERROR = 'invalid-nightly-catchup-date';
+const CANONICAL_MAIN_UNAVAILABLE_MESSAGE = 'nightly-admission-canonical-main-unavailable';
 const WORKER_READINESS = Object.freeze({
   ELIGIBLE: 'eligible',
   BUSY: 'busy',
@@ -106,6 +114,20 @@ function isValidSha(value) {
   return typeof value === 'string' && SHA_PATTERN.test(value);
 }
 
+function isValidCalendarDate(value) {
+  if (typeof value !== 'string' || !DATE_PATTERN.test(value)) return false;
+  const [year, month, day] = value.split(DATE_SEPARATOR).map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day;
+}
+
+function assertValidCatchUpDate(value) {
+  if (!isValidCalendarDate(value)) {
+    throw Object.assign(new Error(INVALID_DATE_ERROR), {code: INVALID_DATE_ERROR});
+  }
+}
+
 function readMapEntry(workerStates, workerName) {
   if (!workerStates) return null;
   if (workerStates instanceof Map) {
@@ -127,10 +149,10 @@ function classifyWorkerReadiness(worker, workerStates) {
   if (observed.busy === true) return WORKER_READINESS.BUSY;
   const telemetry = observed.telemetry;
   if (!telemetry || typeof telemetry !== 'object') return WORKER_READINESS.MISSING_TELEMETRY;
+  if (telemetry.state === THERMAL_STATE.HOLD) return WORKER_READINESS.HOT;
   const hasNumbers = Number.isFinite(telemetry.cpuCelsius) &&
     Number.isFinite(telemetry.nvmeCelsius);
-  if (telemetry.state === NIGHTLY_TELEMETRY_STATE.HOT) return WORKER_READINESS.HOT;
-  if (telemetry.state === NIGHTLY_TELEMETRY_STATE.OK && hasNumbers) {
+  if (telemetry.state === THERMAL_STATE.OK && hasNumbers) {
     return WORKER_READINESS.ELIGIBLE;
   }
   return WORKER_READINESS.MISSING_TELEMETRY;
@@ -307,6 +329,7 @@ export function planNightlyCatchUp(snapshot = {}) {
   const nowDate = toInstantDate(opts.now);
   const today = stockholmDate(nowDate);
   const date = opts.targetDate ?? today;
+  assertValidCatchUpDate(date);
   const deadlineMs = nightlyDeadline(date);
   const remainingWindowMs = Math.max(0, deadlineMs - nowDate.getTime());
   const windowClosed = isWindowClosedAt(date, today, nowDate, deadlineMs);
@@ -378,8 +401,9 @@ function readOptionalApprovedSha(approval, approvalUid) {
     const raw = readNightlyFile(path.dirname(approval), path.basename(approval), approvalUid);
     const trimmed = raw.endsWith(NEWLINE) ? raw.slice(0, -1) : raw;
     return isValidSha(trimmed) ? readResult(PRESENT_KIND, trimmed) : readResult(ABSENT_KIND, null);
-  } catch {
-    return readResult(ABSENT_KIND, null);
+  } catch (error) {
+    if (error.code === NOT_FOUND_CODE) return readResult(ABSENT_KIND, null);
+    throw error;
   }
 }
 
@@ -387,16 +411,86 @@ function readOptionalMainSha(mainShaFn) {
   try {
     const sha = mainShaFn();
     return isValidSha(sha) ? readResult(PRESENT_KIND, sha) : readResult(ABSENT_KIND, null);
-  } catch {
-    return readResult(ABSENT_KIND, null);
+  } catch (error) {
+    if (error.message === CANONICAL_MAIN_UNAVAILABLE_MESSAGE) {
+      return readResult(ABSENT_KIND, null);
+    }
+    throw error;
   }
 }
 
-function acquireSingleAdmissionLock(lockPath) {
+function isHolderProcessAlive(pid) {
+  let alive = true;
   try {
-    const fd = fs.openSync(lockPath, EXCLUSIVE_CREATE, LOCK_MODE);
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === NO_PROCESS_CODE) alive = false;
+    else if (error.code !== PERMISSION_DENIED_CODE) throw error;
+  }
+  return alive;
+}
+
+function readLockHolderMetadata(lockPath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(lockPath, {bigint: true});
+  } catch (error) {
+    if (error.code === NOT_FOUND_CODE) return null;
+    throw error;
+  }
+  if (!stat.isFile() || stat.size === 0n || stat.size > BigInt(LOCK_MAX_BYTES)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(lockPath, UTF8));
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === NOT_FOUND_CODE) return null;
+    throw error;
+  }
+  const pid = parsed?.pid;
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  return {pid, dev: stat.dev, ino: stat.ino};
+}
+
+function unlinkDeadHolderLock(lockPath) {
+  const holder = readLockHolderMetadata(lockPath);
+  if (!holder || isHolderProcessAlive(holder.pid)) return false;
+  let current;
+  try {
+    current = fs.lstatSync(lockPath, {bigint: true});
+  } catch (error) {
+    if (error.code === NOT_FOUND_CODE) return true;
+    throw error;
+  }
+  if (!current.isFile() || current.dev !== holder.dev || current.ino !== holder.ino) return false;
+  try {
+    fs.unlinkSync(lockPath);
+  } catch (error) {
+    if (error.code !== NOT_FOUND_CODE) throw error;
+  }
+  return true;
+}
+
+function createExclusiveLockFile(lockPath, date, acquiredAt) {
+  const fd = fs.openSync(lockPath, EXCLUSIVE_CREATE, LOCK_MODE);
+  try {
+    const payload = JSON.stringify({pid: process.pid, date, acquiredAt}) + NEWLINE;
+    fs.writeFileSync(fd, payload, UTF8);
+    fs.fsyncSync(fd);
+  } finally {
     fs.closeSync(fd);
-    return readResult(PRESENT_KIND, lockPath);
+  }
+  return readResult(PRESENT_KIND, lockPath);
+}
+
+function acquireSingleAdmissionLock(lockPath, date, acquiredAt) {
+  try {
+    return createExclusiveLockFile(lockPath, date, acquiredAt);
+  } catch (error) {
+    if (error.code !== EXISTS_CODE) throw error;
+  }
+  if (!unlinkDeadHolderLock(lockPath)) return readResult(ABSENT_KIND, null);
+  try {
+    return createExclusiveLockFile(lockPath, date, acquiredAt);
   } catch (error) {
     if (error.code === EXISTS_CODE) return readResult(ABSENT_KIND, null);
     throw error;
@@ -404,6 +498,8 @@ function acquireSingleAdmissionLock(lockPath) {
 }
 
 function releaseSingleAdmissionLock(lockPath) {
+  const holder = readLockHolderMetadata(lockPath);
+  if (holder && holder.pid !== process.pid) return;
   try {
     fs.unlinkSync(lockPath);
   } catch (error) {
@@ -532,11 +628,12 @@ export async function runNightlyCatchUp(options = {}) {
   const current = clock();
   const today = stockholmDate(current);
   const date = opts.targetDate ?? today;
+  assertValidCatchUpDate(date);
 
   assertNightlyDirectory(opts.directory, opts.ownerUid);
   assertNightlyDirectory(opts.lockDirectory, opts.ownerUid);
   const lockPath = path.join(opts.lockDirectory, `${date}${NIGHTLY_CATCHUP_LOCK_SUFFIX}`);
-  const lock = acquireSingleAdmissionLock(lockPath);
+  const lock = acquireSingleAdmissionLock(lockPath, date, current.toISOString());
   if (lock.kind === ABSENT_KIND) return contendedLockResult(opts, date);
   try {
     return await executeLockedCatchUp(opts, clock, current, today, date);
