@@ -25,6 +25,8 @@ const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
+const bufferIndexOf = Function.call.bind(Buffer.prototype.indexOf);
+const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const stringMatchAll = Function.call.bind(String.prototype.matchAll);
 const stringSplit = Function.call.bind(String.prototype.split);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
@@ -334,7 +336,13 @@ const GIT_IS_ANCESTOR_ARGUMENTS = Object.freeze(['merge-base', '--is-ancestor'])
 const GIT_DIFF_NAME_ONLY_ARGUMENTS = Object.freeze(['diff', '--name-only']);
 const GIT_LOG_NAME_ONLY_ARGUMENTS = Object.freeze(['log', '--format=', '--name-only']);
 const GIT_LS_TREE_ARGUMENTS = Object.freeze(['ls-tree', '-r', '--name-only']);
-const GIT_SHOW_ARGUMENTS = Object.freeze(['show']);
+const GIT_CAT_FILE_BATCH_ARGUMENTS = Object.freeze(['cat-file', '--batch']);
+const GIT_CAT_FILE_MAX_BUFFER = 64 * 1024 * 1024;
+const LF_BYTE = 0x0a;
+const BATCH_MISSING_SUFFIX = ' missing';
+const BATCH_SIZE_FIELD_INDEX = 2;
+const BATCH_CAT_FILE_FAILED_PREFIX = 'git cat-file --batch failed while reading ';
+const TYPE_STRING = 'string';
 const GIT_HEAD_REF = 'HEAD';
 const GIT_WORKTREE_ADD_ARGUMENTS = Object.freeze(['worktree', 'add', '--detach', '--quiet']);
 const GIT_WORKTREE_REMOVE_ARGUMENTS = Object.freeze(['worktree', 'remove', '--force']);
@@ -441,11 +449,31 @@ function nonEmptyLines(output) {
   return arrayFilter(stringSplit(String(output), NEWLINE), (line) => stringTrim(line) !== '');
 }
 
-function readGitTreeBlob(rootDir, gitRef, relPath) {
-  return execGit(
-    [GIT_C_FLAG, rootDir, ...GIT_SHOW_ARGUMENTS, `${gitRef}:${relPath}`],
-    {encoding: UTF8, env: gitEnv()},
+function readGitTreeBlobsBatch(rootDir, gitRef, relPaths) {
+  if (relPaths.length === 0) return new Map();
+  const lines = arrayMap(relPaths, (relPath) => `${gitRef}:${relPath}`);
+  const input = Buffer.from(`${arrayJoin(lines, NEWLINE)}${NEWLINE}`, UTF8);
+  const result = spawnGit(
+    [GIT_C_FLAG, rootDir, ...GIT_CAT_FILE_BATCH_ARGUMENTS],
+    {input, env: gitEnv(), maxBuffer: GIT_CAT_FILE_MAX_BUFFER},
   );
+  if (result.status !== 0 || !Buffer.isBuffer(result.stdout)) {
+    throw new Error(`${BATCH_CAT_FILE_FAILED_PREFIX}${gitRef}`);
+  }
+  const buffer = result.stdout;
+  const blobs = new Map();
+  for (let i = 0, offset = 0; i < relPaths.length && offset < buffer.length; i += 1) {
+    const end = bufferIndexOf(buffer, LF_BYTE, offset);
+    if (end < 0) break;
+    const header = buffer.subarray(offset, end).toString(UTF8);
+    offset = end + 1;
+    if (stringEndsWith(header, BATCH_MISSING_SUFFIX)) continue;
+    const size = Number(stringSplit(header, WHITESPACE_PATTERN)[BATCH_SIZE_FIELD_INDEX]);
+    if (!Number.isFinite(size) || size < 0 || offset + size > buffer.length) break;
+    blobs.set(relPaths[i], buffer.subarray(offset, offset + size).toString(UTF8));
+    offset += size + 1;
+  }
+  return blobs;
 }
 
 function collectGitTreeProducerPathsForRef(rootDir, gitRef) {
@@ -456,22 +484,26 @@ function collectGitTreeProducerPathsForRef(rootDir, gitRef) {
   const treeFiles = new Set(nonEmptyLines(treeOut));
   const seeds = [...PRODUCER_CLOSURE_ENTRYPOINTS, ...SEED_BENCHMARK_PUBLICATION_PRODUCER_PATHS];
   const visited = new Set();
-  const pending = [];
-  for (const relSeed of seeds) {
-    if (treeFiles.has(relSeed)) pending.push(relSeed);
-  }
-  while (pending.length > 0) {
-    const currentRel = pending.pop();
-    if (visited.has(currentRel)) continue;
-    visited.add(currentRel);
-    const source = readGitTreeBlob(rootDir, gitRef, currentRel);
-    const currentDir = path.posix.dirname(currentRel);
-    for (const specifier of collectRelativeImportSpecifiers(source)) {
-      const candidateRel = path.posix.normalize(path.posix.join(currentDir, specifier));
-      if (treeFiles.has(candidateRel) && isProducerScopedPath(candidateRel)) {
-        pending.push(candidateRel);
+  let wave = arrayFilter(
+    seeds,
+    (relSeed) => treeFiles.has(relSeed) && !visited.has(relSeed) && Boolean(visited.add(relSeed)),
+  );
+  while (wave.length > 0) {
+    const blobs = readGitTreeBlobsBatch(rootDir, gitRef, wave);
+    const nextWave = [];
+    for (const currentRel of wave) {
+      const source = blobs.get(currentRel);
+      if (typeof source !== TYPE_STRING) continue;
+      const currentDir = path.posix.dirname(currentRel);
+      for (const specifier of collectRelativeImportSpecifiers(source)) {
+        const nextRel = path.posix.normalize(path.posix.join(currentDir, specifier));
+        if (treeFiles.has(nextRel) && isProducerScopedPath(nextRel) && !visited.has(nextRel)) {
+          visited.add(nextRel);
+          nextWave.push(nextRel);
+        }
       }
     }
+    wave = nextWave;
   }
   return [...visited];
 }

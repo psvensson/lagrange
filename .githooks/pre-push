@@ -313,6 +313,22 @@ else
   unset LAGRANGE_CHECK_BASE
 fi
 
+stage "research-archive-route" "narrowly classified append-only research archive route"
+if [ -n "${LAGRANGE_CHECK_BASE:-}" ] && [ -z "${LAGRANGE_PUSH_FULL_CORPUS:-}" ]; then
+  if [ ! -f "scripts/checks/validate-research-archive-push.js" ]; then
+    echo "pre-push: missing required scripts/checks/validate-research-archive-push.js - refusing push" >&2
+    exit 1
+  fi
+  RESEARCH_ARCHIVE_STATUS=0
+  node scripts/checks/validate-research-archive-push.js --base "${LAGRANGE_CHECK_BASE}" --head "${GATE_HEAD}" || RESEARCH_ARCHIVE_STATUS=$?
+  if [ "${RESEARCH_ARCHIVE_STATUS}" -eq 0 ]; then
+    echo "pre-push: validated append-only research archive push — bypassing unrelated product proof stages (no product proof receipt minted)"
+    exit 0
+  elif [ "${RESEARCH_ARCHIVE_STATUS}" -ne 2 ]; then
+    exit "${RESEARCH_ARCHIVE_STATUS}"
+  fi
+fi
+
 stage "unused-files" "unused-files and newly added unreachable-src check"
 npm run -s test:unused:push
 # Lint the pushed range, TRACKED files only, honoring the same principle as
@@ -378,10 +394,30 @@ fi |
 stage "corpus-ratchets" "file-size and benchmark guards in the exact checkout"
 node scripts/checks/push-gate-corpus-worktree.js --integration-prerequisites
 # Fast-fail ordering: circular-deps (~10s) before unused-exports (~60s).
+# When a committed range touches ONLY documented non-JS benchmark/docs/evidence
+# paths (zero JS/MJS/CJS/package/toolchain/unknown paths), circular-deps and
+# unused-exports prove the identical module graph already proved at LINT_BASE.
+NON_JS_ONLY_RANGE=0
+if [ -n "${LINT_BASE}" ]; then
+  RANGE_FILES="$(git diff --name-only "${LINT_BASE}" HEAD)"
+  if [ -n "${RANGE_FILES}" ] && \
+     ! printf '%s\n' "${RANGE_FILES}" | grep -qvE '^(data/tidb-comparison/|docs/|solve/|README\.md$|CHANGELOG\.md$|AGENTS\.md$|CLAUDE\.md$)' && \
+     ! printf '%s\n' "${RANGE_FILES}" | grep -qE '\.(js|mjs|cjs)$'; then
+    NON_JS_ONLY_RANGE=1
+  fi
+fi
 stage "circular-dependencies" "circular-dependency check (~10s)"
-node scripts/check-circular-dependencies.js
+if [ "${NON_JS_ONLY_RANGE}" = "1" ]; then
+  echo "pre-push: range ${LINT_BASE}..HEAD touches only non-JS evidence/docs paths — skipping unchanged circular-dependencies"
+else
+  node scripts/check-circular-dependencies.js
+fi
 stage "unused-exports" "unused-exports ratchet (~60s)"
-node scripts/check-unused-exports.js
+if [ "${NON_JS_ONLY_RANGE}" = "1" ]; then
+  echo "pre-push: range ${LINT_BASE}..HEAD touches only non-JS evidence/docs paths — skipping unchanged unused-exports"
+else
+  node scripts/check-unused-exports.js
+fi
 
 # Final stage - the test stage. Everything cheap has already passed, so a
 # failure here is a real test regression, not a lint nit discovered after

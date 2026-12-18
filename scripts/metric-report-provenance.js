@@ -7,7 +7,11 @@ import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {cycleInputsAreCurrent} from './metric-cycle-input-facts.js';
 import {
-  FROM_REPORT_FLAG, METRIC_CYCLE_DISCOVERY, METRIC_REPORTS, OWNER_DEBT_METRIC_IDS,
+  FROM_REPORT_FLAG,
+  METRIC_CACHE_REASON,
+  METRIC_CYCLE_DISCOVERY,
+  METRIC_REPORTS,
+  OWNER_DEBT_METRIC_IDS,
 } from './metric-report-constants.js';
 import {captureMetricInputs, metricDigest} from './metric-report-inputs.js';
 
@@ -28,7 +32,10 @@ const HEX_ENCODING = 'hex';
 const RANDOM_SUFFIX_BYTES = 6;
 const ZERO_EXIT = 0;
 const EMPTY_STRING = '';
-export {FROM_REPORT_FLAG};
+const CACHE_STATE = Object.freeze({HIT: 'hit', MISS: 'miss'});
+const CACHE_SOURCE = Object.freeze({LOCAL: 'local', SHARED: 'shared', NONE: 'none'});
+const STAGE_TELEMETRY_PREFIX = '[metric-stage]';
+export {FROM_REPORT_FLAG, METRIC_CACHE_REASON};
 
 export function metricReportPayload(payload) {
   const copy = {...payload};
@@ -92,15 +99,28 @@ function mirrorSealedMetricReport(root, id, serialized) {
   }
 }
 
-function validateMetricReport(root, id, descriptor, report) {
-  const seal = report?.provenance;
-  if (seal?.schema !== SCHEMA || seal.id !== id ||
-      seal.reportDigest !== reportDigest(report, seal.analyzerInputs)) return null;
-  if (descriptor.inputDiscovery === METRIC_CYCLE_DISCOVERY &&
-      !cycleInputsAreCurrent(root, seal.analyzerInputs)) return null;
+function metricInputsMatchSeal(root, descriptor, seal) {
   const inputs = captureMetricInputs(root, descriptor,
     descriptor.targets, descriptor.reportPath, []);
-  return JSON.stringify(seal.inputs) === JSON.stringify(inputs) ? report : null;
+  return JSON.stringify(seal.inputs) === JSON.stringify(inputs);
+}
+
+function validateMetricReportWithReason(root, id, descriptor, report) {
+  const seal = report?.provenance;
+  let reason = METRIC_CACHE_REASON.VALID;
+  if (seal?.schema !== SCHEMA || seal.id !== id) {
+    reason = METRIC_CACHE_REASON.MISS_SCHEMA;
+  } else if (seal.reportDigest !== reportDigest(report, seal.analyzerInputs)) {
+    reason = METRIC_CACHE_REASON.MISS_DIGEST;
+  } else if (descriptor.inputDiscovery === METRIC_CYCLE_DISCOVERY &&
+      !cycleInputsAreCurrent(root, seal.analyzerInputs)) {
+    reason = METRIC_CACHE_REASON.MISS_CYCLE_INPUTS;
+  } else if (!metricInputsMatchSeal(root, descriptor, seal)) {
+    reason = METRIC_CACHE_REASON.MISS_INPUTS_CHANGED;
+  }
+  return reason === METRIC_CACHE_REASON.VALID ?
+    {report, reason: METRIC_CACHE_REASON.VALID} :
+    {report: null, reason};
 }
 
 function readLocalMetricReport(filePath) {
@@ -115,17 +135,22 @@ function readLocalMetricReport(filePath) {
 
 function readVerifiedSharedMetricReport(root, id, descriptor) {
   const sharedPath = resolveSharedMetricReportPath(root, id);
-  if (!sharedPath) return null;
+  if (!sharedPath) return {report: null, reason: METRIC_CACHE_REASON.MISS_ABSENT};
   let candidate;
   try {
     candidate = JSON.parse(fs.readFileSync(sharedPath, JSON_ENCODING));
-  } catch {
-    return null;
+  } catch (error) {
+    return {
+      report: null,
+      reason: error instanceof SyntaxError ?
+        METRIC_CACHE_REASON.MISS_CORRUPT_JSON :
+        METRIC_CACHE_REASON.MISS_ABSENT,
+    };
   }
   try {
-    return validateMetricReport(root, id, descriptor, candidate);
+    return validateMetricReportWithReason(root, id, descriptor, candidate);
   } catch {
-    return null;
+    return {report: null, reason: METRIC_CACHE_REASON.MISS_INPUTS_CHANGED};
   }
 }
 
@@ -161,35 +186,80 @@ export function finishMetricMeasurement(measurement, payload, analyzerInputs) {
   return destination;
 }
 
-export function readCurrentMetricReport(root, id) {
+function makeCacheResult(report, cacheState, source, reason, startedAt) {
+  return {report, cacheState, source, reason, elapsedMs: Date.now() - startedAt};
+}
+
+export function readCurrentMetricReportWithDiagnostics(root, id) {
+  const startedAt = Date.now();
   const descriptor = METRIC_REPORTS[id];
-  if (!descriptor) return null;
+  if (!descriptor) {
+    return makeCacheResult(
+      null, CACHE_STATE.MISS, null, METRIC_CACHE_REASON.MISS_UNKNOWN_ID, startedAt,
+    );
+  }
   const localPath = path.join(root, descriptor.reportPath);
   const local = readLocalMetricReport(localPath);
   if (local.exists) {
-    return local.report ? validateMetricReport(root, id, descriptor, local.report) : null;
+    if (!local.report) {
+      return makeCacheResult(
+        null,
+        CACHE_STATE.MISS,
+        CACHE_SOURCE.LOCAL,
+        METRIC_CACHE_REASON.MISS_CORRUPT_JSON,
+        startedAt,
+      );
+    }
+    const checked = validateMetricReportWithReason(root, id, descriptor, local.report);
+    return checked.report ?
+      makeCacheResult(
+        checked.report,
+        CACHE_STATE.HIT,
+        CACHE_SOURCE.LOCAL,
+        METRIC_CACHE_REASON.HIT_LOCAL,
+        startedAt,
+      ) :
+      makeCacheResult(null, CACHE_STATE.MISS, CACHE_SOURCE.LOCAL, checked.reason, startedAt);
   }
-  const verified = readVerifiedSharedMetricReport(root, id, descriptor);
-  if (!verified) return null;
-  writeFileAtomic(localPath, `${JSON.stringify(verified, null, JSON_INDENT)}${NEWLINE}`);
-  return verified;
+  const shared = readVerifiedSharedMetricReport(root, id, descriptor);
+  if (!shared.report) {
+    return makeCacheResult(null, CACHE_STATE.MISS, null, shared.reason, startedAt);
+  }
+  writeFileAtomic(localPath, `${JSON.stringify(shared.report, null, JSON_INDENT)}${NEWLINE}`);
+  return makeCacheResult(
+    shared.report, CACHE_STATE.HIT, CACHE_SOURCE.SHARED, METRIC_CACHE_REASON.HIT_SHARED, startedAt,
+  );
+}
+
+export function readCurrentMetricReport(root, id) {
+  return readCurrentMetricReportWithDiagnostics(root, id).report;
+}
+
+export function readReusableMetricReportWithDiagnostics(root, id) {
+  if (process.env[NO_REUSE_ENV] === DISABLED_ENV_VALUE) {
+    return {
+      report: null, cacheState: CACHE_STATE.MISS, source: null,
+      reason: METRIC_CACHE_REASON.MISS_REUSE_DISABLED, elapsedMs: ZERO_EXIT,
+    };
+  }
+  return readCurrentMetricReportWithDiagnostics(root, id);
 }
 
 export function readReusableMetricReport(root, id) {
-  if (process.env[NO_REUSE_ENV] === DISABLED_ENV_VALUE) return null;
-  return readCurrentMetricReport(root, id);
+  return readReusableMetricReportWithDiagnostics(root, id).report;
 }
 
 export function requireCurrentMetricReport(root, id) {
-  const report = readCurrentMetricReport(root, id);
-  if (!report) {
+  const checked = readCurrentMetricReportWithDiagnostics(root, id);
+  if (!checked.report) {
     const descriptor = METRIC_REPORTS[id];
     const reportPath = descriptor ? descriptor.reportPath : id;
     throw new Error(
-      `Refusing ${FROM_REPORT_FLAG}: missing or stale metric report for ${id} (${reportPath})`,
+      `Refusing ${FROM_REPORT_FLAG}: missing or stale metric report for ${id} ` +
+      `(${reportPath}; reason=${checked.reason})`,
     );
   }
-  return report;
+  return checked.report;
 }
 
 function producerEnvironment(root) {
@@ -201,21 +271,48 @@ function producerEnvironment(root) {
   return env;
 }
 
-export function ensureMetricReports(root, ids = OWNER_DEBT_METRIC_IDS) {
+export function formatMetricStageTelemetry(entry) {
+  const sourceLabel = entry.source ?? CACHE_SOURCE.NONE;
+  return `${STAGE_TELEMETRY_PREFIX} id=${entry.id} cache=${entry.cacheState} ` +
+    `source=${sourceLabel} reason=${entry.reason} ` +
+    `lookupMs=${entry.lookupMs} refreshMs=${entry.refreshMs} totalMs=${entry.totalMs}${NEWLINE}`;
+}
+
+export function ensureMetricReports(root, ids = OWNER_DEBT_METRIC_IDS, options = {}) {
   const reports = {};
+  const diagnostics = Array.isArray(options.stageDiagnostics) ? options.stageDiagnostics : [];
+  const log = typeof options.log === 'function' ? options.log : null;
   const env = producerEnvironment(root);
   for (const id of ids) {
     const descriptor = METRIC_REPORTS[id];
-    reports[id] = readCurrentMetricReport(root, id);
-    if (reports[id]) continue;
+    const stageStart = Date.now();
+    const lookup = readCurrentMetricReportWithDiagnostics(root, id);
+    if (lookup.report) {
+      reports[id] = lookup.report;
+      const entry = {
+        id, cacheState: lookup.cacheState, source: lookup.source, reason: lookup.reason,
+        lookupMs: lookup.elapsedMs, refreshMs: ZERO_EXIT, totalMs: Date.now() - stageStart,
+      };
+      diagnostics.push(entry);
+      if (log) log(entry);
+      continue;
+    }
+    const refreshStart = Date.now();
     const result = spawnSync(process.execPath, descriptor.command,
       {cwd: root, env, stdio: 'inherit'});
+    const refreshMs = Date.now() - refreshStart;
     // A ratchet may exit 1 after a complete measurement. A crash with the
     // same status cannot authorize an old report: require the new seal.
     reports[id] = readCurrentMetricReport(root, id);
-    if (![0, 1].includes(result.status) || !reports[id]) {
+    if (![ZERO_EXIT, 1].includes(result.status) || !reports[id]) {
       throw new Error(`metric report refresh failed: ${id}`);
     }
+    const entry = {
+      id, cacheState: CACHE_STATE.MISS, source: lookup.source, reason: lookup.reason,
+      lookupMs: lookup.elapsedMs, refreshMs, totalMs: Date.now() - stageStart,
+    };
+    diagnostics.push(entry);
+    if (log) log(entry);
   }
   return reports;
 }

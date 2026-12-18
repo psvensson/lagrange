@@ -653,6 +653,32 @@
         "src/**",
         "test/**"
       ]
+    },
+    {
+      "id": "npm-run-audit-benchmark-history-append-only",
+      "command": "npm run audit:benchmark-history-append-only",
+      "scriptName": "audit:benchmark-history-append-only",
+      "staticAudit": false,
+      "priority": false,
+      "inputs": [
+        "data/tidb-comparison/**",
+        "docs/benchmarks/**",
+        "scripts/**",
+        "test/distributed/harness/**"
+      ]
+    },
+    {
+      "id": "npm-run-audit-comparative-recompute",
+      "command": "npm run audit:comparative-recompute",
+      "scriptName": "audit:comparative-recompute",
+      "staticAudit": false,
+      "priority": false,
+      "inputs": [
+        "data/tidb-comparison/**",
+        "docs/benchmarks/**",
+        "scripts/**",
+        "test/distributed/harness/**"
+      ]
     }
   ]
 }

@@ -15,7 +15,7 @@ import path from 'node:path';
 import {METRIC_REPORTS} from './metric-report-constants.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
-  readReusableMetricReport, requireCurrentMetricReport,
+  readReusableMetricReportWithDiagnostics, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 import fs from 'node:fs';
@@ -365,17 +365,27 @@ function summarizeDuplicationReport(report, reportRelativePath) {
  * @return {Promise<{totals: object, sourceStats: object[]}>}
  */
 async function measureTargetDuplication(target) {
+  const stageStartedAt = Date.now();
   const descriptor = METRIC_REPORTS[target.metricId];
   const reportRelativePath = descriptor.reportPath;
   if (fromReport) {
     const report = requireCurrentMetricReport(process.cwd(), target.metricId);
+    process.stderr.write(
+      `[${target.name}] duplication stage: mode=from-report cache=hit totalMs=${Date.now() - stageStartedAt}\n`,
+    );
     return summarizeDuplicationReport(report, reportRelativePath);
   }
-  const cached = readReusableMetricReport(process.cwd(), target.metricId);
+  const lookup = readReusableMetricReportWithDiagnostics(process.cwd(), target.metricId);
+  const cached = lookup.report;
   if (cached?.statistics?.formats?.javascript?.sources && cached?.statistics?.total) {
+    process.stderr.write(
+      `[${target.name}] duplication stage: cache=hit source=${lookup.source} ` +
+      `reason=${lookup.reason} lookupMs=${lookup.elapsedMs} totalMs=${Date.now() - stageStartedAt}\n`,
+    );
     return summarizeDuplicationReport(cached, reportRelativePath);
   }
   const measurement = beginMetricMeasurement(target.metricId);
+  const scanStartedAt = Date.now();
   await detectClones({
     path: descriptor.targets,
     minLines: MINIMUM_LINE_COUNT,
@@ -392,12 +402,19 @@ async function measureTargetDuplication(target) {
     // function of the checked-out source.
     cache: false,
   });
+  const scanMs = Date.now() - scanStartedAt;
   const reportPath = path.join(measurement.root, reportRelativePath);
   if (!fs.existsSync(reportPath)) {
     throw new Error(`jscpd did not produce ${reportRelativePath}.`);
   }
   const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  const sealStartedAt = Date.now();
   finishMetricMeasurement(measurement, report);
+  process.stderr.write(
+    `[${target.name}] duplication stage: cache=miss reason=${lookup.reason} ` +
+    `lookupMs=${lookup.elapsedMs} scanMs=${scanMs} sealMs=${Date.now() - sealStartedAt} ` +
+    `totalMs=${Date.now() - stageStartedAt}\n`,
+  );
   return summarizeDuplicationReport(report, reportRelativePath);
 }
 

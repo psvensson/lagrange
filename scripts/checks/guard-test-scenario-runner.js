@@ -33,8 +33,10 @@ const PRODUCER_NAME = 'guard-test-scenario-runner';
 const DEFAULT_FIDELITY = 'deterministic-guard';
 const PASS_VERDICT = 'PASS';
 const FAIL_VERDICT = 'FAIL';
-const MAX_OUTPUT_EXCERPT_CHARS = 1024;
+const MAX_OUTPUT_EXCERPT_CHARS = 2048;
 const MAX_STDERR_EXCERPT_CHARS = 1024;
+const FAILURE_WINDOW_CONTEXT_BEFORE_CHARS = 256;
+const EXCERPT_TRUNCATED_PREFIX = '...[truncated]...\n';
 const EMPTY_MAP = new Map();
 const UNKNOWN_COUNT = '?';
 const SPACE = ' ';
@@ -52,7 +54,35 @@ const LABEL_NO = 'no';
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayJoin = Function.call.bind(Array.prototype.join);
+const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 const stringReplace = Function.call.bind(String.prototype.replace);
+const stringSlice = Function.call.bind(String.prototype.slice);
+
+function selectFailureOutputWindow(rawOutput, firstFailureLine, maxChars) {
+  if (typeof rawOutput !== 'string' || rawOutput.length <= maxChars) return rawOutput;
+  const budget = Math.max(0, maxChars - EXCERPT_TRUNCATED_PREFIX.length);
+  const matchIndex = typeof firstFailureLine === 'string' && firstFailureLine.length > 0 ?
+    stringIndexOf(rawOutput, firstFailureLine) : -1;
+  if (matchIndex >= 0) {
+    const start = Math.max(0, matchIndex - FAILURE_WINDOW_CONTEXT_BEFORE_CHARS);
+    const slice = stringSlice(rawOutput, start, start + budget);
+    return start > 0 ? `${EXCERPT_TRUNCATED_PREFIX}${slice}` : slice;
+  }
+  return `${EXCERPT_TRUNCATED_PREFIX}${stringSlice(rawOutput, rawOutput.length - budget)}`;
+}
+
+function buildFailureExcerpts(result) {
+  const outputWindow = selectFailureOutputWindow(
+    result.output, result.firstFailureLine, MAX_OUTPUT_EXCERPT_CHARS,
+  );
+  const stderrWindow = selectFailureOutputWindow(result.stderr, null, MAX_STDERR_EXCERPT_CHARS);
+  const outputExcerpt = scrubDiagnosticExcerpt(outputWindow, MAX_OUTPUT_EXCERPT_CHARS);
+  const stderrExcerpt = scrubDiagnosticExcerpt(stderrWindow, MAX_STDERR_EXCERPT_CHARS);
+  return {
+    ...(outputExcerpt === null ? {} : {outputExcerpt}),
+    ...(stderrExcerpt === null ? {} : {stderrExcerpt}),
+  };
+}
 
 function buildGuardResult(file, result) {
   const reasons = Array.isArray(result.reasons) ?
@@ -60,28 +90,15 @@ function buildGuardResult(file, result) {
   const firstFailureLine = typeof result.firstFailureLine === 'string' ?
     scrubDiagnosticExcerpt(result.firstFailureLine) : null;
   const base = {
-    file,
-    passed: result.ok,
-    assertions: result.assertions,
+    file, passed: result.ok, assertions: result.assertions,
     assertionsPassed: result.ok ? result.assertions : 0,
-    elapsedMs: result.elapsedMs ?? 0,
-    status: result.status ?? null,
-    signal: result.signal ?? null,
-    timeout: result.timeout ?? null,
-    firstFailureLine,
-    reasons,
-    outputFile: result.outputFile ?? null,
-    stderrFile: result.stderrFile ?? null,
+    elapsedMs: result.elapsedMs ?? 0, status: result.status ?? null,
+    signal: result.signal ?? null, timeout: result.timeout ?? null,
+    firstFailureLine, reasons,
+    outputFile: result.outputFile ?? null, stderrFile: result.stderrFile ?? null,
     outputTruncated: Boolean(result.outputTruncated),
   };
-  if (result.ok) return base;
-  const outputExcerpt = scrubDiagnosticExcerpt(result.output, MAX_OUTPUT_EXCERPT_CHARS);
-  const stderrExcerpt = scrubDiagnosticExcerpt(result.stderr, MAX_STDERR_EXCERPT_CHARS);
-  return {
-    ...base,
-    ...(outputExcerpt === null ? {} : {outputExcerpt}),
-    ...(stderrExcerpt === null ? {} : {stderrExcerpt}),
-  };
+  return result.ok ? base : {...base, ...buildFailureExcerpts(result)};
 }
 
 function runGuardFile(file, sections) {

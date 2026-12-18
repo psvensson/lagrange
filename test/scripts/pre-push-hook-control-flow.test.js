@@ -22,6 +22,8 @@ const HOOK = '.githooks/pre-push';
 const MATERIALIZER = 'scripts/checks/push-gate-corpus-worktree.js';
 const BENCHMARK_FRESHNESS_SCRIPT =
   'scripts/checks/check-pushed-benchmark-freshness.js';
+const RESEARCH_ARCHIVE_SCRIPT =
+  'scripts/checks/validate-research-archive-push.js';
 const STUBBED_SCRIPTS = Object.freeze([
   'scripts/check-circular-dependencies.js',
   'scripts/check-unused-exports.js',
@@ -65,6 +67,8 @@ function buildFixture() {
   write(HOOK, fs.readFileSync(path.join(root, HOOK), UTF8), 0o755);
   write(MATERIALIZER, recorderSource('materializer'));
   write(BENCHMARK_FRESHNESS_SCRIPT, 'process.exit(0);\n');
+  write(RESEARCH_ARCHIVE_SCRIPT,
+    'process.exit(Number(process.env.PRE_PUSH_FLOW_RESEARCH_ARCHIVE_STATUS ?? 2));\n');
   for (const script of STUBBED_SCRIPTS) write(script, recorderSource('script'));
   write('package.json', '{"name": "pre-push-flow-fixture", "type": "module"}\n');
   write('README.md', 'fixture\n');

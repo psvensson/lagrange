@@ -84,6 +84,7 @@ jobs:
     outputs:
       base: ${{ steps.range.outputs.base }}
       import_graph_sha256: ${{ steps.metadata.outputs.import_graph_sha256 }}
+      research_archive_only: ${{ steps.research_archive.outputs.research_archive_only }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -142,7 +143,35 @@ jobs:
           node-version: "22"
           cache: npm
 
+      # Trusted zero-dependency classification before expensive tool provisioning:
+      # a valid append-only research archive push under data/tidb-comparison/gcp-research-*
+      # is strictly verified here and bypasses unrelated product build/proof steps without
+      # minting product proof. Malformed research archives fail closed (exit 1); all other
+      # ranges (exit 2) proceed through the full ordinary gate.
+      - name: Classify research archive push
+        id: research_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS=0
+          node scripts/checks/validate-research-archive-push.js \
+            --base "$LAGRANGE_CHECK_BASE" \
+            --head "$(git rev-parse HEAD)" \
+            --github-output "$GITHUB_OUTPUT" || STATUS=$?
+          if [ "$STATUS" -eq 0 ] || [ "$STATUS" -eq 2 ]; then
+            exit 0
+          fi
+          exit "$STATUS"
+
+      - name: Restore pinned CLI tools cache (helm and wasm-tools)
+        if: steps.research_archive.outputs.research_archive_only != 'true'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/gate-tools-cache
+          key: gate-tools-${{ runner.os }}-helm-v3.16.3-wasm-tools-1.236.0
+
       - name: Install gate CLI tools
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         # Bounds a HANG, not the normal duration. Measured on hosted runners:
         # 115s, and 1252s on a run that succeeded, and once 62 minutes hung
         # until cancelled by hand. The spread is wide, so this sits well above
@@ -154,14 +183,21 @@ jobs:
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 install -y --no-install-recommends \
             ripgrep jq default-jre-headless postgresql-client curl
+          CACHE_DIR="$RUNNER_TEMP/gate-tools-cache"
+          mkdir -p "$CACHE_DIR"
           HELM_VERSION=v3.16.3
           HELM_ARCHIVE="helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          cd "$RUNNER_TEMP"
-          curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://get.helm.sh/${HELM_ARCHIVE}"
-          curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://get.helm.sh/${HELM_ARCHIVE}.sha256sum"
-          sha256sum --check "${HELM_ARCHIVE}.sha256sum"
-          tar -xzf "$HELM_ARCHIVE"
-          sudo install linux-amd64/helm /usr/local/bin/helm
+          HELM_SHA256="f5355c79190951eed23c5432a3b920e071f4c00a64f75e077de0dd4cb7b294ea"
+          cd "$CACHE_DIR"
+          if ! ([ -f "$HELM_ARCHIVE" ] && printf '%s  %s\n' "$HELM_SHA256" "$HELM_ARCHIVE" | sha256sum --check --status); then
+            rm -f "$HELM_ARCHIVE" "${HELM_ARCHIVE}.sha256sum"
+            curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://get.helm.sh/${HELM_ARCHIVE}"
+            curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://get.helm.sh/${HELM_ARCHIVE}.sha256sum"
+            sha256sum --check "${HELM_ARCHIVE}.sha256sum"
+            printf '%s  %s\n' "$HELM_SHA256" "$HELM_ARCHIVE" | sha256sum --check
+          fi
+          tar -xzf "$HELM_ARCHIVE" -C "$RUNNER_TEMP"
+          sudo install "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
           helm version --short
           # Component tests spawn a bare `wasm-tools`; on the maintainer's box
           # that is a cargo install, so a GitHub-hosted runner has no way to
@@ -171,10 +207,14 @@ jobs:
           WASM_TOOLS_VERSION=1.236.0
           WASM_TOOLS_DIR="wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux"
           WASM_TOOLS_ARCHIVE="${WASM_TOOLS_DIR}.tar.gz"
-          curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/${WASM_TOOLS_ARCHIVE}"
-          echo "a4fe8101d98f4efeb4854fde05d7c6a36a9a61e8249d4c72afcda4a4944723fb  ${WASM_TOOLS_ARCHIVE}" | sha256sum --check
-          tar -xzf "$WASM_TOOLS_ARCHIVE"
-          sudo install "${WASM_TOOLS_DIR}/wasm-tools" /usr/local/bin/wasm-tools
+          WASM_TOOLS_SHA256="a4fe8101d98f4efeb4854fde05d7c6a36a9a61e8249d4c72afcda4a4944723fb"
+          if ! ([ -f "$WASM_TOOLS_ARCHIVE" ] && printf '%s  %s\n' "$WASM_TOOLS_SHA256" "$WASM_TOOLS_ARCHIVE" | sha256sum --check --status); then
+            rm -f "$WASM_TOOLS_ARCHIVE"
+            curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/${WASM_TOOLS_ARCHIVE}"
+            printf '%s  %s\n' "$WASM_TOOLS_SHA256" "$WASM_TOOLS_ARCHIVE" | sha256sum --check
+          fi
+          tar -xzf "$WASM_TOOLS_ARCHIVE" -C "$RUNNER_TEMP"
+          sudo install "$RUNNER_TEMP/${WASM_TOOLS_DIR}/wasm-tools" /usr/local/bin/wasm-tools
           wasm-tools --version
 
       # The installer evidence tests (test/scripts/nightly-controller-install.test.js)
@@ -185,6 +225,7 @@ jobs:
       # prove it here, so a hosted image that withholds it fails the job
       # under its own name instead of inside two installer tests.
       - name: Provide and prove unprivileged user namespaces
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: |
           set -euo pipefail
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -193,15 +234,29 @@ jobs:
           /usr/bin/unshare -Ur /usr/bin/true
 
       - name: Install dependencies
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: npm ci
+
+      - name: Restore MovieLens dataset cache (digest-pinned)
+        if: steps.research_archive.outputs.research_archive_only != 'true'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: data/examples/movielens-100k/u.data
+          key: movielens-100k-06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490
 
       # The MovieLens evidence tests read the real 100k ratings file; data/ is
       # gitignored, so fetch it and fail closed on any digest drift (the same
       # sha256 the tests pin).
       - name: Fetch MovieLens dataset (digest-pinned)
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: |
-          node examples/service-data-affinity/download-movielens.js
-          echo "06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490  data/examples/movielens-100k/u.data" | sha256sum --check
+          set -euo pipefail
+          MOVIELENS_CHECK="06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490  data/examples/movielens-100k/u.data"
+          if ! ([ -f data/examples/movielens-100k/u.data ] && echo "$MOVIELENS_CHECK" | sha256sum --check --status); then
+            rm -f data/examples/movielens-100k/u.data
+            node examples/service-data-affinity/download-movielens.js
+          fi
+          echo "$MOVIELENS_CHECK" | sha256sum --check
 
       # The change proof selects the import closure of changed test support
       # code from the sealed import graph, a generated artefact a fresh
@@ -213,6 +268,7 @@ jobs:
       # as a changed path).
       - name: Prepare generated test metadata
         id: metadata
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: |
           npm run -s test:metadata:refresh
           git diff --exit-code -- \
@@ -232,6 +288,7 @@ jobs:
       # miss or eviction cleanly uses default ordering and never affects test
       # membership or pass/fail verdicts. Saved only on green runs (post-if).
       - name: Restore historical test timings (advisory dispatch order)
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -244,6 +301,7 @@ jobs:
             tap-timings-${{ runner.os }}-
 
       - name: Structural regression ratchets (new or worsened debt fails)
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: |
           npm run test:complexity
           npm run test:unused:ratchet
@@ -254,6 +312,7 @@ jobs:
       # and one live local 3-node MovieLens E2E cluster run. Full 2,941-test
       # corpus runs in Tier 2 nightly and Tier 3 release cuts.
       - name: Ordinary proof
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: npm run check:daily
 
       # The reports the three ratchets above sealed, handed to the `analysis`
@@ -263,7 +322,7 @@ jobs:
       # analysis job's own checkout and install verify it. After a green gate
       # only, the one case the analysis runs, and never for a pull request.
       - name: Upload the sealed metric reports
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.research_archive.outputs.research_archive_only != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gate-metric-reports
@@ -279,7 +338,7 @@ jobs:
       # `analysis` by exact SHA-256 and live checkout/seal checks; any missing or
       # mismatched artifact triggers normal regeneration, never synthetic success.
       - name: Upload the generated import graph
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.research_archive.outputs.research_archive_only != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gate-import-graph
@@ -357,7 +416,7 @@ jobs:
   analysis:
     name: analysis
     needs: gate
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && needs.gate.outputs.research_archive_only != 'true'
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 60

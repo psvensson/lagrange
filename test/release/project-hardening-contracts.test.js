@@ -271,8 +271,9 @@ describe('project hardening contracts', () => {
       step.name === 'Upload health evidence'),
     'the gate job contains no advisory analysis step');
     assert.equal(analysis.needs, 'gate');
-    assert.equal(analysis.if, 'github.event_name != \'pull_request\'',
-      'repository health belongs to main, not to a pull request, and runs ' +
+    assert.equal(analysis.if,
+      'github.event_name != \'pull_request\' && needs.gate.outputs.research_archive_only != \'true\'',
+      'repository health belongs to non-archive main pushes and runs ' +
       'only after a green gate (no status function: success() is implied)');
     assert.equal(analysis['continue-on-error'], true,
       'structural debt must never decide whether a change is proved');
@@ -322,17 +323,43 @@ describe('project hardening contracts', () => {
     assertAnalysisConsumesGateReports(gate, analysis, health);
     assertAnalysisConsumesGateImportGraph(gate, analysis);
     assertAdvisoryTimingCache(gate, 'ci gate');
+    assertResearchArchiveClassificationAndToolCaches(gate);
   }
 
   function assertAdvisoryTimingCache(job, label) {
     const cacheStep = job.steps.find((step) =>
-      String(step?.uses).startsWith('actions/cache@'));
+      String(step?.uses).startsWith('actions/cache@') &&
+      String(step.with?.key).startsWith('tap-timings-'));
     assert.ok(cacheStep, `${label} caches advisory historical test timings`);
     assert.match(String(cacheStep.with?.path), /\.tap\/test-results/u);
     assert.ok(String(cacheStep.with?.key).startsWith('tap-timings-'));
     assert.match(String(cacheStep.with?.['restore-keys']), /tap-timings-/u);
     assert.equal(cacheStep.with?.['fail-on-cache-miss'], undefined,
       'timing cache stays strictly advisory on miss');
+  }
+
+  function assertResearchArchiveClassificationAndToolCaches(gate) {
+    const stepIndex = (name) => gate.steps.findIndex((step) => step.name === name);
+    const classifyAt = stepIndex('Classify research archive push');
+    const toolsAt = stepIndex('Install gate CLI tools');
+    assert.ok(classifyAt >= 0 && classifyAt < toolsAt,
+      'trusted research archive classification runs before expensive tool provisioning');
+    const classify = gate.steps[classifyAt];
+    assert.equal(classify.id, 'research_archive');
+    assert.match(String(classify.run), /validate-research-archive-push\.js/u);
+    assert.equal(gate.outputs.research_archive_only,
+      '${{ steps.research_archive.outputs.research_archive_only }}');
+    const toolCache = gate.steps.find((step) =>
+      String(step?.uses).startsWith('actions/cache@') &&
+      String(step.with?.key).startsWith('gate-tools-'));
+    const movielensCache = gate.steps.find((step) =>
+      String(step?.uses).startsWith('actions/cache@') &&
+      String(step.with?.key).startsWith('movielens-100k-'));
+    assert.ok(toolCache, 'gate restores pinned helm/wasm-tools cache with cold fallback');
+    assert.ok(movielensCache, 'gate restores digest-pinned MovieLens cache with cold fallback');
+    assert.equal(toolCache.with?.['fail-on-cache-miss'], undefined);
+    assert.equal(movielensCache.with?.['fail-on-cache-miss'], undefined);
+    assert.match(String(gate.steps[toolsAt].run), /sha256sum --check/u);
   }
 
   function assertAnalysisConsumesGateImportGraph(gate, analysis) {
@@ -345,7 +372,8 @@ describe('project hardening contracts', () => {
     const upload = gate.steps.find((step) => step.name === 'Upload the generated import graph');
     assert.ok(upload);
     assert.match(String(upload.uses), /^actions\/upload-artifact@/u);
-    assert.equal(upload.if, 'github.event_name != \'pull_request\'');
+    assert.equal(upload.if,
+      'github.event_name != \'pull_request\' && steps.research_archive.outputs.research_archive_only != \'true\'');
     assert.equal(upload.with.name, 'gate-import-graph');
     assert.equal(upload.with.path, 'test-output/analysis/global-owner-debt-import-graph.json');
     assert.equal(upload.with['if-no-files-found'], 'error');
@@ -398,8 +426,9 @@ describe('project hardening contracts', () => {
       .map((name) => `test-output/analysis/${name}.json`);
     const upload = gate.steps[stepIndex(gate, 'Upload the sealed metric reports')];
     assert.match(String(upload?.uses), /^actions\/upload-artifact@/u);
-    assert.equal(upload.if, 'github.event_name != \'pull_request\'',
-      'implicit success(): only a green gate hands reports over');
+    assert.equal(upload.if,
+      'github.event_name != \'pull_request\' && steps.research_archive.outputs.research_archive_only != \'true\'',
+      'implicit success(): only a green non-archive gate hands reports over');
     assert.equal(upload['continue-on-error'], undefined);
     assert.deepEqual(upload.with.path.split('\n').filter(Boolean), reports);
     assert.ok(Number.isFinite(upload.with['retention-days']) &&

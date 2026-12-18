@@ -58,3 +58,17 @@ export const OWNER_DEBT_METRIC_IDS = Object.freeze([
   'complexity', 'cognitive', 'cycles', 'duplicationSource', 'duplicationTest',
   'fileSize',
 ]);
+
+export const METRIC_CACHE_REASON = Object.freeze({
+  VALID: 'valid',
+  HIT_LOCAL: 'hit-local',
+  HIT_SHARED: 'hit-shared',
+  MISS_REUSE_DISABLED: 'miss-reuse-disabled',
+  MISS_UNKNOWN_ID: 'miss-unknown-id',
+  MISS_ABSENT: 'miss-absent',
+  MISS_CORRUPT_JSON: 'miss-corrupt-json',
+  MISS_SCHEMA: 'miss-schema-or-id-mismatch',
+  MISS_DIGEST: 'miss-report-digest-mismatch',
+  MISS_CYCLE_INPUTS: 'miss-cycle-inputs-stale',
+  MISS_INPUTS_CHANGED: 'miss-inputs-changed',
+});

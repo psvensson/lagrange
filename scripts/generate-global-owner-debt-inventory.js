@@ -6,7 +6,9 @@ import process from 'node:process';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import {cruise} from 'dependency-cruiser';
-import {ensureMetricReports, metricReportPayload} from './metric-report-provenance.js';
+import {
+  ensureMetricReports, formatMetricStageTelemetry, metricReportPayload,
+} from './metric-report-provenance.js';
 
 import {
   FILE_SIZE_BASELINES,
@@ -1056,7 +1058,9 @@ async function collectLiveInputs(root) {
   const files = listJavaScriptFiles(root);
   const lintExclusions = await loadLintExclusions(root, files);
   const importGraph = readImportGraphReport(root, files);
-  const metrics = ensureMetricReports(root);
+  const metrics = ensureMetricReports(root, undefined, {
+    log: (entry) => process.stderr.write(formatMetricStageTelemetry(entry)),
+  });
   const {duplicationSource, duplicationTest} = metrics;
   const duplicationSourceIdentity = duplicationReportIdentity(
     REPORTS.duplicationSource, duplicationSource);
@@ -1093,9 +1097,7 @@ async function collectLiveInputs(root) {
 }
 
 async function buildInventory(root = ROOT, options = {}) {
-  if (options.refresh === true) {
-    await refreshImportGraphReport(root, listJavaScriptFiles(root));
-  } else if (options.refreshImportGraph === true) {
+  if (options.refresh === true || options.refreshImportGraph === true) {
     await refreshImportGraphReport(root, listJavaScriptFiles(root));
   }
   return validateInventory(buildInventoryFromInputs(root,
@@ -1116,9 +1118,9 @@ async function runCli(args = process.argv.slice(2)) {
     return;
   }
   if (args.includes(REFRESH_IMPORT_GRAPH_ONLY_FLAG)) {
-    const report = await refreshImportGraphReport(
-      process.cwd(), listJavaScriptFiles(process.cwd()));
-    const receipt = await verifyImportGraphReport(process.cwd(), report);
+    const cwd = process.cwd();
+    const report = await refreshImportGraphReport(cwd, listJavaScriptFiles(cwd));
+    const receipt = await verifyImportGraphReport(cwd, report);
     process.stdout.write(`${JSON.stringify(receipt)}\n`);
     return;
   }
@@ -1128,9 +1130,7 @@ async function runCli(args = process.argv.slice(2)) {
     refresh: args.includes('--refresh'),
     refreshImportGraph: args.includes('--refresh-import-graph'),
   });
-  const destination = writeInventory(process.cwd(), inventory, output);
-  process.stdout.write(`${destination}\n`);
-  process.stdout.write(`${JSON.stringify(inventory.summary)}\n`);
+  process.stdout.write(`${writeInventory(process.cwd(), inventory, output)}\n${JSON.stringify(inventory.summary)}\n`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
