@@ -106,6 +106,7 @@ export function collectCoverageForTest(rootDir, testPath) {
         timeout: 600000,
       });
     const covered = coveredProductionFiles(coverageDir);
+    if (fs.existsSync(path.join(rootDir, testPath))) covered.add(testPath);
     return {testPath, exitCode: result.status, covered: [...covered].sort()};
   } finally {
     fs.rmSync(coverageDir, {recursive: true, force: true});
@@ -131,8 +132,7 @@ export function collectFileDigests(rootDir, tests) {
   const digests = {};
   const entries = objectEntries(tests);
   for (let index = 0; index < entries.length; index += 1) {
-    const [testPath, covered] = entries[index];
-    hashFileIntoDigests(rootDir, digests, testPath);
+    const [, covered] = entries[index];
     for (let itemIndex = 0; itemIndex < covered.length; itemIndex += 1) {
       hashFileIntoDigests(rootDir, digests, covered[itemIndex]);
     }

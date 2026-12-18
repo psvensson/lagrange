@@ -95,6 +95,9 @@ const HISTORICAL_INPUT_CAVEAT =
   'Push ranges use true historical base..head Git diffs evaluated against the current ' +
   'sealed import graph and test census (historical import-graph files are gitignored). ' +
   'Historical paths deleted before HEAD are counted in unavailableHistoricalPaths.';
+const SEALED_GRAPH_ERROR_PREFIX =
+  'compare-change-selectors requires a valid sealed import graph: ';
+const SEALED_GRAPH_UNREADABLE = 'unreadable';
 const CLI_HEADER = 'compare-change-selectors (0 suites executed):\n';
 const EVALUATION_MODE = Object.freeze({
   CURRENT_GRAPH_ON_HISTORICAL_DIFF: 'current-sealed-graph-over-historical-git-diff',
@@ -168,24 +171,25 @@ function addBaselineObservers(selected, observations, changedPath, classes) {
   }
 }
 
-function addBaselineInteractionWitnesses(root, selected, registry, sourcePaths, classes) {
-  if (!registry || !registry.ok) return;
+function addBaselineInteractionWitnesses(selected, registry, sourcePaths, classes) {
+  if (!registry) return;
+  const classified = objectKeys(classes);
+  const contractIds = new Set();
   for (let index = 0; index < sourcePaths.length; index += 1) {
-    const matches = contractsForChangedPath(registry.contracts, sourcePaths[index]);
-    for (let mIndex = 0; mIndex < matches.length; mIndex += 1) {
-      const contract = matches[mIndex];
-      if (contract.id === CLOUD_TOOLS_CONTRACT) continue;
-      const expanded = expandContractTests(root, contract);
-      for (let tIndex = 0; tIndex < expanded.length; tIndex += 1) {
-        if (objectHasOwn(classes, expanded[tIndex])) selected.add(expanded[tIndex]);
+    const names = contractsForChangedPath(registry, sourcePaths[index]);
+    for (let mIndex = 0; mIndex < names.length; mIndex += 1) {
+      const name = names[mIndex];
+      if (name === CLOUD_TOOLS_CONTRACT || contractIds.has(name)) continue;
+      contractIds.add(name);
+      for (const testPath of expandContractTests(registry, [name], classified)) {
+        if (objectHasOwn(classes, testPath)) selected.add(testPath);
       }
     }
   }
-  const coupled = evaluateCoupledPairGuards(registry.coupledPairs, sourcePaths);
-  for (let index = 0; index < coupled.length; index += 1) {
-    const tests = coupled[index].requiredTests || [];
-    for (let tIndex = 0; tIndex < tests.length; tIndex += 1) {
-      if (objectHasOwn(classes, tests[tIndex])) selected.add(tests[tIndex]);
+  const evaluated = evaluateCoupledPairGuards(registry, sourcePaths);
+  for (let index = 0; index < evaluated.touchedPairs.length; index += 1) {
+    for (const testPath of evaluated.touchedPairs[index].witnessTests) {
+      if (objectHasOwn(classes, testPath)) selected.add(testPath);
     }
   }
 }
@@ -229,7 +233,7 @@ function admitBaselineNonInertPath(
 }
 
 function addBaselineFixedObligations({
-  root, selected, universe, sourcePaths, classes, hasNonInert,
+  selected, universe, sourcePaths, classes, hasNonInert,
 }) {
   for (let index = 0; index < universe.smokeTests.length; index += 1) {
     selected.add(universe.smokeTests[index]);
@@ -240,11 +244,11 @@ function addBaselineFixedObligations({
     selected.add(universe.spineTests[index]);
     spineSet.add(universe.spineTests[index]);
   }
-  addBaselineInteractionWitnesses(root, selected, universe.registry, sourcePaths, classes);
+  addBaselineInteractionWitnesses(selected, universe.registry, sourcePaths, classes);
   return spineSet;
 }
 
-function evaluateBaselineDailyPlan({root, changedPaths, vanished, universe}) {
+function evaluateBaselineDailyPlan({changedPaths, vanished, universe}) {
   const classes = universe.manifest?.classes || {};
   const observations = universe.manifest?.observations || {};
   const importers = universe.sealed?.importers || {};
@@ -263,7 +267,7 @@ function evaluateBaselineDailyPlan({root, changedPaths, vanished, universe}) {
   }
   if (!hasNonInert && selected.size === 0) return emptyBaselineResult(false);
   const spineSet = addBaselineFixedObligations({
-    root, selected, universe, sourcePaths, classes, hasNonInert,
+    selected, universe, sourcePaths, classes, hasNonInert,
   });
   const {tests, observedElsewhere} = partitionBaselineProbes(selected, spineSet, universe.primary);
   return {refused: false, live: hasNonInert, testSet: tests, observedElsewhere};
@@ -486,6 +490,11 @@ export function compareChangeSelectors({
   ref = DEFAULT_REF,
 }) {
   const universe = loadDailySelectionUniverse(root);
+  if (!universe.sealed?.ok) {
+    throw new Error(
+      `${SEALED_GRAPH_ERROR_PREFIX}${universe.sealed?.problem || SEALED_GRAPH_UNREADABLE}`,
+    );
+  }
   const classes = universe.manifest?.classes || {};
   const importers = universe.sealed?.importers || {};
   const costByFile = buildCostLookup(root, classes);

@@ -17,6 +17,7 @@ import {
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './checks/change-selection.js';
 import {parseNameStatusStdout, semanticPaths, vanishedPaths} from './checks/changed-paths.js';
 import {selectDailyProofPlan} from './checks/daily-change-selection.js';
+import {runtimeCoveredTestsForChangedPaths} from './checks/change-selection-runtime-coverage.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {
@@ -236,9 +237,9 @@ function addUnmappedSubsystemTests(changedPath, {transitive, observedCount, mani
   for (const testPath of testsForSubsystem(manifest, owner.subsystem)) invalidated.add(testPath);
 }
 
-function collectInvalidatedTests({changedPaths, dailyPlan, importers, manifest}) {
+function collectInvalidatedTests({root, changedPaths, dailyPlan, importers, manifest}) {
   const {classes, observations} = manifest;
-  const invalidated = new Set();
+  const invalidated = new Set(runtimeCoveredTestsForChangedPaths(root, changedPaths, classes));
   for (const entry of dailyPlan.tests ?? []) {
     if (Array.isArray(entry?.reasons) && entry.reasons.some(isAffectedReason)) {
       invalidated.add(entry.path);
@@ -353,7 +354,7 @@ function evaluateOriginDelta({root, originSha, toSha, manifest, importers, conti
   if (dailyPlan.kind === SELECTION_REFUSED) return {refusal: REFUSAL.DELTA_IMPACT_UNKNOWN};
   return {
     refusal: null, changedPaths: diff.changedPaths,
-    invalidated: collectInvalidatedTests({changedPaths: diff.changedPaths, dailyPlan,
+    invalidated: collectInvalidatedTests({root, changedPaths: diff.changedPaths, dailyPlan,
       importers, manifest}),
   };
 }

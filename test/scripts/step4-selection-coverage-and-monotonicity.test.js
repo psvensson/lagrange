@@ -227,7 +227,7 @@ test('Step 4.2: structural broad-utility guard has NO moving 5-test cutoff and N
     'src/constants/errors.js',
     'src/cli/cli-constants.js',
     'src/control-plane/membership-lifecycle-constants.js',
-    'src/rebalancer/priority-recovery-admission-constants.js',
+    'src/control-plane/priority-recovery-admission-constants.js',
   ]) {
     assert.equal(
       broadCrossSubsystemUtilityRule(domainConst),
@@ -384,13 +384,36 @@ test('Step 4.3: monotonicity for adding a unit test, splitting a module, index e
     'vanished test still in classes must route to unavailableTests',
   );
 
-  // 5. Real Git baseCommit resolves base importers of a vanished source without manual baseImporters.
+  // 5. Real Git baseCommit resolves base importers of vanished sources (direct,
+  //    same-dir non-barrel parent, directory barrel, and side-effect imports)
+  //    via batched git cat-file without O(N) subprocess storms.
   const gitDir = createSyntheticRepo(t, {
-    classes: {'test/raft/base-reader.test.js': 'storage-raft'},
-    extraFiles: {'src/raft/vanishing.js': 'export const V = 1;\n'},
+    classes: {
+      'test/raft/base-reader.test.js': 'storage-raft',
+      'test/raft/parent-reader.test.js': 'storage-raft',
+      'test/raft/barrel-reader.test.js': 'storage-raft',
+      'test/raft/side-effect-reader.test.js': 'storage-raft',
+    },
+    extraFiles: {
+      'src/raft/vanishing.js': 'export const V = 1;\n',
+      'src/raft/gone-helper.js': 'export const H = 1;\n',
+      'src/raft/live-parent.js':
+        'import {H} from \'./gone-helper.js\';\nexport const P = H;\n',
+      'src/raft/subbarrel/index.js': 'export const B = 1;\n',
+      'src/raft/side.js': 'globalThis.loaded = true;\n',
+    },
+    importers: {
+      'src/raft/live-parent.js': ['test/raft/parent-reader.test.js'],
+    },
     testSources: {
       'test/raft/base-reader.test.js':
         'import {V} from \'../../src/raft/vanishing.js\';\nexport const x = V;\n',
+      'test/raft/parent-reader.test.js':
+        'import {P} from \'../../src/raft/live-parent.js\';\nexport const y = P;\n',
+      'test/raft/barrel-reader.test.js':
+        'import {B} from \'../../src/raft/subbarrel\';\nexport const z = B;\n',
+      'test/raft/side-effect-reader.test.js':
+        'import \'../../src/raft/side.js\';\nexport const w = 1;\n',
     },
   });
   const gitExec = (args) => {
@@ -404,16 +427,62 @@ test('Step 4.3: monotonicity for adding a unit test, splitting a module, index e
   gitExec(['add', '-A']);
   gitExec(['commit', '-q', '-m', 'base']);
   const baseSha = gitExec(['rev-parse', 'HEAD']);
-  fs.rmSync(path.join(gitDir, 'src/raft/vanishing.js'));
+  for (const rel of [
+    'src/raft/vanishing.js',
+    'src/raft/gone-helper.js',
+    'src/raft/subbarrel/index.js',
+    'src/raft/side.js',
+  ]) {
+    fs.rmSync(path.join(gitDir, rel));
+  }
   const realBasePlan = selectDailyProofPlan({
     root: gitDir,
-    changedPaths: ['src/raft/vanishing.js'],
-    vanishedPaths: new Set(['src/raft/vanishing.js']),
+    changedPaths: [
+      'src/raft/vanishing.js',
+      'src/raft/gone-helper.js',
+      'src/raft/subbarrel/index.js',
+      'src/raft/side.js',
+    ],
+    vanishedPaths: new Set([
+      'src/raft/vanishing.js',
+      'src/raft/gone-helper.js',
+      'src/raft/subbarrel/index.js',
+      'src/raft/side.js',
+    ]),
     baseCommit: baseSha,
   });
   assert.ok(
-    reasonsOf(realBasePlan, 'test/raft/base-reader.test.js').includes('direct-importer: src/raft/vanishing.js'),
+    reasonsOf(realBasePlan, 'test/raft/base-reader.test.js')
+      .includes('direct-importer: src/raft/vanishing.js'),
     'real git baseCommit must resolve direct test importers of deleted/renamed source',
+  );
+  assert.ok(
+    reasonsOf(realBasePlan, 'test/raft/parent-reader.test.js')
+      .includes(`${REASON_SAME_DIR_PARENT_IMPORTER}: src/raft/gone-helper.js`),
+    'real git baseCommit must resolve same-directory non-barrel parents of deleted helpers',
+  );
+  assert.ok(
+    reasonsOf(realBasePlan, 'test/raft/barrel-reader.test.js')
+      .includes('direct-importer: src/raft/subbarrel/index.js'),
+    'real git baseCommit must resolve directory barrel imports (import from ../../src/raft/subbarrel)',
+  );
+  assert.ok(
+    reasonsOf(realBasePlan, 'test/raft/side-effect-reader.test.js')
+      .includes('direct-importer: src/raft/side.js'),
+    'real git baseCommit must resolve side-effect imports (import ../../src/raft/side.js)',
+  );
+  // Real repository latency guard: resolving a vanished barrel index.js stays fast (<3s).
+  const barrelStartMs = Date.now();
+  const repoBarrelPlan = selectDailyProofPlan({
+    root: REPO_ROOT,
+    changedPaths: ['src/constants/index.js'],
+    vanishedPaths: new Set(['src/constants/index.js']),
+    baseCommit: 'HEAD',
+  });
+  assert.equal(repoBarrelPlan.kind, SELECTION_PRECISE);
+  assert.ok(
+    Date.now() - barrelStartMs < 3000,
+    `batched base-importer lookup for src/constants/index.js took ${Date.now() - barrelStartMs}ms`,
   );
 });
 
@@ -494,10 +563,18 @@ test('Step 4.5: strictly additive fresh runtime coverage verifies baseCommit sou
     },
   });
   const collectedDigests = collectFileDigests(freshDir, {
-    'test/query/dynamic-consumer.test.js': ['src/raft/dynamic-owner.js'],
+    'test/query/dynamic-consumer.test.js': [
+      'src/raft/dynamic-owner.js',
+      'test/query/dynamic-consumer.test.js',
+    ],
   });
   assert.equal(collectedDigests['src/raft/dynamic-owner.js'], sha256(sourceContent));
   assert.equal(collectedDigests['test/query/dynamic-consumer.test.js'], sha256(dynamicTestContent));
+  assert.deepEqual(
+    Object.keys(collectedDigests).sort(),
+    ['src/raft/dynamic-owner.js', 'test/query/dynamic-consumer.test.js'],
+    'collectFileDigests must bind the exact set of covered files without extra keys',
+  );
 
   const gitExec = (args) => {
     const r = spawnGit(args, {cwd: freshDir, encoding: UTF8, env: gitProcessEnvironment()});
@@ -624,7 +701,7 @@ test('Step 4.6: non-inert changes preserve fixed 45 distinct smoke+safety files 
   assert.deepEqual(registry.contracts['sql-grammar'].tests, ['test/query/', 'test/cli/sql/']);
   assert.deepEqual(registry.contracts['bootstrap-contract'].tests, ['test/bootstrap/']);
 
-  // Zero-execution independent comparison check (0 suites executed, independent baseline, static vs runtime split).
+  // Zero-execution independent comparison check (0 suites executed, real baseline witnesses, static vs runtime split).
   const comparison = compareChangeSelectors({root: REPO_ROOT, pushCount: 3, ref: 'HEAD'});
   assert.equal(comparison.executedTestSuites, 0);
   assert.equal(comparison.allCurrentSources.totalRemovedDirectEdges, 0);
@@ -632,11 +709,16 @@ test('Step 4.6: non-inert changes preserve fixed 45 distinct smoke+safety files 
     comparison.allCurrentSources.totalAddedRuntimeEdges;
   assert.equal(addedSum, comparison.allCurrentSources.totalAddedDirectEdges);
   assert.ok(comparison.allCurrentSources.totalAddedStaticEdges > 0);
+  // Real baseline must include impact-contract witnesses (not drop them into 100k+ phantom deltas).
+  assert.ok(
+    comparison.allCurrentSources.totalAddedStaticEdges < 20000,
+    `baseline must include impact-contract witnesses; got suspicious static delta ${comparison.allCurrentSources.totalAddedStaticEdges}`,
+  );
   assert.equal(comparison.recentMainPushes.totalRemovedTests, 0);
   assert.equal(comparison.recentMainPushes.evaluated, 3);
 });
 
-test('Step 4.5b: delta continuation invalidates runtime-coverage-selected tests (never reuses stale pass)', (t) => {
+test('Step 4.5b: delta continuation invalidates runtime-coverage-selected tests across single-hop (C0->C1) AND multi-commit chains (C0->C1->C2)', (t) => {
   const srcV1 = 'export const X = 1;\n';
   const dynTest = '// runtime-only test\n';
   const dir = createSyntheticRepo(t, {
@@ -671,51 +753,75 @@ test('Step 4.5b: delta continuation invalidates runtime-coverage-selected tests 
   gitExec(['config', 'user.email', 'test@lagrange.invalid']);
   gitExec(['config', 'user.name', 'Test']);
   gitExec(['add', '-A']);
-  gitExec(['commit', '-q', '-m', 'base']);
-  const priorSha = gitExec(['rev-parse', 'HEAD']);
-  const priorTree = gitExec(['rev-parse', 'HEAD^{tree}']);
+  gitExec(['commit', '-q', '-m', 'base C0']);
+  const c0Sha = gitExec(['rev-parse', 'HEAD']);
+  const c0Tree = gitExec(['rev-parse', 'HEAD^{tree}']);
 
   writeText(dir, 'src/raft/dyn.js', 'export const X = 2;\n');
   gitExec(['add', 'src/raft/dyn.js']);
-  gitExec(['commit', '-q', '-m', 'edit dyn']);
-  const toSha = gitExec(['rev-parse', 'HEAD']);
+  gitExec(['commit', '-q', '-m', 'edit C1']);
+  const c1Sha = gitExec(['rev-parse', 'HEAD']);
+  const c1Tree = gitExec(['rev-parse', 'HEAD^{tree}']);
+
+  writeText(dir, 'src/raft/dyn.js', 'export const X = 3;\n');
+  gitExec(['add', 'src/raft/dyn.js']);
+  gitExec(['commit', '-q', '-m', 'edit C2']);
+  const c2Sha = gitExec(['rev-parse', 'HEAD']);
 
   const planned = [
     'test/raft/static.test.js',
     'test/raft/untouched.test.js',
     'test/query/runtime-only.test.js',
   ];
-  const envelope = describeEnvelope(dir);
-  const priorReport = {
-    candidate: {sha: priorSha, tree: priorTree, clean: true},
-    commands: [{label: 'change-proof', exitStatus: 0}],
-    runs: [{
-      runId: 'run-1',
-      complete: true,
-      exitStatus: 0,
-      planned,
-      checkout: {head: priorSha, tree: priorTree, clean: true},
-      envelope,
-      results: planned.map((file) => passingResult(file)),
-    }],
+  const makePriorReport = (sha, tree) => {
+    const envelope = describeEnvelope(dir);
+    return {
+      candidate: {sha, tree, clean: true},
+      commands: [{label: 'change-proof', exitStatus: 0}],
+      runs: [{
+        runId: `run-${sha.slice(0, 8)}`,
+        complete: true,
+        exitStatus: 0,
+        planned,
+        checkout: {head: sha, tree, clean: true},
+        envelope,
+        results: planned.map((file) => passingResult(file)),
+      }],
+    };
   };
-  const delta = evaluateCandidateDelta({
+
+  // Single-hop C0 -> C1
+  const delta1 = evaluateCandidateDelta({
     root: dir,
-    priorReport,
-    priorSha,
-    priorTree,
-    toSha,
+    priorReport: makePriorReport(c0Sha, c0Tree),
+    priorSha: c0Sha,
+    priorTree: c0Tree,
+    toSha: c1Sha,
     planned,
     continuationOwners: new Set(),
   });
-  assert.equal(delta.outcome, CONTINUATION_OUTCOME.CONTINUE, `expected CONTINUE, got ${JSON.stringify(delta)}`);
+  assert.equal(delta1.outcome, CONTINUATION_OUTCOME.CONTINUE);
+  assert.ok(delta1.invalidatedFiles.includes('test/query/runtime-only.test.js'));
+  assert.equal(delta1.reusedFiles.some((entry) => entry.file === 'test/query/runtime-only.test.js'), false);
+
+  // Multi-commit fix chain C0 -> C1 -> C2 (where C1 already diverged from C0 snapshot!)
+  const delta2 = evaluateCandidateDelta({
+    root: dir,
+    priorReport: makePriorReport(c1Sha, c1Tree),
+    priorSha: c1Sha,
+    priorTree: c1Tree,
+    toSha: c2Sha,
+    planned,
+    continuationOwners: new Set(),
+  });
+  assert.equal(delta2.outcome, CONTINUATION_OUTCOME.CONTINUE);
   assert.ok(
-    delta.invalidatedFiles.includes('test/query/runtime-only.test.js'),
-    'runtime-coverage-selected test must be invalidated, NEVER silently reused',
+    delta2.invalidatedFiles.includes('test/query/runtime-only.test.js'),
+    'multi-commit chain C1->C2 must still invalidate runtime-covered test, never reuse C1 pass',
   );
-  assert.equal(delta.reusedFiles.some((entry) => entry.file === 'test/query/runtime-only.test.js'), false);
+  assert.equal(delta2.reusedFiles.some((entry) => entry.file === 'test/query/runtime-only.test.js'), false);
   assert.ok(
-    delta.reusedFiles.some((entry) => entry.file === 'test/raft/untouched.test.js'),
+    delta2.reusedFiles.some((entry) => entry.file === 'test/raft/untouched.test.js'),
     'unrelated passing test remains eligible for reuse',
   );
 });

@@ -28,7 +28,7 @@
   "censusSize": 3138,
   "digest": "fnv1a32-c91d4d87",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-244bba15",
+  "observationDigest": "fnv1a32-5758d801",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -38191,6 +38191,7 @@
         "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-system-table-gateway-paginated-read.js",
         "src/control-plane/membership-lifecycle-constants.js",
+        "src/control-plane/priority-recovery-admission-constants.js",
         "src/partition/partition-routing-completeness.js",
         "src/test-helpers/tap.js",
         "test/cdc/cdc-terminal-gate-inflight.test.js",

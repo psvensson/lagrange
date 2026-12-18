@@ -25,10 +25,9 @@ import {isTestSupportPath, loadSealedImporters} from './helper-import-closure.js
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
 import {
   preloadRuntimeCoverage,
+  resolveBaseImportersForVanished,
   resolveFreshRuntimeCoverageEdges,
 } from './change-selection-runtime-coverage.js';
-import {spawnGit} from './git-invocation.js';
-import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   contractsForChangedPath,
   evaluateCoupledPairGuards,
@@ -93,16 +92,6 @@ const TEST_SUPPORT_ROLE = 'test-support-helper';
 const UNAVAILABLE_DELETED_REASON = 'deleted-or-replaced';
 const UNAVAILABLE_UNCLASSIFIED_REASON = 'unclassified';
 const NO_UTILITY_ROLE = null;
-const GIT_GREP_ARGS = Object.freeze(['grep', '-l', '-F']);
-const GIT_CAT_FILE_BLOB_ARGS = Object.freeze(['cat-file', 'blob']);
-const GIT_TEST_PATHSPEC = 'test/';
-const GIT_COLON = ':';
-const GIT_DOUBLE_DASH = '--';
-const NEWLINE = '\n';
-const JS_EXTENSION = '.js';
-const EXIT_SUCCESS = 0;
-const RELATIVE_SPECIFIER_PATTERN =
-  /(?:import|export)\s[^'"]*?from\s*['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/gu;
 const NO_RUNTIME_COVERAGE = Object.freeze({
   status: 'skipped', observedTestCount: 0, freshPaths: [], stalePaths: [], addedCount: 0,
 });
@@ -111,10 +100,6 @@ const arraySlice = Function.call.bind(Array.prototype.slice);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
-const stringIndexOf = Function.call.bind(String.prototype.indexOf);
-const stringMatchAll = Function.call.bind(String.prototype.matchAll);
-const stringSlice = Function.call.bind(String.prototype.slice);
-const stringSplit = Function.call.bind(String.prototype.split);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const objectKeys = Object.keys;
 const objectHasOwn = Object.hasOwn;
@@ -162,61 +147,6 @@ function combinedImportersFor(importers, baseImporters, targetPath) {
     }
   }
   return sortStrings(orderedStringSetValues(merged));
-}
-
-function testImportsTargetAtBase(root, baseCommit, testPath, targetPath) {
-  const blob = spawnGit(
-    [...GIT_CAT_FILE_BLOB_ARGS, `${baseCommit}${GIT_COLON}${testPath}`],
-    {cwd: root, encoding: UTF8, env: gitProcessEnvironment()},
-  );
-  if (blob.status !== EXIT_SUCCESS || typeof blob.stdout !== 'string') return false;
-  const testDir = path.posix.dirname(testPath);
-  for (const match of stringMatchAll(blob.stdout, RELATIVE_SPECIFIER_PATTERN)) {
-    const spec = match[1] || match[2];
-    const resolved = path.posix.normalize(path.posix.join(testDir, spec));
-    if (resolved === targetPath || `${resolved}${JS_EXTENSION}` === targetPath) return true;
-  }
-  return false;
-}
-
-function baseImportersForSingleVanished(root, baseCommit, targetPath) {
-  const stem = path.posix.basename(targetPath, path.posix.extname(targetPath));
-  if (!stem) return [];
-  const grep = spawnGit(
-    [...GIT_GREP_ARGS, stem, baseCommit, GIT_DOUBLE_DASH, GIT_TEST_PATHSPEC],
-    {cwd: root, encoding: UTF8, env: gitProcessEnvironment()},
-  );
-  if (grep.status !== EXIT_SUCCESS || typeof grep.stdout !== 'string') return [];
-  const lines = stringSplit(grep.stdout, NEWLINE);
-  const found = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    const colon = stringIndexOf(lines[index], GIT_COLON);
-    if (colon < 0) continue;
-    const testPath = stringSlice(lines[index], colon + 1);
-    if (!isTestCensusPath(testPath)) continue;
-    if (testImportsTargetAtBase(root, baseCommit, testPath, targetPath)) {
-      appendArrayValue(found, testPath);
-    }
-  }
-  return sortStrings(found);
-}
-
-function resolveBaseImportersForVanished(root, baseCommit, changedPaths, vanished) {
-  if (typeof baseCommit !== 'string' || baseCommit.length === 0) return null;
-  const resolved = Object.create(null);
-  let count = 0;
-  for (let index = 0; index < changedPaths.length; index += 1) {
-    const relPath = changedPaths[index];
-    if (!hasPathInSet(vanished, relPath) || isInertPath(relPath) || isTestCensusPath(relPath)) {
-      continue;
-    }
-    const importers = baseImportersForSingleVanished(root, baseCommit, relPath);
-    if (importers.length > 0) {
-      resolved[relPath] = importers;
-      count += 1;
-    }
-  }
-  return count > 0 ? resolved : null;
 }
 
 function recordUnavailableTest(state, testPath, source) {
@@ -767,7 +697,10 @@ export function selectDailyProofPlan({
     ]);
   }
   const effectiveBaseImporters = baseImporters ??
-    resolveBaseImportersForVanished(root, baseCommit, changedPaths, vanishedPaths);
+    resolveBaseImportersForVanished(root, baseCommit, changedPaths, vanishedPaths, {
+      isInert: isInertPath,
+      isTestPath: isTestCensusPath,
+    });
   const state = buildDailySelectionState({
     manifest, sealed, vanishedPaths, baseImporters: effectiveBaseImporters,
   });
