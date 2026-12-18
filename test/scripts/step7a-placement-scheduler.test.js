@@ -18,7 +18,9 @@ import {
   preflightNativeShard,
   simulateAssignedShards,
 } from '../../scripts/lab/placement-scheduler.js';
-import {placeTestFiles, placementScript, runPlacedTestFiles} from '../../scripts/lab/probe.js';
+import {
+  placeTestFiles, placementScript, planLabSplit, runPlacedTestFiles,
+} from '../../scripts/lab/probe.js';
 
 const CONTROLLER = {name: '(controller)', controller: true, speed: 1, cores: 20, memKiB: 32e6};
 const SHA = 'a'.repeat(40);
@@ -38,9 +40,48 @@ test('slow host, per-lane speed, indivisible 240s file, and unknown-file uncerta
   assert.equal(effectiveSpeedForCost(slow, {lane: 'integration'}), 1.2);
   assert.equal(effectiveSpeedForCost(fast, {lane: 'unit'}), 1.2);
 
-  // Unknown files carry uncertainty instead of 0ms.
+  // Unknown files carry uncertainty instead of 0ms and fit remote lab hosts cleanly.
   const unknownEstimate = effectiveFileMs({file: 'test/new.test.js', jobs: 4, unknown: true});
   assert.equal(unknownEstimate, DEFAULT_UNKNOWN_FILE_MS * DEFAULT_UNKNOWN_UNCERTAINTY);
+  const remoteOnly = placeTestFiles(
+    [{file: 'test/new.test.js', lane: 'ordinary', jobs: 4, unknown: true}],
+    [fast, slow],
+    {setupMs: 25_000},
+  );
+  assert.equal(remoteOnly.reduce((sum, s) => sum + s.files.length, 0), 1,
+    'unknown file fits remote hosts without throwing PlacementRefusal');
+
+  // planLabSplit with empty costs (all unknown files) routes to free lab hosts, not reserved controller.
+  const split = planLabSplit(
+    [{resourceClass: 'ordinary', jobs: 4, files: ['test/u1.test.js', 'test/u2.test.js', 'test/u3.test.js', 'test/u4.test.js']}],
+    [fast, slow],
+    {controller: CONTROLLER, costs: []},
+  );
+  assert.equal(split.controller.reserve, true);
+  assert.equal(
+    split.assignments.filter((a) => a.machine.controller).reduce((n, a) => n + a.lanes.length, 0),
+    0,
+    'reserved controller must receive zero unknown ordinary files when free lab hosts exist',
+  );
+  assert.equal(
+    split.assignments.filter((a) => !a.machine.controller)
+      .reduce((n, a) => n + a.lanes.reduce((c, l) => c + l.files.length, 0), 0),
+    4,
+    'all 4 unknown files placed onto free lab hosts',
+  );
+
+  // Mixed-lane batch with serial file first still runs parallel files across full worker count.
+  const mixedCosts = [
+    {file: 'test/serial.test.js', ms: 30_000, jobs: 1},
+    ...Array.from({length: 8}, (_, i) => ({file: `test/par-${i}.test.js`, ms: 10_000, jobs: 4})),
+  ];
+  const mixedSim = simulateAssignedShards(
+    [{machine: CONTROLLER, files: mixedCosts.map((c) => c.file), loadMs: 50_000}],
+    new Map(mixedCosts.map((c) => [c.file, c])),
+    {jobsOn, coldSetupMs: 25_000},
+  );
+  assert.equal(mixedSim.actualMakespanMs, 50_000,
+    'serial file at index 0 must not collapse 4-worker parallel files to 1 worker');
 
   // One 240s test on 4 workers cannot finish in 60s.
   const hugeCost = {file: 'test/huge-240s.test.js', ms: 240_000, jobs: 4, lane: 'ordinary'};
@@ -114,6 +155,9 @@ test('hot controller, busy lease, and incompatible hosts respect tiers and capab
 test('preflight refuses oversized native bundles (>720 KiB), stale telemetry, missing objects, and incompatible toolchain',
   async (t) => {
     assert.deepEqual(preflightNativeShard({bundleBytes: 64 * 1024}), {ok: true, reasons: []});
+    assert.deepEqual(preflightNativeShard({bundleBytes: Number.NaN}), {
+      ok: false, reasons: [PREFLIGHT_REASON.BUNDLE_TOO_LARGE],
+    });
     const oversized = preflightNativeShard({bundleBytes: NATIVE_MAX_BUNDLE_BYTES + 1});
     assert.equal(oversized.ok, false);
     assert.deepEqual(oversized.reasons, [PREFLIGHT_REASON.BUNDLE_TOO_LARGE]);

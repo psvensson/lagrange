@@ -189,7 +189,12 @@ function nativeShard(shard, options, {root, script, bundleFor, args, call = requ
     let bundle;
     try {
       const bundleBytes = file ? fs.statSync(file).size : 0;
-      const preflight = preflightNativeShard({bundleBytes, maxBundleBytes: MAX_BUNDLE});
+      const preflight = preflightNativeShard({
+        bundleBytes,
+        maxBundleBytes: MAX_BUNDLE,
+        nodeMajorCompatible: Boolean(machine.nodeMajor),
+        telemetryFresh: Boolean(machine.capability?.bootId),
+      });
       if (!preflight.ok) throw new Error(`${INPUT_TOO_LARGE}: ${preflight.reasons.join(REASON_SEP)}`);
       bundle = file ? fs.readFileSync(file) : Buffer.alloc(0);
     } finally {
