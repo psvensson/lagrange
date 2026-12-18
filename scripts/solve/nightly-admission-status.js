@@ -1,6 +1,16 @@
 /** Publish a dated admission or verified observation to its exact commit. */
-import {NIGHTLY_ACCOUNTS, evidenceUrl, nightlyAssetUrl, nightlyOwner, nightlyPublicEvidence}
-  from './nightly-evidence.js';
+import {
+  NIGHTLY_ACCOUNTS, evidenceUrl,
+  inspectNightlyEvidenceCustody, nightlyAssetUrl, nightlyOwner, nightlyPublicEvidence,
+  publishNightlyEvidence, recordNightlyDeliveryState,
+} from './nightly-evidence.js';
+import {
+  NIGHTLY_CUSTODY_STATE, NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DELIVERY_RETRY_SCHEMA,
+  NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION, NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
+  NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_STAFF_UNAVAILABLE_REASONS, NIGHTLY_UNSTAFFED_REASONS,
+  NIGHTLY_VALIDATED_CORPUS_PROOF,
+} from './nightly-coverage-constants.js';
+import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
 import {
   NIGHTLY_EXECUTION_PHASES, NIGHTLY_INSUFFICIENT_HOSTS_REASON, NIGHTLY_OBSERVATIONS_DIRECTORY,
   NIGHTLY_UNSTAFFED_REASON,
@@ -46,6 +56,11 @@ const ISSUE = Object.freeze({
 });
 const CLI_ARGUMENT_COUNT = 3;
 const UTF8 = 'utf8';
+const EVIDENCE_UPLOAD_FAILED = 'nightly evidence upload failed';
+const STAFF_OR_UNSTAFFED_REASONS = new Set([
+  ...NIGHTLY_UNSTAFFED_REASONS,
+  ...NIGHTLY_STAFF_UNAVAILABLE_REASONS,
+]);
 
 // Only errors defined here may supply text to the local service journal.
 class DeliveryError extends Error {}
@@ -69,6 +84,29 @@ function verdict(observation) {
   if (phases.some((phase) => phase.outcome === PHASE_FAILURE)) return PHASE_FAILURE;
   return !evidenceProblem(observation) &&
     phases.every((phase) => phase.outcome === PHASE_COMPLETE) ? SUCCESS : ERROR;
+}
+
+export function classifyNightlyObservationExecution(observation) {
+  if (evidenceProblem(observation)) return NIGHTLY_DISPOSITION.FAILED_EXECUTION;
+  const phases = observation.phases;
+  if (Object.values(phases).some((entry) => entry.outcome === PHASE_FAILURE)) {
+    return NIGHTLY_DISPOSITION.FAILED_EXECUTION;
+  }
+  if (phases.cleanup.outcome !== PHASE_COMPLETE) return NIGHTLY_DISPOSITION.FAILED_EXECUTION;
+  let staffUnavailable = false;
+  for (const name of NIGHTLY_EXECUTION_PHASES) {
+    const entry = phases[name];
+    if (entry.outcome === PHASE_COMPLETE) continue;
+    if (!STAFF_OR_UNSTAFFED_REASONS.has(entry.reason)) {
+      return NIGHTLY_DISPOSITION.FAILED_EXECUTION;
+    }
+    staffUnavailable = true;
+  }
+  if (staffUnavailable) return NIGHTLY_DISPOSITION.UNAVAILABLE_STAFF;
+  if (phases.corpus.reason === NIGHTLY_VALIDATED_CORPUS_PROOF) {
+    return NIGHTLY_DISPOSITION.VALID_REUSE;
+  }
+  return NIGHTLY_DISPOSITION.VERIFIED;
 }
 
 const PHASE_OUTSTANDING = 'outstanding';
@@ -146,6 +184,140 @@ export async function reportNightlyAdmission({directory, date, mode, ownerUid, c
   const url = evidenceUrl(observation, evidenceUid, custody);
   const desired = statusFor(date, verdict(observation), url);
   return deliverStatus(admission.sha, desired, credential, request);
+}
+
+function buildDeliveryRetryResult({
+  date, sha, disposition, executionDisposition, stage, evidenceUploaded, receiptVerified,
+  statusDelivered, assetUrl, statusResult, retryable, failureReason,
+}) {
+  return {
+    schema: NIGHTLY_DELIVERY_RETRY_SCHEMA,
+    date,
+    sha,
+    disposition,
+    executionDisposition,
+    stage,
+    evidenceUploaded,
+    receiptVerified,
+    statusDelivered,
+    assetUrl,
+    statusResult,
+    phasesReexecuted: 0,
+    retryable,
+    failureReason,
+  };
+}
+
+function safeUploadFailureReason(error) {
+  const raw = error && typeof error.message === 'string' && error.message.length > 0 ?
+    error.message : EVIDENCE_UPLOAD_FAILED;
+  return scrubDiagnosticExcerpt(raw, NIGHTLY_MAX_EXCERPT_CHARS) ?? EVIDENCE_UPLOAD_FAILED;
+}
+
+function evidenceStepOutcome(ok, assetUrl, failure) {
+  return {ok, assetUrl, failure};
+}
+
+function ensureEvidenceDelivered({
+  date, sha, executionDisposition, admissionUid, observerUid, evidenceUid,
+  directory, observations, custody, run, recordedAt,
+}) {
+  const custodyCheck = inspectNightlyEvidenceCustody({
+    admission: readNightlyAdmission(directory, date, admissionUid),
+    observations,
+    custody,
+    observerUid,
+    evidenceUid,
+  });
+  if (custodyCheck.state === NIGHTLY_CUSTODY_STATE.VERIFIED) {
+    return evidenceStepOutcome(true, custodyCheck.url, null);
+  }
+  try {
+    const assetUrl = publishNightlyEvidence({
+      date, admissionUid, observerUid, evidenceUid, directory, observations, custody, run,
+    });
+    return evidenceStepOutcome(true, assetUrl, null);
+  } catch (error) {
+    const failureReason = safeUploadFailureReason(error);
+    recordNightlyDeliveryState({
+      custody, date, sha, uid: evidenceUid,
+      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
+      stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD,
+      evidenceUploaded: false, receiptVerified: false, statusDelivered: false,
+      assetUrl: null, failureReason, recordedAt,
+    });
+    const failure = buildDeliveryRetryResult({
+      date, sha, disposition: NIGHTLY_DISPOSITION.DELIVERY_FAILURE, executionDisposition,
+      stage: NIGHTLY_DELIVERY_STAGE.EVIDENCE_UPLOAD, evidenceUploaded: false,
+      receiptVerified: false, statusDelivered: false, assetUrl: null,
+      statusResult: null, retryable: true, failureReason,
+    });
+    return evidenceStepOutcome(false, null, failure);
+  }
+}
+
+/**
+ * Retry evidence upload and/or terminal GitHub commit-status delivery strictly
+ * from the retained protected admission and observation without re-executing
+ * any completed phase.
+ */
+export async function retryNightlyDelivery({
+  date,
+  directory = NIGHTLY_ADMISSIONS_DIRECTORY,
+  observations = NIGHTLY_OBSERVATIONS_DIRECTORY,
+  custody = NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
+  admissionUid,
+  observerUid,
+  evidenceUid,
+  run,
+  credential,
+  request,
+  now = () => new Date(),
+}) {
+  const admission = readNightlyAdmission(directory, date, admissionUid);
+  const observation = nightlyPublicEvidence(admission, observations, observerUid);
+  const executionDisposition = classifyNightlyObservationExecution(observation);
+  const recordedAt = now().toISOString();
+  const evidenceStep = ensureEvidenceDelivered({
+    date, sha: admission.sha, executionDisposition, admissionUid, observerUid, evidenceUid,
+    directory, observations, custody, run, recordedAt,
+  });
+  if (!evidenceStep.ok) return evidenceStep.failure;
+  const assetUrl = evidenceStep.assetUrl;
+  try {
+    const statusResult = await reportNightlyAdmission({
+      directory, date, mode: TERMINAL, ownerUid: admissionUid, credential, request,
+      observations, observerUid, evidenceUid, custody,
+    });
+    recordNightlyDeliveryState({
+      custody, date, sha: admission.sha, uid: evidenceUid,
+      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERED,
+      stage: NIGHTLY_DELIVERY_STAGE.COMPLETE,
+      evidenceUploaded: true, receiptVerified: true, statusDelivered: true,
+      assetUrl, failureReason: null, recordedAt,
+    });
+    return buildDeliveryRetryResult({
+      date, sha: admission.sha, disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERED,
+      executionDisposition, stage: NIGHTLY_DELIVERY_STAGE.COMPLETE,
+      evidenceUploaded: true, receiptVerified: true, statusDelivered: true,
+      assetUrl, statusResult, retryable: false, failureReason: null,
+    });
+  } catch (error) {
+    const failureReason = error instanceof DeliveryError ? error.message : ISSUE.CONFIGURATION;
+    recordNightlyDeliveryState({
+      custody, date, sha: admission.sha, uid: evidenceUid,
+      disposition: NIGHTLY_DELIVERY_DISPOSITION.DELIVERY_FAILURE,
+      stage: NIGHTLY_DELIVERY_STAGE.STATUS_REPORT,
+      evidenceUploaded: true, receiptVerified: true, statusDelivered: false,
+      assetUrl, failureReason, recordedAt,
+    });
+    return buildDeliveryRetryResult({
+      date, sha: admission.sha, disposition: NIGHTLY_DISPOSITION.DELIVERY_FAILURE,
+      executionDisposition, stage: NIGHTLY_DELIVERY_STAGE.STATUS_REPORT,
+      evidenceUploaded: true, receiptVerified: true, statusDelivered: false,
+      assetUrl, statusResult: null, retryable: true, failureReason,
+    });
+  }
 }
 
 function statusRequest(credential, request) {

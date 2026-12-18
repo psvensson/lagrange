@@ -1,0 +1,546 @@
+/**
+ * Bounded nightly catch-up planner and runner for Lagrange lab verification.
+ *
+ * Enforces every nightly admission and execution invariant:
+ * - Approved Europe/Stockholm nightly window only (00:00-06:00); never runs
+ *   outside the window, never backfills prior nights, and never starts paid
+ *   cloud execution.
+ * - Approved/reviewed canonical main SHA only; never admits unapproved main.
+ * - Explicit fleet, role-staffing, telemetry, and thermal-headroom checks
+ *   with distinct typed states (`busy-fleet`, `missing-telemetry`,
+ *   `thermal-unavailable`, `unstaffed-role`, `stale-proof`, `window-closed`).
+ * - Single-admission lock plus atomic no-clobber admission record so replays
+ *   and concurrent catch-up calls produce at most one admission and reuse
+ *   already-completed evidence.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  NIGHTLY_ADMISSIONS_DIRECTORY, assertNightlyDirectory, canonicalMainSha,
+  freezeNightlyAdmission, readNightlyAdmission, readNightlyFile, stockholmDate,
+} from '../nightly-lab-admission.js';
+import {
+  NIGHTLY_EXECUTION_PHASES, NIGHTLY_INSUFFICIENT_HOSTS_REASON, NIGHTLY_OBSERVATIONS_DIRECTORY,
+  NIGHTLY_UNSTAFFED_REASON, readNightlyObservation,
+} from '../nightly-lab-observation.js';
+import {nightlyDeadline} from './nightly-worker-config.js';
+import {
+  NIGHTLY_CATCHUP_DECISION, NIGHTLY_CATCHUP_LOCK_SUFFIX, NIGHTLY_CATCHUP_PLAN_SCHEMA,
+  NIGHTLY_CATCHUP_REASON, NIGHTLY_CATCHUP_RESULT_SCHEMA, NIGHTLY_EARLY_WARNING_HOURS,
+  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_TELEMETRY_STATE,
+  NIGHTLY_WINDOW_CLOSE_HOUR,
+} from '../solve/nightly-coverage-constants.js';
+
+const APPROVAL_PATH = '/etc/lagrange-nightly/reviewed-main-sha';
+const SHA_PATTERN = /^[a-f0-9]{40}$/u;
+const PHYSICAL_ROLE = 'physical';
+const STOCKHOLM_HOUR_FORMAT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Stockholm',
+  hour: '2-digit',
+  hourCycle: 'h23',
+});
+const LOCK_MODE = 0o600;
+const EXCLUSIVE_CREATE = 'wx';
+const EXISTS_CODE = 'EEXIST';
+const NOT_FOUND_CODE = 'ENOENT';
+const NEWLINE = '\n';
+const WORKER_READINESS = Object.freeze({
+  ELIGIBLE: 'eligible',
+  BUSY: 'busy',
+  MISSING_TELEMETRY: 'missing-telemetry',
+  HOT: 'hot',
+});
+const PRESENT_KIND = 'present';
+const ABSENT_KIND = 'absent';
+const SOURCE_STAFFING_RULES = Object.freeze([
+  {
+    matches: (ctx) => !isValidSha(ctx.approvedSha),
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    reason: NIGHTLY_CATCHUP_REASON.UNAPPROVED_SOURCE,
+  },
+  {
+    matches: (ctx) => !isValidSha(ctx.canonicalMain),
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    reason: NIGHTLY_CATCHUP_REASON.CANONICAL_MAIN_UNAVAILABLE,
+  },
+  {
+    matches: (ctx) => ctx.canonicalMain !== ctx.approvedSha,
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    reason: NIGHTLY_CATCHUP_REASON.UNAPPROVED_SOURCE,
+  },
+  {
+    matches: (ctx) => ctx.workers.length === 0,
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    reason: NIGHTLY_CATCHUP_REASON.NO_COMMISSIONED_WORKERS,
+  },
+  {
+    matches: (ctx) => ctx.staffing.staffedRoles.length === 0 ||
+      (ctx.requireFullStaff && ctx.staffing.unstaffedRoles.length > 0),
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    reason: NIGHTLY_CATCHUP_REASON.UNSTAFFED_ROLE,
+  },
+  {
+    matches: (ctx) => ctx.requireCompleteTelemetry && ctx.fleet.missingTelemetryWorkers.length > 0,
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    reason: NIGHTLY_CATCHUP_REASON.MISSING_TELEMETRY,
+  },
+  {
+    matches: (ctx) => ctx.eligibleStaffedRoles.length === 0,
+    decision: NIGHTLY_CATCHUP_DECISION.REFUSED,
+    resolveReason: (ctx) => refusalReasonForFleet(ctx.fleet),
+  },
+]);
+
+function toInstantDate(now) {
+  if (now instanceof Date) return now;
+  if (typeof now === 'number' || typeof now === 'string') return new Date(now);
+  return now();
+}
+
+function stockholmHour(instant) {
+  return Number(STOCKHOLM_HOUR_FORMAT.format(instant));
+}
+
+function isValidSha(value) {
+  return typeof value === 'string' && SHA_PATTERN.test(value);
+}
+
+function readMapEntry(workerStates, workerName) {
+  if (!workerStates) return null;
+  if (workerStates instanceof Map) {
+    return workerStates.has(workerName) ? workerStates.get(workerName) : null;
+  }
+  if (Array.isArray(workerStates)) {
+    return workerStates.find((entry) => entry && entry.name === workerName) ?? null;
+  }
+  if (typeof workerStates === 'object' && Object.hasOwn(workerStates, workerName)) {
+    return workerStates[workerName];
+  }
+  return null;
+}
+
+function classifyWorkerReadiness(worker, workerStates) {
+  const observed = readMapEntry(workerStates, worker.name);
+  if (!observed || typeof observed !== 'object') return WORKER_READINESS.MISSING_TELEMETRY;
+  if (observed.reachable === false) return WORKER_READINESS.MISSING_TELEMETRY;
+  if (observed.busy === true) return WORKER_READINESS.BUSY;
+  const telemetry = observed.telemetry;
+  if (!telemetry || typeof telemetry !== 'object') return WORKER_READINESS.MISSING_TELEMETRY;
+  const hasNumbers = Number.isFinite(telemetry.cpuCelsius) &&
+    Number.isFinite(telemetry.nvmeCelsius);
+  if (telemetry.state === NIGHTLY_TELEMETRY_STATE.HOT) return WORKER_READINESS.HOT;
+  if (telemetry.state === NIGHTLY_TELEMETRY_STATE.OK && hasNumbers) {
+    return WORKER_READINESS.ELIGIBLE;
+  }
+  return WORKER_READINESS.MISSING_TELEMETRY;
+}
+
+function evaluateRoleStaffing(workers, requiredRoles, physicalHostsRequired) {
+  const staffedRoles = [];
+  const unstaffedRoles = [];
+  for (const role of requiredRoles) {
+    const roleWorkers = workers.filter((worker) =>
+      Array.isArray(worker.roles) && worker.roles.includes(role));
+    if (role === PHYSICAL_ROLE && roleWorkers.length < physicalHostsRequired) {
+      unstaffedRoles.push({
+        role,
+        reason: NIGHTLY_INSUFFICIENT_HOSTS_REASON,
+        phaseDisposition: NIGHTLY_PHASE_DISPOSITION.OUTSTANDING,
+      });
+      continue;
+    }
+    if (roleWorkers.length === 0) {
+      unstaffedRoles.push({
+        role,
+        reason: NIGHTLY_UNSTAFFED_REASON,
+        phaseDisposition: NIGHTLY_PHASE_DISPOSITION.OUTSTANDING,
+      });
+      continue;
+    }
+    staffedRoles.push(role);
+  }
+  return {staffedRoles, unstaffedRoles};
+}
+
+function partitionWorkerFleet(workers, workerStates) {
+  const eligibleWorkers = [];
+  const busyWorkers = [];
+  const missingTelemetryWorkers = [];
+  const hotWorkers = [];
+  for (const worker of workers) {
+    const readiness = classifyWorkerReadiness(worker, workerStates);
+    if (readiness === WORKER_READINESS.ELIGIBLE) eligibleWorkers.push(worker);
+    else if (readiness === WORKER_READINESS.BUSY) busyWorkers.push(worker.name);
+    else if (readiness === WORKER_READINESS.HOT) hotWorkers.push(worker.name);
+    else missingTelemetryWorkers.push(worker.name);
+  }
+  return {eligibleWorkers, busyWorkers, missingTelemetryWorkers, hotWorkers};
+}
+
+function eligibleRolesFromFleet(staffedRoles, eligibleWorkers, physicalHostsRequired) {
+  return staffedRoles.filter((role) => {
+    const count = eligibleWorkers.filter((worker) =>
+      Array.isArray(worker.roles) && worker.roles.includes(role)).length;
+    return role === PHYSICAL_ROLE ? count >= physicalHostsRequired : count > 0;
+  });
+}
+
+function isProofStale(proofFreshness) {
+  if (!proofFreshness || typeof proofFreshness !== 'object') return false;
+  if (proofFreshness.staleCleanProof === true) return true;
+  if (proofFreshness.lastCleanProofAgeHours === null) return true;
+  return Number.isFinite(proofFreshness.lastCleanProofAgeHours) &&
+    proofFreshness.lastCleanProofAgeHours >= NIGHTLY_EARLY_WARNING_HOURS;
+}
+
+function collectPlanConditions({
+  windowClosed, unstaffedRoles, fleet, staleProof,
+}) {
+  const conditions = [];
+  if (windowClosed) conditions.push(NIGHTLY_CATCHUP_REASON.WINDOW_CLOSED);
+  if (unstaffedRoles.length > 0) conditions.push(NIGHTLY_CATCHUP_REASON.UNSTAFFED_ROLE);
+  if (fleet.busyWorkers.length > 0) conditions.push(NIGHTLY_CATCHUP_REASON.BUSY_FLEET);
+  if (fleet.missingTelemetryWorkers.length > 0) {
+    conditions.push(NIGHTLY_CATCHUP_REASON.MISSING_TELEMETRY);
+  }
+  if (fleet.hotWorkers.length > 0) conditions.push(NIGHTLY_CATCHUP_REASON.THERMAL_UNAVAILABLE);
+  if (staleProof) conditions.push(NIGHTLY_CATCHUP_REASON.STALE_PROOF);
+  return conditions;
+}
+
+function refusalReasonForFleet(fleet) {
+  if (fleet.missingTelemetryWorkers.length > 0) {
+    return NIGHTLY_CATCHUP_REASON.MISSING_TELEMETRY;
+  }
+  if (fleet.busyWorkers.length > 0) return NIGHTLY_CATCHUP_REASON.BUSY_FLEET;
+  if (fleet.hotWorkers.length > 0) return NIGHTLY_CATCHUP_REASON.THERMAL_UNAVAILABLE;
+  return NIGHTLY_CATCHUP_REASON.BUSY_FLEET;
+}
+
+function buildPlanRecord({
+  decision, reason, date, sha, deadlineMs, remainingWindowMs, admit, reusedExisting,
+  duplicatePrevented, staffing, eligibleStaffedRoles, fleet, staleProof, conditions,
+}) {
+  return {
+    schema: NIGHTLY_CATCHUP_PLAN_SCHEMA,
+    decision,
+    reason,
+    date,
+    sha,
+    deadlineMs,
+    remainingWindowMs,
+    admit,
+    reusedExisting,
+    duplicatePrevented,
+    paidCloudExecutionPermitted: false,
+    staleProof,
+    staffedRoles: staffing.staffedRoles,
+    eligibleStaffedRoles,
+    unstaffedRoles: staffing.unstaffedRoles,
+    eligibleWorkers: fleet.eligibleWorkers.map((worker) => worker.name),
+    busyWorkers: fleet.busyWorkers,
+    missingTelemetryWorkers: fleet.missingTelemetryWorkers,
+    hotWorkers: fleet.hotWorkers,
+    conditions,
+  };
+}
+
+function decideSourceAndStaffing(context) {
+  const matched = SOURCE_STAFFING_RULES.find((rule) => rule.matches(context));
+  const decision = matched ? matched.decision : NIGHTLY_CATCHUP_DECISION.ADMIT;
+  let reason = NIGHTLY_CATCHUP_REASON.SLEPT_THROUGH_MIDNIGHT;
+  if (matched) {
+    reason = matched.resolveReason ? matched.resolveReason(context) : matched.reason;
+  }
+  return {decision, reason};
+}
+
+const CATCHUP_PLAN_DEFAULTS = Object.freeze({
+  now: () => new Date(),
+  targetDate: null,
+  existingAdmission: null,
+  existingObservation: null,
+  approvedSha: null,
+  canonicalMainSha: null,
+  workers: Object.freeze([]),
+  requiredRoles: NIGHTLY_EXECUTION_PHASES,
+  physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
+  workerStates: null,
+  requireFullStaff: false,
+  requireCompleteTelemetry: false,
+  proofFreshness: null,
+});
+
+function isWindowClosedAt(date, today, nowDate, deadlineMs) {
+  return date !== today || stockholmHour(nowDate) >= NIGHTLY_WINDOW_CLOSE_HOUR ||
+    nowDate.getTime() >= deadlineMs;
+}
+
+function replayPlanRecord({
+  existingAdmission, existingObservation, date, deadlineMs, remainingWindowMs,
+  staffing, eligibleStaffedRoles, fleet, staleProof, conditions,
+}) {
+  const completed = Boolean(
+    existingObservation && existingObservation.date === date &&
+    existingObservation.sha === existingAdmission.sha,
+  );
+  return buildPlanRecord({
+    decision: NIGHTLY_CATCHUP_DECISION.VALID_REUSE,
+    reason: completed ? NIGHTLY_CATCHUP_REASON.ALREADY_COMPLETED :
+      NIGHTLY_CATCHUP_REASON.ALREADY_ADMITTED,
+    date, sha: existingAdmission.sha, deadlineMs, remainingWindowMs,
+    admit: false, reusedExisting: true, duplicatePrevented: true,
+    staffing, eligibleStaffedRoles, fleet, staleProof, conditions,
+  });
+}
+
+/**
+ * Pure bounded catch-up planner. Evaluates approved Stockholm window, existing
+ * admission/observation replay, reviewed source SHA, role staffing, telemetry,
+ * thermal headroom, and proof freshness without performing I/O.
+ * @param {Object} [snapshot]
+ * @return {Object}
+ */
+export function planNightlyCatchUp(snapshot = {}) {
+  const opts = {...CATCHUP_PLAN_DEFAULTS, ...snapshot};
+  const nowDate = toInstantDate(opts.now);
+  const today = stockholmDate(nowDate);
+  const date = opts.targetDate ?? today;
+  const deadlineMs = nightlyDeadline(date);
+  const remainingWindowMs = Math.max(0, deadlineMs - nowDate.getTime());
+  const windowClosed = isWindowClosedAt(date, today, nowDate, deadlineMs);
+  const staffing = evaluateRoleStaffing(
+    opts.workers, opts.requiredRoles, opts.physicalHostsRequired,
+  );
+  const fleet = partitionWorkerFleet(opts.workers, opts.workerStates);
+  const eligibleStaffedRoles = eligibleRolesFromFleet(
+    staffing.staffedRoles, fleet.eligibleWorkers, opts.physicalHostsRequired,
+  );
+  const staleProof = isProofStale(opts.proofFreshness);
+  const conditions = collectPlanConditions({
+    windowClosed, unstaffedRoles: staffing.unstaffedRoles, fleet, staleProof,
+  });
+  if (opts.existingAdmission?.date === date) {
+    return replayPlanRecord({
+      existingAdmission: opts.existingAdmission, existingObservation: opts.existingObservation,
+      date, deadlineMs, remainingWindowMs, staffing, eligibleStaffedRoles,
+      fleet, staleProof, conditions,
+    });
+  }
+  const sha = isValidSha(opts.approvedSha) ? opts.approvedSha : null;
+  if (windowClosed) {
+    return buildPlanRecord({
+      decision: NIGHTLY_CATCHUP_DECISION.REFUSED, reason: NIGHTLY_CATCHUP_REASON.WINDOW_CLOSED,
+      date, sha, deadlineMs, remainingWindowMs: 0, admit: false, reusedExisting: false,
+      duplicatePrevented: false, staffing, eligibleStaffedRoles, fleet, staleProof, conditions,
+    });
+  }
+  const outcome = decideSourceAndStaffing({
+    approvedSha: opts.approvedSha, canonicalMain: opts.canonicalMainSha,
+    workers: opts.workers, staffing, requireFullStaff: opts.requireFullStaff,
+    requireCompleteTelemetry: opts.requireCompleteTelemetry, fleet, eligibleStaffedRoles,
+  });
+  return buildPlanRecord({
+    decision: outcome.decision, reason: outcome.reason, date, sha, deadlineMs, remainingWindowMs,
+    admit: outcome.decision === NIGHTLY_CATCHUP_DECISION.ADMIT,
+    reusedExisting: false, duplicatePrevented: false,
+    staffing, eligibleStaffedRoles, fleet, staleProof, conditions,
+  });
+}
+
+function readResult(kind, value) {
+  return {kind, value};
+}
+
+function readOptionalAdmission(directory, date, ownerUid) {
+  try {
+    return readResult(PRESENT_KIND, readNightlyAdmission(directory, date, ownerUid));
+  } catch (error) {
+    if (error.code === NOT_FOUND_CODE) return readResult(ABSENT_KIND, null);
+    throw error;
+  }
+}
+
+function readOptionalObservation(observationsDirectory, date, sha, observerUid) {
+  try {
+    return readResult(PRESENT_KIND, readNightlyObservation({
+      directory: observationsDirectory, date, sha, ownerUid: observerUid,
+    }));
+  } catch (error) {
+    if (error.code === NOT_FOUND_CODE) return readResult(ABSENT_KIND, null);
+    throw error;
+  }
+}
+
+function readOptionalApprovedSha(approval, approvalUid) {
+  try {
+    const raw = readNightlyFile(path.dirname(approval), path.basename(approval), approvalUid);
+    const trimmed = raw.endsWith(NEWLINE) ? raw.slice(0, -1) : raw;
+    return isValidSha(trimmed) ? readResult(PRESENT_KIND, trimmed) : readResult(ABSENT_KIND, null);
+  } catch {
+    return readResult(ABSENT_KIND, null);
+  }
+}
+
+function readOptionalMainSha(mainShaFn) {
+  try {
+    const sha = mainShaFn();
+    return isValidSha(sha) ? readResult(PRESENT_KIND, sha) : readResult(ABSENT_KIND, null);
+  } catch {
+    return readResult(ABSENT_KIND, null);
+  }
+}
+
+function acquireSingleAdmissionLock(lockPath) {
+  try {
+    const fd = fs.openSync(lockPath, EXCLUSIVE_CREATE, LOCK_MODE);
+    fs.closeSync(fd);
+    return readResult(PRESENT_KIND, lockPath);
+  } catch (error) {
+    if (error.code === EXISTS_CODE) return readResult(ABSENT_KIND, null);
+    throw error;
+  }
+}
+
+function releaseSingleAdmissionLock(lockPath) {
+  try {
+    fs.unlinkSync(lockPath);
+  } catch (error) {
+    if (error.code !== NOT_FOUND_CODE) throw error;
+  }
+}
+
+function buildCatchUpResult({
+  decision, reason, date, sha, plan, admission, observation, admitted, executed,
+  duplicatePrevented,
+}) {
+  return {
+    schema: NIGHTLY_CATCHUP_RESULT_SCHEMA,
+    decision,
+    reason,
+    date,
+    sha,
+    plan,
+    admission,
+    observation,
+    admitted,
+    executed,
+    duplicatePrevented,
+    paidCloudExecutionStarted: false,
+  };
+}
+
+const CATCHUP_RUNNER_DEFAULTS = Object.freeze({
+  directory: NIGHTLY_ADMISSIONS_DIRECTORY,
+  observationsDirectory: NIGHTLY_OBSERVATIONS_DIRECTORY,
+  lockDirectory: null,
+  approval: APPROVAL_PATH,
+  approvalUid: 0,
+  now: () => new Date(),
+  targetDate: null,
+  mainSha: canonicalMainSha,
+  workers: Object.freeze([]),
+  requiredRoles: NIGHTLY_EXECUTION_PHASES,
+  physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
+  workerStates: null,
+  requireFullStaff: false,
+  requireCompleteTelemetry: false,
+  proofFreshness: null,
+  observe: null,
+});
+
+function catchUpRunnerOptions(options) {
+  const uid = process.getuid();
+  const merged = {
+    ...CATCHUP_RUNNER_DEFAULTS,
+    ownerUid: uid,
+    observerUid: uid,
+    ...options,
+  };
+  return {...merged, lockDirectory: merged.lockDirectory ?? merged.directory};
+}
+
+function contendedLockResult(opts, date) {
+  const existing = readOptionalAdmission(opts.directory, date, opts.ownerUid);
+  if (existing.kind !== PRESENT_KIND) {
+    return buildCatchUpResult({
+      decision: NIGHTLY_CATCHUP_DECISION.REFUSED, reason: NIGHTLY_CATCHUP_REASON.LOCK_CONTENDED,
+      date, sha: null, plan: null, admission: null, observation: null,
+      admitted: false, executed: false, duplicatePrevented: true,
+    });
+  }
+  const obs = readOptionalObservation(
+    opts.observationsDirectory, date, existing.value.sha, opts.observerUid,
+  );
+  return buildCatchUpResult({
+    decision: NIGHTLY_CATCHUP_DECISION.VALID_REUSE,
+    reason: obs.kind === PRESENT_KIND ? NIGHTLY_CATCHUP_REASON.ALREADY_COMPLETED :
+      NIGHTLY_CATCHUP_REASON.ALREADY_ADMITTED,
+    date, sha: existing.value.sha, plan: null, admission: existing.value, observation: obs.value,
+    admitted: false, executed: false, duplicatePrevented: true,
+  });
+}
+
+async function executeLockedCatchUp(opts, clock, current, today, date) {
+  const existing = readOptionalAdmission(opts.directory, date, opts.ownerUid);
+  const existingObservation = existing.kind === PRESENT_KIND ?
+    readOptionalObservation(
+      opts.observationsDirectory, date, existing.value.sha, opts.observerUid,
+    ).value : null;
+  const needsSourceCheck = existing.kind === ABSENT_KIND &&
+    !isWindowClosedAt(date, today, current, nightlyDeadline(date));
+  const approvedSha = needsSourceCheck ?
+    readOptionalApprovedSha(opts.approval, opts.approvalUid).value : null;
+  const canonicalMain = needsSourceCheck ? readOptionalMainSha(opts.mainSha).value : null;
+  const plan = planNightlyCatchUp({
+    now: current, targetDate: date, existingAdmission: existing.value, existingObservation,
+    approvedSha, canonicalMainSha: canonicalMain, workers: opts.workers,
+    requiredRoles: opts.requiredRoles, physicalHostsRequired: opts.physicalHostsRequired,
+    workerStates: opts.workerStates, requireFullStaff: opts.requireFullStaff,
+    requireCompleteTelemetry: opts.requireCompleteTelemetry, proofFreshness: opts.proofFreshness,
+  });
+  if (plan.decision !== NIGHTLY_CATCHUP_DECISION.ADMIT) {
+    return buildCatchUpResult({
+      decision: plan.decision, reason: plan.reason, date, sha: plan.sha, plan,
+      admission: existing.value, observation: existingObservation,
+      admitted: false, executed: false, duplicatePrevented: plan.duplicatePrevented,
+    });
+  }
+  const admission = freezeNightlyAdmission({
+    directory: opts.directory, approval: opts.approval, ownerUid: opts.ownerUid,
+    approvalUid: opts.approvalUid, now: clock, mainSha: opts.mainSha,
+  });
+  const observation = opts.observe !== null ? await opts.observe({admission, plan, now: clock}) :
+    null;
+  return buildCatchUpResult({
+    decision: NIGHTLY_CATCHUP_DECISION.ADMIT, reason: plan.reason, date, sha: admission.sha,
+    plan, admission, observation, admitted: true, executed: opts.observe !== null,
+    duplicatePrevented: false,
+  });
+}
+
+/**
+ * Execute bounded catch-up admission (and optional observation callback) under
+ * an exclusive single-admission lock and atomic no-clobber admission record.
+ * @param {Object} [options]
+ * @return {Promise<Object>}
+ */
+export async function runNightlyCatchUp(options = {}) {
+  const opts = catchUpRunnerOptions(options);
+  const clock = () => toInstantDate(opts.now);
+  const current = clock();
+  const today = stockholmDate(current);
+  const date = opts.targetDate ?? today;
+
+  assertNightlyDirectory(opts.directory, opts.ownerUid);
+  assertNightlyDirectory(opts.lockDirectory, opts.ownerUid);
+  const lockPath = path.join(opts.lockDirectory, `${date}${NIGHTLY_CATCHUP_LOCK_SUFFIX}`);
+  const lock = acquireSingleAdmissionLock(lockPath);
+  if (lock.kind === ABSENT_KIND) return contendedLockResult(opts, date);
+  try {
+    return await executeLockedCatchUp(opts, clock, current, today, date);
+  } finally {
+    releaseSingleAdmissionLock(lockPath);
+  }
+}

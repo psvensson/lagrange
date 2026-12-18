@@ -1,0 +1,405 @@
+/**
+ * Proof freshness, outstanding behavioral changes, canonical convergence-probe
+ * roster, and coupled-pair deferred-witness owner for nightly coverage.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+import {
+  CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_EARLY_WARNING_HOURS, NIGHTLY_FRESHNESS_STATE,
+  NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_OUTSTANDING_COMMITS, NIGHTLY_MAX_OUTSTANDING_PATHS,
+  NIGHTLY_MS_PER_HOUR, NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_PROOF_OUTCOME_QUALIFIED,
+  NIGHTLY_WITNESS_STATE,
+} from './nightly-coverage-constants.js';
+import {CONVERGENCE_PROBES_SHARD_PATH} from '../checks/test-primary-classification-constants.js';
+import {isInertPath, subsystemForSourcePath} from '../checks/change-selection.js';
+import {
+  evaluateCoupledPairGuards, loadImpactContractRegistry,
+} from '../checks/impact-contract-registry.js';
+import {spawnGit} from '../checks/git-invocation.js';
+import {parseAnnotatedTag} from '../release-proof-obligations.js';
+import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const UTF8 = 'utf8';
+const NEWLINE = '\n';
+const TAB = '\t';
+const COMMENT_PREFIX = '#';
+const SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const PROOF_REF_PREFIX = 'refs/lagrange-proofs/';
+const GIT_LIST_PROOFS = Object.freeze([
+  'for-each-ref', '--format=%(refname)%09%(objectname)', PROOF_REF_PREFIX,
+]);
+const GIT_CAT_TAG = Object.freeze(['cat-file', 'tag']);
+const GIT_LOG_FORMAT = '--format=%H%x09%cI%x09%s';
+const GIT_DIFF_NAME_ONLY = Object.freeze(['diff', '--name-only']);
+const GIT_LOG_COMMAND = 'log';
+const GIT_MAX_COUNT_FLAG = '-n';
+const GIT_RANGE_DOTS = '..';
+const GIT_ENV = Object.freeze({
+  PATH: '/usr/bin:/bin',
+  HOME: '/nonexistent',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+});
+const GIT_TIMEOUT_MS = 15_000;
+const RECEIPT_SCHEMA = 'lagrange-proof-receipt/v1';
+const ROUND_SCALE = 100;
+const EMPTY_PROBES_ERROR = 'convergence probes shard is empty';
+const ALLOWED_PROOF_OUTCOMES = new Set([
+  NIGHTLY_PROOF_OUTCOME_CLEAN,
+  NIGHTLY_PROOF_OUTCOME_QUALIFIED,
+]);
+
+function defaultGit(args, {cwd}) {
+  return spawnGit(args, {cwd, env: GIT_ENV, encoding: UTF8, timeout: GIT_TIMEOUT_MS});
+}
+
+function toInstantDate(now) {
+  if (now instanceof Date) return now;
+  if (typeof now === 'number' || typeof now === 'string') return new Date(now);
+  return now();
+}
+
+function roundHours(milliseconds) {
+  return Math.round((milliseconds / NIGHTLY_MS_PER_HOUR) * ROUND_SCALE) / ROUND_SCALE;
+}
+
+function isValidSha(value) {
+  return typeof value === 'string' && SHA_PATTERN.test(value);
+}
+
+/**
+ * Load the canonical convergence-probe test paths from
+ * `test/shards/convergence-probes.txt`. Fails closed when absent or empty.
+ * @param {string} [repoRoot]
+ * @return {readonly string[]}
+ */
+export function loadCanonicalConvergenceProbes(repoRoot = REPO_ROOT) {
+  const shardFile = path.join(repoRoot, CONVERGENCE_PROBES_SHARD_PATH);
+  const raw = fs.readFileSync(shardFile, UTF8);
+  const probes = [];
+  for (const line of raw.split(NEWLINE)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith(COMMENT_PREFIX)) continue;
+    probes.push(trimmed);
+  }
+  if (probes.length === 0) throw new Error(EMPTY_PROBES_ERROR);
+  return Object.freeze(probes);
+}
+
+function extractReceiptSha(entry) {
+  if (isValidSha(entry.sha)) return entry.sha;
+  return isValidSha(entry.subject?.sha) ? entry.subject.sha : null;
+}
+
+function normalizeProofReceipt(entry, nowMs) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const sha = extractReceiptSha(entry);
+  const completedMs = typeof entry.completedAt === 'string' ? Date.parse(entry.completedAt) : NaN;
+  if (!sha || !ALLOWED_PROOF_OUTCOMES.has(entry.outcome) ||
+      !Number.isFinite(completedMs) || completedMs > nowMs) {
+    return null;
+  }
+  return {
+    proofId: typeof entry.proofId === 'string' ? entry.proofId : null,
+    sha,
+    outcome: entry.outcome,
+    completedAt: new Date(completedMs).toISOString(),
+    completedMs,
+  };
+}
+
+function parseTagProofLine(line, repoRoot, git, nowMs) {
+  const parts = line.split(TAB);
+  if (parts.length !== 2) return null;
+  const tagRead = git([...GIT_CAT_TAG, parts[1]], {cwd: repoRoot});
+  if (tagRead.status !== 0 || typeof tagRead.stdout !== 'string') return null;
+  const parsed = parseAnnotatedTag(tagRead.stdout);
+  if (!parsed.ok || parsed.receipt?.schema !== RECEIPT_SCHEMA) return null;
+  if (parsed.headers?.object !== parsed.receipt?.subject?.sha) return null;
+  return normalizeProofReceipt(parsed.receipt, nowMs);
+}
+
+function readGitProofReceipts(repoRoot, git, nowMs) {
+  const listed = git(GIT_LIST_PROOFS, {cwd: repoRoot});
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') return [];
+  const receipts = [];
+  for (const line of listed.stdout.split(NEWLINE)) {
+    if (!line.trim()) continue;
+    const normalized = parseTagProofLine(line, repoRoot, git, nowMs);
+    if (normalized) receipts.push(normalized);
+  }
+  return receipts;
+}
+
+const PROOF_FRESHNESS_DEFAULTS = Object.freeze({
+  now: () => new Date(),
+  proofReceipts: null,
+  repoRoot: null,
+  readGitProofs: false,
+  git: defaultGit,
+});
+
+function loadRawReceipts(opts, nowMs) {
+  if (Array.isArray(opts.proofReceipts)) {
+    return opts.proofReceipts.map((entry) => normalizeProofReceipt(entry, nowMs)).filter(Boolean);
+  }
+  if (opts.readGitProofs && typeof opts.repoRoot === 'string' && opts.repoRoot.length > 0) {
+    return readGitProofReceipts(opts.repoRoot, opts.git, nowMs);
+  }
+  return [];
+}
+
+function newestReceipt(receipts, filterFn) {
+  let newest = null;
+  for (const receipt of receipts) {
+    if (!filterFn(receipt)) continue;
+    if (!newest || receipt.completedMs > newest.completedMs) newest = receipt;
+  }
+  return newest;
+}
+
+function formatProofWindow(receipt, nowMs) {
+  const ageHours = receipt ? roundHours(nowMs - receipt.completedMs) : null;
+  return {
+    ageHours,
+    status: receipt ? NIGHTLY_FRESHNESS_STATE.KNOWN : NIGHTLY_FRESHNESS_STATE.UNKNOWN,
+    sha: receipt ? receipt.sha : null,
+    at: receipt ? receipt.completedAt : null,
+    stale: ageHours === null || ageHours >= NIGHTLY_EARLY_WARNING_HOURS,
+  };
+}
+
+/**
+ * Compute verifiable clean and qualified proof ages relative to `now`.
+ * Missing or unverifiable proof history always yields `null` / `'unknown'`.
+ * @param {Object} [options]
+ * @return {Object}
+ */
+export function summarizeProofFreshness(options = {}) {
+  const opts = {...PROOF_FRESHNESS_DEFAULTS, ...options};
+  const nowMs = toInstantDate(opts.now).getTime();
+  const rawReceipts = loadRawReceipts(opts, nowMs);
+  const clean = formatProofWindow(
+    newestReceipt(rawReceipts, (r) => r.outcome === NIGHTLY_PROOF_OUTCOME_CLEAN), nowMs,
+  );
+  const qualified = formatProofWindow(newestReceipt(rawReceipts, () => true), nowMs);
+  return {
+    lastCleanProofAgeHours: clean.ageHours,
+    lastCleanProofStatus: clean.status,
+    lastCleanProofSha: clean.sha,
+    lastCleanProofAt: clean.at,
+    lastQualifiedProofAgeHours: qualified.ageHours,
+    lastQualifiedProofStatus: qualified.status,
+    lastQualifiedProofSha: qualified.sha,
+    lastQualifiedProofAt: qualified.at,
+    staleCleanProof: clean.stale,
+    staleQualifiedProof: qualified.stale,
+  };
+}
+
+function unknownOutstandingChanges(baseProofSha, headSha) {
+  return {
+    state: NIGHTLY_FRESHNESS_STATE.UNKNOWN,
+    baseProofSha,
+    headSha,
+    commitCount: null,
+    commits: [],
+    pathCount: null,
+    paths: [],
+    behavioralPathCount: null,
+    behavioralPaths: [],
+    hasBehavioralChanges: false,
+    earliestUnverifiedBehavioralChangeAt: null,
+    unverifiedBehavioralChangeAgeHours: null,
+  };
+}
+
+function earliestBehavioralCommitMs(commits, nowMs) {
+  let earliest = null;
+  for (const commit of commits) {
+    if (typeof commit.committedAt !== 'string') continue;
+    const ms = Date.parse(commit.committedAt);
+    if (!Number.isFinite(ms) || ms > nowMs) continue;
+    const paths = Array.isArray(commit.paths) ? commit.paths : null;
+    if (paths && !paths.some((file) => !isInertPath(file))) continue;
+    if (earliest === null || ms < earliest) earliest = ms;
+  }
+  return earliest;
+}
+
+function normalizeCommitRecord(entry) {
+  return {
+    sha: isValidSha(entry?.sha) ? entry.sha : null,
+    subject: typeof entry?.subject === 'string' ?
+      scrubDiagnosticExcerpt(entry.subject, NIGHTLY_MAX_EXCERPT_CHARS) : '',
+    committedAt: typeof entry?.committedAt === 'string' ? entry.committedAt : null,
+    paths: Array.isArray(entry?.paths) ?
+      entry.paths.filter((file) => typeof file === 'string') : null,
+  };
+}
+
+function readGitOutstandingData({repoRoot, baseProofSha, headSha, git}) {
+  const range = `${baseProofSha}${GIT_RANGE_DOTS}${headSha}`;
+  const diffResult = git([...GIT_DIFF_NAME_ONLY, baseProofSha, headSha], {cwd: repoRoot});
+  if (diffResult.status !== 0 || typeof diffResult.stdout !== 'string') return null;
+  const paths = diffResult.stdout.split(NEWLINE).map((line) => line.trim()).filter(Boolean);
+  const logResult = git([
+    GIT_LOG_COMMAND, GIT_MAX_COUNT_FLAG, String(NIGHTLY_MAX_OUTSTANDING_COMMITS),
+    GIT_LOG_FORMAT, range,
+  ], {cwd: repoRoot});
+  if (logResult.status !== 0 || typeof logResult.stdout !== 'string') return null;
+  const commits = [];
+  for (const line of logResult.stdout.split(NEWLINE)) {
+    if (!line.trim()) continue;
+    const firstTab = line.indexOf(TAB);
+    const secondTab = firstTab >= 0 ? line.indexOf(TAB, firstTab + 1) : -1;
+    if (firstTab < 0 || secondTab < 0) continue;
+    commits.push({
+      sha: line.slice(0, firstTab),
+      committedAt: line.slice(firstTab + 1, secondTab),
+      subject: line.slice(secondTab + 1),
+      paths: null,
+    });
+  }
+  return {commits, paths};
+}
+
+function assembleOutstandingChanges({baseProofSha, headSha, commits, paths, nowMs}) {
+  const uniquePaths = [...new Set(paths)].sort();
+  const behavioralPaths = uniquePaths.filter((file) => !isInertPath(file));
+  const hasBehavioralChanges = behavioralPaths.length > 0;
+  const normalizedCommits = commits.slice(0, NIGHTLY_MAX_OUTSTANDING_COMMITS)
+    .map(normalizeCommitRecord);
+  const earliestMs = hasBehavioralChanges ? earliestBehavioralCommitMs(normalizedCommits, nowMs) :
+    null;
+  return {
+    state: NIGHTLY_FRESHNESS_STATE.KNOWN,
+    baseProofSha,
+    headSha,
+    commitCount: commits.length,
+    commits: normalizedCommits.map(({sha, subject, committedAt}) => ({sha, subject, committedAt})),
+    pathCount: uniquePaths.length,
+    paths: uniquePaths.slice(0, NIGHTLY_MAX_OUTSTANDING_PATHS),
+    behavioralPathCount: behavioralPaths.length,
+    behavioralPaths: behavioralPaths.slice(0, NIGHTLY_MAX_OUTSTANDING_PATHS),
+    hasBehavioralChanges,
+    earliestUnverifiedBehavioralChangeAt: earliestMs !== null ?
+      new Date(earliestMs).toISOString() : null,
+    unverifiedBehavioralChangeAgeHours: earliestMs !== null ?
+      roundHours(nowMs - earliestMs) : null,
+  };
+}
+
+const OUTSTANDING_CHANGES_DEFAULTS = Object.freeze({
+  repoRoot: null,
+  baseProofSha: null,
+  headSha: null,
+  changedCommits: null,
+  changedPaths: null,
+  now: () => new Date(),
+  git: defaultGit,
+});
+
+function explicitOutstandingData(changedCommits, changedPaths) {
+  const commits = Array.isArray(changedCommits) ? changedCommits : [];
+  const paths = Array.isArray(changedPaths) ? changedPaths :
+    commits.flatMap((commit) => (Array.isArray(commit?.paths) ? commit.paths : []));
+  return {commits, paths};
+}
+
+/**
+ * Summarize commits and paths that have landed since the last verified proof.
+ * @param {Object} [options]
+ * @return {Object}
+ */
+export function summarizeOutstandingChanges(options = {}) {
+  const opts = {...OUTSTANDING_CHANGES_DEFAULTS, ...options};
+  const nowMs = toInstantDate(opts.now).getTime();
+  if (Array.isArray(opts.changedCommits) || Array.isArray(opts.changedPaths)) {
+    const data = explicitOutstandingData(opts.changedCommits, opts.changedPaths);
+    return assembleOutstandingChanges({
+      baseProofSha: opts.baseProofSha, headSha: opts.headSha,
+      commits: data.commits, paths: data.paths, nowMs,
+    });
+  }
+  const hasRange = isValidSha(opts.baseProofSha) && isValidSha(opts.headSha);
+  if (hasRange && opts.baseProofSha === opts.headSha) {
+    return assembleOutstandingChanges({
+      baseProofSha: opts.baseProofSha, headSha: opts.headSha, commits: [], paths: [], nowMs,
+    });
+  }
+  if (hasRange && typeof opts.repoRoot === 'string' && opts.repoRoot.length > 0) {
+    const observed = readGitOutstandingData(opts);
+    if (observed) {
+      return assembleOutstandingChanges({
+        baseProofSha: opts.baseProofSha, headSha: opts.headSha,
+        commits: observed.commits, paths: observed.paths, nowMs,
+      });
+    }
+  }
+  return unknownOutstandingChanges(opts.baseProofSha, opts.headSha);
+}
+
+function summarizeCoupledPairObligations(repoRoot, behavioralPaths, corpusComplete) {
+  if (!behavioralPaths.length || typeof repoRoot !== 'string' || !repoRoot.length) {
+    return {coupledPairs: [], registryProblems: []};
+  }
+  const loaded = loadImpactContractRegistry(repoRoot);
+  if (loaded.problems.length > 0) {
+    return {coupledPairs: [], registryProblems: loaded.problems};
+  }
+  const evaluated = evaluateCoupledPairGuards(loaded.registry, behavioralPaths);
+  const state = corpusComplete ? NIGHTLY_WITNESS_STATE.SATISFIED :
+    NIGHTLY_WITNESS_STATE.OUTSTANDING;
+  const coupledPairs = evaluated.touchedPairs.map((pair) => {
+    const changed = new Set();
+    for (const paths of Object.values(pair.matchedPaths)) {
+      for (const file of paths) changed.add(file);
+    }
+    const owedSubsystems = new Set();
+    for (const ownerSpec of pair.oppositeOwnerSpecs) {
+      const resolved = subsystemForSourcePath(ownerSpec).subsystem;
+      if (resolved) owedSubsystems.add(resolved);
+    }
+    return {
+      id: pair.id,
+      changedPaths: [...changed].sort(),
+      owedSubsystems: [...owedSubsystems].sort(),
+      witnessTests: [...pair.witnessTests].sort(),
+      state,
+    };
+  });
+  return {coupledPairs, registryProblems: []};
+}
+
+/**
+ * Summarize convergence-probe and coupled-pair witness obligations owed to nightly.
+ * @param {{repoRoot: string, outstandingChanges: Object,
+ *   convergenceProbes: Object, corpusComplete: boolean}} input
+ * @return {Object}
+ */
+export function summarizeDeferredWitnesses({
+  repoRoot, outstandingChanges, convergenceProbes, corpusComplete,
+}) {
+  const {coupledPairs, registryProblems} = summarizeCoupledPairObligations(
+    repoRoot, outstandingChanges.behavioralPaths, corpusComplete,
+  );
+  const outstandingProbes = convergenceProbes.probes.filter((probe) =>
+    probe.disposition !== CONVERGENCE_PROBE_DISPOSITION.PASSED);
+  const outstandingCoupledPairs = coupledPairs.filter((pair) =>
+    pair.state !== NIGHTLY_WITNESS_STATE.SATISFIED);
+  return {
+    convergenceProbes: convergenceProbes.probes.map((probe) => ({
+      path: probe.path, disposition: probe.disposition, reason: probe.reason,
+    })),
+    coupledPairs,
+    registryProblems,
+    outstandingProbeCount: outstandingProbes.length,
+    outstandingCoupledPairCount: outstandingCoupledPairs.length,
+    outstandingCount: outstandingProbes.length + outstandingCoupledPairs.length,
+  };
+}

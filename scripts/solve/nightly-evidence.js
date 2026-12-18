@@ -1,5 +1,5 @@
 /** Publish only the installed observer's validated public projection. */
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,11 +11,17 @@ import {NIGHTLY_ADMISSIONS_DIRECTORY, assertNightlyDirectory, persistNightlyReco
   readNightlyAdmission, readNightlyFile} from '../nightly-lab-admission.js';
 import {MALFORMED_NIGHTLY_PHASE, NIGHTLY_OBSERVATIONS_DIRECTORY, readNightlyObservation,
   readProtectedPhase} from '../nightly-lab-observation.js';
+import {
+  NIGHTLY_CUSTODY_STATE, NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DELIVERY_STAGE,
+  NIGHTLY_DELIVERY_STATE_SCHEMA, NIGHTLY_DELIVERY_STATE_SUFFIX,
+  NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY, NIGHTLY_MAX_EXCERPT_CHARS,
+} from './nightly-coverage-constants.js';
+import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
 
 const STORE = 'nightly-lab';
 const REPO = 'psvensson/lagrange';
 const RELEASE = `https://github.com/${REPO}/releases/download/${EVIDENCE_RELEASE_TAG}/`;
-const CUSTODY = '/var/lib/lagrange-local-corpus/nightly-evidence';
+const CUSTODY = NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY;
 const DIRECTORY = '/usr/local/lib/lagrange-nightly';
 const GH = DIRECTORY + '/gh';
 const CREDENTIAL = 'github-evidence-token';
@@ -50,6 +56,18 @@ const INVALID_REPORT = Object.freeze({problem: 'invalid-corpus-report'});
 const MISSING_REPORT = Object.freeze({problem: 'missing-corpus-report'});
 const NIGHTLY_ACCOUNTS = Object.freeze({admission: 'lagrange-admission', observer: 'lagrange-observer',
   evidence: 'lagrange-evidence'});
+const DELIVERY_STATE_LIMIT = 4096;
+const PENDING_DELIVERY_PREFIX = '.delivery-pending-';
+const DELIVERY_FILE_MODE = 0o640;
+const EXCLUSIVE_CREATE_FLAG = 'wx';
+const DELIVERY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const DELIVERY_SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const DELIVERY_DISPOSITIONS = new Set(Object.values(NIGHTLY_DELIVERY_DISPOSITION));
+const DELIVERY_STAGES = new Set(Object.values(NIGHTLY_DELIVERY_STAGE));
+const INVALID_DELIVERY_STATE_CODE = 'invalid-nightly-delivery-state';
+const INVALID_DELIVERY_STATE_MESSAGE = 'invalid nightly delivery state record';
+const MISSING_RECEIPT_REASON = 'evidence-receipt-missing';
+const INVALID_RECEIPT_REASON = 'evidence-receipt-invalid';
 
 export {NIGHTLY_ACCOUNTS};
 
@@ -176,6 +194,138 @@ function assertReceipt(record, observation) {
 export function evidenceUrl(observation, ownerUid, custody = CUSTODY) {
   const bytes = readNightlyFile(custody, observation.date + JSON_SUFFIX, ownerUid, RECEIPT_LIMIT);
   return assertReceipt(JSON.parse(bytes), observation);
+}
+
+function buildCustodyInspection(state, url, reason) {
+  return {state, url, reason};
+}
+
+export function inspectNightlyEvidenceCustody({
+  admission,
+  observations = NIGHTLY_OBSERVATIONS_DIRECTORY,
+  custody = CUSTODY,
+  observerUid,
+  evidenceUid,
+}) {
+  const observation = nightlyPublicEvidence(admission, observations, observerUid);
+  try {
+    const url = evidenceUrl(observation, evidenceUid, custody);
+    return buildCustodyInspection(NIGHTLY_CUSTODY_STATE.VERIFIED, url, null);
+  } catch (error) {
+    if (error.code === ABSENT) {
+      return buildCustodyInspection(NIGHTLY_CUSTODY_STATE.MISSING, null, MISSING_RECEIPT_REASON);
+    }
+    return buildCustodyInspection(NIGHTLY_CUSTODY_STATE.INVALID, null, INVALID_RECEIPT_REASON);
+  }
+}
+
+function invalidDeliveryStateError() {
+  return Object.assign(new Error(INVALID_DELIVERY_STATE_MESSAGE),
+    {code: INVALID_DELIVERY_STATE_CODE});
+}
+
+function hasValidDeliveryBooleans(record) {
+  return typeof record.evidenceUploaded === 'boolean' &&
+    typeof record.receiptVerified === 'boolean' &&
+    typeof record.statusDelivered === 'boolean';
+}
+
+function hasValidDeliveryHeader(record, date, sha) {
+  return Boolean(record) && typeof record === 'object' && !Array.isArray(record) &&
+    record.schema === NIGHTLY_DELIVERY_STATE_SCHEMA &&
+    DELIVERY_DATE_PATTERN.test(date) && DELIVERY_SHA_PATTERN.test(sha) &&
+    record.date === date && record.sha === sha &&
+    DELIVERY_DISPOSITIONS.has(record.disposition) && DELIVERY_STAGES.has(record.stage);
+}
+
+function validateDeliveryState(record, date, sha) {
+  if (!hasValidDeliveryHeader(record, date, sha) || !hasValidDeliveryBooleans(record)) {
+    throw invalidDeliveryStateError();
+  }
+  const instant = new Date(record.recordedAt);
+  if (!Number.isFinite(instant.getTime()) || instant.toISOString() !== record.recordedAt) {
+    throw invalidDeliveryStateError();
+  }
+  return record;
+}
+
+function syncCustodyDirectory(directory) {
+  const fd = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function recordNightlyDeliveryState({
+  custody = CUSTODY,
+  date,
+  sha,
+  uid = process.getuid(),
+  disposition,
+  stage,
+  evidenceUploaded,
+  receiptVerified,
+  statusDelivered,
+  assetUrl = null,
+  failureReason = null,
+  recordedAt,
+}) {
+  const safeReason = failureReason === null || failureReason === undefined ? null :
+    scrubDiagnosticExcerpt(String(failureReason), NIGHTLY_MAX_EXCERPT_CHARS);
+  const record = validateDeliveryState({
+    schema: NIGHTLY_DELIVERY_STATE_SCHEMA,
+    date,
+    sha,
+    disposition,
+    stage,
+    evidenceUploaded,
+    receiptVerified,
+    statusDelivered,
+    assetUrl: typeof assetUrl === 'string' && assetUrl.length > 0 ? assetUrl : null,
+    failureReason: safeReason,
+    recordedAt,
+  }, date, sha);
+  assertNightlyDirectory(custody, uid);
+  const staging = path.join(custody, PENDING_DELIVERY_PREFIX + randomUUID());
+  const target = path.join(custody, date + NIGHTLY_DELIVERY_STATE_SUFFIX);
+  const fd = fs.openSync(staging, EXCLUSIVE_CREATE_FLAG, DELIVERY_FILE_MODE);
+  let moved = false;
+  try {
+    fs.writeFileSync(fd, JSON.stringify(record) + NEWLINE);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(staging, target);
+    moved = true;
+  } finally {
+    if (!moved) fs.unlinkSync(staging);
+  }
+  syncCustodyDirectory(custody);
+  return record;
+}
+
+export function readNightlyDeliveryState({custody = CUSTODY, date, sha, ownerUid}) {
+  if (!DELIVERY_DATE_PATTERN.test(date) || !DELIVERY_SHA_PATTERN.test(sha)) {
+    throw Object.assign(new Error(INVALID_DELIVERY_STATE_MESSAGE),
+      {code: INVALID_DELIVERY_STATE_CODE});
+  }
+  const raw = readNightlyFile(custody, date + NIGHTLY_DELIVERY_STATE_SUFFIX, ownerUid,
+    DELIVERY_STATE_LIMIT);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw Object.assign(new Error(INVALID_DELIVERY_STATE_MESSAGE),
+        {code: INVALID_DELIVERY_STATE_CODE});
+    }
+    throw error;
+  }
+  return validateDeliveryState(parsed, date, sha);
 }
 
 function releaseCommand(args) {

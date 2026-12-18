@@ -5,13 +5,20 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
-import {assertNightlyDirectory, fetchNightlySource, readNightlyAdmission, NIGHTLY_ADMISSIONS_DIRECTORY, stockholmDate}
+import {assertNightlyDirectory, fetchNightlySource, readNightlyAdmission, readNightlyFile,
+  NIGHTLY_ADMISSIONS_DIRECTORY, stockholmDate}
   from '../nightly-lab-admission.js';
 import {
   CORPUS_PROOF_UNAVAILABLE, MALFORMED_NIGHTLY_PHASE,
   NIGHTLY_OBSERVATIONS_DIRECTORY, NIGHTLY_UNSTAFFED_REASON, closeNightlyObservation,
   consistentPhaseCleanup, readNightlyObservation, readProtectedPhase, validPhase,
 } from '../nightly-lab-observation.js';
+import {CONVERGENCE_PROBES_SHARD_PATH} from '../checks/test-primary-classification-constants.js';
+import {
+  CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CONVERGENCE_PROBES_FILE,
+  NIGHTLY_CONVERGENCE_PROBES_SCHEMA, NIGHTLY_MAX_EXCERPT_CHARS,
+} from '../solve/nightly-coverage-constants.js';
+import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
 import {buildExecutionReport, describeCheckout} from '../test-execution-report.js';
 import {CORPUS_FULL_PROOF, OUTCOME, RESOLUTION, resolveProof, validatedExecution}
   from '../proof-authority.js';
@@ -83,6 +90,147 @@ const OWNER_UNAVAILABLE = 'nightly-admission-owner-unavailable';
 const CLI_ARGC = 3;
 const INTERRUPTED_CALL = '--interrupted';
 const OBSERVATION_FAILURE = 'Nightly observation unavailable; existing evidence retained.\n';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const PROBE_RECORD_LIMIT = 256 * 1024;
+const PROBE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const PROBE_SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const PROBE_COMMENT_PREFIX = '#';
+const PROBE_DISPOSITION_SET = new Set(Object.values(CONVERGENCE_PROBE_DISPOSITION));
+const INVALID_PROBES_CODE = 'invalid-nightly-convergence-probes';
+const INVALID_PROBES_MESSAGE = 'invalid nightly convergence probes record';
+const MAX_PROBE_FAILURE_REASONS = 10;
+const NO_PROBE_FAILURE = null;
+
+function readShardProbes(repoRoot = REPO_ROOT) {
+  const shardPath = path.join(repoRoot, CONVERGENCE_PROBES_SHARD_PATH);
+  const lines = fs.readFileSync(shardPath, TEXT).split(NEWLINE);
+  const probes = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith(PROBE_COMMENT_PREFIX)) continue;
+    probes.push(trimmed);
+  }
+  if (!probes.length) {
+    throw Object.assign(new Error(INVALID_PROBES_MESSAGE), {code: INVALID_PROBES_CODE});
+  }
+  return probes;
+}
+
+function scrubProbeFailure(failure) {
+  if (failure === null || failure === undefined) return NO_PROBE_FAILURE;
+  if (typeof failure !== 'object' || Array.isArray(failure)) {
+    throw Object.assign(new Error(INVALID_PROBES_MESSAGE), {code: INVALID_PROBES_CODE});
+  }
+  const attempt = Number.isSafeInteger(failure.attempt) && failure.attempt >= 1 ?
+    failure.attempt : 1;
+  const failureClass = typeof failure.failureClass === 'string' && failure.failureClass.length > 0 ?
+    scrubDiagnosticExcerpt(failure.failureClass, NIGHTLY_MAX_EXCERPT_CHARS) : null;
+  const firstFailureLine = typeof failure.firstFailureLine === 'string' &&
+      failure.firstFailureLine.length > 0 ?
+    scrubDiagnosticExcerpt(failure.firstFailureLine, NIGHTLY_MAX_EXCERPT_CHARS) : null;
+  const rawReasons = Array.isArray(failure.reasons) ?
+    failure.reasons.slice(0, MAX_PROBE_FAILURE_REASONS) : [];
+  const reasons = rawReasons.map((entry) =>
+    scrubDiagnosticExcerpt(String(entry), NIGHTLY_MAX_EXCERPT_CHARS) ?? '');
+  return {attempt, failureClass, firstFailureLine, reasons};
+}
+
+function invalidProbesError() {
+  return Object.assign(new Error(INVALID_PROBES_MESSAGE), {code: INVALID_PROBES_CODE});
+}
+
+function optionalNonNegativeInt(value) {
+  if (value === null || value === undefined) return null;
+  if (!Number.isSafeInteger(value) || value < 0) throw invalidProbesError();
+  return value;
+}
+
+function normalizeProbeEntry(entry, allowedProbes, seen) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalidProbesError();
+  if (typeof entry.path !== 'string' || !allowedProbes.has(entry.path) || seen.has(entry.path)) {
+    throw invalidProbesError();
+  }
+  if (typeof entry.disposition !== 'string' || !PROBE_DISPOSITION_SET.has(entry.disposition) ||
+      typeof entry.reason !== 'string' || !entry.reason.length) {
+    throw invalidProbesError();
+  }
+  const elapsedMs = optionalNonNegativeInt(entry.elapsedMs);
+  const attempts = optionalNonNegativeInt(entry.attempts);
+  seen.add(entry.path);
+  return {
+    path: entry.path,
+    disposition: entry.disposition,
+    reason: entry.reason,
+    elapsedMs,
+    attempts,
+    firstFailure: scrubProbeFailure(entry.firstFailure),
+  };
+}
+
+function validIsoInstant(value) {
+  const instant = new Date(value);
+  return Number.isFinite(instant.getTime()) && instant.toISOString() === value;
+}
+
+function validateProbeDocument(record, {date, sha, repoRoot = REPO_ROOT}) {
+  const validHeader = Boolean(record) && typeof record === 'object' && !Array.isArray(record) &&
+    record.schema === NIGHTLY_CONVERGENCE_PROBES_SCHEMA &&
+    PROBE_DATE_PATTERN.test(date) && PROBE_SHA_PATTERN.test(sha) &&
+    record.date === date && record.sha === sha && Array.isArray(record.probes);
+  if (!validHeader || !validIsoInstant(record.observedAt)) throw invalidProbesError();
+  const allowedProbes = new Set(readShardProbes(repoRoot));
+  const seen = new Set();
+  const probes = record.probes.map((entry) => normalizeProbeEntry(entry, allowedProbes, seen));
+  return {
+    schema: NIGHTLY_CONVERGENCE_PROBES_SCHEMA,
+    date,
+    sha,
+    observedAt: record.observedAt,
+    probes,
+  };
+}
+
+export function recordNightlyConvergenceProbes({
+  directory = NIGHTLY_OBSERVATIONS_DIRECTORY,
+  date,
+  sha,
+  probes,
+  observedAt,
+  ownerUid = process.getuid(),
+  repoRoot = REPO_ROOT,
+}) {
+  const normalized = validateProbeDocument(
+    {schema: NIGHTLY_CONVERGENCE_PROBES_SCHEMA, date, sha, observedAt, probes},
+    {date, sha, repoRoot},
+  );
+  const runDir = path.join(directory, RUNS, date);
+  fs.mkdirSync(runDir, {recursive: true, mode: PRIVATE});
+  assertNightlyDirectory(runDir, ownerUid);
+  protectedWrite(runDir, NIGHTLY_CONVERGENCE_PROBES_FILE, normalized);
+  return normalized;
+}
+
+export function readNightlyConvergenceProbes({
+  directory = NIGHTLY_OBSERVATIONS_DIRECTORY,
+  date,
+  sha,
+  ownerUid,
+  repoRoot = REPO_ROOT,
+}) {
+  const runDir = path.join(directory, RUNS, date);
+  const raw = readNightlyFile(runDir, NIGHTLY_CONVERGENCE_PROBES_FILE, ownerUid,
+    PROBE_RECORD_LIMIT);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw Object.assign(new Error(INVALID_PROBES_MESSAGE), {code: INVALID_PROBES_CODE});
+    }
+    throw error;
+  }
+  return validateProbeDocument(parsed, {date, sha, repoRoot});
+}
 
 function initialPhases(reason) {
   return {...Object.fromEntries(PHASES.map((phase) => [phase, {outcome: OUTSTANDING, reason}])),
@@ -293,14 +441,17 @@ async function runCorpus(context, workers) {
 }
 
 export async function runPhase(context, phase, workers) {
-  if (Date.now() >= context.deadline) {
+  const currentTimeMs = context.now ? context.now().getTime() : Date.now();
+  if (currentTimeMs >= context.deadline) {
     return {verdict: {outcome: OUTSTANDING, reason: WINDOW_CLOSED}, cleanup: NO_WORK};
   }
   const eligible = workers.filter((worker) => worker.roles.includes(phase));
   if (phase === CORPUS) return runCorpus(context, eligible);
   if (phase === PHYSICAL) {
     const {runNightlyPhysical} = await import('../checks/nightly-physical.js');
-    if (eligible.length) await delay(Math.max(0, context.deadline - PHYSICAL_LEAD_MS - Date.now()));
+    if (eligible.length) {
+      await delay(Math.max(0, context.deadline - PHYSICAL_LEAD_MS - currentTimeMs));
+    }
     return runNightlyPhysical({...context, workers: eligible,
       evidenceDirectory: context.directory});
   }
@@ -363,7 +514,7 @@ function interruptedPhases(run, sha) {
   return {...phases, cleanup: CLEANUP_UNKNOWN};
 }
 
-async function collectRun({directory, admission, interrupted}) {
+async function collectRun({directory, admission, interrupted, now}) {
   const deadline = nightlyDeadline(admission.date);
   const spool = path.join(directory, RUNS);
   const run = path.join(spool, admission.date);
@@ -376,7 +527,8 @@ async function collectRun({directory, admission, interrupted}) {
     if (error.code !== EXISTS) throw error;
     return interruptedPhases(run, admission.sha);
   }
-  if (stockholmDate() !== admission.date || Date.now() >= deadline) {
+  const current = now();
+  if (stockholmDate(current) !== admission.date || current.getTime() >= deadline) {
     return initialPhases(WINDOW_CLOSED);
   }
   const workers = readNightlyWorkers();
@@ -387,7 +539,7 @@ async function collectRun({directory, admission, interrupted}) {
     protectedWrite(run, SOURCE + JSON_SUFFIX, {reason: String(error.message)});
     return initialPhases(MISSING_OBJECT);
   }
-  if (Date.now() >= deadline) return initialPhases(WINDOW_CLOSED);
+  if (now().getTime() >= deadline) return initialPhases(WINDOW_CLOSED);
   const provisioned = NIGHTLY_SOURCE_MIRROR;
   const sourceRoot = path.join(run, SOURCE);
   let phases;
@@ -400,7 +552,7 @@ async function collectRun({directory, admission, interrupted}) {
       const missing = Object.fromEntries(PHASES.map((phase) => [phase, SOURCE_UNAVAILABLE]));
       return {...missing, cleanup: NO_WORK};
     }
-    phases = await observePhases({admission, deadline, sourceRoot, directory: run}, workers);
+    phases = await observePhases({admission, deadline, sourceRoot, directory: run, now}, workers);
   } finally {
     fs.rmSync(sourceRoot, {recursive: true, force: true});
   }
@@ -411,7 +563,8 @@ async function collectRun({directory, admission, interrupted}) {
 // A replay preserves completed phases and reports interrupted admissions.
 export async function observeNightlyLab({date, ownerUid, interrupted = false,
   admissionDirectory = NIGHTLY_ADMISSIONS_DIRECTORY,
-  directory = NIGHTLY_OBSERVATIONS_DIRECTORY}) {
+  directory = NIGHTLY_OBSERVATIONS_DIRECTORY,
+  now = () => new Date()}) {
   const admission = readNightlyAdmission(admissionDirectory, date, ownerUid);
   const uid = process.getuid();
   assertNightlyDirectory(directory, uid);
@@ -420,9 +573,9 @@ export async function observeNightlyLab({date, ownerUid, interrupted = false,
   } catch (error) {
     if (error.code !== NOT_FOUND) throw error;
   }
-  const phases = await collectRun({directory, admission, interrupted});
+  const phases = await collectRun({directory, admission, interrupted, now});
   return closeNightlyObservation({admission, directory, ownerUid: uid,
-    observedAt: new Date().toISOString(), phases});
+    observedAt: now().toISOString(), phases});
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
