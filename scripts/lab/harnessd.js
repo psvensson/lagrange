@@ -33,7 +33,7 @@ const CLIENT_STDIO = ['pipe', 'pipe', 'inherit'];
 const CLIENT_PATH = '/usr/bin:/bin';
 const EVENT = Object.freeze({ABORT: 'abort', ERROR: 'error', CLOSE: 'close', DATA: 'data'});
 const PLACEMENT_LOG_PARENT = 'test-output/placement';
-const INPUT_TOO_LARGE = 'Harnessd input too large';
+const PREFLIGHT_REFUSED = 'Harnessd native preflight refused';
 const REASON_SEP = ', ';
 const BUNDLE_HASH = 'sha256';
 const DIGEST_FORMAT = 'hex';
@@ -195,7 +195,9 @@ function nativeShard(shard, options, {root, script, bundleFor, args, call = requ
         nodeMajorCompatible: Boolean(machine.nodeMajor),
         telemetryFresh: Boolean(machine.capability?.bootId),
       });
-      if (!preflight.ok) throw new Error(`${INPUT_TOO_LARGE}: ${preflight.reasons.join(REASON_SEP)}`);
+      if (!preflight.ok) {
+        throw new Error(`${PREFLIGHT_REFUSED}: ${preflight.reasons.join(REASON_SEP)}`);
+      }
       bundle = file ? fs.readFileSync(file) : Buffer.alloc(0);
     } finally {
       if (file) fs.unlinkSync(file);

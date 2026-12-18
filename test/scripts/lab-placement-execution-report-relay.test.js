@@ -77,6 +77,8 @@ function createRelayFixture(t) {
   const candidateFiles = [
     'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
     'scripts/lab/placement-batches.js',
+    'scripts/lab/placement-scheduler.js',
+    'scripts/lab/placement-subreaper.py',
     'scripts/test-execution-thermal.js',
     'scripts/test-execution-report.js',
     'scripts/test-execution-sections.js',
