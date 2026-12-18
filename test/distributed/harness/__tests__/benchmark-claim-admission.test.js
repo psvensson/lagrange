@@ -24,13 +24,15 @@ import {
   buildFixtureHeader,
   buildFixtureRun,
   composeFixtureRunFromDriverOutput,
-  fixtureTargetCell,
-  publishFixtureCampaign,
   sealFixtureRun,
   setFixtureRequestOutcome,
   toNdjson,
-  writeFixtureRoot,
 } from '../comparative-benchmark-fixtures.js';
+import {
+  fixtureTargetCell,
+  publishFixtureCampaign,
+  writeFixtureRoot,
+} from '../comparative-benchmark-publication-fixtures.js';
 import {formatNum} from '../comparative-landing-svg-renderer.js';
 import {computeV1PayloadDigest} from '../raw-observation-forensic-reader.js';
 import {

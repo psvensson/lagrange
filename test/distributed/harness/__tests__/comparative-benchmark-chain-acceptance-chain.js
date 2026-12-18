@@ -22,8 +22,8 @@ import {
   buildFixtureHeader,
   buildFixtureRun,
   composeFixtureRunFromDriverOutput,
-  writeFixtureRoot,
 } from '../comparative-benchmark-fixtures.js';
+import {writeFixtureRoot} from '../comparative-benchmark-publication-fixtures.js';
 import {escapeXml} from '../comparative-landing-svg-renderer.js';
 import {
   computeRunObservationsDigest,

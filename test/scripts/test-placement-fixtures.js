@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
+import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 
 export const CONTROLLER = Object.freeze({name: '(controller)', controller: true, speed: 1});
@@ -92,4 +94,121 @@ export async function waitForNonEmptyFile(filePath) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.fail(`timed out waiting for non-empty ${filePath}`);
+}
+
+const RELATIVE_IMPORT_PATTERN =
+  /(?:import|export)\s[^'"]*?from\s*['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/gu;
+const TEMPLATE_SEED_SCRIPTS = Object.freeze([
+  'scripts/run-classified-test-files.js',
+  'scripts/run-test-files.js',
+  'scripts/lab/probe.js',
+  'scripts/lab/placement-worker.js',
+  'scripts/checks/wait-for-thermal-headroom.js',
+  'scripts/checks/thermal-watchdog.js',
+  'scripts/checks/census-pre-kill-flush.js',
+]);
+const TEMPLATE_ROOT_FILES = Object.freeze([
+  'package.json',
+  'package-lock.json',
+  '.gitignore',
+  'README.md',
+]);
+
+function runTemplateGit(cwd, ...args) {
+  const result = spawnGit(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
+    {cwd, encoding: 'utf8', env: gitProcessEnvironment()});
+  assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function collectRelativeImportClosure(repoRoot, seedPaths) {
+  const visited = new Set();
+  const pending = [...seedPaths];
+  while (pending.length > 0) {
+    const relPath = pending.pop();
+    if (visited.has(relPath)) continue;
+    const absPath = path.join(repoRoot, relPath);
+    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) continue;
+    visited.add(relPath);
+    const source = fs.readFileSync(absPath, 'utf8');
+    for (const match of source.matchAll(RELATIVE_IMPORT_PATTERN)) {
+      const specifier = match[1] || match[2];
+      const resolved = path.resolve(path.dirname(absPath), specifier);
+      const nextRel = path.relative(repoRoot, resolved).split(path.sep).join('/');
+      if (!nextRel.startsWith('..') && !visited.has(nextRel)) {
+        pending.push(nextRel);
+      }
+    }
+  }
+  return [...visited].sort();
+}
+
+/**
+ * Build one immutable minimal Git template repository containing only the real
+ * runner/placement closure plus the named fixture unit tests (~55 files instead
+ * of the full 11,900-file repository), so policy/lifecycle cases clone private
+ * writable copies in milliseconds while preserving genuine Git operations.
+ * @param {string} repoRoot
+ * @param {string[]} fixtureTests
+ * @return {{root: string, head: string, tree: string, fileCount: number,
+ *   assertUnchanged: () => void, cleanup: () => void}}
+ */
+export function createMinimalPlacementTemplate(repoRoot, fixtureTests) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'placement-minimal-template-'));
+  const closure = collectRelativeImportClosure(
+    repoRoot,
+    [...TEMPLATE_SEED_SCRIPTS, ...fixtureTests],
+  );
+  const toCopy = [...new Set([...TEMPLATE_ROOT_FILES, ...closure])];
+  for (const relPath of toCopy) {
+    const src = path.join(repoRoot, relPath);
+    if (!fs.existsSync(src)) continue;
+    const dest = path.join(root, relPath);
+    fs.mkdirSync(path.dirname(dest), {recursive: true});
+    fs.copyFileSync(src, dest);
+  }
+  // Tracked entry deleted by labFixture controller commits to verify ignored
+  // workspace links never resurrect tracked deletions.
+  const storageStub = path.join(root, 'data', 'storage-load', 'stub.txt');
+  fs.mkdirSync(path.dirname(storageStub), {recursive: true});
+  fs.writeFileSync(storageStub, 'tracked-stub\n');
+  const scriptsTestKeep = path.join(root, 'test', 'scripts', '.gitkeep');
+  fs.mkdirSync(path.dirname(scriptsTestKeep), {recursive: true});
+  fs.writeFileSync(scriptsTestKeep, '');
+  const producerPath = path.join(root, IMPORT_GRAPH_PRODUCER);
+  fs.mkdirSync(path.dirname(producerPath), {recursive: true});
+  fs.writeFileSync(producerPath, PRODUCER_STUB);
+  runTemplateGit(root, 'init', '-q');
+  runTemplateGit(root, 'config', 'maintenance.auto', 'false');
+  runTemplateGit(root, 'config', 'gc.auto', '0');
+  runTemplateGit(root, 'add', '.');
+  runTemplateGit(root, 'add', '-f', 'data/storage-load/stub.txt');
+  runTemplateGit(root, 'commit', '-qm', 'minimal placement template');
+  const head = runTemplateGit(root, 'rev-parse', 'HEAD');
+  const tree = runTemplateGit(root, 'rev-parse', 'HEAD^{tree}');
+  return {
+    root,
+    head,
+    tree,
+    fileCount: toCopy.length + 1,
+    assertUnchanged() {
+      assert.equal(runTemplateGit(root, 'rev-parse', 'HEAD'), head,
+        'immutable placement template HEAD must not change across cases');
+      assert.equal(runTemplateGit(root, 'rev-parse', 'HEAD^{tree}'), tree,
+        'immutable placement template tree must not change across cases');
+      assert.equal(runTemplateGit(root, 'status', '--porcelain'), '',
+        'immutable placement template must stay clean (zero cross-case leakage)');
+      assert.equal(
+        runTemplateGit(root, 'worktree', 'list', '--porcelain')
+          .split('\n').filter((line) => line.startsWith('worktree ')).length,
+        1,
+        'immutable placement template must keep zero leaked worktrees',
+      );
+      assert.equal(runTemplateGit(root, 'for-each-ref', 'refs/lagrange-placement'), '',
+        'immutable placement template must keep zero leaked placement refs');
+    },
+    cleanup() {
+      fs.rmSync(root, {recursive: true, force: true});
+    },
+  };
 }

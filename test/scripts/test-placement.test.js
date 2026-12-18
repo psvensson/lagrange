@@ -10,7 +10,7 @@ import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {after, test} from 'node:test';
 
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {
@@ -20,8 +20,8 @@ import {
 } from '../../scripts/lab/probe.js';
 import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
 import {
-  CONTROLLER, IMPORT_GRAPH_PRODUCER, LANE, PRODUCER_STUB, fakeInventory, gateTestSource, lab,
-  sealPlacedCommit, waitForNonEmptyFile, worktreeTap,
+  CONTROLLER, IMPORT_GRAPH_PRODUCER, LANE, PRODUCER_STUB, createMinimalPlacementTemplate,
+  fakeInventory, gateTestSource, lab, sealPlacedCommit, waitForNonEmptyFile, worktreeTap,
 } from './test-placement-fixtures.js';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 
@@ -29,9 +29,27 @@ const MINUTE = 60000;
 // A pure unit file of about 50 ms: the witnesses below wait on events, not on
 // wall-clock budgets, because the hosted runner is several times slower
 // (2026-09-18: a repository-scanning file took over a minute there).
-const FAST_TEST = 'test/query/distributed-merge-engine.test.js';
+const FAST_TEST = 'test/query/budget-limit-error.test.js';
 const SLOW_TEST = 'test/scripts/check-operation-dispatch-completion-owner.test.js';
-const OTHER_FAST_TEST = 'test/query/budget-limit-error.test.js';
+const OTHER_FAST_TEST = 'test/utils/state-field-read.test.js';
+
+let minimalTemplate = null;
+function placementTemplate() {
+  if (!minimalTemplate) {
+    minimalTemplate = createMinimalPlacementTemplate(process.cwd(), [FAST_TEST, OTHER_FAST_TEST]);
+  }
+  return minimalTemplate;
+}
+
+after(() => {
+  if (!minimalTemplate) return;
+  try {
+    minimalTemplate.assertUnchanged();
+  } finally {
+    minimalTemplate.cleanup();
+    minimalTemplate = null;
+  }
+});
 
 // This worktree's own recorded result for each file: a witness that drives
 // the real runner must never write here, where the corpus writes the same
@@ -53,10 +71,14 @@ const RUNNER_FIXTURE_HEAD = 'import assert from \'node:assert/strict\';\n' +
 // A throwaway checkout of this commit whose own root the real runner runs in
 // and records its results under - never this worktree, never a corpus file.
 function runnerFixture(t) {
+  const template = placementTemplate();
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'placement-runner-'));
-  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  t.after(() => {
+    fs.rmSync(scratch, {recursive: true, force: true});
+    template.assertUnchanged();
+  });
   const root = path.join(scratch, 'checkout');
-  git(scratch, 'clone', '-q', '--shared', process.cwd(), root);
+  git(scratch, 'clone', '-q', '--shared', template.root, root);
   fs.symlinkSync(path.join(process.cwd(), 'node_modules'), path.join(root, 'node_modules'));
   fs.writeFileSync(path.join(root, RUNNER_SLOW_FIXTURE), `${RUNNER_FIXTURE_HEAD}` +
     'process.stdout.write(\'# started\\n\');\n' +
@@ -861,12 +883,17 @@ function labLockFixture(scratch, env) {
 // A lab machine's checkout at this commit, and a controller one commit on,
 // in scratch repositories; `start` places files there in local-sh mode.
 function labFixture(t, {realProducer = false} = {}) {
+  const template = realProducer ? null : placementTemplate();
+  const sourceRepo = realProducer ? process.cwd() : template.root;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'placement-remote-'));
-  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  t.after(() => {
+    fs.rmSync(scratch, {recursive: true, force: true});
+    if (template) template.assertUnchanged();
+  });
   const node = path.join(scratch, 'node');
   const controller = path.join(scratch, 'controller');
-  git(scratch, 'clone', '-q', '--shared', process.cwd(), node);
-  git(scratch, 'clone', '-q', '--shared', process.cwd(), controller);
+  git(scratch, 'clone', '-q', '--shared', sourceRepo, node);
+  git(scratch, 'clone', '-q', '--shared', sourceRepo, controller);
   fs.symlinkSync(path.join(process.cwd(), 'node_modules'), path.join(node, 'node_modules'));
   // An ignored workspace entry the worktree should get, and a tracked one
   // the placed commit deletes, which it must not get back from the lab's

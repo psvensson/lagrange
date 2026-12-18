@@ -67,8 +67,8 @@ import {
   buildFixtureRun,
   sealFixtureRun,
   setFixtureRequestOutcome,
-  writeFixtureRoot,
 } from '../comparative-benchmark-fixtures.js';
+import {writeFixtureRoot} from '../comparative-benchmark-publication-fixtures.js';
 import {supersedePriorCampaignRuns} from '../comparative-benchmark-record-owner.js';
 import {GCPProvisioner} from '../gcp-provisioner.js';
 import {

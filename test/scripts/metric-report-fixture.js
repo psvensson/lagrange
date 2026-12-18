@@ -92,6 +92,67 @@ export function runMetricProducer(root, producer, args = []) {
   return result;
 }
 
+const PORTABLE_PRODUCERS = Object.freeze([
+  'check-complexity.js',
+  'check-cognitive-complexity.js',
+  'check-duplication.js',
+  'check-file-size-thresholds.js',
+  'check-unused-exports.js',
+]);
+
+export function cloneMetricFixture(templateRoot, t, prefix = 'metric-provenance-copy-') {
+  const copyRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.cpSync(templateRoot, copyRoot, {recursive: true, verbatimSymlinks: true});
+  if (t) t.after(() => fs.rmSync(copyRoot, {recursive: true, force: true}));
+  return copyRoot;
+}
+
+export function createSealedMetricBaseline() {
+  const unsealedRoot = createMetricFixture();
+  const sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
+  fs.cpSync(unsealedRoot, sealedRoot, {recursive: true, verbatimSymlinks: true});
+  const env = fixtureEnvironment();
+  const coldRuns = new Map();
+  for (const script of PORTABLE_PRODUCERS) {
+    const result = spawnSync(process.execPath, [`scripts/${script}`], {
+      cwd: sealedRoot, encoding: 'utf8', env,
+    });
+    if (result.status !== 0) {
+      throw new Error(
+        `sealed baseline producer ${script} failed (${result.status}): ` +
+        `${result.stdout}${result.stderr}`,
+      );
+    }
+    coldRuns.set(script, result);
+  }
+  const unsealedHead = runFixtureGit(unsealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
+  const sealedHead = runFixtureGit(sealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
+  return {
+    unsealedRoot,
+    sealedRoot,
+    coldRuns,
+    assertUnchanged() {
+      for (const [label, dir, expectedHead] of [
+        ['unsealed', unsealedRoot, unsealedHead],
+        ['sealed', sealedRoot, sealedHead],
+      ]) {
+        const head = runFixtureGit(dir, env, ['rev-parse', 'HEAD']).stdout.trim();
+        if (head !== expectedHead) {
+          throw new Error(`metric baseline template (${label}) HEAD mutated across tests`);
+        }
+        const status = runFixtureGit(dir, env, ['status', '--porcelain']).stdout.trim();
+        if (status !== '') {
+          throw new Error(`metric baseline template (${label}) dirty after tests: ${status}`);
+        }
+      }
+    },
+    cleanup() {
+      fs.rmSync(sealedRoot, {recursive: true, force: true});
+      fs.rmSync(unsealedRoot, {recursive: true, force: true});
+    },
+  };
+}
+
 export function addComplexTest(root) {
   const file = path.join(root, 'test/subject.test.js');
   const previous = fs.statSync(file);

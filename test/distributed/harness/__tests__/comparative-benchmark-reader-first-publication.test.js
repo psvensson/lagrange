@@ -24,8 +24,8 @@ import {
   buildFixtureRun,
   sealFixtureRun,
   setFixtureRequestOutcome,
-  writeFixtureRoot,
 } from '../comparative-benchmark-fixtures.js';
+import {writeFixtureRoot} from '../comparative-benchmark-publication-fixtures.js';
 import {
   AVAILABILITY_SCOPE,
   ESTIMATOR_PAIRED_MEDIAN,

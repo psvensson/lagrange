@@ -16,7 +16,6 @@ import {
 import {
   deriveRequestServiceDefinitionId,
 } from '../../../../src/control-plane/owners/request-binding-service-definition-contract.js';
-import {CLAIM_KIND} from '../benchmark-claim-admission.js';
 import {
   buildFixtureRun,
   composeFixtureRunFromDriverOutput,
@@ -24,20 +23,11 @@ import {
 } from '../comparative-benchmark-fixtures.js';
 import {
   BENCHMARK_SCENARIO,
-  CLOSURE_STATUS,
-  EXECUTION_TARGET,
-  RAW_OBSERVATION_SCHEMA,
-  RAW_RECORD_TYPE,
-  READINESS_STATE,
-  STORAGE_KIND,
-  computeRunObservationsDigest,
-  validateCampaignHeader,
   validateRunRecord,
 } from '../raw-observation-record.js';
 import {executeBenchmarkWorkload} from '../real-product-workload-drivers.js';
 import {
   SCENARIO_B_EXECUTION_MODE,
-  SCENARIO_B_TARGET_ID,
   getScenarioBConfiguration,
 } from '../scenario-b-configuration-registry.js';
 import {
@@ -69,9 +59,6 @@ const stringTrim = Function.call.bind(String.prototype.trim);
 export const ENDPOINT = Object.freeze({host: '10.0.0.1', port: 5432});
 const CREDENTIALS = Object.freeze({user: 'bench', password: 'bench', database: 'bench'});
 const SWEEP_DIGEST = '12345678'.repeat(8);
-const GENUINE_GIT_COMMIT = '8039e45f2ad8314239ed8c67c9883ebb8b47ec9f';
-const GENUINE_MANIFEST_DIGEST =
-  `sha256:${createHash('sha256').update('manifest-v2').digest('hex')}`;
 
 export const SUFFICIENT_SCENARIO_B_WORKLOAD = Object.freeze({
   profileId: 'smoke', seed: 20261030, workers: 2,
@@ -686,120 +673,4 @@ export async function runScenarioBDriverForTarget(rawOptions = {}) {
     if (sqliteProduct) sqliteProduct.close();
     fs.rmSync(evidenceDir, {recursive: true, force: true});
   }
-}
-
-export function buildGenuineObservedLagrangeRecord(driverOutput, repetition) {
-  const campaignId = 'scenario-b-observed-campaign';
-  const targetId = SCENARIO_B_TARGET_ID.LAGRANGE_3NODE;
-  const subkind = 'fan-out';
-  const offeredRatePerSec = driverOutput.plan.offeredRatePerSec;
-  const hosts = [
-    {hostId: 'node-alpha', ip: '10.0.0.1', hostname: 'node-alpha.lan',
-      bootId: '54c210e2-81a9-4c9a-9c56-101010101001', cpus: 8, memGb: 32},
-    {hostId: 'node-beta', ip: '10.0.0.2', hostname: 'node-beta.lan',
-      bootId: '54c210e2-81a9-4c9a-9c56-101010101002', cpus: 8, memGb: 32},
-    {hostId: 'node-gamma', ip: '10.0.0.3', hostname: 'node-gamma.lan',
-      bootId: '54c210e2-81a9-4c9a-9c56-101010101003', cpus: 8, memGb: 32},
-    {hostId: 'controller-lg', ip: '10.0.0.9', hostname: 'controller.lan',
-      bootId: '54c210e2-81a9-4c9a-9c56-101010101009', cpus: 8, memGb: 32},
-  ];
-  const imageId = `sha256:${sha256Hex('lagrange-0.4.2-image-id')}`;
-  const contentIdentity = `sha256:${sha256Hex('lagrange-0.4.2-rootfs-layers')}`;
-  const repoDigest = `ghcr.io/lagrange/lagrange@sha256:${sha256Hex('lagrange-0.4.2-manifest')}`;
-  const products = arrayMap(hosts.slice(0, 3), (h, idx) => ({
-    role: 'lagrange-node', host: h.ip,
-    containerId: sha256Hex(`lagrange-container-node-${idx + 1}`),
-    imageRef: 'ghcr.io/lagrange/lagrange:0.4.2',
-    imageId, repoDigest, contentIdentity, imageStore: 'docker',
-    provenance: `registry:${repoDigest}`, reportedVersion: 'Lagrange 0.4.2',
-    entrypoint: 'lagrange-server', cmd: 'serve', startedAt: '2026-11-30T12:00:00.000Z',
-  }));
-  const observations = structuredClone(driverOutput.observations);
-  for (const req of observations.requests) {
-    delete req.effectSummary.emulatedProduct;
-    req.effectSummary.driverProvenance = 'pg-wire-http-service-v1';
-    for (const att of req.attempts) {
-      delete att.emulatedProduct;
-      att.driverProvenance = 'pg-wire-http-service-v1';
-    }
-  }
-  const correctness = structuredClone(driverOutput.correctness);
-  correctness.semanticGate = null;
-  correctness.scenarioBVerification.emulatedProduct = false;
-  correctness.scenarioBVerification.driverProvenance = 'pg-wire-http-service-v1';
-  correctness.scenarioBVerification.status = 'verified';
-
-  const run = {
-    recordType: RAW_RECORD_TYPE.RUN,
-    schemaVersion: RAW_OBSERVATION_SCHEMA.V2,
-    campaignId,
-    runId: `${campaignId}-${targetId}-${subkind}-${offeredRatePerSec}-${repetition}`,
-    claimKey: `${targetId}/${BENCHMARK_SCENARIO.B}/${subkind}/${offeredRatePerSec}/${repetition}`,
-    targetId, scenario: BENCHMARK_SCENARIO.B, subkind,
-    executionTarget: EXECUTION_TARGET.LAB,
-    identity: {
-      harness: {
-        gitCommit: GENUINE_GIT_COMMIT, checkoutDirty: false,
-        driverSourceSha256: driverOutput.identity.harness.driverSourceSha256,
-        adapterIds: [...driverOutput.identity.harness.adapterIds],
-      },
-      products,
-      productsAfterWindow: structuredClone(products),
-      publication: null,
-    },
-    plan: {...driverOutput.plan, manifestDigest: GENUINE_MANIFEST_DIGEST},
-    deployment: {
-      hosts,
-      roles: arrayMap(products, (p) => ({role: p.role, host: p.host, containerId: p.containerId})),
-      storage: arrayMap(products, (p) => ({
-        containerId: p.containerId, mount: '/data', kind: STORAGE_KIND.HOST_VOLUME,
-      })),
-      readiness: {state: READINESS_STATE.READY, observedAt: '2026-11-30T12:00:00.000Z', evidence: {}},
-      dataset: driverOutput.deployment.dataset,
-      placement: null,
-      endpoint: {
-        host: products[0].host, port: 5432, containerId: products[0].containerId, protocol: 'pg-wire',
-      },
-      loadGenerator: {host: hosts[3].ip, nodeVersion: process.version, driverVersions: {pg: '8.13.0'}},
-      events: [],
-      closure: {status: CLOSURE_STATUS.COMPLETE, unclosed: []},
-    },
-    measurementProvenance: {
-      executionPath: 'live-product-wire', emulatedProduct: false,
-      driverProvenance: 'pg-wire-http-service-v1',
-      wireBytesSource: 'not-measured', movementSource: 'not-measured',
-    },
-    observations, correctness, rawObservationsDigest: '',
-  };
-  run.rawObservationsDigest = computeRunObservationsDigest(run);
-  validateRunRecord(run);
-  const header = {
-    recordType: RAW_RECORD_TYPE.CAMPAIGN_HEADER,
-    schemaVersion: RAW_OBSERVATION_SCHEMA.V2,
-    campaignId,
-    startedAt: '2026-11-30T12:00:00.000Z',
-    manifestDigest: GENUINE_MANIFEST_DIGEST,
-    harness: {...run.identity.harness},
-    executionTarget: EXECUTION_TARGET.LAB,
-    physicalHosts: hosts,
-    products: [{
-      targetId, product: 'lagrange', role: 'lagrange-node',
-      contentIdentity, reportedVersion: 'Lagrange 0.4.2',
-      images: arrayMap(products, (p) => ({
-        host: p.host, imageId: p.imageId, repoDigest: p.repoDigest,
-        imageStore: p.imageStore, provenance: p.provenance,
-      })),
-    }],
-  };
-  validateCampaignHeader(header);
-  return {run, header};
-}
-
-export function buildScenarioBClaim(targetId, subkind = 'fan-out', minDistinctHosts = 1) {
-  return {
-    claimKey: `${targetId}/${BENCHMARK_SCENARIO.B}/${subkind}`,
-    targetId, scenario: BENCHMARK_SCENARIO.B, subkind,
-    claimKind: CLAIM_KIND.DECISION_THROUGHPUT, minDistinctHosts,
-    forensicReceiptIds: [], declared: null,
-  };
 }

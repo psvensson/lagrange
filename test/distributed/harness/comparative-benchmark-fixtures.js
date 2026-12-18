@@ -3,9 +3,6 @@
 // written to the published data directory; they exist to prove that the chain
 // rejects what it must reject and keeps a valid negative result visible.
 import {createHash} from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
 import {ADVERTISED_TARGETS} from './comparative-coverage-manifest.js';
 import {
@@ -435,55 +432,12 @@ function toNdjson(records) {
   return arrayMap(records, (r) => JSON.stringify(r)).join('\n') + (records.length ? '\n' : '');
 }
 
-/**
- * Lay out a fixture repository root: raw observations, invalidations and history.
- * @param {string} rootDir
- * @param {{rawRecords: Array<Object>, invalidations?: Array<Object>,
- *   history?: string, forensicFiles?: Object<string, string>}} files
- */
-function writeFixtureRoot(rootDir, files) {
-  const dataDir = path.join(rootDir, 'data/tidb-comparison');
-  fs.mkdirSync(path.join(dataDir, 'forensic'), {recursive: true});
-  fs.writeFileSync(path.join(dataDir, 'raw-observations.ndjson'), toNdjson(files.rawRecords));
-  fs.writeFileSync(path.join(dataDir, 'invalidations.ndjson'),
-    toNdjson(files.invalidations || []));
-  fs.writeFileSync(path.join(dataDir, 'history.ndjson'), files.history || '');
-  for (const [name, text] of Object.entries(files.forensicFiles || {})) {
-    fs.writeFileSync(path.join(dataDir, 'forensic', name), text);
-  }
-}
-
-
-/**
- * Publish a fixture campaign through the real chain into a scratch root: raw store
- * -> admission -> matrix -> renderers. The caller removes the root.
- * @param {{rawRecords: Array<Object>, invalidations?: Array<Object>}} files
- * @return {Promise<{root: string, matrix: Object, readme: string}>}
- */
-async function publishFixtureCampaign(files) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'comparative-fixture-'));
-  writeFixtureRoot(root, files);
-  const {regenerateAllBenchmarkArtifactsFromAdmitted} = await import(
-    './raw-observation-campaign-specs.js'
-  );
-  const {matrix} = await regenerateAllBenchmarkArtifactsFromAdmitted(root);
-  const readme = fs.readFileSync(path.join(root, 'docs/benchmarks/README.md'), 'utf8');
-  return {root, matrix, readme};
-}
-
-function fixtureTargetCell(matrix, targetId, column = 'scenarioA') {
-  return arrayFind(matrix.targets, (t) => t.targetId === targetId).claims[column];
-}
-
 export {
   buildFixtureHeader,
   buildFixtureRun,
   composeFixtureRunFromDriverOutput,
   fixtureProductIdentity,
-  fixtureTargetCell,
-  publishFixtureCampaign,
   sealFixtureRun,
   setFixtureRequestOutcome,
   toNdjson,
-  writeFixtureRoot,
 };

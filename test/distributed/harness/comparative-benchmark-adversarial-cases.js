@@ -16,11 +16,13 @@ import {
 import {
   buildFixtureHeader,
   buildFixtureRun,
-  fixtureTargetCell,
-  publishFixtureCampaign,
   sealFixtureRun,
   setFixtureRequestOutcome,
 } from './comparative-benchmark-fixtures.js';
+import {
+  fixtureTargetCell,
+  publishFixtureCampaign,
+} from './comparative-benchmark-publication-fixtures.js';
 import {FAILURE_CLASS, OPERATION_OUTCOME} from './benchmark-operation-outcome.js';
 import {
   BENCHMARK_OPERATION_FAMILY,

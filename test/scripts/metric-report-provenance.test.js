@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {test} from 'node:test';
+import {after, before, test} from 'node:test';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {collectLiveInputs, refreshImportGraphReport, verifyImportGraphReport} from
@@ -17,8 +17,28 @@ import {
   FROM_REPORT_FLAG, beginMetricMeasurement, ensureMetricReports,
   finishMetricMeasurement, readCurrentMetricReport,
 } from '../../scripts/metric-report-provenance.js';
-import {addComplexTest, createMetricFixture, PRODUCERS, runMetricProducer} from
-  './metric-report-fixture.js';
+import {
+  addComplexTest,
+  cloneMetricFixture,
+  createSealedMetricBaseline,
+  runMetricProducer,
+} from './metric-report-fixture.js';
+
+let suiteBaseline = null;
+
+before(() => {
+  suiteBaseline = createSealedMetricBaseline();
+});
+
+after(() => {
+  if (!suiteBaseline) return;
+  try {
+    suiteBaseline.assertUnchanged();
+  } finally {
+    suiteBaseline.cleanup();
+    suiteBaseline = null;
+  }
+});
 
 function reportFiles(root) {
   return Object.fromEntries(OWNER_DEBT_METRIC_IDS.map((id) => {
@@ -28,9 +48,8 @@ function reportFiles(root) {
 }
 
 test('fresh graph cannot authorize metrics from previous source bytes', async (t) => {
-  const root = createMetricFixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  for (const producer of PRODUCERS) runMetricProducer(root, producer);
+  const root = cloneMetricFixture(suiteBaseline.sealedRoot, t);
+  runMetricProducer(root, 'check-circular-dependencies.js');
   await refreshImportGraphReport(root, listJavaScriptFiles(root));
   const before = await collectLiveInputs(root);
   const previousReports = reportFiles(root);
@@ -84,9 +103,7 @@ test('fresh graph cannot authorize metrics from previous source bytes', async (t
 });
 
 test('invalid report custody cannot be reused and changed measurement inputs refuse a seal', (t) => {
-  const root = createMetricFixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  runMetricProducer(root, 'check-complexity.js');
+  const root = cloneMetricFixture(suiteBaseline.sealedRoot, t);
   const filename = path.join(root, METRIC_REPORTS.complexity.reportPath);
   const original = fs.readFileSync(filename, 'utf8');
   const report = JSON.parse(original);
@@ -122,7 +139,7 @@ test('invalid report custody cannot be reused and changed measurement inputs ref
 
 test('import-graph and priority-recovery generators cruise sibling roots sharing an ancestor',
   async () => {
-    const templateRoot = createMetricFixture();
+    const templateRoot = cloneMetricFixture(suiteBaseline.unsealedRoot);
     const siblingRoot = fs.mkdtempSync(
       path.join(path.dirname(process.cwd()), '.tmp-metric-prov-'),
     );
@@ -162,8 +179,7 @@ test('import-graph and priority-recovery generators cruise sibling roots sharing
 
 test('import-graph verification is read-only and rejects forged or malformed cached reports',
   async (t) => {
-    const root = createMetricFixture();
-    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    const root = cloneMetricFixture(suiteBaseline.unsealedRoot, t);
     fs.mkdirSync(path.join(root, 'src/admin'), {recursive: true});
     fs.writeFileSync(path.join(root, 'src/admin/priority-recovery-evidence.js'),
       'export const buildEvidence = () => ({ok: true});\n');
@@ -261,8 +277,7 @@ test('import-graph verification is read-only and rejects forged or malformed cac
   });
 
 test('all 6 metric checkers refuse missing/stale/tampered reports in --from-report mode and enforce identical ratchets', (t) => {
-  const root = createMetricFixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const unsealedRoot = cloneMetricFixture(suiteBaseline.unsealedRoot, t);
   const checkers = [
     {script: 'check-complexity.js', ids: ['complexity'], mutate: 'test/subject.test.js'},
     {script: 'check-cognitive-complexity.js', ids: ['cognitive'], mutate: 'src/subject.js'},
@@ -274,15 +289,19 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
 
   // 1. Producer-before-consumer: running --from-report before producer refuses (exit 1).
   for (const {script} of checkers) {
-    const missing = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+    const missing = runMetricProducer(unsealedRoot, script, [FROM_REPORT_FLAG]);
     assert.equal(missing.status, 1, `${script} --from-report must refuse when report is absent`);
     assert.match(`${missing.stdout}${missing.stderr}`, /Refusing --from-report/u);
   }
 
-  // 2. Run every producer to seal valid bound reports, then verify --from-report passes cleanly.
+  // 2. Sealed baseline (cold-generated in before()) plus root-bound cycles pass --from-report cleanly.
+  const root = cloneMetricFixture(suiteBaseline.sealedRoot, t);
+  const producedCycles = runMetricProducer(root, 'check-circular-dependencies.js');
+  assert.equal(
+    producedCycles.status, 0,
+    `check-circular-dependencies.js producer passed: ${producedCycles.stdout}${producedCycles.stderr}`,
+  );
   for (const {script, ids} of checkers) {
-    const produced = runMetricProducer(root, script);
-    assert.equal(produced.status, 0, `${script} producer passed: ${produced.stdout}${produced.stderr}`);
     for (const id of ids) {
       assert.ok(readCurrentMetricReport(root, id), `${id} report sealed and bound to live tree`);
     }
@@ -349,8 +368,10 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
     '--from-report refuses stale unusedExports report after docs/benchmarks/cloud/ edit');
 });
 
-function createSiblingWorktreeFixture(t) {
-  const primaryRoot = createMetricFixture();
+function createSiblingWorktreeFixture(t, {sealed = true} = {}) {
+  const primaryRoot = cloneMetricFixture(
+    sealed ? suiteBaseline.sealedRoot : suiteBaseline.unsealedRoot,
+  );
   const siblingParent = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sibling-'));
   const siblingRoot = path.join(siblingParent, 'worktree');
   const env = gitProcessEnvironment();
@@ -411,13 +432,10 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
     {script: 'check-file-size-thresholds.js', ids: ['fileSize']},
     {script: 'check-unused-exports.js', ids: ['unusedExports']},
   ];
-  const primaryRuns = new Map();
+  const primaryRuns = suiteBaseline.coldRuns;
   const mirrorInodes = new Map();
 
-  for (const {script, ids} of portableCheckers) {
-    const primary = runProducerWithEnv(primaryRoot, script);
-    assert.equal(primary.status, 0, `${script} in primaryRoot: ${primary.stdout}${primary.stderr}`);
-    primaryRuns.set(script, primary);
+  for (const {ids} of portableCheckers) {
     for (const id of ids) {
       const mirror = sharedMirrorFile(commonGitDir, id);
       assert.equal(fs.existsSync(mirror), true, `${id} mirrored under common git dir`);
@@ -493,8 +511,9 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
 });
 
 test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses shared mirror', (t) => {
-  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
+  const {siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
+  const seededMirrorBytes = fs.readFileSync(mirrorPath);
   const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
   const cases = [
     {
@@ -527,10 +546,7 @@ test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses s
   ];
 
   for (const item of cases) {
-    const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js', [], {
-      LAGRANGE_METRIC_NO_REUSE: '1',
-    });
-    assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+    fs.writeFileSync(mirrorPath, seededMirrorBytes);
     const mirrorInoBefore = fs.statSync(mirrorPath).ino;
     fs.rmSync(siblingLocalPath, {force: true});
     const restore = item.apply();
@@ -552,9 +568,7 @@ test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses s
 });
 
 test('corrupt local report is never silently rescued by a valid shared mirror', (t) => {
-  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
-  const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js');
-  assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+  const {siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
   const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
@@ -578,9 +592,7 @@ test('corrupt local report is never silently rescued by a valid shared mirror', 
 });
 
 test('tampered shared mirror is rejected fail-closed and never written to local worktree', (t) => {
-  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
-  const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js');
-  assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+  const {siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
   const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);

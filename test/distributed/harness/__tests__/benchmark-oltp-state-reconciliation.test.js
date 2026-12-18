@@ -18,10 +18,12 @@ import {OPERATION_OUTCOME} from '../benchmark-operation-outcome.js';
 import {
   buildFixtureHeader,
   buildFixtureRun,
-  fixtureTargetCell,
-  publishFixtureCampaign,
   sealFixtureRun,
 } from '../comparative-benchmark-fixtures.js';
+import {
+  fixtureTargetCell,
+  publishFixtureCampaign,
+} from '../comparative-benchmark-publication-fixtures.js';
 import {OLTP_OPERATION_KIND} from '../oltp-baseline-workload.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
