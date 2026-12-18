@@ -35,6 +35,10 @@ export const REASON_CHANGED_TEST = 'changed-test';
 export const REASON_SUBSYSTEM = 'subsystem-widening';
 export const REASON_IMPACT_WITNESS = 'impact-witness';
 export const REASON_COUPLED_WITNESS = 'coupled-pair-witness';
+export const REASON_CROSS_SUBSYSTEM_DIRECT_IMPORTER = 'cross-subsystem-direct-importer';
+export const REASON_SAME_DIR_PARENT_IMPORTER = 'same-dir-parent-importer';
+export const REASON_PACKAGING_SMOKE = 'packaging-smoke';
+export const REASON_RUNTIME_COVERAGE = 'runtime-coverage';
 // A test whose import closure reaches changed test support code (a fixture
 // or helper the taxonomy can only route to test-infrastructure).
 export const REASON_HELPER_IMPORTER = 'helper-importer';
@@ -148,6 +152,44 @@ export const RELEASE_SURFACE_PREFIXES = Object.freeze([
 ]);
 export const RELEASE_SURFACE_PROBLEM =
   'change alters the published/shipped surface';
+
+// Reviewed structural classification of broad cross-subsystem utilities.
+// Tier 1 admits ALL direct cross-subsystem test importers for ordinary domain
+// modules without any dynamic count threshold (so adding a 6th reader never
+// erases the first 5). Only these explicitly reviewed ambient-plumbing and
+// constant-vocabulary roles defer their cross-subsystem readers to Tier 2/3.
+export const BROAD_CROSS_SUBSYSTEM_UTILITY_RULES = Object.freeze([
+  {
+    id: 'tap-test-runner-helper',
+    pattern: /^src\/test-helpers\/tap\.js$/u,
+    role: 'universal-test-harness',
+  },
+  {
+    id: 'global-constants-vocabulary',
+    pattern: /^src\/constants\//u,
+    role: 'global-constant-vocabulary',
+  },
+  {
+    id: 'module-constants-vocabulary',
+    pattern: /(?:^|\/)(?:[a-z0-9-]+-)?constants\.js$/u,
+    role: 'module-constant-vocabulary',
+  },
+  {
+    id: 'global-configuration-plumbing',
+    pattern: /^src\/config\/configuration-manager\.js$/u,
+    role: 'global-plumbing',
+  },
+  {
+    id: 'global-logging-plumbing',
+    pattern: /^src\/logging\/logging-service\.js$/u,
+    role: 'global-plumbing',
+  },
+  {
+    id: 'global-time-plumbing',
+    pattern: /^src\/time\/time-source\.js$/u,
+    role: 'global-plumbing',
+  },
+]);
 
 // Documentation is inert wherever it lives; the deny list below protects
 // EXECUTABLE and configuration content, not every file under those prefixes.
@@ -311,6 +353,9 @@ export const SOURCE_SUBSYSTEM_RULES = Object.freeze([
   {id: 'source-topology', pattern: /^src\/(topology|convergence)\//, subsystem: 'convergence-topology'},
   {id: 'source-primitives', pattern: /^src\/(utils|constants|time|random|hlc|diagnostics-primitives)\//, subsystem: 'runtime-primitives'},
   {id: 'source-distributed-harness', pattern: /^test\/distributed\//, subsystem: 'distributed-harness'},
+  // Executable cloud-benchmark provisioning and campaign scripts live under
+  // docs/benchmarks/cloud/; directory names alone never make scripts inert.
+  {id: 'source-cloud-benchmark-tools', pattern: /^docs\/benchmarks\/cloud\/.*\.(?:m?js|cjs|sh)$/, subsystem: 'distributed-harness'},
   {id: 'source-solver-tooling', pattern: /^scripts\/solve/, subsystem: 'solver-tooling'},
   // Repository tooling. `scripts/solve*` is carved out above, so the two can
   // never both match; everything else under scripts/ is test infrastructure.
@@ -355,21 +400,30 @@ export const SOURCE_SUBSYSTEM_RULES = Object.freeze([
 
 // Paths that cannot affect behaviour, so they neither widen nor refuse. Kept
 // deliberately short: anything not provably inert must reach the taxonomy.
+// Executable suffixes under docs/, data/ and architecture/ are never erased.
 export const INERT_PATH_RULES = Object.freeze([
   /^\.vscode\//,
   /^LICENSE$/,
-  /^docs\//,
+  /^docs\/(?!.*\.(?:m?js|cjs|sh|py|bash|ts)$)/,
   /^solve\//,
   // Committed evidence written by the release workflow
   // (data/releases/<tag>.json): read by quest probes and budget scripts,
   // never by the behaviour under test.
-  /^data\//,
-  /^architecture\/(?!models\/|contracts\/invariants\.json$)/,
+  /^data\/(?!.*\.(?:m?js|cjs|sh|py|bash|ts)$)/,
+  /^architecture\/(?!models\/|contracts\/invariants\.json$|.*\.(?:m?js|cjs|sh|py|bash|ts)$)/,
   /\.md$/,
 ]);
 
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const objectHasOwn = Object.hasOwn;
+
+export function broadCrossSubsystemUtilityRule(changedPath) {
+  for (let index = 0; index < BROAD_CROSS_SUBSYSTEM_UTILITY_RULES.length; index += 1) {
+    const rule = BROAD_CROSS_SUBSYSTEM_UTILITY_RULES[index];
+    if (regExpTest(rule.pattern, changedPath)) return rule;
+  }
+  return null;
+}
 
 export function proofMachineryRuleNames(rule, changedPath) {
   return regExpTest(rule.pattern, changedPath) &&

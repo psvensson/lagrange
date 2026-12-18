@@ -2682,6 +2682,24 @@
         "test/runtime/wasm-driver-contract-conformance.test.js",
         "test/node/call-cell-receiver-phase-telemetry.test.js"
       ]
+    },
+    "cloud-benchmark-provisioning-tools": {
+      "description": "Executable cloud-benchmark provisioning, host-bootstrap, VM-lifetime, and spend-admission tools under docs/benchmarks/cloud/ are governed executable tooling backed by distributed harness tests.",
+      "owners": [
+        "docs/benchmarks/cloud/gcp-bench-host-bootstrap.mjs",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
+        "docs/benchmarks/cloud/gcp-vm-lifetime-args.mjs",
+        "docs/benchmarks/cloud/provision-aws.sh",
+        "docs/benchmarks/cloud/provision-azure.sh",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs"
+      ],
+      "tests": [
+        "test/distributed/harness/__tests__/gcp-bench-host-bootstrap.test.js",
+        "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js",
+        "test/distributed/harness/__tests__/provision-gcp-prepared-host.test.js",
+        "test/distributed/harness/__tests__/comparative-benchmark-provisioning-entrypoint.test.js"
+      ]
     }
   },
   "coupledPairs": {

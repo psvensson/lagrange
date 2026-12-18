@@ -46,8 +46,15 @@ const TEST_FILE_SUFFIX = '.test.js';
 const OUT_FLAG = '--out';
 const NEWLINE = '\n';
 const SHARD_FLAG = '--shard';
+const MERGE_FLAG = '--merge';
 const HASH_ALGORITHM = 'sha256';
 const HASH_ENCODING = 'hex';
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayMap = Function.call.bind(Array.prototype.map);
+const arraySort = Function.call.bind(Array.prototype.sort);
+const objectEntries = Object.entries;
+const objectHasOwn = Object.hasOwn;
+const objectKeys = Object.keys;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -112,12 +119,15 @@ function sourceDigest(rootDir) {
   return graph.sourceDigest || null;
 }
 
-function collectFileDigests(tests) {
+function collectFileDigests(rootDir, tests) {
   const digests = {};
-  for (const covered of Object.values(tests)) {
-    for (const relPath of covered) {
-      if (digests[relPath]) continue;
-      const absolute = path.join(root, relPath);
+  const coveredLists = Object.values(tests);
+  for (let index = 0; index < coveredLists.length; index += 1) {
+    const covered = coveredLists[index];
+    for (let itemIndex = 0; itemIndex < covered.length; itemIndex += 1) {
+      const relPath = covered[itemIndex];
+      if (objectHasOwn(digests, relPath)) continue;
+      const absolute = path.join(rootDir, relPath);
       if (!fs.existsSync(absolute)) continue;
       digests[relPath] = crypto.createHash(HASH_ALGORITHM)
         .update(fs.readFileSync(absolute)).digest(HASH_ENCODING);
@@ -126,14 +136,94 @@ function collectFileDigests(tests) {
   return digests;
 }
 
+/**
+ * Merge newly observed runtime coverage records into an existing snapshot so
+ * integrated runs can refresh coverage incrementally without losing valid
+ * observations for untouched tests. Existing fileDigests are preserved for
+ * carried tests and overwritten for freshly observed files.
+ * @param {Object|null} existing
+ * @param {{tests: Object<string, string[]>, fileDigests: Object<string, string>,
+ *   sourceDigest: string|null, collectedAt: string}} collected
+ * @return {Object}
+ */
+export function mergeCoverageSnapshots(existing, collected) {
+  const mergedTests = {};
+  if (existing && typeof existing.tests === 'object' && !Array.isArray(existing.tests)) {
+    const priorNames = objectKeys(existing.tests);
+    for (let index = 0; index < priorNames.length; index += 1) {
+      const name = priorNames[index];
+      if (Array.isArray(existing.tests[name])) {
+        mergedTests[name] = arraySort([...new Set(existing.tests[name])]);
+      }
+    }
+  }
+  const freshEntries = objectEntries(collected.tests || {});
+  for (let index = 0; index < freshEntries.length; index += 1) {
+    const [testName, files] = freshEntries[index];
+    mergedTests[testName] = arraySort([...new Set(files)]);
+  }
+  const mergedDigests = {
+    ...(existing && typeof existing.fileDigests === 'object' &&
+      !Array.isArray(existing.fileDigests) ? existing.fileDigests : {}),
+    ...(collected.fileDigests || {}),
+  };
+  return {
+    schemaVersion: COVERAGE_SCHEMA_VERSION,
+    sourceDigest: collected.sourceDigest ?? existing?.sourceDigest ?? null,
+    collectedAt: collected.collectedAt,
+    fileDigests: mergedDigests,
+    tests: mergedTests,
+  };
+}
+
+/**
+ * Identify runtime-observed file-to-test edges absent from the static import
+ * graph (dynamic imports, late-bound registries, plugin/DI dispatch).
+ * @param {Object} snapshot
+ * @param {Object<string, string[]>} importers
+ * @return {Array<{source: string, tests: string[]}>}
+ */
+export function findDynamicOnlyEdges(snapshot, importers) {
+  const bySource = new Map();
+  const entries = objectEntries(snapshot?.tests || {});
+  for (let index = 0; index < entries.length; index += 1) {
+    const [testPath, covered] = entries[index];
+    if (!Array.isArray(covered)) continue;
+    for (let itemIndex = 0; itemIndex < covered.length; itemIndex += 1) {
+      const srcPath = covered[itemIndex];
+      if (srcPath === testPath) continue;
+      const staticImporters = objectHasOwn(importers || {}, srcPath) ? importers[srcPath] : [];
+      if (arrayIncludes(staticImporters, testPath)) continue;
+      if (!bySource.has(srcPath)) bySource.set(srcPath, new Set());
+      bySource.get(srcPath).add(testPath);
+    }
+  }
+  return arrayMap(arraySort([...bySource.keys()]), (source) => ({
+    source,
+    tests: arraySort([...bySource.get(source)]),
+  }));
+}
+
+function readExistingSnapshot(targetPath) {
+  if (!fs.existsSync(targetPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(targetPath, UTF8_ENCODING));
+  } catch {
+    return null;
+  }
+}
+
 function main() {
   const args = process.argv.slice(2);
   let outPath = PROOF_CONE_COVERAGE_PATH;
+  let mergeMode = false;
   const testFiles = [];
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === OUT_FLAG) {
       outPath = args[index + 1];
       index += 1;
+    } else if (args[index] === MERGE_FLAG) {
+      mergeMode = true;
     } else if (args[index] === SHARD_FLAG) {
       const shardPath = path.join(root, 'test/shards', `${args[index + 1]}.txt`);
       const lines = stringSplit(fs.readFileSync(shardPath, UTF8_ENCODING), NEWLINE);
@@ -157,20 +247,24 @@ function main() {
     console.log(`${result.exitCode === 0 ? TAP_OK : TAP_NOT_OK} ${testPath}: ` +
       `${result.covered.length} production file(s)`);
   }
-  const snapshot = {
+  const target = path.join(root, outPath);
+  const collected = {
     schemaVersion: COVERAGE_SCHEMA_VERSION,
     sourceDigest: sourceDigest(root),
     collectedAt: new Date().toISOString(),
     // Per-file content digests at collection time: the selector treats an
     // edge as stale only when the bytes of a file it binds actually change,
     // so unrelated commits never invalidate the snapshot.
-    fileDigests: collectFileDigests(tests),
+    fileDigests: collectFileDigests(root, tests),
     tests,
   };
-  const target = path.join(root, outPath);
+  const snapshot = mergeMode ?
+    mergeCoverageSnapshots(readExistingSnapshot(target), collected) :
+    collected;
   fs.mkdirSync(path.dirname(target), {recursive: true});
   fs.writeFileSync(target, JSON.stringify(snapshot, null, 2));
-  console.log(`wrote ${outPath}: ${testFiles.length} test(s), digest ${snapshot.sourceDigest}`);
+  console.log(`wrote ${outPath}: ${objectKeys(snapshot.tests).length} test(s), ` +
+    `digest ${snapshot.sourceDigest}`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
