@@ -69,6 +69,7 @@ function fixture() {
   git(source, 'init', '--quiet');
   git(source, 'config', 'user.name', 'Identity Fixture');
   git(source, 'config', 'user.email', 'identity@example.invalid');
+  write(source, '.gitignore', 'test-output/\n');
   writeCandidate(source, RC_VERSION);
   const rcSha = commitAll(source, 'rc');
   git(root, 'init', '--bare', '--quiet', remote);

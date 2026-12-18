@@ -1,12 +1,10 @@
 // Canonical attempt-identity, failure-classification, diagnostic-scrubbing,
 // and retry-admission policy owner. Node built-ins only (bare-CI safe).
-import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {buildInvocationIdentity} from './test-execution-invocation-plan.js';
 
-const DIGEST_ALGORITHM = 'sha256';
-const DIGEST_ENCODING = 'hex';
 const UTF8 = 'utf8';
 const SAFETY_SPINE_RELATIVE_PATH = 'test/shards/safety-spine.json';
 const RETRY_DISPOSITIONS_RELATIVE_PATH = 'test/shards/retry-dispositions.json';
@@ -15,8 +13,6 @@ const RETRY_LEDGER_SCHEMA = 'lagrange-retry-budget-ledger/v1';
 const MAX_EXCERPT_CHARS = 512;
 const TRUNCATED_SUFFIX = '...[truncated]';
 const REDACTED_MARKER = '[REDACTED]';
-const DEFAULT_STAGE = 'test';
-const DEFAULT_PURPOSE = 'verification';
 const BACKSLASH = '\\';
 const FORWARD_SLASH = '/';
 const NEWLINE = '\n';
@@ -367,43 +363,11 @@ export function evaluateRetryEligibility(file, attempt, options = {}) {
   };
 }
 
-function positiveRepetition(repetition) {
-  return Number.isSafeInteger(repetition) && repetition > 0 ? repetition : 1;
-}
-
 function nonEmptyStringOr(value, fallback) {
   return typeof value === 'string' && value.length > 0 ? value : fallback;
 }
 
-/**
- * Build a stable invocation identity record binding candidate, stage, test,
- * parameters, seed, repetition, and purpose.
- * @param {Object} fields
- * @return {Object}
- */
-export function buildInvocationIdentity({
-  candidateSha = null,
-  stage = DEFAULT_STAGE,
-  file,
-  parameters = [],
-  seed = null,
-  repetition = 1,
-  purpose = DEFAULT_PURPOSE,
-} = {}) {
-  const normalized = {
-    candidateSha: candidateSha ?? null,
-    stage: nonEmptyStringOr(String(stage || ''), DEFAULT_STAGE),
-    file: normalizePosixPath(file),
-    parameters: Array.isArray(parameters) ? parameters.map(String) : [],
-    seed: seed ?? null,
-    repetition: positiveRepetition(repetition),
-    purpose: nonEmptyStringOr(String(purpose || ''), DEFAULT_PURPOSE),
-  };
-  const invocationId = createHash(DIGEST_ALGORITHM)
-    .update(JSON.stringify(normalized))
-    .digest(DIGEST_ENCODING);
-  return Object.freeze({invocationId, ...normalized});
-}
+export {buildInvocationIdentity};
 
 function buildEvidenceLocation(result) {
   const outputFile = typeof result?.outputFile === 'string' ? result.outputFile : null;

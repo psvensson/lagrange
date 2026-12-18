@@ -15,7 +15,9 @@ import {
   EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
   fileResultRecord,
 } from './test-execution-report.js';
-import {buildInvocationIdentity} from './test-retry-policy.js';
+import {
+  buildInvocationIdentity, extractRunInvocationContext,
+} from './test-execution-invocation-plan.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const INSTALLED_LOCK = 'node_modules/.package-lock.json';
@@ -118,17 +120,32 @@ export function executionSections(files, env = process.env, {stage = DEFAULT_STA
   const runId = randomUUID();
   const checkout = describeCheckout(process.cwd());
   const argv = process.argv.slice(2);
+  const invocationContext = extractRunInvocationContext({
+    argv,
+    invocationContext: {
+      stage,
+      purpose,
+      seed: seed ?? env.LAGRANGE_TEST_SEED ?? null,
+      repetition,
+    },
+  });
   appendExecutionSection(file, {
     kind: SECTION_KIND.START,
     runId,
     argv,
+    invocationContext,
     checkout,
     envelope: describeEnvelope(process.cwd(), env),
     planned: [...files],
   });
   const identityFor = (testFile) => buildInvocationIdentity({
-    candidateSha: checkout.head, stage, file: testFile, parameters: argv,
-    seed: seed ?? env.LAGRANGE_TEST_SEED ?? null, repetition, purpose,
+    candidateSha: checkout.head,
+    stage: invocationContext.stage,
+    file: testFile,
+    parameters: invocationContext.parameters,
+    seed: invocationContext.seed,
+    repetition: invocationContext.repetition,
+    purpose: invocationContext.purpose,
   });
   return {
     // Each file's verdict is on disk as it settles (first attempt, and again

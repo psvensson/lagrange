@@ -15,11 +15,12 @@ import {isTestCensusPath} from './checks/test-primary-classification.js';
 import {isDirectExecution} from './entrypoint-identity.js';
 import {computeReleaseProofIdentity} from './release-proof-identity.js';
 import {
-  RELEASE_EXECUTION_SEMANTICS_VERSION, buildTagBody, collectInheritedQualifications,
-  defaultProducer, deriveReleaseTailObligations, parseAnnotatedTag,
+  RELEASE_COMMAND_LABEL, RELEASE_EXECUTION_SEMANTICS_VERSION, buildTagBody,
+  collectInheritedQualifications, defaultProducer, deriveReleaseTailObligations, parseAnnotatedTag,
   releaseCommandObligationProblems, releaseModeOfCitations, releaseReceiptV2Problems,
   summarizeEffectiveReceiptVerdict,
 } from './release-proof-obligations.js';
+import {verifyReleaseTailEvidenceAtRecordTime} from './release-tail-evidence.js';
 import {
   INCREMENTAL_VALIDATION_MODE, evaluateIncrementalCitations, isIncrementalCitation,
 } from './incremental-release-proof.js';
@@ -324,7 +325,8 @@ function receiptExecutionCheck({receipt, contract, subject, remote, cwd, git}) {
       deriveReleaseTailObligations({sha: subject, cwd, git}) : null;
     problems.push(...releaseReceiptV2Problems({
       receipt, isReleaseContract, mode, resolvedCitations: cited.resolvedCitations,
-      tailObligations,
+      tailObligations, subjectSha: subject,
+      subjectTree: cwd ? subjectTree({sha: subject, cwd, git}) : null,
     }));
   }
   return {problems, resolvedCitations: cited.resolvedCitations};
@@ -641,7 +643,8 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
   const plan = executionCorpusPlan({sha, contract, report, remote, cwd, git});
   const isRelease = proofId === PROOF.RELEASE_FULL;
   const tail = isRelease ? deriveReleaseTailObligations({sha, cwd, git}) : null;
-  const checked = executionReportProblems(report, {sha, tree: subjectTree({sha, cwd, git}),
+  const tree = subjectTree({sha, cwd, git});
+  const checked = executionReportProblems(report, {sha, tree,
     identity, retryPolicy: contract.retryPolicy, requiredFiles: plan.files, root: cwd});
   const reused = plan.reused || (checked.summary ?
     checkReusedProofs({report, sha, contract, remote, cwd, git}) :
@@ -651,9 +654,13 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
     mode: releaseModeOfCitations(report.reusedProofs, isIncrementalCitation),
     tailObligations: tail,
   }) : [];
+  const tailEvidence = isRelease && checked.summary ? verifyReleaseTailEvidenceAtRecordTime({
+    report, sha, tree, cwd, tailObligations: tail,
+    tailCommandLabel: RELEASE_COMMAND_LABEL.HARDENING_TAIL,
+  }) : {problems: [], evidence: null};
   const problems = checked.summary ? [
     ...unverifiable, ...plan.corpusProblems, ...checked.problems,
-    ...reused.problems, ...releaseProblems,
+    ...reused.problems, ...releaseProblems, ...tailEvidence.problems,
   ] : checked.problems;
   if (problems.length > 0) throw new ProofRecordRefused(proofId, sha, problems);
   const inheritedQualification = collectInheritedQualifications(reused.resolvedCitations);
@@ -663,6 +670,7 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
       .digest(REPORT_DIGEST.ENCODING),
     producer: {...report.producer},
     summary: {...checked.summary, inheritedPassedOnRetry: inheritedQualification.length},
+    ...(tailEvidence.evidence ? {releaseTailEvidence: tailEvidence.evidence} : {}),
     ...(checked.qualification.length > 0 ? {qualification: checked.qualification} : {}),
     ...(inheritedQualification.length > 0 ? {inheritedQualification} : {}),
   };
@@ -792,22 +800,16 @@ function registeredProofs() {
 }
 
 // Valued flags: where each value lands, and what an absent value becomes.
+// Valued flags: target property path and default when value is absent.
 const VALUED_FLAGS = Object.freeze({
-  [FLAG_REMOTE]: (options, value) => {
-    options.remote = value || DEFAULT_REMOTE;
-  },
-  [FLAG_PRODUCER_KIND]: (options, value) => {
-    options.producer.kind = value || EMPTY_TEXT;
-  },
-  [FLAG_PRODUCER_ID]: (options, value) => {
-    options.producer.id = value || EMPTY_TEXT;
-  },
-  [FLAG_PRODUCER_URL]: (options, value) => {
-    options.producer.url = value || EMPTY_TEXT;
-  },
-  [FLAG_REPORT]: (options, value) => {
-    options.reportFile = value || EMPTY_TEXT;
-  },
+  [FLAG_REMOTE]: (options, value) => Object.assign(options, {remote: value || DEFAULT_REMOTE}),
+  [FLAG_PRODUCER_KIND]: (options, value) =>
+    Object.assign(options.producer, {kind: value || EMPTY_TEXT}),
+  [FLAG_PRODUCER_ID]: (options, value) =>
+    Object.assign(options.producer, {id: value || EMPTY_TEXT}),
+  [FLAG_PRODUCER_URL]: (options, value) =>
+    Object.assign(options.producer, {url: value || EMPTY_TEXT}),
+  [FLAG_REPORT]: (options, value) => Object.assign(options, {reportFile: value || EMPTY_TEXT}),
 });
 
 function parseCli(argv) {
@@ -823,27 +825,20 @@ function parseCli(argv) {
 
 function render(result, json) {
   if (json) return `${JSON.stringify(result, null, 2)}\n`;
-  if (result.outcome === OUTCOME.PROVEN) {
-    const via = result.resolution === RESOLUTION.RELEASE_CONTENT_IDENTITY ?
-      ` (release content identity of ${result.provenBy})` : '';
-    const v = result.verdict;
-    const qual = v && (v.ownPassedOnRetry > 0 || v.inheritedPassedOnRetry > 0) ?
-      ` [${v.effectiveVerdict}: own=${v.ownPassedOnRetry} inherited=${v.inheritedPassedOnRetry}]` :
-      '';
-    return `PROVEN ${result.proofId} ${result.subjectSha} ${result.objectSha}${via}${qual}\n`;
-  }
-  return `${result.outcome.toUpperCase()} ${result.because || ''}\n`;
+  if (result.outcome !== OUTCOME.PROVEN) return `${result.outcome.toUpperCase()} ${result.because || ''}\n`;
+  const via = result.resolution === RESOLUTION.RELEASE_CONTENT_IDENTITY ?
+    ` (release content identity of ${result.provenBy})` : '';
+  const v = result.verdict;
+  const qual = v && (v.ownPassedOnRetry > 0 || v.inheritedPassedOnRetry > 0) ?
+    ` [${v.effectiveVerdict}: own=${v.ownPassedOnRetry} inherited=${v.inheritedPassedOnRetry}]` : '';
+  return `PROVEN ${result.proofId} ${result.subjectSha} ${result.objectSha}${via}${qual}\n`;
 }
 
 // A refused record is a typed answer, not a crash: its problems on stderr.
 function runRecord(options, write) {
-  const isArtifact =
-    contractFor(options.proofId)?.evidenceKind === EVIDENCE_KIND.ARTIFACT_MANIFEST;
-  const report = options.reportFile ?
-    (isArtifact ?
-      readArtifactReport(options.reportFile) :
-      readExecutionReport(options.reportFile)) :
-    null;
+  const isArtifact = contractFor(options.proofId)?.evidenceKind === EVIDENCE_KIND.ARTIFACT_MANIFEST;
+  const reader = isArtifact ? readArtifactReport : readExecutionReport;
+  const report = options.reportFile ? reader(options.reportFile) : null;
   try {
     write(render(recordProof({...options, report}), options.json));
     return 0;

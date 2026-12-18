@@ -78,11 +78,18 @@ const MSG = Object.freeze({
   MANIFEST_DIGEST_FORMAT: ': missing or invalid manifestDigest',
   MANIFEST_DIGEST_MISMATCH: ': manifestDigest does not match recomputed canonical manifest body',
   MANIFEST_RUNS: ': manifest must declare non-empty runs array',
+  MANIFEST_RUN_MISSING_ID: ': manifest run entry missing runId',
+  MANIFEST_DUPLICATE_RUN: ': duplicate runId in manifest runs: ',
   RUN_RECORD_TYPE: ': expected recordType=',
   RUN_CAMPAIGN_MISMATCH: ': run campaignId does not match campaign-header',
   RUN_MISSING_ID: ': missing runId',
   RUN_DUPLICATE_ID: ': duplicate runId in raw observations: ',
   RUN_COMMIT: ': missing or invalid product.declaredCommit',
+  RUN_HARNESS_COMMIT: ': invalid product.harnessCommit',
+  RUN_COMMIT_PLAN_MISMATCH: ': raw observation product.declaredCommit does not match sealed manifest plan',
+  RUN_HARNESS_PLAN_MISMATCH: ': raw observation product.harnessCommit does not match sealed manifest plan',
+  RUN_FP_EXPECTED_MISMATCH: ': raw observation sourceFingerprintExpected does not match sealed manifest plan',
+  RUN_FP_BOOTED_MISMATCH: ': raw observation sourceFingerprintBooted does not match sealed manifest plan',
   RUN_MISSING_STATUS: ': missing observations.runStatus',
   RUN_FORGED_RECONCILED_A: ': non-completed run (',
   RUN_FORGED_RECONCILED_B: ') cannot claim reconciled finalState',
@@ -101,7 +108,14 @@ const MSG = Object.freeze({
   SUMMARY_ADMISSION:
     `: research archive summary must remain segregated (admission.status=${RESEARCH_ADMISSION_NOT_ADMISSIBLE})`,
   SUMMARY_ATTEMPTED: ': summary must contain attempted array',
+  SUMMARY_ATTEMPT_MISSING_ID: ': summary attempted entry missing runId',
+  SUMMARY_ATTEMPT_MISSING_STATE: ': summary attempted entry missing state',
   SUMMARY_DUPLICATE_RUN: ': duplicate runId in summary attempted: ',
+  SUMMARY_UNKNOWN_MANIFEST_RUN: ': summary attempted runId absent from manifest: ',
+  SUMMARY_COMPLETED_WITHOUT_RAW: ': summary completed runId has no matching completed raw observation: ',
+  SUMMARY_UNEXPLAINED_MISSING_RAW: ': summary non-completed runId without raw observation lacks failure explanation: ',
+  SUMMARY_STATUS_MISMATCH_A: ': summary state (',
+  SUMMARY_STATUS_MISMATCH_B: ') disagrees with raw observation runStatus (',
   SUMMARY_FORGED_EXIT: ': failed or incomplete attempted run cannot claim exitCode=0',
   OTHER_OBJECT_MID: ' payload must be a JSON object',
   SESSION_CAMPAIGN: ': research-session-summary missing campaignId',
@@ -191,10 +205,32 @@ function verifyManifestDigestSeal(filePath, parsed, violations) {
   return recorded;
 }
 
+function collectUniqueManifestRunIds(filePath, runs, violations) {
+  const seen = new Set();
+  const runIds = [];
+  for (const entry of runs) {
+    const runId = entry?.runId;
+    if (!isNonEmptyString(runId)) {
+      violations.push(`${filePath}${MSG.MANIFEST_RUN_MISSING_ID}`);
+      continue;
+    }
+    if (seen.has(runId)) {
+      violations.push(`${filePath}${MSG.MANIFEST_DUPLICATE_RUN}${runId}`);
+      continue;
+    }
+    seen.add(runId);
+    runIds.push(runId);
+  }
+  return runIds;
+}
+
 function validateManifestPayload(filePath, parsed, violations) {
   if (!isPlainObject(parsed)) {
     violations.push(`${filePath}${MSG.MANIFEST_OBJECT}`);
-    return {valid: false, campaignId: null, manifestDigest: null, runIds: []};
+    return {
+      valid: false, campaignId: null, manifestDigest: null,
+      declaredCommit: null, sourceFingerprintExpected: null, runIds: [],
+    };
   }
   if (parsed.schema !== MANIFEST_SCHEMA) {
     violations.push(
@@ -209,16 +245,23 @@ function validateManifestPayload(filePath, parsed, violations) {
   }
   const product = isPlainObject(parsed.plan) && isPlainObject(parsed.plan.product) ?
     parsed.plan.product : null;
-  requireCommitSha(
-    product ? product.declaredCommit : EMPTY,
-    `${filePath}${MSG.MANIFEST_COMMIT}`,
-    violations,
-  );
+  const declaredCommit = product && isNonEmptyString(product.declaredCommit) ?
+    product.declaredCommit : EMPTY;
+  requireCommitSha(declaredCommit, `${filePath}${MSG.MANIFEST_COMMIT}`, violations);
+  const sourceFingerprintExpected = product && isNonEmptyString(product.sourceFingerprintExpected) ?
+    product.sourceFingerprintExpected : null;
   const manifestDigest = verifyManifestDigestSeal(filePath, parsed, violations);
   const runs = isArray(parsed.runs) ? parsed.runs : [];
   if (runs.length === ZERO) violations.push(`${filePath}${MSG.MANIFEST_RUNS}`);
-  const runIds = arrayFilter(arrayMap(runs, (entry) => entry?.runId), Boolean);
-  return {valid: true, campaignId: parsed.campaignId || null, manifestDigest, runIds};
+  const runIds = collectUniqueManifestRunIds(filePath, runs, violations);
+  return {
+    valid: true,
+    campaignId: parsed.campaignId || null,
+    manifestDigest,
+    declaredCommit: declaredCommit || null,
+    sourceFingerprintExpected,
+    runIds,
+  };
 }
 
 function checkRunOracleAndReconciliation(prefix, record, runStatus, violations) {
@@ -253,13 +296,26 @@ function validateRawRunRecordChecks(prefix, record, headerCampaignId, violations
   }
   const product = isPlainObject(record.product) ? record.product : {};
   requireCommitSha(product.declaredCommit, `${prefix}${MSG.RUN_COMMIT}`, violations);
+  if (product.harnessCommit !== undefined && product.harnessCommit !== null) {
+    requireCommitSha(product.harnessCommit, `${prefix}${MSG.RUN_HARNESS_COMMIT}`, violations);
+  }
   const observations = isPlainObject(record.observations) ? record.observations : {};
   const runStatus = observations.runStatus;
   if (!isNonEmptyString(runStatus)) {
     violations.push(`${prefix}${MSG.RUN_MISSING_STATUS}`);
   }
   const finalStatus = checkRunOracleAndReconciliation(prefix, record, runStatus, violations);
-  return {runId: record.runId || null, runStatus: runStatus || null, finalStatus};
+  return {
+    runId: record.runId || null,
+    runStatus: runStatus || null,
+    finalStatus,
+    declaredCommit: isNonEmptyString(product.declaredCommit) ? product.declaredCommit : null,
+    harnessCommit: isNonEmptyString(product.harnessCommit) ? product.harnessCommit : null,
+    sourceFingerprintExpected: isNonEmptyString(product.sourceFingerprintExpected) ?
+      product.sourceFingerprintExpected : null,
+    sourceFingerprintBooted: isNonEmptyString(product.sourceFingerprintBooted) ?
+      product.sourceFingerprintBooted : null,
+  };
 }
 
 function validateRawRunRecord(filePath, lineNumber, record, headerCampaignId, violations) {
@@ -350,10 +406,17 @@ function checkSummaryAttempts(filePath, parsed, violations) {
   }
   const seen = new Set();
   for (const entry of parsed.attempted) {
-    if (entry?.runId && seen.has(entry.runId)) {
+    if (!isPlainObject(entry) || !isNonEmptyString(entry.runId)) {
+      violations.push(`${filePath}${MSG.SUMMARY_ATTEMPT_MISSING_ID}`);
+      continue;
+    }
+    if (!isNonEmptyString(entry.state)) {
+      violations.push(`${filePath}${MSG.SUMMARY_ATTEMPT_MISSING_STATE}`);
+    }
+    if (seen.has(entry.runId)) {
       violations.push(`${filePath}${MSG.SUMMARY_DUPLICATE_RUN}${entry.runId}`);
     }
-    if (entry?.runId) seen.add(entry.runId);
+    seen.add(entry.runId);
   }
   if (arraySome(parsed.attempted, isAttemptFailed) && parsed.exitCode === ZERO) {
     violations.push(`${filePath}${MSG.SUMMARY_FORGED_EXIT}`);
@@ -450,8 +513,34 @@ export function validateArchiveTextPayload(filePath, kind, text, group, violatio
   return null;
 }
 
-function crossCheckSummaryAgainstRaw(prefix, raw, summary, violations) {
+function hasFailureExplanation(entry) {
+  return isNonEmptyString(entry?.failureCode) ||
+    isNonEmptyString(entry?.error) ||
+    isNonEmptyString(entry?.interruptionReason);
+}
+
+function checkSummaryAttemptAgainstRawAndManifest(prefix, entry, rawByRunId, allowedRunIds,
+  violations) {
+  if (!isNonEmptyString(entry?.runId)) return;
+  if (allowedRunIds && !allowedRunIds.has(entry.runId)) {
+    violations.push(`${prefix}${MSG.SUMMARY_UNKNOWN_MANIFEST_RUN}${entry.runId}`);
+  }
+  const observed = rawByRunId.get(entry.runId);
+  if (entry.state === RUN_STATUS_COMPLETED) {
+    if (!observed || observed.runStatus !== RUN_STATUS_COMPLETED) {
+      violations.push(`${prefix}${MSG.SUMMARY_COMPLETED_WITHOUT_RAW}${entry.runId}`);
+    }
+    return;
+  }
+  if (!observed && !hasFailureExplanation(entry)) {
+    violations.push(`${prefix}${MSG.SUMMARY_UNEXPLAINED_MISSING_RAW}${entry.runId}`);
+  }
+}
+
+function crossCheckSummaryAgainstRaw(prefix, raw, summary, manifest, violations) {
   const attemptsByRunId = new Map(arrayMap(summary.attempted, (entry) => [entry?.runId, entry]));
+  const rawByRunId = new Map(arrayMap(raw.runs, (run) => [run?.runId, run]));
+  const allowedRunIds = manifest ? new Set(manifest.runIds) : null;
   for (const observed of raw.runs) {
     if (!observed.runId) continue;
     const attempt = attemptsByRunId.get(observed.runId);
@@ -463,10 +552,40 @@ function crossCheckSummaryAgainstRaw(prefix, raw, summary, violations) {
         `${prefix}${MSG.SUMMARY_PROMOTES_A}${observed.runId}${MSG.SUMMARY_PROMOTES_B}` +
         `${observed.runStatus}${MSG.SUMMARY_PROMOTES_C}`,
       );
+    } else if (observed.runStatus === RUN_STATUS_COMPLETED &&
+        attempt.state !== RUN_STATUS_COMPLETED) {
+      violations.push(
+        `${prefix}${MSG.SUMMARY_STATUS_MISMATCH_A}${String(attempt.state)}` +
+        `${MSG.SUMMARY_STATUS_MISMATCH_B}${observed.runStatus}${MSG.CLOSE_PAREN}`,
+      );
     }
     if (observed.runStatus !== RUN_STATUS_COMPLETED && summary.exitCode === ZERO) {
       violations.push(`${prefix}${MSG.SUMMARY_RAW_FAILED_EXIT}${observed.runId}`);
     }
+  }
+  for (const entry of summary.attempted) {
+    checkSummaryAttemptAgainstRawAndManifest(prefix, entry, rawByRunId, allowedRunIds, violations);
+  }
+}
+
+function checkRawRunProductAgainstManifest(prefix, manifest, run, violations) {
+  if (manifest.declaredCommit && run.declaredCommit &&
+      run.declaredCommit !== manifest.declaredCommit) {
+    violations.push(`${prefix}${MSG.RUN_COMMIT_PLAN_MISMATCH} (${run.runId})`);
+  }
+  if (manifest.declaredCommit && run.harnessCommit &&
+      run.harnessCommit !== manifest.declaredCommit) {
+    violations.push(`${prefix}${MSG.RUN_HARNESS_PLAN_MISMATCH} (${run.runId})`);
+  }
+  if (!manifest.sourceFingerprintExpected) return;
+  if (run.sourceFingerprintExpected &&
+      run.sourceFingerprintExpected !== manifest.sourceFingerprintExpected) {
+    violations.push(`${prefix}${MSG.RUN_FP_EXPECTED_MISMATCH} (${run.runId})`);
+  }
+  const bootedMismatch = run.sourceFingerprintBooted !== manifest.sourceFingerprintExpected;
+  if ((run.runStatus === RUN_STATUS_COMPLETED || run.sourceFingerprintBooted !== null) &&
+      bootedMismatch) {
+    violations.push(`${prefix}${MSG.RUN_FP_BOOTED_MISMATCH} (${run.runId})`);
   }
 }
 
@@ -476,6 +595,7 @@ function crossCheckRawAgainstManifest(prefix, manifest, raw, violations) {
     if (run.runId && !allowedRunIds.has(run.runId)) {
       violations.push(`${prefix}${MSG.RAW_UNKNOWN_RUN_A}${run.runId}${MSG.RAW_UNKNOWN_RUN_B}`);
     }
+    checkRawRunProductAgainstManifest(prefix, manifest, run, violations);
   }
 }
 
@@ -491,8 +611,8 @@ function collectGroupFieldSet(group, field) {
 
 /**
  * Cross-check core bundle completeness, campaign IDs, manifest digests,
- * failure preservation and run-ID membership across all files sharing a
- * research archive prefix.
+ * product identity/fingerprint seals, failure preservation, and two-way
+ * run-ID reconciliation across all files sharing a research archive prefix.
  * @param {string} prefix
  * @param {Object} group
  * @param {string[]} violations
@@ -512,7 +632,7 @@ export function crossCheckPrefixGroup(prefix, group, violations) {
     violations.push(`${prefix}${MSG.DIGEST_MISMATCH}`);
   }
   if (group.raw && group.summary) {
-    crossCheckSummaryAgainstRaw(prefix, group.raw, group.summary, violations);
+    crossCheckSummaryAgainstRaw(prefix, group.raw, group.summary, group.manifest, violations);
   }
   if (group.manifest && group.raw) {
     crossCheckRawAgainstManifest(prefix, group.manifest, group.raw, violations);

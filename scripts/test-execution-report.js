@@ -51,6 +51,9 @@ import {
   nonRetryableFailedFiles, normalizeAttemptRecord, reindexAttempts,
   retriedPassAdmissionProblems,
 } from './test-retry-policy.js';
+import {
+  collectInvocationResults, deriveIndependentInvocationPlan, formatInvocationLabel,
+} from './test-execution-invocation-plan.js';
 import {qualificationStructureProblems} from './release-proof-obligations.js';
 
 const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
@@ -107,6 +110,7 @@ const EXECUTION_PROBLEM = Object.freeze({
   RUN_FAILED: 'execution-report-run-failed',
   RUN_TRUNCATED: 'execution-report-run-truncated',
   RUN_OTHER_CHECKOUT: 'execution-report-run-other-checkout',
+  INVOCATION_IDENTITY_MISMATCH: 'execution-report-invocation-identity-mismatch',
   PLANNED_FILE_FAILED: 'execution-report-planned-file-failed',
   PLANNED_FILE_NOT_EXECUTED: 'execution-report-planned-file-not-executed',
   ZERO_ASSERTION_PASS: 'execution-report-zero-assertion-pass',
@@ -221,6 +225,7 @@ function sectionFields(section, run) {
     return {
       checkout: section.checkout ?? null, argv: section.argv ?? [],
       planned: section.planned ?? [], envelope: section.envelope ?? null,
+      ...(section.invocationContext ? {invocationContext: section.invocationContext} : {}),
     };
   }
   if (section.kind === SECTION_KIND.FILE) {
@@ -455,33 +460,24 @@ function mergedResult(file, results, continued = [], keepEarlierAttempts = true)
     {...merged, clearedBy: CLEARED_BY_CONTINUATION} : merged;
 }
 
-function sidedResults(runs, continuation, inSubject) {
-  const collected = new Map();
-  for (const run of runs) {
-    const subject = inSubject(run);
-    const side = subject && continuation.active && continuation.runIds.has(run?.runId) ?
-      CONTINUATION_SIDE.LATER : CONTINUATION_SIDE.EARLIER;
-    for (const result of settledResultsOf(run)) {
-      // A run outside the subject checkout never credits a passing result; only
-      // negative verdicts surface so dirty/foreign failures remain diagnosed.
-      if (!subject && result?.ok === true && Number(result?.assertions) > 0) continue;
-      const held = collected.get(result?.file) || {earlier: [], later: []};
-      held[side].push(result);
-      collected.set(result?.file, held);
-    }
-  }
-  return collected;
-}
-
-function resultsByFile(runs, continuation, inSubject) {
+function resolvedInvocationResults(runs, sha, continuation, inSubject) {
+  const collected = collectInvocationResults({
+    runs, sha, continuation, inSubject, settledResultsOf,
+    laterSide: CONTINUATION_SIDE.LATER, earlierSide: CONTINUATION_SIDE.EARLIER,
+    mismatchCode: EXECUTION_PROBLEM.INVOCATION_IDENTITY_MISMATCH, merge: mergedResult,
+  });
   if (continuation.active && continuation.delta) {
-    return deltaMergedEntries(runs, continuation, inSubject, mergedResult);
+    return {
+      byInvocation: collected.byInvocation,
+      byFile: deltaMergedEntries(runs, continuation, inSubject, mergedResult),
+      identityProblems: collected.identityProblems,
+    };
   }
-  const byFile = new Map();
-  for (const [file, {earlier, later}] of sidedResults(runs, continuation, inSubject)) {
-    byFile.set(file, mergedResult(file, earlier, later));
-  }
-  return byFile;
+  return {
+    byInvocation: collected.byInvocation,
+    byFile: null,
+    identityProblems: collected.identityProblems,
+  };
 }
 
 // --- continuation (execution-obligation-continuation) ----------------------
@@ -495,13 +491,13 @@ function outstandingObligations(report, {sha}) {
     const rounds = Array.isArray(report.deltaContinuation.rounds) ?
       report.deltaContinuation.rounds : [];
     return outstandingOfRuns({
-      planned: report.deltaContinuation.executedFiles, runs: report.runs,
+      planned: report.deltaContinuation.executedFiles, runs: report.runs, sha,
       inSubject: inSubjectCheckout(sha),
       automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true}),
     });
   }
   return outstandingOfRuns({
-    planned: report.planned, runs: report.runs,
+    planned: report.planned, runs: report.runs, sha,
     inSubject: inSubjectCheckout(sha), automatic: automaticRunIds(report.continuation),
   });
 }
@@ -535,14 +531,6 @@ function continuationPlan(report, {sha, tree, planned, allowDelta = false, root 
   };
 }
 
-function startedFiles(runs) {
-  const files = new Set();
-  for (const run of runs) {
-    for (const file of isList(run?.planned) ? run.planned : []) files.add(file);
-  }
-  return files;
-}
-
 // Green, yet some attempt in some run was not: a pass that needed a retry.
 function retriedPass(result) {
   return result.ok === true && result.attempts.some((attempt) => attempt?.ok !== true);
@@ -552,15 +540,16 @@ function qualificationOf(result) {
   return {
     file: result.file,
     attempts: result.attempts.map((attempt) => ({...attempt})),
+    ...(result.invocation ? {invocation: result.invocation} : {}),
     ...(result.clearedBy === undefined ? {} : {clearedBy: result.clearedBy}),
   };
 }
 
-function fileProblems(result, file, policy, qualification, retryOptions = {}) {
-  if (!result) return [problem(EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED, file)];
-  if (result.ok !== true) return [problem(EXECUTION_PROBLEM.PLANNED_FILE_FAILED, file)];
+function fileProblems(result, label, policy, qualification, retryOptions = {}) {
+  if (!result) return [problem(EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED, label)];
+  if (result.ok !== true) return [problem(EXECUTION_PROBLEM.PLANNED_FILE_FAILED, label)];
   if (!(Number(result.assertions) > 0)) {
-    return [problem(EXECUTION_PROBLEM.ZERO_ASSERTION_PASS, file)];
+    return [problem(EXECUTION_PROBLEM.ZERO_ASSERTION_PASS, label)];
   }
   if (!retriedPass(result)) return [];
   if (policy === RETRY_POLICY.ADMIT_QUALIFIED) {
@@ -575,21 +564,28 @@ function fileProblems(result, file, policy, qualification, retryOptions = {}) {
     qualification.push(qualificationOf(result));
     return [];
   }
-  return [problem(EXECUTION_PROBLEM.PASSED_ON_RETRY, file)];
+  return [problem(EXECUTION_PROBLEM.PASSED_ON_RETRY, label)];
 }
 
-function corpusProblems(report, policy, requiredFiles, continuation, inSubject, retryOptions = {}) {
-  const byFile = resultsByFile(report.runs, continuation, inSubject);
-  const planned = new Set(report.planned);
-  const required = new Set(requiredFiles ?? []);
-  const files = continuation.active && continuation.delta ?
-    new Set([...planned, ...required]) :
-    new Set([...planned, ...startedFiles(report.runs), ...required]);
-  const problems = [];
+function corpusProblems(report, {
+  sha, policy, requiredFiles, requiredInvocations, continuation, inSubject, retryOptions = {},
+}) {
+  const resolved = resolvedInvocationResults(report.runs, sha, continuation, inSubject);
+  const plan = deriveIndependentInvocationPlan({
+    report, sha, requiredFiles, requiredInvocations,
+    includeStartedRuns: !(continuation.active && continuation.delta),
+  });
+  const problems = [...resolved.identityProblems];
   const qualification = [];
-  for (const file of [...files].sort()) {
-    const result = required.has(file) && !planned.has(file) ? undefined : byFile.get(file);
-    problems.push(...fileProblems(result, file, policy, qualification, retryOptions));
+  for (const obligation of plan.obligations) {
+    const {identity} = obligation;
+    const rawResult = resolved.byFile !== null ?
+      resolved.byFile.get(identity.file) :
+      resolved.byInvocation.get(identity.invocationId);
+    const result = obligation.required && !obligation.planned ? undefined : rawResult;
+    problems.push(...fileProblems(
+      result, formatInvocationLabel(identity), policy, qualification, retryOptions,
+    ));
   }
   const inRunRetriedCount = qualification.filter((entry) =>
     entry.clearedBy !== CLEARED_BY_CONTINUATION).length;
@@ -598,18 +594,19 @@ function corpusProblems(report, policy, requiredFiles, continuation, inSubject, 
     problems.push(problem(EXECUTION_PROBLEM.RETRY_BUDGET_EXCEEDED,
       `${inRunRetriedCount} in-run retried files > ${AUTOMATIC_RERUN_MAX_FILES}`));
   }
-  return {problems, qualification};
+  return {problems, qualification, plan, resolved};
 }
 
-function summaryOf(report, qualification, continuation, inSubject) {
-  const byFile = resultsByFile(report.runs, continuation, inSubject);
+function summaryOf(report, corpus, continuation) {
+  const executedMap = corpus.resolved.byFile ?? corpus.resolved.byInvocation;
   let assertions = 0;
-  for (const result of byFile.values()) assertions += Number(result?.assertions) || 0;
+  for (const result of executedMap.values()) assertions += Number(result?.assertions) || 0;
   return {
-    planned: report.planned.length,
-    executed: byFile.size,
+    planned: corpus.plan.plannedCount,
+    executed: executedMap.size,
     assertions,
     runs: report.runs.length,
+    invocationLevel: corpus.plan.level,
     commands: report.commands.filter((command) => !continuation.forgivenCommands.has(command))
       .map((command) => ({
         label: command.label,
@@ -618,13 +615,14 @@ function summaryOf(report, qualification, continuation, inSubject) {
         ...(Array.isArray(command.children) ? {children: command.children} : {}),
       })),
     reusedProofs: report.reusedProofs.map((proof) => ({...proof})),
-    passedOnRetry: qualification.length,
+    passedOnRetry: corpus.qualification.length,
   };
 }
 
 function executionReportProblems(report, {sha, tree, identity = null,
-  retryPolicy = RETRY_POLICY.REFUSE, requiredFiles = [], allowDelta = false,
-  allowPlacement = false, requireClean = true, root = undefined, dispositions = null} = {}) {
+  retryPolicy = RETRY_POLICY.REFUSE, requiredFiles = [], requiredInvocations = [],
+  allowDelta = false, allowPlacement = false, requireClean = true,
+  root = undefined, dispositions = null} = {}) {
   const shape = shapeProblems(report);
   if (shape.length > 0) return {problems: shape, qualification: [], summary: null};
   const inSubject = inSubjectCheckout(sha, tree, requireClean);
@@ -633,8 +631,12 @@ function executionReportProblems(report, {sha, tree, identity = null,
     report.continuation.rounds.filter(
       (round) => round?.trigger === CONTINUATION_TRIGGER.EXPLICIT,
     ).length : 0;
-  const corpus = corpusProblems(report, retryPolicy, requiredFiles, continuation, inSubject,
-    {root, dispositions, maxFailedAttempts: AUTOMATIC_RERUNS_PER_FILE + explicitRounds});
+  const corpus = corpusProblems(report, {
+    sha, policy: retryPolicy, requiredFiles, requiredInvocations, continuation, inSubject,
+    retryOptions: {
+      root, dispositions, maxFailedAttempts: AUTOMATIC_RERUNS_PER_FILE + explicitRounds,
+    },
+  });
   return {
     problems: [
       ...candidateProblems(report.candidate, {sha, tree, identity, requireClean}),
@@ -644,7 +646,7 @@ function executionReportProblems(report, {sha, tree, identity = null,
       ...corpus.problems,
     ],
     qualification: corpus.qualification,
-    summary: summaryOf(report, corpus.qualification, continuation, inSubject),
+    summary: summaryOf(report, corpus, continuation),
   };
 }
 

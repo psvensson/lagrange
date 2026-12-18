@@ -2,6 +2,7 @@
 // report owner (scripts/test-execution-report.js), for the tests that record
 // receipts through the proof authority. A falsifier breaks one thing in a
 // copy of it.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {describeCandidate} from '../../scripts/proof-authority.js';
@@ -16,6 +17,11 @@ export const REPORT_FILE_B = 'test/b.test.js';
 export const REPORT_FILE_C = 'test/c.test.js';
 export const FIRST_FAILURE = 'test process received SIGKILL';
 
+const TINY_GOLDEN_GUARD_PATH = 'scripts/checks/run-golden-capability-guard-scenarios.js';
+const DEFAULT_OWNER_DEBT_OUTPUT = 'test-output/analysis/owner-debt-live-inventory.json';
+const FIXTURE_GUARD_REPORT_PATH =
+  'test-output/reports/golden-capability-guard-scenarios-fixture.report.json';
+
 export const TINY_RELEASE_TAIL_MANIFEST = Object.freeze({
   schemaVersion: 1,
   id: 'release-hardening-tail',
@@ -24,7 +30,7 @@ export const TINY_RELEASE_TAIL_MANIFEST = Object.freeze({
     {
       id: 'focused-contracts',
       executable: 'node',
-      argv: ['scripts/run-test-files.js', '--jobs=1'],
+      argv: ['scripts/run-test-files.js', '--jobs=1', REPORT_FILE_B],
       timeoutMs: 60000,
       acceptableExitCodes: [0],
       requiredArtifact: {
@@ -57,19 +63,177 @@ export const TINY_RELEASE_TAIL_MANIFEST = Object.freeze({
   ],
 });
 
-const TINY_GOLDEN_GUARD_PATH = 'scripts/checks/run-golden-capability-guard-scenarios.js';
+function sha256(bytesOrText) {
+  return createHash('sha256').update(bytesOrText).digest('hex');
+}
+
+function writeJson(filePath, payload) {
+  fs.mkdirSync(path.dirname(filePath), {recursive: true});
+  const text = `${JSON.stringify(payload, null, 2)}\n`;
+  fs.writeFileSync(filePath, text, 'utf8');
+  return sha256(text);
+}
+
+function extractArgvTestFiles(argv) {
+  return (Array.isArray(argv) ? argv : []).filter(
+    (entry) => typeof entry === 'string' && entry.startsWith('test/') && entry.endsWith('.test.js'),
+  );
+}
+
+function extractOwnerDebtOutput(argv) {
+  const list = Array.isArray(argv) ? argv : [];
+  const idx = list.indexOf('--output');
+  return idx >= 0 && typeof list[idx + 1] === 'string' ? list[idx + 1] : DEFAULT_OWNER_DEBT_OUTPUT;
+}
+
+function extractGuardFilesOnDisk(repoRoot) {
+  const guardFile = path.join(repoRoot, TINY_GOLDEN_GUARD_PATH);
+  if (!fs.existsSync(guardFile)) return [REPORT_FILE_A];
+  const source = fs.readFileSync(guardFile, 'utf8');
+  const files = new Set();
+  for (const match of source.matchAll(/['"](test\/[^'"]+\.test\.js)['"]/gu)) {
+    files.add(match[1]);
+  }
+  return files.size > 0 ? [...files].sort() : [REPORT_FILE_A];
+}
 
 export function writeTinyReleaseTailManifest(repoRoot, manifest = TINY_RELEASE_TAIL_MANIFEST,
-  {withGoldenGuard = true} = {}) {
+  {withGoldenGuard = true, goldenGuardFiles = [REPORT_FILE_A]} = {}) {
   const full = path.join(repoRoot, RELEASE_TAIL_MANIFEST_PATH);
   fs.mkdirSync(path.dirname(full), {recursive: true});
   fs.writeFileSync(full, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   if (withGoldenGuard) {
     const guardFile = path.join(repoRoot, TINY_GOLDEN_GUARD_PATH);
     fs.mkdirSync(path.dirname(guardFile), {recursive: true});
-    fs.writeFileSync(guardFile, `export const SCENARIOS = {smoke: ['${REPORT_FILE_A}']};\n`, 'utf8');
+    fs.writeFileSync(
+      guardFile,
+      `export const SCENARIOS = {smoke: ${JSON.stringify(goldenGuardFiles)}};\n`,
+      'utf8',
+    );
   }
   return full;
+}
+
+export function passingResult(file, assertions = 3) {
+  return {file, ok: true, assertions,
+    attempts: [{attempt: 1, ok: true, assertions, reasons: []}]};
+}
+
+function materializeFocusedCommand(cmd, argv, {sha, tree}) {
+  const focused = extractArgvTestFiles(argv);
+  const stdout = `${focused.map((f) => `ok ${f} (3 assertions, 5ms)`).join('\n')}\n` +
+    `# test-files total=${focused.length} pass=${focused.length} fail=0 ` +
+    `assertions=${focused.length * 3}\n`;
+  const run = focused.length > 0 ? {
+    runId: `tail-${cmd.id}`,
+    complete: true,
+    checkout: {head: sha, tree, clean: true},
+    argv: ['--jobs=1', ...focused],
+    planned: [...focused],
+    results: focused.map((file) => passingResult(file)),
+    exitStatus: 0,
+  } : null;
+  return {stdout, run};
+}
+
+function materializeOwnerDebtCommand(cwd, argv) {
+  const summary = {totalFiles: 2, totalSignals: 0, totalScore: 0};
+  if (argv.includes('--verify-import-graph') || argv.includes('--refresh-import-graph-only')) {
+    return {stdout: `${JSON.stringify({ok: true, snapshotDigest: 'a'.repeat(64)})}\n`, run: null};
+  }
+  const outputPath = extractOwnerDebtOutput(argv);
+  writeJson(path.join(cwd, outputPath), {schemaVersion: 1, summary});
+  return {stdout: `${path.join(cwd, outputPath)}\n${JSON.stringify(summary)}\n`, run: null};
+}
+
+function materializeGoldenGuardCommand(cwd, cmd, guardFiles, {sha, tree, nowIso}) {
+  const guardTests = guardFiles.map((file) => ({
+    file, passed: true, assertions: 3, assertionsPassed: 3, elapsedMs: 5,
+    status: 0, signal: null, timeout: null, firstFailureLine: null, reasons: [],
+  }));
+  writeJson(path.join(cwd, FIXTURE_GUARD_REPORT_PATH), {
+    timestamp: nowIso,
+    scenario: 'golden-capability-guard-scenario-gate-wiring',
+    producer: 'guard-test-scenario-runner',
+    fidelity: 'deterministic-guard',
+    summary: {total: guardTests.length, passed: guardTests.length, failed: 0},
+    optimizationSummary: {totalPriorityItems: 0},
+    standardSummary: {
+      scenarios: [{
+        scenario: 'golden-capability-guard-scenario-gate-wiring',
+        passed: true,
+        current: {passed: true, verdict: 'PASS'},
+        detail: {guardTests},
+      }],
+    },
+  });
+  const stdout = 'golden-capability-guard-scenario-gate-wiring: PASS — ' +
+    `${guardFiles.length}/${guardFiles.length} guard files green\n` +
+    `report: ${FIXTURE_GUARD_REPORT_PATH}\n`;
+  const run = guardFiles.length > 0 ? {
+    runId: `tail-${cmd.id}`,
+    complete: true,
+    checkout: {head: sha, tree, clean: true},
+    argv: [...guardFiles],
+    planned: [...guardFiles],
+    results: guardFiles.map((file) => passingResult(file)),
+    exitStatus: 0,
+  } : null;
+  return {stdout, run};
+}
+
+function materializeSingleTailCommand(cwd, cmd, guardFiles, ctx) {
+  const argv = Array.isArray(cmd.argv) ? [...cmd.argv] : [];
+  let produced = {stdout: '', run: null};
+  if (argv.includes('scripts/run-test-files.js')) {
+    produced = materializeFocusedCommand(cmd, argv, ctx);
+  } else if (argv.includes('scripts/generate-global-owner-debt-inventory.js')) {
+    produced = materializeOwnerDebtCommand(cwd, argv);
+  } else if (argv.includes(TINY_GOLDEN_GUARD_PATH)) {
+    produced = materializeGoldenGuardCommand(cwd, cmd, guardFiles, ctx);
+  }
+  const artifactPath = cmd.requiredArtifact?.path ?? null;
+  const artifactDigest = artifactPath ? writeJson(path.join(cwd, artifactPath), {
+    schemaVersion: 1, commandId: cmd.id, startedAt: ctx.nowIso, finishedAt: ctx.nowIso,
+    checkout: {head: ctx.sha, tree: ctx.tree, clean: true},
+    executable: cmd.executable, argv, exitCode: 0, signal: null, error: null,
+    stdout: produced.stdout, stderr: '',
+  }) : null;
+  return {
+    child: {
+      id: cmd.id, argv: [cmd.executable, ...argv], exitStatus: 0, status: 'PASS',
+      artifactPath, artifactDigest,
+    },
+    run: produced.run,
+  };
+}
+
+/**
+ * Materialize genuine candidate-bound release-tail child artifacts, producer
+ * outputs (owner-debt inventory & golden-guard scenario report), and tail
+ * runner execution sections on disk under `cwd`. Returns real recomputed
+ * SHA-256 child records plus matching tail runs (zero corpus re-execution).
+ * @param {string} cwd
+ * @param {{sha: string, tree: string, manifest?: Object,
+ *   goldenGuardFiles?: string[]|null}} options
+ * @return {{children: Array<Object>, tailRuns: Array<Object>}}
+ */
+export function writeValidReleaseTailArtifacts(cwd, {
+  sha,
+  tree,
+  manifest = TINY_RELEASE_TAIL_MANIFEST,
+  goldenGuardFiles = null,
+}) {
+  const guardFiles = goldenGuardFiles ?? extractGuardFilesOnDisk(cwd);
+  const ctx = {sha, tree, nowIso: '2026-12-18T12:00:00.000Z'};
+  const children = [];
+  const tailRuns = [];
+  for (const cmd of manifest.commands) {
+    const entry = materializeSingleTailCommand(cwd, cmd, guardFiles, ctx);
+    children.push(entry.child);
+    if (entry.run) tailRuns.push(entry.run);
+  }
+  return {children, tailRuns};
 }
 
 function validReleaseTailChildren(manifest = TINY_RELEASE_TAIL_MANIFEST) {
@@ -86,6 +250,7 @@ function validReleaseTailChildren(manifest = TINY_RELEASE_TAIL_MANIFEST) {
 export function validReleaseCommands({
   mode = RELEASE_MODE_FULL,
   manifest = TINY_RELEASE_TAIL_MANIFEST,
+  tailChildren = null,
 } = {}) {
   const commands = [
     {label: RELEASE_COMMAND_LABEL.STATIC, argv: ['npm', 'run', 'test:static'], exitStatus: 0},
@@ -115,15 +280,10 @@ export function validReleaseCommands({
         '--manifest', RELEASE_TAIL_MANIFEST_PATH,
       ],
       exitStatus: 0,
-      children: validReleaseTailChildren(manifest),
+      children: tailChildren ?? validReleaseTailChildren(manifest),
     },
   );
   return commands;
-}
-
-export function passingResult(file, assertions = 3) {
-  return {file, ok: true, assertions,
-    attempts: [{attempt: 1, ok: true, assertions, reasons: []}]};
 }
 
 /**
@@ -143,16 +303,13 @@ export function validExecutionReport({sha, tree, identity = null}) {
   });
 }
 
-export function validReleaseExecutionReport({
-  sha,
-  tree,
-  identity = null,
-  mode = RELEASE_MODE_FULL,
-  files = mode === RELEASE_MODE_EXACT_CORPUS ? [] : [REPORT_FILE_A, REPORT_FILE_B],
-  reusedProofs = [],
-  manifest = TINY_RELEASE_TAIL_MANIFEST,
-}) {
-  const runs = files.length > 0 ? [{
+function defaultReleaseFiles(mode) {
+  return mode === RELEASE_MODE_EXACT_CORPUS ? [] : [REPORT_FILE_A, REPORT_FILE_B];
+}
+
+function buildBaseCorpusRuns(files, sha, tree) {
+  if (files.length === 0) return [];
+  return [{
     runId: 'run-1',
     complete: true,
     checkout: {head: sha, tree, clean: true},
@@ -160,14 +317,32 @@ export function validReleaseExecutionReport({
     planned: [...files],
     results: files.map((file) => passingResult(file)),
     exitStatus: 0,
-  }] : [];
+  }];
+}
+
+function resolveReleaseTailForReport(options, manifest) {
+  const repoDir = options.cwd ?? options.source ?? null;
+  if (!repoDir) return {children: null, tailRuns: []};
+  return writeValidReleaseTailArtifacts(repoDir, {
+    sha: options.sha, tree: options.tree, manifest,
+    goldenGuardFiles: options.goldenGuardFiles ?? null,
+  });
+}
+
+export function validReleaseExecutionReport(options) {
+  const mode = options.mode ?? RELEASE_MODE_FULL;
+  const manifest = options.manifest ?? TINY_RELEASE_TAIL_MANIFEST;
+  const files = options.files ?? defaultReleaseFiles(mode);
+  const tail = resolveReleaseTailForReport(options, manifest);
   return buildExecutionReport({
-    candidate: {sha, tree, clean: true, identity},
+    candidate: {
+      sha: options.sha, tree: options.tree, clean: true, identity: options.identity ?? null,
+    },
     producer: {kind: 'test-fixture', id: 'release-report-run'},
-    commands: validReleaseCommands({mode, manifest}),
+    commands: validReleaseCommands({mode, manifest, tailChildren: tail.children}),
     planned: [...files],
-    reusedProofs,
-    runs,
+    reusedProofs: options.reusedProofs ?? [],
+    runs: [...buildBaseCorpusRuns(files, options.sha, options.tree), ...tail.tailRuns],
   });
 }
 
@@ -181,7 +356,7 @@ export function validReleaseExecutionReport({
 export function checkoutExecutionReport(cwd, options = {}) {
   const candidate = describeCandidate({cwd});
   if (options.release !== false) {
-    return validReleaseExecutionReport({...candidate, ...options});
+    return validReleaseExecutionReport({...candidate, cwd, ...options});
   }
   return validExecutionReport(candidate);
 }

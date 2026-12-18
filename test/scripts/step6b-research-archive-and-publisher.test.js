@@ -164,6 +164,36 @@ test('valid append-only research archive (completed and failed runs) admits clea
   });
   assert.equal(admittedFailed.verdict, RESEARCH_ARCHIVE_VERDICT.ADMITTED);
   assert.equal(admittedFailed.productProofMinted, false);
+
+  // Explicitly explained failed/interrupted attempt absent from raw observations
+  // (e.g. formation abort before raw run record emission) is preserved honestly.
+  const explainedFiles = validResearchArchiveFiles({
+    prefix: `${RESEARCH_PREFIX}-interrupted`,
+    campaignId: 'lg-b-579cd83a7-261218030303',
+  });
+  const manKey = `${RESEARCH_PREFIX}-interrupted-manifest.json`;
+  const rawKey = `${RESEARCH_PREFIX}-interrupted-raw-observations.ndjson`;
+  const sumKey = `${RESEARCH_PREFIX}-interrupted-summary.json`;
+  const man = JSON.parse(explainedFiles[manKey]);
+  delete man.manifestDigest;
+  const abortedRunId = 'lg-b-579cd83a7-261218030303-r002';
+  man.runs.push({runId: abortedRunId, scenario: 'scenarioB'});
+  const newDigest = canonicalJsonDigest(man);
+  man.manifestDigest = newDigest;
+  const [hdr, okRun] = explainedFiles[rawKey].trim().split('\n');
+  const parsedHdr = {...JSON.parse(hdr), manifestDigest: newDigest, manifest: man};
+  const sum = JSON.parse(explainedFiles[sumKey]);
+  sum.manifestDigest = newDigest;
+  sum.exitCode = 1;
+  sum.attempted.push({runId: abortedRunId, state: 'failed', failureCode: 'FORMATION_TIMEOUT'});
+  explainedFiles[manKey] = `${JSON.stringify(man, null, 2)}\n`;
+  explainedFiles[rawKey] = `${JSON.stringify(parsedHdr)}\n${okRun}\n`;
+  explainedFiles[sumKey] = `${JSON.stringify(sum, null, 2)}\n`;
+  const explainedHead = commitFiles(dir, explainedFiles, 'explained failed attempt');
+  const admittedExplained = classifyAndValidateResearchArchivePush({
+    root: dir, base: failedHead, head: explainedHead,
+  });
+  assert.equal(admittedExplained.verdict, RESEARCH_ARCHIVE_VERDICT.ADMITTED);
 });
 
 test('research archive validator refuses overwritten history, deletions, renames, symlinks, modes, secrets, and forged claims', (t) => {
@@ -277,6 +307,122 @@ test('research archive validator refuses overwritten history, deletions, renames
         [`${RESEARCH_PREFIX}-storage-breakdown.json`]: validResearchArchiveFiles()[`${RESEARCH_PREFIX}-storage-breakdown.json`],
       }, 'readd in c2');
       return {base: first, head, pattern: /status D forbidden|already exists at base/u};
+    }],
+    ['raw declaredCommit diverges from sealed manifest plan', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const rawKey = `${RESEARCH_PREFIX}-raw-observations.ndjson`;
+      const [hdr, okRun] = files[rawKey].trim().split('\n');
+      const parsedRun = JSON.parse(okRun);
+      parsedRun.product.declaredCommit = 'f'.repeat(40);
+      files[rawKey] = `${hdr}\n${JSON.stringify(parsedRun)}\n`;
+      return {
+        base,
+        head: commitFiles(dir, files, 'forged raw declaredCommit'),
+        pattern: /product\.declaredCommit does not match sealed manifest plan/u,
+      };
+    }],
+    ['raw sourceFingerprintBooted diverges from sealed manifest plan', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const rawKey = `${RESEARCH_PREFIX}-raw-observations.ndjson`;
+      const [hdr, okRun] = files[rawKey].trim().split('\n');
+      const parsedRun = JSON.parse(okRun);
+      parsedRun.product.sourceFingerprintBooted = 'deadbeefcafebabe';
+      files[rawKey] = `${hdr}\n${JSON.stringify(parsedRun)}\n`;
+      return {
+        base,
+        head: commitFiles(dir, files, 'forged raw booted fingerprint'),
+        pattern: /sourceFingerprintBooted does not match sealed manifest plan/u,
+      };
+    }],
+    ['summary adds phantom completed attempt absent from manifest and raw', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const sumKey = `${RESEARCH_PREFIX}-summary.json`;
+      const sum = JSON.parse(files[sumKey]);
+      sum.attempted.push({
+        runId: `${DEFAULT_ARCHIVE_OPTS.campaignId}-r999`,
+        state: 'completed',
+        failureCode: null,
+      });
+      files[sumKey] = `${JSON.stringify(sum, null, 2)}\n`;
+      return {
+        base,
+        head: commitFiles(dir, files, 'phantom completed attempt'),
+        pattern: /summary attempted runId absent from manifest|summary completed runId has no matching completed raw observation/u,
+      };
+    }],
+    ['summary completed attempt listed in manifest but missing from raw observations', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const manKey = `${RESEARCH_PREFIX}-manifest.json`;
+      const rawKey = `${RESEARCH_PREFIX}-raw-observations.ndjson`;
+      const sumKey = `${RESEARCH_PREFIX}-summary.json`;
+      const man = JSON.parse(files[manKey]);
+      delete man.manifestDigest;
+      const run2 = `${DEFAULT_ARCHIVE_OPTS.campaignId}-r002`;
+      man.runs.push({runId: run2, scenario: 'scenarioB'});
+      const newDigest = canonicalJsonDigest(man);
+      man.manifestDigest = newDigest;
+      const [hdr, okRun] = files[rawKey].trim().split('\n');
+      const parsedHdr = {...JSON.parse(hdr), manifestDigest: newDigest, manifest: man};
+      const sum = JSON.parse(files[sumKey]);
+      sum.manifestDigest = newDigest;
+      sum.attempted.push({runId: run2, state: 'completed', failureCode: null});
+      files[manKey] = `${JSON.stringify(man, null, 2)}\n`;
+      files[rawKey] = `${JSON.stringify(parsedHdr)}\n${okRun}\n`;
+      files[sumKey] = `${JSON.stringify(sum, null, 2)}\n`;
+      return {
+        base,
+        head: commitFiles(dir, files, 'missing raw for completed attempt'),
+        pattern: /summary completed runId has no matching completed raw observation/u,
+      };
+    }],
+    ['duplicate runId in manifest runs', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const manKey = `${RESEARCH_PREFIX}-manifest.json`;
+      const rawKey = `${RESEARCH_PREFIX}-raw-observations.ndjson`;
+      const sumKey = `${RESEARCH_PREFIX}-summary.json`;
+      const man = JSON.parse(files[manKey]);
+      delete man.manifestDigest;
+      man.runs.push({...man.runs[0]});
+      const newDigest = canonicalJsonDigest(man);
+      man.manifestDigest = newDigest;
+      const [hdr, okRun] = files[rawKey].trim().split('\n');
+      const parsedHdr = {...JSON.parse(hdr), manifestDigest: newDigest, manifest: man};
+      const sum = JSON.parse(files[sumKey]);
+      sum.manifestDigest = newDigest;
+      files[manKey] = `${JSON.stringify(man, null, 2)}\n`;
+      files[rawKey] = `${JSON.stringify(parsedHdr)}\n${okRun}\n`;
+      files[sumKey] = `${JSON.stringify(sum, null, 2)}\n`;
+      return {
+        base,
+        head: commitFiles(dir, files, 'duplicate manifest runId'),
+        pattern: /duplicate runId in manifest runs/u,
+      };
+    }],
+    ['unexplained failed summary attempt without raw observation', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const manKey = `${RESEARCH_PREFIX}-manifest.json`;
+      const rawKey = `${RESEARCH_PREFIX}-raw-observations.ndjson`;
+      const sumKey = `${RESEARCH_PREFIX}-summary.json`;
+      const man = JSON.parse(files[manKey]);
+      delete man.manifestDigest;
+      const run2 = `${DEFAULT_ARCHIVE_OPTS.campaignId}-r002`;
+      man.runs.push({runId: run2, scenario: 'scenarioB'});
+      const newDigest = canonicalJsonDigest(man);
+      man.manifestDigest = newDigest;
+      const [hdr, okRun] = files[rawKey].trim().split('\n');
+      const parsedHdr = {...JSON.parse(hdr), manifestDigest: newDigest, manifest: man};
+      const sum = JSON.parse(files[sumKey]);
+      sum.manifestDigest = newDigest;
+      sum.exitCode = 1;
+      sum.attempted.push({runId: run2, state: 'failed', failureCode: null});
+      files[manKey] = `${JSON.stringify(man, null, 2)}\n`;
+      files[rawKey] = `${JSON.stringify(parsedHdr)}\n${okRun}\n`;
+      files[sumKey] = `${JSON.stringify(sum, null, 2)}\n`;
+      return {
+        base,
+        head: commitFiles(dir, files, 'unexplained failed attempt'),
+        pattern: /lacks failure explanation/u,
+      };
     }],
   ];
 

@@ -15,7 +15,7 @@ import {emitCiExecutionSummary} from '../../scripts/checks/emit-ci-execution-sum
 import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {
-  OUTCOME, PROOF, RESOLUTION, evaluateReceipt,
+  OUTCOME, PROOF, RESOLUTION, buildTagBody, evaluateReceipt,
   proofRef, recordProof, resolveProof,
 } from '../../scripts/proof-authority.js';
 import {computeReleaseProofIdentity} from '../../scripts/release-proof-identity.js';
@@ -23,11 +23,14 @@ import {
   RELEASE_COMMAND_LABEL, RELEASE_MODE_EXACT_CORPUS, RELEASE_MODE_FULL,
   RELEASE_OBLIGATION_PROBLEM, summarizeEffectiveReceiptVerdict,
 } from '../../scripts/release-proof-obligations.js';
+import {RELEASE_TAIL_PROBLEM} from '../../scripts/release-tail-evidence.js';
 import {retryFailedOnce} from '../../scripts/run-test-files.js';
 import {
   EXECUTION_PROBLEM, EXECUTION_SECTIONS_ENV, RETRY_POLICY, buildExecutionReport,
-  continuationPlan, executionReportProblems, readExecutionRuns, writeExecutionReport,
+  continuationPlan, executionReportProblems, outstandingObligations, readExecutionRuns,
+  writeExecutionReport,
 } from '../../scripts/test-execution-report.js';
+import {INVOCATION_PLAN_LEVEL} from '../../scripts/test-execution-invocation-plan.js';
 import {
   FAILURE_CLASS, RETRY_LEDGER_ENV, buildInvocationIdentity, classifyAttemptFailure,
   evaluateRetryEligibility, readRetryLedger, recordRetryLedger,
@@ -38,7 +41,8 @@ import {
 } from '../../scripts/lab/placement-execution-report-relay.js';
 import {
   REPORT_FILE_A, REPORT_FILE_B, TINY_RELEASE_TAIL_MANIFEST,
-  validExecutionReport, validReleaseExecutionReport, writeTinyReleaseTailManifest,
+  passingResult, validExecutionReport, validReleaseExecutionReport,
+  writeTinyReleaseTailManifest,
 } from './execution-report-fixture.js';
 import {HISTORICAL_RECEIPT_TAGS} from './historical-receipt-fixtures.js';
 
@@ -99,16 +103,26 @@ test('2A: invocation identity, blocking assertion retries, disposition scope/exp
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
 
   const id1 = buildInvocationIdentity({
-    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A, parameters: ['--jobs=1'],
+    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A,
+    parameters: ['--jobs=1', REPORT_FILE_A, REPORT_FILE_B],
   });
   const id2 = buildInvocationIdentity({
-    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A, parameters: ['--jobs=1'],
+    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A,
+    parameters: ['--jobs=4', '--stdin', REPORT_FILE_A],
   });
   const id3 = buildInvocationIdentity({
-    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A, parameters: ['--jobs=2'],
+    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A,
+    parameters: ['--filter=alpha'],
   });
-  assert.equal(id1.invocationId, id2.invocationId, 'stable invocation identity must be deterministic');
-  assert.notEqual(id1.invocationId, id3.invocationId, 'parameter change must alter invocation identity');
+  const id4 = buildInvocationIdentity({
+    candidateSha: 'a'.repeat(40), stage: 'cone', file: REPORT_FILE_A, seed: 2,
+  });
+  assert.equal(id1.invocationId, id2.invocationId,
+    'scheduling flags and unrelated batch members must not alter stable invocation identity');
+  assert.notEqual(id1.invocationId, id3.invocationId,
+    'semantic parameter change must alter invocation identity');
+  assert.notEqual(id1.invocationId, id4.invocationId,
+    'seed change must alter invocation identity');
 
   // Failed assertion stays blocking (not retry-eligible) even on non-safety files.
   const assertionFail = {
@@ -621,10 +635,15 @@ test('2A/2C adversarial regressions: real runner->relay immutability, forged fai
       `settled and END result diverged for ${ended.file}`);
   }
 
-  // Real runner sections -> emitCiExecutionSummary must populate non-null diagnostics & redact secrets.
+  // Real runner sections without an execution report -> sections-only diagnostic
+  // must report incomplete (proof unavailable), while still capturing scrubbed first-attempt details.
   const ciSummary = emitCiExecutionSummary({root: repo.source, sectionsPath: sectionsFile});
-  assert.equal(ciSummary.summary.ownResult, 'passed-qualified');
+  assert.equal(ciSummary.summary.proofAvailable, false);
+  assert.equal(ciSummary.summary.ownResult, 'incomplete');
+  assert.equal(ciSummary.summary.effectiveVerdict, 'incomplete');
   assert.equal(ciSummary.summary.passedOnRetry, 1);
+  assert.ok(ciSummary.summary.admissionProblems.some((p) =>
+    p.code === EXECUTION_PROBLEM.REPORT_ABSENT));
   assert.ok(ciSummary.detailsOut && fs.existsSync(ciSummary.detailsOut));
   const ciDetails = JSON.parse(fs.readFileSync(ciSummary.detailsOut, UTF8));
   assert.equal(ciDetails.entries.length, 1);
@@ -783,4 +802,409 @@ test('2A/2C adversarial regressions: real runner->relay immutability, forged fai
   });
   assert.equal(deltaPlan.outcome, 'investigate');
   assert.deepEqual(deltaPlan.blocked, [safetyFile]);
+});
+
+test('Review Item 1: semantic invocation plan counts multi-seed obligations, rejects identity mismatches, handles re-batching, and aligns CI summary verdict', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-item1-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const sha = '1'.repeat(40);
+  const tree = '2'.repeat(40);
+
+  // 1 & 2. Exact multi-seed obligation counting (both present -> 2/2; second missing -> refused).
+  for (const missing of [false, true]) {
+    const report = validExecutionReport({sha, tree});
+    const file = report.planned[0];
+    report.planned = [file, file];
+    report.runs = [1, 2].map((seed) => {
+      const run = structuredClone(report.runs[0]);
+      run.runId = `run-seed-${seed}`;
+      run.planned = [file];
+      run.argv = [`--seed=${seed}`, '--jobs=4', file];
+      run.results = run.results.slice(0, 1);
+      run.results[0].invocation = buildInvocationIdentity({candidateSha: sha, file, seed});
+      if (missing && seed === 2) run.results = [];
+      return run;
+    });
+    const check = executionReportProblems(report, {
+      sha, tree, requiredFiles: report.planned, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+    });
+    assert.equal(check.summary.planned, 2);
+    assert.equal(check.summary.invocationLevel, INVOCATION_PLAN_LEVEL.INVOCATION);
+    if (missing) {
+      assert.equal(check.summary.executed, 1);
+      assert.ok(check.problems.some((p) => p.code === EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED));
+    } else {
+      assert.equal(check.summary.executed, 2);
+      assert.deepEqual(check.problems, []);
+    }
+  }
+
+  // Historical file-level report without result.invocation remains readable and explicitly labelled.
+  const historical = validExecutionReport({sha, tree});
+  const histCheck = executionReportProblems(historical, {
+    sha, tree, requiredFiles: historical.planned, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  assert.deepEqual(histCheck.problems, []);
+  assert.equal(histCheck.summary.invocationLevel, INVOCATION_PLAN_LEVEL.HISTORICAL_FILE);
+
+  // 3. Wrong candidate, stage, seed, and repetition on result while containing checkout is clean.
+  const mismatched = validExecutionReport({sha, tree});
+  mismatched.runs[0].results[0].invocation = buildInvocationIdentity({
+    candidateSha: '9'.repeat(40),
+    stage: 'wrong-stage',
+    file: REPORT_FILE_A,
+    seed: '99',
+    repetition: 3,
+  });
+  const mismatchCheck = executionReportProblems(mismatched, {
+    sha, tree, requiredFiles: mismatched.planned, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  assert.ok(mismatchCheck.problems.some((p) =>
+    p.code === EXECUTION_PROBLEM.INVOCATION_IDENTITY_MISMATCH));
+
+  // Re-batching continuation preserves settled seed=1 without re-executing it, settling only seed=2.
+  const fileA = REPORT_FILE_A;
+  const rebatched = buildExecutionReport({
+    candidate: {sha, tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'rebatch'},
+    commands: [
+      {label: 'cone', argv: ['node'], exitStatus: 1, obligation: 'test-execution', runs: ['s1', 's2']},
+      {label: 'continuation', argv: ['node'], exitStatus: 0, obligation: 'test-execution', runs: ['s2-cont']},
+    ],
+    planned: [fileA, fileA],
+    runs: [
+      {
+        runId: 's1', complete: true, checkout: {head: sha, tree, clean: true},
+        argv: ['--jobs=4', '--seed=1', fileA, REPORT_FILE_B], planned: [fileA], exitStatus: 0,
+        results: [{...passingResult(fileA),
+          invocation: buildInvocationIdentity({candidateSha: sha, file: fileA, seed: 1})}],
+      },
+      {
+        runId: 's2', complete: true, checkout: {head: sha, tree, clean: true},
+        argv: ['--jobs=4', '--seed=2', fileA], planned: [fileA], exitStatus: 1,
+        results: [{
+          file: fileA, ok: false, assertions: 0,
+          invocation: buildInvocationIdentity({candidateSha: sha, file: fileA, seed: 2}),
+          attempts: [{attempt: 1, ok: false, assertions: 0, status: null, signal: 'SIGKILL',
+            reasons: ['test process received SIGKILL']}],
+        }],
+      },
+    ],
+  });
+  const outstanding = outstandingObligations(rebatched, {sha});
+  assert.equal(outstanding.invocations.length, 1);
+  assert.equal(outstanding.invocations[0].seed, '2', 'settled seed=1 must not be re-executed');
+  rebatched.runs.push({
+    runId: 's2-cont', complete: true, checkout: {head: sha, tree, clean: true},
+    argv: ['--jobs=1', '--seed=2', fileA], planned: [fileA], exitStatus: 0,
+    results: [{...passingResult(fileA),
+      invocation: buildInvocationIdentity({candidateSha: sha, file: fileA, seed: 2})}],
+  });
+  rebatched.continuation = {
+    files: [fileA], rounds: [{runs: ['s2-cont'], trigger: 'automatic'}], of: 'e'.repeat(64),
+  };
+  const rebatchCheck = executionReportProblems(rebatched, {
+    sha, tree, requiredFiles: [fileA, fileA], retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  assert.deepEqual(rebatchCheck.problems, []);
+  assert.equal(rebatchCheck.summary.planned, 2);
+  assert.equal(rebatchCheck.summary.executed, 2);
+  assert.equal(rebatchCheck.summary.passedOnRetry, 1);
+
+  // 4. CI summary with only planned file missing must refuse (never say passed).
+  const missingPlannedReport = validExecutionReport({sha, tree});
+  missingPlannedReport.planned = [REPORT_FILE_A];
+  missingPlannedReport.runs[0].planned = [REPORT_FILE_A];
+  missingPlannedReport.runs[0].results = [];
+  const missingPath = path.join(dir, 'missing-planned.json');
+  writeExecutionReport(missingPath, missingPlannedReport);
+  const missingSummary = emitCiExecutionSummary({root: dir, reportPath: missingPath});
+  assert.equal(missingSummary.summary.ownResult, 'failed');
+  assert.equal(missingSummary.summary.effectiveVerdict, 'failed');
+  assert.ok(missingSummary.summary.admissionProblems.some((p) =>
+    p.code === EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED));
+
+  // 5. Protected proof test fails an assertion then passes -> CI summary must refuse & preserve attempt 1.
+  const protectedFile = 'test/scripts/proof-authority.test.js';
+  const protectedReport = buildExecutionReport({
+    candidate: {sha, tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'protected-retry'},
+    commands: [{label: 'cone', argv: ['node'], exitStatus: 0}],
+    planned: [protectedFile],
+    runs: [{
+      runId: 'prot-1', complete: true, checkout: {head: sha, tree, clean: true},
+      argv: [protectedFile], planned: [protectedFile], exitStatus: 0,
+      results: [{
+        file: protectedFile, ok: true, assertions: 5,
+        attempts: [
+          {attempt: 1, ok: false, assertions: 1, status: 1, signal: null,
+            reasons: ['TAP assertions failed (observed test point)'],
+            firstFailureLine: 'not ok 1 - receipt validation broken'},
+          {attempt: 2, ok: true, assertions: 5, reasons: []},
+        ],
+      }],
+    }],
+  });
+  const protectedPath = path.join(dir, 'protected-retry.json');
+  const stepSummaryPath = path.join(dir, 'step-summary.md');
+  writeExecutionReport(protectedPath, protectedReport);
+  const protSummary = emitCiExecutionSummary({
+    root: dir, reportPath: protectedPath, env: {GITHUB_STEP_SUMMARY: stepSummaryPath},
+  });
+  assert.equal(protSummary.summary.ownResult, 'failed');
+  assert.equal(protSummary.summary.effectiveVerdict, 'failed');
+  assert.ok(protSummary.summary.admissionProblems.some((p) =>
+    p.code === EXECUTION_PROBLEM.RETRY_NOT_ADMISSIBLE));
+  assert.equal(protSummary.summary.anyAttemptFailed, true);
+  assert.equal(protSummary.summary.firstFailures.length, 1);
+  const md = fs.readFileSync(stepSummaryPath, UTF8);
+  assert.match(md, /Admission refusals/u);
+  assert.match(md, /First-attempt failures/u);
+
+  // 6. Clean report citing a qualified corpus carries inheritedPassedOnRetry into effectiveVerdict.
+  const cleanCitedPath = path.join(dir, 'clean-cited.json');
+  const cleanCited = validExecutionReport({sha, tree});
+  cleanCited.reusedProofs = [{proofId: PROOF.CORPUS_FULL, objectSha: 'c'.repeat(40)}];
+  writeExecutionReport(cleanCitedPath, cleanCited);
+  const inheritedSummary = emitCiExecutionSummary({
+    root: dir,
+    reportPath: cleanCitedPath,
+    resolveProof: () => ({
+      outcome: OUTCOME.PROVEN,
+      objectSha: 'c'.repeat(40),
+      provenBy: sha,
+      receipt: {
+        subjectSha: sha,
+        execution: {
+          qualification: [{
+            file: REPORT_FILE_A,
+            attempts: [{attempt: 1, ok: false, reasons: ['SIGTERM']}, {attempt: 2, ok: true}],
+          }],
+        },
+      },
+    }),
+  });
+  assert.equal(inheritedSummary.summary.ownResult, 'passed');
+  assert.equal(inheritedSummary.summary.inheritedPassedOnRetry, 1);
+  assert.equal(inheritedSummary.summary.effectiveVerdict, 'passed-qualified');
+});
+
+test('Review Item 2: recording-time verification of candidate-bound release-tail child evidence works across exact-corpus reuse and survives temporary-file cleanup', (t) => {
+  const focusedTests = Array.from({length: 7}, (_, i) => `test/focused-${i + 1}.test.js`);
+  const goldenGuards = Array.from({length: 8}, (_, i) => `test/guard-${i + 1}.test.js`);
+  const fullTailManifest = {
+    schemaVersion: 1,
+    id: 'release-hardening-tail',
+    environment: {inherit: true, set: {FORCE_COLOR: '0'}},
+    commands: [
+      {
+        id: 'focused-contracts',
+        executable: 'node',
+        argv: ['scripts/run-test-files.js', '--jobs=1', ...focusedTests],
+        timeoutMs: 60000,
+        acceptableExitCodes: [0],
+        requiredArtifact: {
+          mode: 'captured-output',
+          path: 'test-output/acceptance/release-hardening/focused-contracts.json',
+        },
+      },
+      {
+        id: 'owner-debt-report-inputs',
+        executable: 'node',
+        argv: [
+          'scripts/generate-global-owner-debt-inventory.js',
+          '--refresh-import-graph',
+          '--output',
+          'test-output/analysis/owner-debt-live-inventory.json',
+        ],
+        timeoutMs: 60000,
+        acceptableExitCodes: [0],
+        requiredArtifact: {
+          mode: 'captured-output',
+          path: 'test-output/acceptance/release-hardening/owner-debt-report-inputs.json',
+        },
+      },
+      {
+        id: 'golden-capability-guard-scenarios',
+        executable: 'node',
+        argv: ['scripts/checks/run-golden-capability-guard-scenarios.js'],
+        timeoutMs: 60000,
+        acceptableExitCodes: [0],
+        requiredArtifact: {
+          mode: 'captured-output',
+          path: 'test-output/acceptance/release-hardening/golden-capability-guard-scenarios.json',
+        },
+      },
+    ],
+  };
+
+  const repo = makeRepo(t, {withTailManifest: false});
+  for (const file of [...focusedTests, ...goldenGuards]) {
+    const full = path.join(repo.source, file);
+    fs.mkdirSync(path.dirname(full), {recursive: true});
+    fs.writeFileSync(full, '// stub test\n');
+  }
+  writeTinyReleaseTailManifest(repo.source, fullTailManifest, {goldenGuardFiles: goldenGuards});
+  git(repo.source, 'add', '.');
+  git(repo.source, 'commit', '--quiet', '-m', 'add 15 stub release-tail tests');
+  git(repo.source, 'push', '--quiet', 'origin', 'HEAD:main');
+  const prevSha = repo.sha;
+  const sha = git(repo.source, 'rev-parse', 'HEAD');
+  const tree = git(repo.source, 'rev-parse', 'HEAD^{tree}');
+  const id = computeReleaseProofIdentity(repo.source);
+  const current = {
+    ...repo, sha, tree, identity: {algorithm: id.algorithm, digest: id.digest},
+  };
+
+  // Record exact-SHA corpus proof (covers all 17 test files).
+  const allTests = [REPORT_FILE_A, REPORT_FILE_B, ...focusedTests, ...goldenGuards];
+  const corpus = recordProof({
+    proofId: PROOF.CORPUS_FULL, sha, cwd: repo.source,
+    report: buildExecutionReport({
+      candidate: {sha, tree, clean: true, identity: null},
+      producer: {kind: 'test-fixture', id: 'corpus-17'},
+      commands: [{label: 'corpus', argv: ['npm', 'run', 'test:all'], exitStatus: 0}],
+      planned: allTests,
+      runs: [{
+        runId: 'corpus-1', complete: true, checkout: {head: sha, tree, clean: true},
+        argv: allTests, planned: allTests, exitStatus: 0,
+        results: allTests.map((file) => passingResult(file)),
+      }],
+    }),
+    completedAt: RECORDED_AT, now: NOW, producer: {kind: 'test-fixture', id: 'corpus'},
+  });
+  assert.equal(corpus.outcome, OUTCOME.PROVEN);
+
+  const buildExactReuseReport = () => validReleaseExecutionReport({
+    ...current,
+    mode: RELEASE_MODE_EXACT_CORPUS,
+    reusedProofs: [{proofId: PROOF.CORPUS_FULL, objectSha: corpus.objectSha}],
+    manifest: fullTailManifest,
+    goldenGuardFiles: goldenGuards,
+  });
+
+  // A. Placeholder 64-hex digests with no artifacts on disk and 0 runs -> REFUSED.
+  {
+    fs.rmSync(path.join(repo.source, 'test-output'), {recursive: true, force: true});
+    const placeholder = validReleaseExecutionReport({
+      sha, tree, identity: current.identity,
+      mode: RELEASE_MODE_EXACT_CORPUS,
+      reusedProofs: [{proofId: PROOF.CORPUS_FULL, objectSha: corpus.objectSha}],
+      manifest: fullTailManifest,
+    });
+    assertReleaseRefused(current, placeholder, RELEASE_TAIL_PROBLEM.ARTIFACT_MISSING);
+  }
+
+  // B. Well-formed 64-hex but incorrect digest -> REFUSED.
+  {
+    const badDigest = buildExactReuseReport();
+    const tail = badDigest.commands.find((c) => c.label === RELEASE_COMMAND_LABEL.HARDENING_TAIL);
+    tail.children[0].artifactDigest = '9'.repeat(64);
+    assertReleaseRefused(current, badDigest, RELEASE_TAIL_PROBLEM.ARTIFACT_DIGEST_MISMATCH);
+  }
+
+  // C. Swapped artifact (owner-debt bytes copied into focused-contracts) -> REFUSED.
+  {
+    const swapped = buildExactReuseReport();
+    const ownerDebtPath = path.join(
+      repo.source, fullTailManifest.commands[1].requiredArtifact.path,
+    );
+    const focusedPath = path.join(repo.source, fullTailManifest.commands[0].requiredArtifact.path);
+    const bytes = fs.readFileSync(ownerDebtPath);
+    fs.writeFileSync(focusedPath, bytes);
+    const tail = swapped.commands.find((c) => c.label === RELEASE_COMMAND_LABEL.HARDENING_TAIL);
+    tail.children[0].artifactDigest = createHash('sha256').update(bytes).digest('hex');
+    assertReleaseRefused(current, swapped, RELEASE_TAIL_PROBLEM.ARTIFACT_SWAPPED);
+  }
+
+  // D. Stale artifact from previous commit SHA -> REFUSED.
+  {
+    const stale = buildExactReuseReport();
+    const focusedPath = path.join(repo.source, fullTailManifest.commands[0].requiredArtifact.path);
+    const parsed = JSON.parse(fs.readFileSync(focusedPath, UTF8));
+    parsed.checkout.head = prevSha;
+    const text = `${JSON.stringify(parsed, null, 2)}\n`;
+    fs.writeFileSync(focusedPath, text, UTF8);
+    const tail = stale.commands.find((c) => c.label === RELEASE_COMMAND_LABEL.HARDENING_TAIL);
+    tail.children[0].artifactDigest = createHash('sha256').update(text).digest('hex');
+    assertReleaseRefused(current, stale, RELEASE_TAIL_PROBLEM.ARTIFACT_STALE);
+  }
+
+  // E. One missing focused test hidden by another passing test -> REFUSED.
+  {
+    const hiddenFocused = buildExactReuseReport();
+    const focusedRun = hiddenFocused.runs.find((r) => r.runId === 'tail-focused-contracts');
+    focusedRun.results = [
+      ...focusedRun.results.filter((r) => r.file !== focusedTests[6]),
+      passingResult(REPORT_FILE_A),
+    ];
+    assertReleaseRefused(current, hiddenFocused, RELEASE_TAIL_PROBLEM.FOCUSED_TEST_MISSING);
+  }
+
+  // F. One missing golden guard hidden by another passing guard -> REFUSED.
+  {
+    const hiddenGuard = buildExactReuseReport();
+    const guardReportPath = path.join(repo.source,
+      'test-output/reports/golden-capability-guard-scenarios-fixture.report.json');
+    const guardReport = JSON.parse(fs.readFileSync(guardReportPath, UTF8));
+    const list = guardReport.standardSummary.scenarios[0].detail.guardTests;
+    guardReport.standardSummary.scenarios[0].detail.guardTests = [
+      ...list.filter((entry) => entry.file !== goldenGuards[7]),
+      {...list[0], file: REPORT_FILE_A},
+    ];
+    fs.writeFileSync(guardReportPath, `${JSON.stringify(guardReport, null, 2)}\n`, UTF8);
+    assertReleaseRefused(current, hiddenGuard, RELEASE_TAIL_PROBLEM.GOLDEN_GUARD_TEST_MISSING);
+  }
+
+  // G. Missing owner-debt output file on disk -> REFUSED.
+  {
+    const missingDebt = buildExactReuseReport();
+    fs.rmSync(path.join(repo.source, 'test-output/analysis/owner-debt-live-inventory.json'));
+    assertReleaseRefused(current, missingDebt, RELEASE_TAIL_PROBLEM.OWNER_DEBT_OUTPUT_INVALID);
+  }
+
+  // H. Valid exact-corpus reuse (0 corpus runs, 7 focused + 8 golden + owner-debt verified) -> PROVEN!
+  const validReport = buildExactReuseReport();
+  assert.equal(validReport.planned.length, 0, 'exact-corpus reuse must not rerun the corpus');
+  const recorded = recordProof({
+    proofId: PROOF.RELEASE_FULL, sha, cwd: repo.source, report: validReport,
+    completedAt: RECORDED_AT, now: NOW, producer: {kind: 'test-fixture', id: 'exact-reuse'},
+  });
+  assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
+  assert.equal(recorded.receipt.execution.releaseTailEvidence.coveredFocusedTests.length, 7);
+  assert.equal(recorded.receipt.execution.releaseTailEvidence.coveredGoldenGuards.length, 8);
+
+  // I. Evidence remains verifiable after temporary `test-output/` files disappear and in a fresh clone!
+  fs.rmSync(path.join(repo.source, 'test-output'), {recursive: true, force: true});
+  const afterCleanup = resolveProof({proofId: PROOF.RELEASE_FULL, sha, cwd: repo.source});
+  assert.equal(afterCleanup.outcome, OUTCOME.PROVEN, afterCleanup.because);
+  const freshClone = path.join(repo.root, 'fresh-clone');
+  git(repo.root, 'clone', '--quiet', repo.remote, freshClone);
+  const fromClone = resolveProof({proofId: PROOF.RELEASE_FULL, sha, cwd: freshClone});
+  assert.equal(fromClone.outcome, OUTCOME.PROVEN, fromClone.because);
+
+  // J. Tampered v2 receipt dropping releaseTailEvidence or omitting 1 guard fails closed at check time!
+  const dropEvidenceReceipt = structuredClone(recorded.receipt);
+  delete dropEvidenceReceipt.execution.releaseTailEvidence;
+  const droppedEval = evaluateReceipt({
+    proofId: PROOF.RELEASE_FULL, sha, objectSha: 'd'.repeat(40), objectType: 'tag',
+    objectBody: buildTagBody({
+      proofId: PROOF.RELEASE_FULL, sha, receipt: dropEvidenceReceipt, now: NOW,
+    }),
+    cwd: freshClone,
+  });
+  assert.equal(droppedEval.outcome, OUTCOME.UNAVAILABLE);
+  assert.match(droppedEval.because, /release-tail-evidence-missing/u);
+
+  const missingGuardReceipt = structuredClone(recorded.receipt);
+  missingGuardReceipt.execution.releaseTailEvidence.coveredGoldenGuards = goldenGuards.slice(0, 7);
+  const guardTamperEval = evaluateReceipt({
+    proofId: PROOF.RELEASE_FULL, sha, objectSha: 'e'.repeat(40), objectType: 'tag',
+    objectBody: buildTagBody({
+      proofId: PROOF.RELEASE_FULL, sha, receipt: missingGuardReceipt, now: NOW,
+    }),
+    cwd: freshClone,
+  });
+  assert.equal(guardTamperEval.outcome, OUTCOME.UNAVAILABLE);
+  assert.match(guardTamperEval.because, /release-tail-golden-guard-test-missing/u);
 });

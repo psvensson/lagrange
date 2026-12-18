@@ -49,6 +49,7 @@ import {decidePushProof} from '../../scripts/checks/push-gate-change-proof.js';
 import {planChangeProof, planTestPaths} from '../../scripts/select-change-tests.js';
 import {
   passingResult, validReleaseCommands, writeTinyReleaseTailManifest,
+  writeValidReleaseTailArtifacts,
 } from './execution-report-fixture.js';
 import {
   RELEASE_MODE_FULL, RELEASE_MODE_INCREMENTAL,
@@ -174,15 +175,8 @@ function commitAll(source, message) {
   return git(source, 'rev-parse', 'HEAD');
 }
 
-function reportForFiles(source, sha, files, {
-  identity = null,
-  reusedProofs = [],
-  runsOverride = null,
-  plannedOverride = null,
-} = {}) {
-  const tree = git(source, 'rev-parse', `${sha}^{tree}`);
-  const planned = plannedOverride ?? [...files];
-  const runs = runsOverride ?? [{
+function defaultRunsForFiles(sha, tree, files) {
+  return [{
     runId: 'run-1',
     complete: true,
     checkout: {head: sha, tree, clean: true},
@@ -191,15 +185,23 @@ function reportForFiles(source, sha, files, {
     results: files.map((file) => passingResult(file)),
     exitStatus: 0,
   }];
+}
+
+function reportForFiles(source, sha, files, options = {}) {
+  const tree = git(source, 'rev-parse', `${sha}^{tree}`);
+  const reusedProofs = options.reusedProofs ?? [];
+  const planned = options.plannedOverride ?? [...files];
+  const tail = options.includeTail === false ? null :
+    writeValidReleaseTailArtifacts(source, {sha, tree});
+  const baseRuns = options.runsOverride ?? defaultRunsForFiles(sha, tree, files);
+  const mode = reusedProofs.length > 0 ? RELEASE_MODE_INCREMENTAL : RELEASE_MODE_FULL;
   return buildExecutionReport({
-    candidate: {sha, tree, clean: true, identity},
+    candidate: {sha, tree, clean: true, identity: options.identity ?? null},
     producer: {kind: 'test-fixture', id: 'incremental-run'},
-    commands: validReleaseCommands({
-      mode: reusedProofs.length > 0 ? RELEASE_MODE_INCREMENTAL : RELEASE_MODE_FULL,
-    }),
+    commands: validReleaseCommands({mode, tailChildren: tail?.children ?? null}),
     planned,
     reusedProofs,
-    runs,
+    runs: [...baseRuns, ...(tail?.tailRuns ?? [])],
   });
 }
 
@@ -232,7 +234,7 @@ function createIncrementalFixture() {
     proofId: PROOF.CORPUS_FULL,
     sha: baseSha,
     cwd: source,
-    report: reportForFiles(source, baseSha, ALL_FIXTURE_TESTS),
+    report: reportForFiles(source, baseSha, ALL_FIXTURE_TESTS, {includeTail: false}),
     completedAt: RECORDED_AT,
     now: NOW,
     producer: {kind: 'test-fixture', id: 'base-corpus'},
@@ -392,7 +394,7 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
   const siblingSha = commitAll(source, 'sibling branch');
   const siblingCorpus = recordProof({
     proofId: PROOF.CORPUS_FULL, sha: siblingSha, cwd: source,
-    report: reportForFiles(source, siblingSha, ALL_FIXTURE_TESTS),
+    report: reportForFiles(source, siblingSha, ALL_FIXTURE_TESTS, {includeTail: false}),
     completedAt: RECORDED_AT, now: NOW,
   });
   git(source, 'checkout', '--quiet', 'main');

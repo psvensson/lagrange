@@ -3,14 +3,27 @@
 // commands, release-tail child obligations, and inherited corpus findings from
 // the committed tree and immutable proof citations rather than trusting the
 // submitted summary.
+import {createHash} from 'node:crypto';
 import path from 'node:path';
+import {
+  TAIL_PRODUCER_KIND, verifyReleaseTailEvidenceOnReceipt,
+} from './release-tail-evidence.js';
 import {isHistoricalAttemptIncomplete} from './test-retry-policy.js';
 
 const RELEASE_TAIL_MANIFEST_PATH =
   'test/manifests/project-hardening-proof-release-tail-manifest.json';
 const GOLDEN_GUARD_SCRIPT_PATH =
   'scripts/checks/run-golden-capability-guard-scenarios.js';
+const FOCUSED_RUNNER_SCRIPT_PATH = 'scripts/run-test-files.js';
+const OWNER_DEBT_SCRIPT_PATH = 'scripts/generate-global-owner-debt-inventory.js';
+const DEFAULT_OWNER_DEBT_OUTPUT_PATH = 'test-output/analysis/owner-debt-live-inventory.json';
+const OWNER_DEBT_OUTPUT_FLAG = '--output';
+const OWNER_DEBT_RECEIPT_ONLY_FLAGS = Object.freeze([
+  '--verify-import-graph', '--refresh-import-graph-only',
+]);
 const RELEASE_EXECUTION_SEMANTICS_VERSION = 2;
+const DIGEST_SHA256 = 'sha256';
+const DIGEST_HEX = 'hex';
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const GIT_SHOW = 'show';
 const TEST_PATH_PREFIX = 'test/';
@@ -193,8 +206,11 @@ function unreadableTail(detail) {
   return {
     ok: false,
     reason: `${RELEASE_OBLIGATION_PROBLEM.TAIL_MANIFEST_UNREADABLE}: ${detail}`,
+    manifestDigest: null,
     childCommands: [],
     requiredTestFiles: [],
+    focusedTestFiles: [],
+    goldenGuardTestFiles: [],
   };
 }
 
@@ -211,22 +227,60 @@ function parseReleaseTailManifest(manifestText) {
   }
 }
 
-function collectManifestCommand(cmd, {sha, cwd, git, childCommands, testFiles}) {
+function ownerDebtOutputPathFromArgv(argv) {
+  if (OWNER_DEBT_RECEIPT_ONLY_FLAGS.some((flag) => argv.includes(flag))) return null;
+  const outputIndex = argv.indexOf(OWNER_DEBT_OUTPUT_FLAG);
+  if (outputIndex >= 0 && isNonEmptyString(argv[outputIndex + 1])) return argv[outputIndex + 1];
+  return DEFAULT_OWNER_DEBT_OUTPUT_PATH;
+}
+
+function classifyTailChild(cmd) {
+  const argv = Array.isArray(cmd?.argv) ? cmd.argv : [];
+  if (argv.includes(GOLDEN_GUARD_SCRIPT_PATH)) return TAIL_PRODUCER_KIND.GOLDEN_GUARDS;
+  if (argv.includes(OWNER_DEBT_SCRIPT_PATH)) return TAIL_PRODUCER_KIND.OWNER_DEBT;
+  if (argv.includes(FOCUSED_RUNNER_SCRIPT_PATH)) return TAIL_PRODUCER_KIND.FOCUSED_TESTS;
+  return TAIL_PRODUCER_KIND.GENERIC;
+}
+
+function collectManifestCommand(cmd, {
+  sha, cwd, git, childCommands, testFiles, focusedTestFiles, goldenGuardTestFiles,
+}) {
   if (!isNonEmptyString(cmd?.id)) return MANIFEST_ERROR.COMMAND_ID_MISSING;
-  childCommands.push({
-    id: cmd.id,
-    executable: cmd.executable ?? null,
-    argv: Array.isArray(cmd.argv) ? [...cmd.argv] : [],
-    artifactPath: cmd.requiredArtifact?.path ?? null,
-  });
-  for (const file of extractTestFilesFromArgv(cmd.argv)) testFiles.add(file);
-  if (Array.isArray(cmd.argv) && cmd.argv.includes(GOLDEN_GUARD_SCRIPT_PATH)) {
+  const argv = Array.isArray(cmd.argv) ? [...cmd.argv] : [];
+  const producerKind = classifyTailChild(cmd);
+  const childTests = [];
+  if (producerKind === TAIL_PRODUCER_KIND.FOCUSED_TESTS) {
+    for (const file of extractTestFilesFromArgv(argv)) {
+      childTests.push(file);
+      testFiles.add(file);
+      focusedTestFiles.add(file);
+    }
+  } else if (producerKind === TAIL_PRODUCER_KIND.GOLDEN_GUARDS) {
     const guardSource = readCommittedFile(sha, GOLDEN_GUARD_SCRIPT_PATH, {cwd, git});
     if (guardSource === null) return MANIFEST_ERROR.GOLDEN_GUARD_UNREADABLE;
     const guardFiles = extractGuardTestPathsFromScript(guardSource);
     if (guardFiles.length === 0) return MANIFEST_ERROR.GOLDEN_GUARD_EMPTY;
-    for (const file of guardFiles) testFiles.add(file);
+    for (const file of guardFiles) {
+      childTests.push(file);
+      testFiles.add(file);
+      goldenGuardTestFiles.add(file);
+    }
+  } else {
+    for (const file of extractTestFilesFromArgv(argv)) {
+      childTests.push(file);
+      testFiles.add(file);
+    }
   }
+  childCommands.push({
+    id: cmd.id,
+    executable: cmd.executable ?? null,
+    argv,
+    artifactPath: cmd.requiredArtifact?.path ?? null,
+    producerKind,
+    requiredTestFiles: [...new Set(childTests)].sort(),
+    ownerDebtOutputPath: producerKind === TAIL_PRODUCER_KIND.OWNER_DEBT ?
+      ownerDebtOutputPathFromArgv(argv) : null,
+  });
   return null;
 }
 
@@ -235,21 +289,32 @@ function collectManifestCommand(cmd, {sha, cwd, git, childCommands, testFiles}) 
  * required test files directly from the committed tree at `sha`.
  * Fails closed if the release-tail manifest is missing or malformed.
  * @param {{sha: string, cwd: string, git: Function}} input
- * @return {{ok: boolean, reason?: string, childCommands: Array<Object>,
- *   requiredTestFiles: string[]}}
+ * @return {{ok: boolean, reason?: string, manifestDigest: string|null,
+ *   childCommands: Array<Object>, requiredTestFiles: string[],
+ *   focusedTestFiles: string[], goldenGuardTestFiles: string[]}}
  */
 export function deriveReleaseTailObligations({sha, cwd, git}) {
-  const {manifest, error} = parseReleaseTailManifest(
-    readCommittedFile(sha, RELEASE_TAIL_MANIFEST_PATH, {cwd, git}),
-  );
+  const manifestText = readCommittedFile(sha, RELEASE_TAIL_MANIFEST_PATH, {cwd, git});
+  const {manifest, error} = parseReleaseTailManifest(manifestText);
   if (error !== null) return unreadableTail(error);
   const childCommands = [];
   const testFiles = new Set((manifest.requiredTestFiles ?? []).filter(isNonEmptyString));
+  const focusedTestFiles = new Set();
+  const goldenGuardTestFiles = new Set();
   for (const cmd of manifest.commands) {
-    const cmdError = collectManifestCommand(cmd, {sha, cwd, git, childCommands, testFiles});
+    const cmdError = collectManifestCommand(cmd, {
+      sha, cwd, git, childCommands, testFiles, focusedTestFiles, goldenGuardTestFiles,
+    });
     if (cmdError !== null) return unreadableTail(cmdError);
   }
-  return {ok: true, childCommands, requiredTestFiles: [...testFiles].sort()};
+  return {
+    ok: true,
+    manifestDigest: createHash(DIGEST_SHA256).update(manifestText).digest(DIGEST_HEX),
+    childCommands,
+    requiredTestFiles: [...testFiles].sort(),
+    focusedTestFiles: [...focusedTestFiles].sort(),
+    goldenGuardTestFiles: [...goldenGuardTestFiles].sort(),
+  };
 }
 
 function validateSingleTailChild(expected, actual, problems) {
@@ -489,6 +554,7 @@ function tailCoverageProblem(summary, tailObligations, mode) {
  */
 export function releaseReceiptV2Problems({
   receipt, isReleaseContract, mode, resolvedCitations, tailObligations,
+  subjectSha = null, subjectTree = null,
 }) {
   const exec = receipt?.execution;
   if (!(exec?.semanticsVersion >= RELEASE_EXECUTION_SEMANTICS_VERSION)) return [];
@@ -510,6 +576,13 @@ export function releaseReceiptV2Problems({
     });
     for (const entry of commandProblems) problems.push(`${entry.code} (${entry.detail})`);
     problems.push(...tailCoverageProblem(exec.summary, tailObligations, mode));
+    problems.push(...verifyReleaseTailEvidenceOnReceipt({
+      receipt,
+      subjectSha: subjectSha ?? receipt?.subjectSha ?? null,
+      subjectTree,
+      tailObligations,
+      tailCommandLabel: RELEASE_COMMAND_LABEL.HARDENING_TAIL,
+    }));
   }
   return problems;
 }

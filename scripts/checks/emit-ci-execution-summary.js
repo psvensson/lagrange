@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 // Emit a compact CI execution summary on every outcome and bounded, scrubbed
 // first-attempt failure details whenever ANY attempt failed (even after retry).
-// Zero external dependencies (Node built-ins only).
+// Consumes the canonical admission validator (`executionReportProblems`) and
+// inherited qualification counts so summary verdicts never disagree with the
+// gate validator. Zero external dependencies (Node built-ins only).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 
 import {isDirectExecution} from '../entrypoint-identity.js';
+import {resolveProof as defaultResolveProof} from '../proof-authority.js';
+import {collectInheritedQualifications} from '../release-proof-obligations.js';
+import {invocationIdentityOfResult} from '../test-execution-invocation-plan.js';
 import {
-  EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_PATH, readExecutionReport, readExecutionRuns,
+  EXECUTION_PROBLEM, EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_PATH, RETRY_POLICY,
+  executionReportProblems, readExecutionReport, readExecutionRuns,
 } from '../test-execution-report.js';
 import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
 
@@ -24,12 +30,16 @@ const MAX_EXCERPT_CHARS = 2048;
 const VERDICT_PASSED = 'passed';
 const VERDICT_QUALIFIED = 'passed-qualified';
 const VERDICT_FAILED = 'failed';
+const VERDICT_INCOMPLETE = 'incomplete';
 const VERDICT_ABSENT = 'absent';
-const TEST_EXECUTION_OBLIGATION = 'test-execution';
+const NO_PROBLEMS = Object.freeze([]);
+const NO_INHERITED = Object.freeze([]);
 const LABEL_UNKNOWN = 'unknown';
 const LABEL_RECOVERED = 'recovered-on-retry';
 const LABEL_NO_FAILURE_LINE = 'no failure line';
 const HEADING_FAILURES = '#### First-attempt failures (preserved even after retry)';
+const HEADING_REFUSALS = '#### Admission refusals';
+const SECTIONS_ONLY_DETAIL = 'sections-only diagnostic: validated execution report unavailable';
 const FLAG_ROOT = '--root';
 const FLAG_REPORT = '--report';
 const FLAG_SECTIONS = '--sections';
@@ -37,13 +47,12 @@ const FLAG_SUMMARY_OUT = '--summary-out';
 const FLAG_DETAILS_OUT = '--details-out';
 const GITHUB_OUTPUT_ENV = 'GITHUB_OUTPUT';
 const GITHUB_STEP_SUMMARY_ENV = 'GITHUB_STEP_SUMMARY';
+const PROVEN_OUTCOME = 'proven';
 
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arrayJoin = Function.call.bind(Array.prototype.join);
-const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayFind = Function.call.bind(Array.prototype.find);
-const arraySome = Function.call.bind(Array.prototype.some);
 
 function readBoundedFileExcerpt(root, relativePath) {
   if (typeof relativePath !== 'string' || relativePath.length === 0) return null;
@@ -100,14 +109,17 @@ function buildFirstFailureDetail(file, finalOk, attempts, first, root) {
   };
 }
 
-function accumulateFileRecord(byFile, item) {
+function accumulateInvocationRecord(byInvocation, item, run, sha) {
   if (!item?.file) return;
-  const existing = byFile.get(item.file) ?? {
-    file: item.file, finalOk: false, invocation: null, attempts: [], firstFailed: null,
+  const derived = invocationIdentityOfResult(item, run, sha);
+  const key = derived.invocationId;
+  const existing = byInvocation.get(key) ?? {
+    file: item.file, finalOk: false, invocation: item.invocation ?? derived,
+    attempts: [], firstFailed: null,
   };
   const attempts = Array.isArray(item.attempts) ? item.attempts : [];
   existing.finalOk = item.ok === true;
-  if (item.invocation && existing.invocation === null) existing.invocation = item.invocation;
+  if (item.invocation) existing.invocation = item.invocation;
   for (let index = 0; index < attempts.length; index += 1) {
     const attempt = attempts[index];
     arrayPush(existing.attempts, attempt);
@@ -120,17 +132,17 @@ function accumulateFileRecord(byFile, item) {
       attempt: 1, ok: false, reasons: [], invocation: item.invocation ?? existing.invocation,
     };
   }
-  byFile.set(item.file, existing);
+  byInvocation.set(key, existing);
 }
 
-function gatherRunDiagnostics(runs, root) {
-  const byFile = new Map();
+function gatherRunDiagnostics(runs, root, sha) {
+  const byInvocation = new Map();
   runs.forEach((run) => {
     const items = run?.complete === true ? (run.results ?? []) : (run?.settled ?? []);
-    items.forEach((item) => accumulateFileRecord(byFile, item));
+    items.forEach((item) => accumulateInvocationRecord(byInvocation, item, run, sha));
   });
-  const state = {executed: byFile.size, failedFiles: 0, passedOnRetry: 0, details: []};
-  for (const record of byFile.values()) {
+  const state = {executed: byInvocation.size, failedFiles: 0, passedOnRetry: 0, details: []};
+  for (const record of byInvocation.values()) {
     if (!record.finalOk) state.failedFiles += 1;
     else if (record.firstFailed !== null) state.passedOnRetry += 1;
     if (record.firstFailed !== null && state.details.length < MAX_FAILURE_DETAILS) {
@@ -142,23 +154,124 @@ function gatherRunDiagnostics(runs, root) {
   return state;
 }
 
-function hasUnforgivenFailedCommand(report, stats) {
-  if (!Array.isArray(report?.commands)) return false;
-  const hasContinuation = Boolean(report.continuation || report.deltaContinuation);
-  const failedCommands = arrayFilter(report.commands, (cmd) => cmd?.exitStatus !== 0);
-  if (failedCommands.length === 0) return false;
-  if (!hasContinuation || stats.failedFiles > 0) return true;
-  return arraySome(failedCommands, (cmd) => cmd?.obligation !== TEST_EXECUTION_OBLIGATION);
+function resolveInheritedDiagnostics(validReport, options, root, sha) {
+  const direct = Array.isArray(options.inheritedQualification) ?
+    options.inheritedQualification :
+    (Array.isArray(validReport?.inheritedQualification) ? validReport.inheritedQualification : []);
+  if (direct.length > 0) return {entries: direct, problems: []};
+  const reused = Array.isArray(validReport?.reusedProofs) ? validReport.reusedProofs : [];
+  if (reused.length === 0) return {entries: [], problems: []};
+  const resolver = typeof options.resolveProof === 'function' ?
+    options.resolveProof :
+    ((query) => defaultResolveProof({proofId: query.proofId, sha: query.sha, cwd: root}));
+  const cited = [];
+  const problems = [];
+  for (const ref of reused) {
+    const resolved = resolver({
+      proofId: ref?.proofId, sha: ref?.baseSha ?? sha, objectSha: ref?.objectSha,
+    });
+    if (resolved?.outcome !== PROVEN_OUTCOME ||
+        (ref?.objectSha && resolved.objectSha && resolved.objectSha !== ref.objectSha)) {
+      arrayPush(problems, {
+        code: EXECUTION_PROBLEM.REUSED_PROOF_UNPROVEN,
+        detail: `${ref?.proofId ?? LABEL_UNKNOWN} ${ref?.objectSha ?? LABEL_UNKNOWN}`,
+      });
+      continue;
+    }
+    arrayPush(cited, {
+      proofId: ref.proofId,
+      objectSha: resolved.objectSha ?? ref.objectSha,
+      subjectSha: resolved.provenBy ?? ref.baseSha ?? sha,
+      receipt: resolved.receipt,
+    });
+  }
+  return {entries: collectInheritedQualifications(cited), problems};
 }
 
-function resolveVerdict(report, runs, stats) {
-  if (!report && runs.length === 0) return VERDICT_ABSENT;
-  const anyRunIncomplete = arrayFilter(runs, (run) => run?.complete !== true).length > 0;
-  if (stats.failedFiles > 0 || hasUnforgivenFailedCommand(report, stats) || anyRunIncomplete) {
-    return VERDICT_FAILED;
+function evaluateValidReportDecision({validReport, stats, options, root, sha}) {
+  const admission = executionReportProblems(validReport, {
+    sha: options.sha ?? validReport.candidate?.sha ?? null,
+    tree: options.tree ?? validReport.candidate?.tree ?? null,
+    identity: options.identity ?? null,
+    retryPolicy: options.retryPolicy ?? RETRY_POLICY.ADMIT_QUALIFIED,
+    requiredFiles: options.requiredFiles ?? [],
+    requiredInvocations: options.requiredInvocations ?? [],
+    allowDelta: options.allowDelta ?? Boolean(validReport.deltaContinuation),
+    allowPlacement: options.allowPlacement !== false,
+    requireClean: options.requireClean ?? (validReport.candidate?.clean === true),
+    root,
+    dispositions: options.dispositions ?? null,
+  });
+  const inherited = resolveInheritedDiagnostics(validReport, options, root, sha);
+  const problems = [...admission.problems, ...inherited.problems];
+  const ownPassedOnRetry = admission.qualification.length;
+  const inheritedPassedOnRetry = inherited.entries.length;
+  const ownResult = problems.length > 0 ? VERDICT_FAILED :
+    (ownPassedOnRetry > 0 ? VERDICT_QUALIFIED : VERDICT_PASSED);
+  const effectiveVerdict = ownResult === VERDICT_FAILED ? VERDICT_FAILED :
+    (ownResult === VERDICT_QUALIFIED || inheritedPassedOnRetry > 0 ?
+      VERDICT_QUALIFIED : VERDICT_PASSED);
+  return {
+    proofAvailable: true,
+    ownResult,
+    effectiveVerdict,
+    inheritedPassedOnRetry,
+    inheritedFindings: inherited.entries,
+    planned: admission.summary?.planned ?? validReport.planned?.length ?? 0,
+    executed: admission.summary?.executed ?? stats.executed,
+    passedOnRetry: ownPassedOnRetry,
+    invocationLevel: admission.summary?.invocationLevel ?? null,
+    admissionProblems: problems,
+  };
+}
+
+function evaluateAdmissionDecision({rawReport, validReport, runs, stats, options, root, sha}) {
+  let decision;
+  if (validReport !== null) {
+    decision = evaluateValidReportDecision({validReport, stats, options, root, sha});
+  } else if (rawReport !== null) {
+    const admission = executionReportProblems(rawReport, {root});
+    decision = {
+      proofAvailable: false,
+      ownResult: VERDICT_FAILED,
+      effectiveVerdict: VERDICT_FAILED,
+      inheritedPassedOnRetry: 0,
+      inheritedFindings: NO_INHERITED,
+      planned: 0,
+      executed: stats.executed,
+      passedOnRetry: stats.passedOnRetry,
+      invocationLevel: null,
+      admissionProblems: admission.problems,
+    };
+  } else if (runs.length === 0) {
+    decision = {
+      proofAvailable: false,
+      ownResult: VERDICT_ABSENT,
+      effectiveVerdict: VERDICT_ABSENT,
+      inheritedPassedOnRetry: 0,
+      inheritedFindings: NO_INHERITED,
+      planned: 0,
+      executed: 0,
+      passedOnRetry: 0,
+      invocationLevel: null,
+      admissionProblems: NO_PROBLEMS,
+    };
+  } else {
+    const sectionsVerdict = stats.failedFiles > 0 ? VERDICT_FAILED : VERDICT_INCOMPLETE;
+    decision = {
+      proofAvailable: false,
+      ownResult: sectionsVerdict,
+      effectiveVerdict: sectionsVerdict,
+      inheritedPassedOnRetry: 0,
+      inheritedFindings: NO_INHERITED,
+      planned: 0,
+      executed: stats.executed,
+      passedOnRetry: stats.passedOnRetry,
+      invocationLevel: null,
+      admissionProblems: [{code: EXECUTION_PROBLEM.REPORT_ABSENT, detail: SECTIONS_ONLY_DETAIL}],
+    };
   }
-  if (stats.passedOnRetry > 0) return VERDICT_QUALIFIED;
-  return VERDICT_PASSED;
+  return decision;
 }
 
 function buildSummaryMarkdown(summary) {
@@ -167,8 +280,15 @@ function buildSummaryMarkdown(summary) {
     `- Candidate SHA: \`${summary.sha ?? LABEL_UNKNOWN}\``,
     `- Own result: \`${summary.ownResult}\` | Effective verdict: \`${summary.effectiveVerdict}\``,
     `- Planned: ${summary.planned} | Executed: ${summary.executed} | Failed: ${summary.failed}` +
-      ` | Retried-pass: ${summary.passedOnRetry}`,
+      ` | Retried-pass: ${summary.passedOnRetry}` +
+      ` | Inherited retried-pass: ${summary.inheritedPassedOnRetry}`,
   ];
+  if (summary.admissionProblems.length > 0) {
+    arrayPush(lines, '', HEADING_REFUSALS);
+    summary.admissionProblems.forEach((entry) => {
+      arrayPush(lines, `- \`${entry.code}\`: ${entry.detail}`);
+    });
+  }
   if (summary.firstFailures.length > 0) {
     arrayPush(lines, '', HEADING_FAILURES);
     summary.firstFailures.forEach((entry) => {
@@ -207,26 +327,34 @@ function writeGithubOutputs(summary, env) {
 export function emitCiExecutionSummary(options = {}) {
   const root = path.resolve(options.root || process.cwd());
   const reportPath = path.resolve(root, options.reportPath || EXECUTION_REPORT_PATH);
-  const report = readExecutionReport(reportPath);
-  const validReport = report && typeof report === 'object' && Array.isArray(report.runs) ?
-    report : null;
+  const rawReport = readExecutionReport(reportPath);
+  const validReport = rawReport && typeof rawReport === 'object' && Array.isArray(rawReport.runs) ?
+    rawReport : null;
   const runs = validReport ? validReport.runs :
     readExecutionRuns(path.resolve(root, options.sectionsPath || EXECUTION_SECTIONS_PATH));
-  const stats = gatherRunDiagnostics(runs, root);
-  const ownResult = resolveVerdict(validReport, runs, stats);
+  const sha = options.sha ?? validReport?.candidate?.sha ?? runs[0]?.checkout?.head ?? null;
+  const stats = gatherRunDiagnostics(runs, root, sha);
+  const decision = evaluateAdmissionDecision({
+    rawReport, validReport, runs, stats, options, root, sha,
+  });
   const summary = {
     schema: SUMMARY_SCHEMA,
     generatedAt: new Date().toISOString(),
-    sha: validReport?.candidate?.sha ?? runs[0]?.checkout?.head ?? null,
-    ownResult,
-    inheritedPassedOnRetry: 0,
-    effectiveVerdict: ownResult,
-    planned: validReport?.planned?.length ?? 0,
-    executed: stats.executed,
+    sha,
+    proofAvailable: decision.proofAvailable,
+    ownResult: decision.ownResult,
+    inheritedPassedOnRetry: decision.inheritedPassedOnRetry,
+    effectiveVerdict: decision.effectiveVerdict,
+    invocationLevel: decision.invocationLevel,
+    planned: decision.planned,
+    executed: decision.executed,
     failed: stats.failedFiles,
-    passedOnRetry: stats.passedOnRetry,
+    passedOnRetry: decision.passedOnRetry,
     anyAttemptFailed: stats.details.length > 0,
+    admissionProblems: decision.admissionProblems,
     firstFailures: arrayMap(stats.details, toSummaryFailureEntry),
+    ...(decision.inheritedFindings.length > 0 ?
+      {inheritedFindings: decision.inheritedFindings} : {}),
   };
   const summaryOut = path.resolve(root, options.summaryOut || SUMMARY_OUTPUT_PATH);
   fs.mkdirSync(path.dirname(summaryOut), {recursive: true});

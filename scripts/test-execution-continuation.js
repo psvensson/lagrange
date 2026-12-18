@@ -28,6 +28,7 @@ const CONTINUATION_REFUSAL = Object.freeze({
   DELTA_RECEIPT_REQUIRED: 'delta-receipt-required', UNREADABLE: 'unreadable', COMPLETE: 'complete',
 });
 const CONTINUATION_SIDE = Object.freeze({EARLIER: 'earlier', LATER: 'later'});
+import {computeOutstandingObligations} from './test-execution-invocation-plan.js';
 import {nonRetryableFailedFiles} from './test-retry-policy.js';
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
@@ -81,39 +82,13 @@ function creditedResult(result, automatic) {
     {...result, ok: first?.ok === true, assertions: Number(first?.assertions) || 0} : result;
 }
 
-function latestSettled(runs, inSubject, automatic) {
-  const latest = new Map();
-  for (const run of runs.filter(inSubject)) {
-    if (run?.complete !== true) listOf(run?.planned).forEach((file) => latest.set(file, CUT_SHORT));
-    for (const result of settledResultsOf(run)) {
-      latest.set(result?.file, creditedResult(result, automatic.has(run?.runId)));
-    }
-  }
-  return latest;
-}
-
-const OUTSTANDING = Object.freeze({
-  FAILED: 'failed', INTERRUPTED: 'interrupted', UNEXECUTED: 'unexecuted',
-});
-
-function outstandingKind(result) {
-  if (result === undefined) return OUTSTANDING.UNEXECUTED;
-  if (result === CUT_SHORT) return OUTSTANDING.INTERRUPTED;
-  return result.ok !== true || !(Number(result.assertions) > 0) ? OUTSTANDING.FAILED : null;
-}
-
-// What the runs leave outstanding of the planned files: latest settled result decides.
-function outstandingOf({planned, runs, inSubject, automatic = new Set()}) {
-  const latest = latestSettled(runs, inSubject, automatic);
-  const outstanding = {failed: [], interrupted: [], unexecuted: []};
-  for (const file of [...planned].sort()) {
-    const kind = outstandingKind(latest.get(file));
-    if (kind !== null) outstanding[kind].push(file);
-  }
-  return {
-    ...outstanding,
-    files: [...outstanding.failed, ...outstanding.interrupted, ...outstanding.unexecuted].sort(),
-  };
+// What the runs leave outstanding of the planned obligations: latest settled
+// semantic invocation decides (preserving re-batched settled work and distinct
+// seeds/purposes).
+function outstandingOf({planned, runs, inSubject, automatic = new Set(), sha = null}) {
+  return computeOutstandingObligations({
+    planned, runs, inSubject, settledResultsOf, creditResult: creditedResult, automatic, sha,
+  });
 }
 
 function isRound(round) {
@@ -711,7 +686,12 @@ function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
 function upsertSettledResult(settled, next) {
   const list = Array.isArray(settled) ? settled : [];
   if (!next || typeof next.file !== 'string') return [...list, next];
-  const index = list.findIndex((entry) => entry?.file === next.file);
+  const nextId = next.invocation?.invocationId ?? null;
+  const index = list.findIndex((entry) => {
+    const entryId = entry?.invocation?.invocationId ?? null;
+    if (nextId !== null && entryId !== null) return entryId === nextId;
+    return entry?.file === next.file;
+  });
   if (index < 0) return [...list, next];
   const prevAttempts = Array.isArray(list[index]?.attempts) ? list[index].attempts.length : 1;
   const nextAttempts = Array.isArray(next.attempts) ? next.attempts.length : 1;

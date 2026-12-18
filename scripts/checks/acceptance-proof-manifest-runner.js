@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {describeCheckout} from '../test-execution-report.js';
 import {
   classifyCommandDiagnostic,
   effectiveDrainReserve,
@@ -222,12 +223,14 @@ function defaultExecute(command, options) {
 function captureCommandOutput(root, command, execution, startedAt) {
   const resolved = rootRelativePath(root, command.requiredArtifact.path);
   if (!resolved) return;
+  const checkout = describeCheckout(root);
   fs.mkdirSync(path.dirname(resolved.absolute), {recursive: true});
   fs.writeFileSync(resolved.absolute, JSON.stringify({
     schemaVersion: 1,
     commandId: command.id,
     startedAt,
     finishedAt: new Date().toISOString(),
+    checkout: {head: checkout.head, tree: checkout.tree, clean: checkout.clean},
     executable: command.executable,
     argv: command.argv,
     exitCode: Number.isInteger(execution.status) ? execution.status : null,
