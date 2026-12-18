@@ -155,9 +155,10 @@ export const RELEASE_SURFACE_PROBLEM =
 
 // Reviewed structural classification of broad cross-subsystem utilities.
 // Tier 1 admits ALL direct cross-subsystem test importers for ordinary domain
-// modules without any dynamic count threshold (so adding a 6th reader never
-// erases the first 5). Only these explicitly reviewed ambient-plumbing and
-// constant-vocabulary roles defer their cross-subsystem readers to Tier 2/3.
+// modules (including behavioral *-constants.js modules) without any dynamic
+// count threshold (so adding a 6th reader never erases the first 5). Only
+// these explicitly audited universal plumbing / global-barrel files defer
+// their cross-subsystem readers to Tier 2/3.
 export const BROAD_CROSS_SUBSYSTEM_UTILITY_RULES = Object.freeze([
   {
     id: 'tap-test-runner-helper',
@@ -165,14 +166,9 @@ export const BROAD_CROSS_SUBSYSTEM_UTILITY_RULES = Object.freeze([
     role: 'universal-test-harness',
   },
   {
-    id: 'global-constants-vocabulary',
-    pattern: /^src\/constants\//u,
-    role: 'global-constant-vocabulary',
-  },
-  {
-    id: 'module-constants-vocabulary',
-    pattern: /(?:^|\/)(?:[a-z0-9-]+-)?constants\.js$/u,
-    role: 'module-constant-vocabulary',
+    id: 'global-constants-barrel',
+    pattern: /^src\/constants\/index\.js$/u,
+    role: 'global-constant-barrel',
   },
   {
     id: 'global-configuration-plumbing',

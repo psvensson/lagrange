@@ -14,7 +14,7 @@ import {
 } from './checks/change-selection-constants.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
-import {IMPORT_GRAPH_PATH} from './checks/impact-proof-cone-constants.js';
+import {IMPORT_GRAPH_PATH, PROOF_CONE_COVERAGE_PATH} from './checks/impact-proof-cone-constants.js';
 import {
   PREDECESSOR_PROGRESS_REFUSAL,
   PREDECESSOR_PROGRESS_SCHEMA,
@@ -65,6 +65,7 @@ const PREPARED_INPUT_PATHS = Object.freeze([
   SAFETY_SPINE_PATH,
   IMPACT_CONTRACTS_PATH,
   IMPORT_GRAPH_PATH,
+  PROOF_CONE_COVERAGE_PATH,
 ]);
 
 const EXECUTOR_CLOSURE_PATHS = Object.freeze([
@@ -111,6 +112,7 @@ const VALIDATOR_CLOSURE_PATHS = Object.freeze([
   'scripts/checks/push-gate-change-proof.js',
   'scripts/checks/push-gate-effective-plan.js',
   'scripts/checks/change-selection-constants.js',
+  'scripts/checks/change-selection-runtime-coverage.js',
 ]);
 
 const CONFIG_ENV_KEYS = Object.freeze([

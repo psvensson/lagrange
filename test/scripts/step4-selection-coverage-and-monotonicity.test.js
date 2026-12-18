@@ -29,14 +29,21 @@ import {
 } from '../../scripts/checks/change-selection-constants.js';
 import {isInertPath, selectChangedTests} from '../../scripts/checks/change-selection.js';
 import {
+  loadDailySelectionUniverse,
   loadDeveloperSmokeTests,
   selectDailyProofPlan,
 } from '../../scripts/checks/daily-change-selection.js';
+import {resolveFreshRuntimeCoverageEdges} from '../../scripts/checks/change-selection-runtime-coverage.js';
 import {compareChangeSelectors} from '../../scripts/checks/compare-change-selectors.js';
 import {
+  collectFileDigests,
   findDynamicOnlyEdges,
   mergeCoverageSnapshots,
 } from '../../scripts/checks/impact-coverage-collect.js';
+import {evaluateCandidateDelta} from '../../scripts/test-execution-delta.js';
+import {CONTINUATION_OUTCOME} from '../../scripts/test-execution-continuation.js';
+import {describeEnvelope} from '../../scripts/test-execution-sections.js';
+import {passingResult} from './execution-report-fixture.js';
 import {
   COVERAGE_SCHEMA_VERSION,
   IMPORT_GRAPH_PATH,
@@ -211,10 +218,30 @@ test('Step 4.1: historical push replays (a1f4804d9 and 472e14dad) now include th
   );
 });
 
-test('Step 4.2: structural broad-utility guard has NO moving 5-test cutoff (6th and 12th dependency never erase the first 5)', (t) => {
-  // Confirm broad utilities are guarded by structural role (e.g., tap.js does not pull 1,600+ tests).
-  assert.ok(BROAD_CROSS_SUBSYSTEM_UTILITY_RULES.length >= 6);
+test('Step 4.2: structural broad-utility guard has NO moving 5-test cutoff and NEVER suppresses behavioral *-constants.js or src/constants/*.js', (t) => {
+  // Confirm broad utilities are strictly limited to exact audited ambient-plumbing paths.
+  assert.equal(BROAD_CROSS_SUBSYSTEM_UTILITY_RULES.length, 5);
   assert.equal(broadCrossSubsystemUtilityRule('src/test-helpers/tap.js')?.role, 'universal-test-harness');
+  assert.equal(broadCrossSubsystemUtilityRule('src/constants/index.js')?.role, 'global-constant-barrel');
+  for (const domainConst of [
+    'src/constants/errors.js',
+    'src/cli/cli-constants.js',
+    'src/control-plane/membership-lifecycle-constants.js',
+    'src/rebalancer/priority-recovery-admission-constants.js',
+  ]) {
+    assert.equal(
+      broadCrossSubsystemUtilityRule(domainConst),
+      null,
+      `behavioral constant module ${domainConst} must NEVER be suppressed as broad plumbing`,
+    );
+  }
+  const cliConstPlan = selectDailyProofPlan({root: REPO_ROOT, changedPaths: ['src/cli/cli-constants.js']});
+  assert.equal(cliConstPlan.kind, SELECTION_PRECISE);
+  assert.ok(
+    cliConstPlan.tests.some((entry) =>
+      entry.reasons.includes(`${REASON_CROSS_SUBSYSTEM_DIRECT_IMPORTER}: src/cli/cli-constants.js`)),
+    'src/cli/cli-constants.js must admit its cross-subsystem direct test importers',
+  );
   const tapPlan = selectDailyProofPlan({root: REPO_ROOT, changedPaths: ['src/test-helpers/tap.js']});
   assert.equal(tapPlan.kind, SELECTION_PRECISE);
   assert.ok(tapPlan.tests.length < 250, `tap.js must not fan out to 1600+ tests, got ${tapPlan.tests.length}`);
@@ -313,20 +340,26 @@ test('Step 4.3: monotonicity for adding a unit test, splitting a module, index e
     assert.ok(barrelPlan.tests.some((e) => e.path === expected), `index.js change must select ${expected}`);
   }
 
-  // 4. Moving / renaming / deleting with base + candidate edges AND accounting for unavailable tests.
+  // 4. Moving / renaming / deleting with base + candidate edges AND accounting for unavailable tests
+  //    (including vanished tests still present in stale subsystem-classes.json!).
   const moveDir = createSyntheticRepo(t, {
     classes: {
       'test/raft/base-consumer.test.js': 'storage-raft',
       'test/raft/new-consumer.test.js': 'storage-raft',
+      'test/raft/deleted-still-in-classes.test.js': 'storage-raft',
     },
     importers: {
-      'src/raft/new-name.js': ['test/raft/new-consumer.test.js'],
+      'src/raft/new-name.js': ['test/raft/new-consumer.test.js', 'test/raft/deleted-still-in-classes.test.js'],
     },
   });
   const movePlan = selectDailyProofPlan({
     root: moveDir,
-    changedPaths: ['src/raft/old-name.js', 'src/raft/new-name.js'],
-    vanishedPaths: new Set(['src/raft/old-name.js', 'test/raft/deleted-old.test.js']),
+    changedPaths: ['src/raft/old-name.js', 'src/raft/new-name.js', 'test/raft/deleted-still-in-classes.test.js'],
+    vanishedPaths: new Set([
+      'src/raft/old-name.js',
+      'test/raft/deleted-old.test.js',
+      'test/raft/deleted-still-in-classes.test.js',
+    ]),
     baseImporters: {
       'src/raft/old-name.js': ['test/raft/base-consumer.test.js', 'test/raft/deleted-old.test.js'],
     },
@@ -335,10 +368,52 @@ test('Step 4.3: monotonicity for adding a unit test, splitting a module, index e
     'base edge of renamed/deleted source must be evaluated');
   assert.ok(movePlan.tests.some((e) => e.path === 'test/raft/new-consumer.test.js'),
     'candidate edge of renamed source must be evaluated');
+  assert.equal(
+    movePlan.tests.some((e) => e.path === 'test/raft/deleted-still-in-classes.test.js'),
+    false,
+    'vanished test still present in classes must NEVER be scheduled into plan.tests',
+  );
   assert.ok(
     movePlan.unavailableTests.some((u) => u.test === 'test/raft/deleted-old.test.js' &&
       u.reason === 'deleted-or-replaced'),
     'unavailable/deleted test referenced by base graph must be explicitly accounted',
+  );
+  assert.ok(
+    movePlan.unavailableTests.some((u) => u.test === 'test/raft/deleted-still-in-classes.test.js' &&
+      u.reason === 'deleted-or-replaced'),
+    'vanished test still in classes must route to unavailableTests',
+  );
+
+  // 5. Real Git baseCommit resolves base importers of a vanished source without manual baseImporters.
+  const gitDir = createSyntheticRepo(t, {
+    classes: {'test/raft/base-reader.test.js': 'storage-raft'},
+    extraFiles: {'src/raft/vanishing.js': 'export const V = 1;\n'},
+    testSources: {
+      'test/raft/base-reader.test.js':
+        'import {V} from \'../../src/raft/vanishing.js\';\nexport const x = V;\n',
+    },
+  });
+  const gitExec = (args) => {
+    const r = spawnGit(args, {cwd: gitDir, encoding: UTF8, env: gitProcessEnvironment()});
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  gitExec(['init', '-q']);
+  gitExec(['config', 'user.email', 'test@lagrange.invalid']);
+  gitExec(['config', 'user.name', 'Test']);
+  gitExec(['add', '-A']);
+  gitExec(['commit', '-q', '-m', 'base']);
+  const baseSha = gitExec(['rev-parse', 'HEAD']);
+  fs.rmSync(path.join(gitDir, 'src/raft/vanishing.js'));
+  const realBasePlan = selectDailyProofPlan({
+    root: gitDir,
+    changedPaths: ['src/raft/vanishing.js'],
+    vanishedPaths: new Set(['src/raft/vanishing.js']),
+    baseCommit: baseSha,
+  });
+  assert.ok(
+    reasonsOf(realBasePlan, 'test/raft/base-reader.test.js').includes('direct-importer: src/raft/vanishing.js'),
+    'real git baseCommit must resolve direct test importers of deleted/renamed source',
   );
 });
 
@@ -394,40 +469,120 @@ test('Step 4.4: prose vs executable tools (gcp-bench-host-bootstrap.mjs), unknow
   }
 });
 
-test('Step 4.5: strictly additive fresh runtime coverage adds edges, surfaces dynamic-only reads, and stale/corrupt/partial snapshots NEVER prune', (t) => {
+test('Step 4.5: strictly additive fresh runtime coverage verifies baseCommit source + test digests, rejects symlink escapes, and never prunes', (t) => {
   const sourceContent = 'export function dynamicHandler() { return 42; }\n';
+  const dynamicTestContent = '// dynamic consumer test\n';
   const freshDir = createSyntheticRepo(t, {
     classes: {
       'test/raft/static.test.js': 'storage-raft',
       'test/query/dynamic-consumer.test.js': 'query-sql',
     },
     extraFiles: {'src/raft/dynamic-owner.js': sourceContent},
+    testSources: {'test/query/dynamic-consumer.test.js': dynamicTestContent},
     importers: {'src/raft/dynamic-owner.js': ['test/raft/static.test.js']},
     coverageSnapshot: {
       schemaVersion: COVERAGE_SCHEMA_VERSION,
       sourceDigest: 's1',
       collectedAt: '2026-12-18T10:00:00.000Z',
-      fileDigests: {'src/raft/dynamic-owner.js': sha256(sourceContent)},
+      fileDigests: {
+        'src/raft/dynamic-owner.js': sha256(sourceContent),
+        'test/query/dynamic-consumer.test.js': sha256(dynamicTestContent),
+      },
       tests: {
         'test/query/dynamic-consumer.test.js': ['src/raft/dynamic-owner.js'],
       },
     },
   });
-  const freshPlan = selectDailyProofPlan({root: freshDir, changedPaths: ['src/raft/dynamic-owner.js']});
+  const collectedDigests = collectFileDigests(freshDir, {
+    'test/query/dynamic-consumer.test.js': ['src/raft/dynamic-owner.js'],
+  });
+  assert.equal(collectedDigests['src/raft/dynamic-owner.js'], sha256(sourceContent));
+  assert.equal(collectedDigests['test/query/dynamic-consumer.test.js'], sha256(dynamicTestContent));
+
+  const gitExec = (args) => {
+    const r = spawnGit(args, {cwd: freshDir, encoding: UTF8, env: gitProcessEnvironment()});
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  gitExec(['init', '-q']);
+  gitExec(['config', 'user.email', 'test@lagrange.invalid']);
+  gitExec(['config', 'user.name', 'Test']);
+  gitExec(['add', '-A']);
+  gitExec(['commit', '-q', '-m', 'base']);
+  const baseSha = gitExec(['rev-parse', 'HEAD']);
+
+  // Real candidate edit: pre-edit source blob at baseCommit STILL matches snapshot!
+  writeText(freshDir, 'src/raft/dynamic-owner.js', `${sourceContent}// real candidate edit\n`);
+  const freshPlan = selectDailyProofPlan({
+    root: freshDir, changedPaths: ['src/raft/dynamic-owner.js'], baseCommit: baseSha,
+  });
   assert.ok(reasonsOf(freshPlan, 'test/raft/static.test.js').includes('direct-importer: src/raft/dynamic-owner.js'));
   assert.ok(reasonsOf(freshPlan, 'test/query/dynamic-consumer.test.js').includes(
     `${REASON_RUNTIME_COVERAGE}: src/raft/dynamic-owner.js`,
   ));
   assert.deepEqual(freshPlan.runtimeCoverage.freshPaths, ['src/raft/dynamic-owner.js']);
 
-  // Stale digest (bytes changed) -> adds 0 runtime edges, NEVER prunes static direct importer or spine!
-  writeText(freshDir, 'src/raft/dynamic-owner.js', `${sourceContent}// modified\n`);
+  // Without baseCommit, live bytes diverged -> stale, adds 0 runtime edges, NEVER prunes static!
   const stalePlan = selectDailyProofPlan({root: freshDir, changedPaths: ['src/raft/dynamic-owner.js']});
   assert.ok(reasonsOf(stalePlan, 'test/raft/static.test.js').includes('direct-importer: src/raft/dynamic-owner.js'),
     'stale coverage must never prune static tests');
   assert.equal(stalePlan.tests.some((e) => e.path === 'test/query/dynamic-consumer.test.js'), false,
     'stale digest must not trust stale runtime edge without lowering freshness threshold');
   assert.deepEqual(stalePlan.runtimeCoverage.stalePaths, ['src/raft/dynamic-owner.js']);
+
+  // Modifying the test file itself invalidates its runtime edge even with baseCommit!
+  writeText(freshDir, 'test/query/dynamic-consumer.test.js', `${dynamicTestContent}// edited test\n`);
+  const staleTestPlan = selectDailyProofPlan({
+    root: freshDir, changedPaths: ['src/raft/dynamic-owner.js'], baseCommit: baseSha,
+  });
+  assert.equal(staleTestPlan.tests.some((e) => e.path === 'test/query/dynamic-consumer.test.js'), false,
+    'modified candidate test file must invalidate its runtime edge');
+
+  // Symlinked leaf AND symlinked ancestor directory escaping root are both rejected fail-closed.
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'step4-outside-'));
+  t.after(() => fs.rmSync(outsideDir, {recursive: true, force: true}));
+  writeText(outsideDir, 'escaped.test.js', dynamicTestContent);
+  writeText(outsideDir, 'escaped-leaf.test.js', dynamicTestContent);
+  const escapedDir = createSyntheticRepo(t, {
+    classes: {
+      'test/escaped-link/escaped.test.js': 'query-sql',
+      'test/query/leaf-link.test.js': 'query-sql',
+    },
+    extraFiles: {'src/raft/esc-owner.js': sourceContent},
+    coverageSnapshot: {
+      schemaVersion: COVERAGE_SCHEMA_VERSION,
+      sourceDigest: 's1',
+      collectedAt: '2026-12-18T10:00:00.000Z',
+      fileDigests: {
+        'src/raft/esc-owner.js': sha256(sourceContent),
+        'test/escaped-link/escaped.test.js': sha256(dynamicTestContent),
+        'test/query/leaf-link.test.js': sha256(dynamicTestContent),
+      },
+      tests: {
+        'test/escaped-link/escaped.test.js': ['src/raft/esc-owner.js'],
+        'test/query/leaf-link.test.js': ['src/raft/esc-owner.js'],
+      },
+    },
+  });
+  fs.rmSync(path.join(escapedDir, 'test/escaped-link'), {recursive: true, force: true});
+  fs.symlinkSync(outsideDir, path.join(escapedDir, 'test/escaped-link'));
+  fs.rmSync(path.join(escapedDir, 'test/query/leaf-link.test.js'), {force: true});
+  fs.symlinkSync(
+    path.join(outsideDir, 'escaped-leaf.test.js'),
+    path.join(escapedDir, 'test/query/leaf-link.test.js'),
+  );
+  const escapedEdges = resolveFreshRuntimeCoverageEdges({
+    root: escapedDir,
+    sourcePaths: ['src/raft/esc-owner.js'],
+    classes: {
+      'test/escaped-link/escaped.test.js': 'query-sql',
+      'test/query/leaf-link.test.js': 'query-sql',
+    },
+    isBroadUtility: () => false,
+  });
+  assert.deepEqual(escapedEdges.edges, [],
+    'both symlinked leaf and symlinked ancestor escaping repo root must be rejected');
+  assert.deepEqual(escapedEdges.stalePaths, ['src/raft/esc-owner.js']);
 
   // Corrupt JSON snapshot -> adds 0 edges, NEVER prunes!
   writeText(freshDir, PROOF_CONE_COVERAGE_PATH, '{broken');
@@ -469,9 +624,120 @@ test('Step 4.6: non-inert changes preserve fixed 45 distinct smoke+safety files 
   assert.deepEqual(registry.contracts['sql-grammar'].tests, ['test/query/', 'test/cli/sql/']);
   assert.deepEqual(registry.contracts['bootstrap-contract'].tests, ['test/bootstrap/']);
 
-  // Zero-execution comparison smoke check (executes 0 suites, 0 removals across all sources & pushes).
+  // Zero-execution independent comparison check (0 suites executed, independent baseline, static vs runtime split).
   const comparison = compareChangeSelectors({root: REPO_ROOT, pushCount: 3, ref: 'HEAD'});
   assert.equal(comparison.executedTestSuites, 0);
   assert.equal(comparison.allCurrentSources.totalRemovedDirectEdges, 0);
-  assert.equal(comparison.lastMainPushes.totalRemovedTests, 0);
+  const addedSum = comparison.allCurrentSources.totalAddedStaticEdges +
+    comparison.allCurrentSources.totalAddedRuntimeEdges;
+  assert.equal(addedSum, comparison.allCurrentSources.totalAddedDirectEdges);
+  assert.ok(comparison.allCurrentSources.totalAddedStaticEdges > 0);
+  assert.equal(comparison.recentMainPushes.totalRemovedTests, 0);
+  assert.equal(comparison.recentMainPushes.evaluated, 3);
+});
+
+test('Step 4.5b: delta continuation invalidates runtime-coverage-selected tests (never reuses stale pass)', (t) => {
+  const srcV1 = 'export const X = 1;\n';
+  const dynTest = '// runtime-only test\n';
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/raft/static.test.js': 'storage-raft',
+      'test/raft/untouched.test.js': 'storage-raft',
+      'test/query/runtime-only.test.js': 'query-sql',
+    },
+    extraFiles: {'src/raft/dyn.js': srcV1, 'src/raft/other.js': 'export const Y = 1;\n'},
+    testSources: {'test/query/runtime-only.test.js': dynTest},
+    importers: {
+      'src/raft/dyn.js': ['test/raft/static.test.js'],
+      'src/raft/other.js': ['test/raft/untouched.test.js'],
+    },
+    coverageSnapshot: {
+      schemaVersion: COVERAGE_SCHEMA_VERSION,
+      sourceDigest: 's1',
+      collectedAt: '2026-12-18T10:00:00.000Z',
+      fileDigests: {
+        'src/raft/dyn.js': sha256(srcV1),
+        'test/query/runtime-only.test.js': sha256(dynTest),
+      },
+      tests: {'test/query/runtime-only.test.js': ['src/raft/dyn.js']},
+    },
+  });
+  const gitExec = (args) => {
+    const r = spawnGit(args, {cwd: dir, encoding: UTF8, env: gitProcessEnvironment()});
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  gitExec(['init', '-q']);
+  gitExec(['config', 'user.email', 'test@lagrange.invalid']);
+  gitExec(['config', 'user.name', 'Test']);
+  gitExec(['add', '-A']);
+  gitExec(['commit', '-q', '-m', 'base']);
+  const priorSha = gitExec(['rev-parse', 'HEAD']);
+  const priorTree = gitExec(['rev-parse', 'HEAD^{tree}']);
+
+  writeText(dir, 'src/raft/dyn.js', 'export const X = 2;\n');
+  gitExec(['add', 'src/raft/dyn.js']);
+  gitExec(['commit', '-q', '-m', 'edit dyn']);
+  const toSha = gitExec(['rev-parse', 'HEAD']);
+
+  const planned = [
+    'test/raft/static.test.js',
+    'test/raft/untouched.test.js',
+    'test/query/runtime-only.test.js',
+  ];
+  const envelope = describeEnvelope(dir);
+  const priorReport = {
+    candidate: {sha: priorSha, tree: priorTree, clean: true},
+    commands: [{label: 'change-proof', exitStatus: 0}],
+    runs: [{
+      runId: 'run-1',
+      complete: true,
+      exitStatus: 0,
+      planned,
+      checkout: {head: priorSha, tree: priorTree, clean: true},
+      envelope,
+      results: planned.map((file) => passingResult(file)),
+    }],
+  };
+  const delta = evaluateCandidateDelta({
+    root: dir,
+    priorReport,
+    priorSha,
+    priorTree,
+    toSha,
+    planned,
+    continuationOwners: new Set(),
+  });
+  assert.equal(delta.outcome, CONTINUATION_OUTCOME.CONTINUE, `expected CONTINUE, got ${JSON.stringify(delta)}`);
+  assert.ok(
+    delta.invalidatedFiles.includes('test/query/runtime-only.test.js'),
+    'runtime-coverage-selected test must be invalidated, NEVER silently reused',
+  );
+  assert.equal(delta.reusedFiles.some((entry) => entry.file === 'test/query/runtime-only.test.js'), false);
+  assert.ok(
+    delta.reusedFiles.some((entry) => entry.file === 'test/raft/untouched.test.js'),
+    'unrelated passing test remains eligible for reuse',
+  );
+});
+
+test('Step 4.6a: loadDailySelectionUniverse matches non-universe drift handling when a changed test has observation drift', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {'test/raft/drifted.test.js': 'storage-raft'},
+    testSources: {
+      'test/raft/drifted.test.js':
+        'import fs from \'node:fs\';\nfs.readFileSync(\'docs/new.md\');\n',
+    },
+    observations: {'test/raft/drifted.test.js': {files: [], dirs: []}},
+  });
+  const universe = loadDailySelectionUniverse(dir);
+  const withoutUniverse = selectDailyProofPlan({root: dir, changedPaths: ['test/raft/drifted.test.js']});
+  const withUniverse = selectDailyProofPlan({root: dir, changedPaths: ['test/raft/drifted.test.js'], universe});
+  assert.equal(withUniverse.kind, withoutUniverse.kind, 'changed drifted test must produce identical kind');
+  assert.deepEqual(withUniverse.refusals, withoutUniverse.refusals);
+
+  const otherWithout = selectDailyProofPlan({root: dir, changedPaths: ['src/sentinel/a.js']});
+  const otherWith = selectDailyProofPlan({root: dir, changedPaths: ['src/sentinel/a.js'], universe});
+  assert.equal(otherWithout.kind, SELECTION_REFUSED);
+  assert.equal(otherWith.kind, SELECTION_REFUSED);
+  assert.deepEqual(otherWith.refusals, otherWithout.refusals);
 });

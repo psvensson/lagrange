@@ -9,8 +9,10 @@ import path from 'node:path';
 
 import {orderedStringSetHas} from './checks/change-proof-string-collections.js';
 import {
-  CATEGORY_RELEASE_PROOF, REASON_CHANGED_TEST, REASON_COUPLED_WITNESS, REASON_IMPACT_WITNESS,
-  REASON_OBSERVER, SELECTION_REFUSED, SUBSYSTEM_TEST_INFRASTRUCTURE,
+  CATEGORY_RELEASE_PROOF, REASON_CHANGED_TEST, REASON_COUPLED_WITNESS,
+  REASON_CROSS_SUBSYSTEM_DIRECT_IMPORTER, REASON_IMPACT_WITNESS, REASON_OBSERVER,
+  REASON_PACKAGING_SMOKE, REASON_RUNTIME_COVERAGE, REASON_SAME_DIR_PARENT_IMPORTER,
+  SELECTION_REFUSED, SUBSYSTEM_TEST_INFRASTRUCTURE,
 } from './checks/change-selection-constants.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './checks/change-selection.js';
 import {parseNameStatusStdout, semanticPaths, vanishedPaths} from './checks/changed-paths.js';
@@ -62,8 +64,9 @@ const GRAPH_CONSUMER_MODULES = Object.freeze([
   'scripts/checks/helper-import-closure.js', 'scripts/checks/impact-proof-cone-constants.js',
 ]);
 const AFFECTED_REASON_PREFIXES = Object.freeze([
-  REASON_CHANGED_TEST, 'direct-importer', REASON_OBSERVER,
-  REASON_IMPACT_WITNESS, REASON_COUPLED_WITNESS,
+  REASON_CHANGED_TEST, 'direct-importer', REASON_CROSS_SUBSYSTEM_DIRECT_IMPORTER,
+  REASON_SAME_DIR_PARENT_IMPORTER, REASON_PACKAGING_SMOKE, REASON_RUNTIME_COVERAGE,
+  REASON_OBSERVER, REASON_IMPACT_WITNESS, REASON_COUPLED_WITNESS,
 ]);
 const REFUSAL = CONTINUATION_REFUSAL;
 
@@ -343,7 +346,7 @@ function evaluateOriginDelta({root, originSha, toSha, manifest, importers, conti
   let dailyPlan;
   try {
     dailyPlan = selectDailyProofPlan({root, changedPaths: diff.changedPaths,
-      vanishedPaths: diff.vanished});
+      vanishedPaths: diff.vanished, baseCommit: originSha});
   } catch {
     return {refusal: REFUSAL.DELTA_IMPACT_UNKNOWN};
   }

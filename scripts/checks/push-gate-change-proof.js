@@ -620,11 +620,12 @@ function headRevision() {
   return resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
 }
 
-function buildPushProofPlan(records) {
+function buildPushProofPlan(records, baseCommit = null) {
   return selectDailyProofPlan({
     root,
     changedPaths: semanticPaths(records),
     vanishedPaths: vanishedPaths(records),
+    baseCommit,
   });
 }
 
@@ -655,7 +656,7 @@ async function main() {
   const planJson = arrayIncludes(process.argv, PLAN_JSON_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
   const records = changedRecords({root, base: range.base});
-  const plan = buildPushProofPlan(records);
+  const plan = buildPushProofPlan(records, range.base);
   const decision = decidePushProof({plan, env: process.env});
   if (planJson) {
     await emitMachinePlan({range, records, plan, decision});

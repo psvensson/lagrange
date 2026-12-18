@@ -295,7 +295,7 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
     progressCapability: progress ? PREDECESSOR_PROGRESS_CAPABILITY : null,
     progress,
     plan: () => modules[MODULE.SELECTION].selectDailyProofPlan(
-      {root, changedPaths, vanishedPaths}),
+      {root, changedPaths, vanishedPaths, baseCommit: base}),
     planTestPaths: modules[MODULE.PLAN].planTestPaths,
     runFiles,
     defaultRunFiles: runFiles,

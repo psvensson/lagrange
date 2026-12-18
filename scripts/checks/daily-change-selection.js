@@ -1,28 +1,8 @@
-// Tier 1 daily merge-gate test selector (owner policy 2026-12-04 15:20 CET,
-// Step 4 selection-coverage & monotonicity update 2026-12-18).
-//
-// Selects the bounded daily verification set for daytime pushes and PRs:
-//   1. Changed classified test files directly.
-//   2. Direct 1-hop test importers from the sealed import graph (candidate +
-//      optional base edges): same-subsystem always, PLUS cross-subsystem direct
-//      importers for all non-broad-utility modules with NO dynamic count cutoff
-//      (only explicitly reviewed ambient-plumbing/constant-vocabulary utilities
-//      and test-support helpers defer cross-subsystem readers).
-//   3. Monotonic 1-hop same-directory non-barrel parent same-subsystem direct
-//      importers (ALWAYS unioned, even when direct test importers are present).
-//   4. Named-file and spawned-script observers from the subsystem census.
-//   5. Strictly additive fresh runtime coverage edges (test/shards/impact-coverage.json)
-//      validated by exact per-file SHA-256 digest; stale/missing snapshots never prune.
-//   6. Packaging smoke tests (PRIMARY_CLASS_PACKAGING) and explicit wider-obligation
-//      explanation whenever a release-surface / Dockerfile / dependency file changes.
-//   7. The developer-smoke contract manifest (17 core contract tests) and the
-//      safety spine (select-change-tests.js) for every non-inert range (45 distinct
-//      fixed smoke+safety files in the real repository).
-//   8. Interaction witnesses of changed source paths from impact-contract-registry.js.
-//   9. Live local 3-node MovieLens E2E execution for every non-inert diff.
-//
-// Tier 2 nightly and Tier 3 release cuts retain the full corpus and
-// subsystem-wide release qualification via change-selection.js.
+// Tier 1 daily merge-gate test selector (owner policy 2026-12-04; Step 4 update 2026-12-18).
+// Selects changed tests, direct 1-hop importers (same-subsystem + cross-subsystem for all
+// non-broad-utility modules, no count cutoff), monotonic same-dir non-barrel parent importers,
+// file observers, strictly additive fresh runtime coverage, packaging smoke + wider obligation
+// notes, developer smoke + safety spine, impact/coupled witnesses, and live 3-node E2E.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +27,8 @@ import {
   preloadRuntimeCoverage,
   resolveFreshRuntimeCoverageEdges,
 } from './change-selection-runtime-coverage.js';
+import {spawnGit} from './git-invocation.js';
+import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   contractsForChangedPath,
   evaluateCoupledPairGuards,
@@ -111,6 +93,16 @@ const TEST_SUPPORT_ROLE = 'test-support-helper';
 const UNAVAILABLE_DELETED_REASON = 'deleted-or-replaced';
 const UNAVAILABLE_UNCLASSIFIED_REASON = 'unclassified';
 const NO_UTILITY_ROLE = null;
+const GIT_GREP_ARGS = Object.freeze(['grep', '-l', '-F']);
+const GIT_CAT_FILE_BLOB_ARGS = Object.freeze(['cat-file', 'blob']);
+const GIT_TEST_PATHSPEC = 'test/';
+const GIT_COLON = ':';
+const GIT_DOUBLE_DASH = '--';
+const NEWLINE = '\n';
+const JS_EXTENSION = '.js';
+const EXIT_SUCCESS = 0;
+const RELATIVE_SPECIFIER_PATTERN =
+  /(?:import|export)\s[^'"]*?from\s*['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/gu;
 const NO_RUNTIME_COVERAGE = Object.freeze({
   status: 'skipped', observedTestCount: 0, freshPaths: [], stalePaths: [], addedCount: 0,
 });
@@ -119,6 +111,10 @@ const arraySlice = Function.call.bind(Array.prototype.slice);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
+const stringIndexOf = Function.call.bind(String.prototype.indexOf);
+const stringMatchAll = Function.call.bind(String.prototype.matchAll);
+const stringSlice = Function.call.bind(String.prototype.slice);
+const stringSplit = Function.call.bind(String.prototype.split);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const objectKeys = Object.keys;
 const objectHasOwn = Object.hasOwn;
@@ -149,17 +145,78 @@ function utilityRoleForPath(changedPath) {
   return NO_UTILITY_ROLE;
 }
 
+function ownEntriesFor(mapObj, key) {
+  if (!mapObj || !objectHasOwn(mapObj, key)) return null;
+  const value = mapObj[key];
+  return Array.isArray(value) ? value : null;
+}
+
 function combinedImportersFor(importers, baseImporters, targetPath) {
   const merged = createOrderedStringSet();
-  const sources = [importers?.[targetPath], baseImporters?.[targetPath]];
+  const sources = [ownEntriesFor(importers, targetPath), ownEntriesFor(baseImporters, targetPath)];
   for (let sIndex = 0; sIndex < sources.length; sIndex += 1) {
     const entries = sources[sIndex];
-    if (!Array.isArray(entries)) continue;
+    if (!entries) continue;
     for (let index = 0; index < entries.length; index += 1) {
       orderedStringSetAdd(merged, entries[index]);
     }
   }
   return sortStrings(orderedStringSetValues(merged));
+}
+
+function testImportsTargetAtBase(root, baseCommit, testPath, targetPath) {
+  const blob = spawnGit(
+    [...GIT_CAT_FILE_BLOB_ARGS, `${baseCommit}${GIT_COLON}${testPath}`],
+    {cwd: root, encoding: UTF8, env: gitProcessEnvironment()},
+  );
+  if (blob.status !== EXIT_SUCCESS || typeof blob.stdout !== 'string') return false;
+  const testDir = path.posix.dirname(testPath);
+  for (const match of stringMatchAll(blob.stdout, RELATIVE_SPECIFIER_PATTERN)) {
+    const spec = match[1] || match[2];
+    const resolved = path.posix.normalize(path.posix.join(testDir, spec));
+    if (resolved === targetPath || `${resolved}${JS_EXTENSION}` === targetPath) return true;
+  }
+  return false;
+}
+
+function baseImportersForSingleVanished(root, baseCommit, targetPath) {
+  const stem = path.posix.basename(targetPath, path.posix.extname(targetPath));
+  if (!stem) return [];
+  const grep = spawnGit(
+    [...GIT_GREP_ARGS, stem, baseCommit, GIT_DOUBLE_DASH, GIT_TEST_PATHSPEC],
+    {cwd: root, encoding: UTF8, env: gitProcessEnvironment()},
+  );
+  if (grep.status !== EXIT_SUCCESS || typeof grep.stdout !== 'string') return [];
+  const lines = stringSplit(grep.stdout, NEWLINE);
+  const found = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const colon = stringIndexOf(lines[index], GIT_COLON);
+    if (colon < 0) continue;
+    const testPath = stringSlice(lines[index], colon + 1);
+    if (!isTestCensusPath(testPath)) continue;
+    if (testImportsTargetAtBase(root, baseCommit, testPath, targetPath)) {
+      appendArrayValue(found, testPath);
+    }
+  }
+  return sortStrings(found);
+}
+
+function resolveBaseImportersForVanished(root, baseCommit, changedPaths, vanished) {
+  if (typeof baseCommit !== 'string' || baseCommit.length === 0) return null;
+  const resolved = Object.create(null);
+  let count = 0;
+  for (let index = 0; index < changedPaths.length; index += 1) {
+    const relPath = changedPaths[index];
+    if (!hasPathInSet(vanished, relPath) || isInertPath(relPath) || isTestCensusPath(relPath)) {
+      continue;
+    }
+    const importers = baseImportersForSingleVanished(root, baseCommit, relPath);
+    if (importers.length > 0) {
+      resolved[relPath] = importers;
+      count += 1;
+    }
+  }
+  return count > 0 ? resolved : null;
 }
 
 function recordUnavailableTest(state, testPath, source) {
@@ -200,9 +257,13 @@ export function loadDeveloperSmokeTests(root) {
 }
 
 function matchesOwnerSubsystem(testPath, classes, ownerSubsystem) {
-  const testSubsystem = classes[testPath];
+  const testSubsystem = objectHasOwn(classes, testPath) ? classes[testPath] : null;
   if (!testSubsystem) return false;
   return ownerSubsystem === null || testSubsystem === ownerSubsystem;
+}
+
+function isUnavailableTest(state, candidate) {
+  return hasPathInSet(state.vanished, candidate) || !objectHasOwn(state.classes, candidate);
 }
 
 function addDirectTestImporters(state, targetPath, ownerSubsystem, source, {
@@ -215,7 +276,7 @@ function addDirectTestImporters(state, targetPath, ownerSubsystem, source, {
   for (let index = 0; index < direct.length; index += 1) {
     const candidate = direct[index];
     if (!isTestCensusPath(candidate)) continue;
-    if (!state.classes[candidate]) {
+    if (isUnavailableTest(state, candidate)) {
       recordUnavailableTest(state, candidate, source);
       continue;
     }
@@ -254,17 +315,17 @@ function addSameDirParentImporters(state, changedPath, ownerSubsystem) {
   }
 }
 
-function admitObserversForPath(planMap, observations, changedPath, classes) {
-  const observers = observersOf(observations, changedPath, classes);
+function admitObserversForPath(state, changedPath) {
+  const observers = observersOf(state.observations, changedPath, state.classes);
   let admitted = 0;
   for (let index = 0; index < observers.length; index += 1) {
     const entry = observers[index];
-    // Tier 1 daily selection admits exact file/script observers; whole-tree
-    // directory census scans belong to Tier 2 nightly and Tier 3 release.
-    if (entry.kind !== OBSERVATION_KIND_FILE) {
+    if (entry.kind !== OBSERVATION_KIND_FILE) continue;
+    if (isUnavailableTest(state, entry.test)) {
+      recordUnavailableTest(state, entry.test, changedPath);
       continue;
     }
-    addReason(planMap, entry.test,
+    addReason(state.planMap, entry.test,
       `${REASON_OBSERVER}${REASON_SEPARATOR}${entry.kind}${REASON_SEPARATOR}${changedPath}`);
     admitted += 1;
   }
@@ -275,7 +336,7 @@ function admitNonInertPath(state, changedPath) {
   const {planMap, subsystems, refusals, classes, vanished} = state;
   if (isTestCensusPath(changedPath)) {
     if (hasPathInSet(vanished, changedPath)) return;
-    if (!classes[changedPath]) {
+    if (!objectHasOwn(classes, changedPath)) {
       appendArrayValue(refusals, `${REFUSED_UNCLASSIFIED_TEST_PROBLEM}: ${changedPath}`);
       return;
     }
@@ -424,7 +485,7 @@ function addPackagingSmokeTests(state, primaryClasses) {
   for (let index = 0; index < packagingTests.length; index += 1) {
     const testPath = packagingTests[index];
     if (primaryClasses[testPath] !== PRIMARY_CLASS_PACKAGING) continue;
-    if (!state.classes[testPath]) continue;
+    if (isUnavailableTest(state, testPath)) continue;
     for (let pathIndex = 0; pathIndex < surfacePaths.length; pathIndex += 1) {
       addReason(
         state.planMap,
@@ -435,19 +496,26 @@ function addPackagingSmokeTests(state, primaryClasses) {
   }
 }
 
-function addFreshRuntimeCoverage(root, state, preloaded = null) {
+function addFreshRuntimeCoverage(root, state, {baseCommit, baseDigests, preloaded}) {
   const resolved = resolveFreshRuntimeCoverageEdges({
     root,
     sourcePaths: state.sourcePaths,
     classes: state.classes,
     isBroadUtility: (target) => utilityRoleForPath(target) !== NO_UTILITY_ROLE,
+    baseCommit,
+    baseDigests,
     preloaded,
   });
   let addedCount = 0;
   for (let index = 0; index < resolved.edges.length; index += 1) {
     const {source, tests} = resolved.edges[index];
     for (let testIndex = 0; testIndex < tests.length; testIndex += 1) {
-      addReason(state.planMap, tests[testIndex], `${REASON_RUNTIME_COVERAGE}${REASON_SEPARATOR}${source}`);
+      const testPath = tests[testIndex];
+      if (isUnavailableTest(state, testPath)) {
+        recordUnavailableTest(state, testPath, source);
+        continue;
+      }
+      addReason(state.planMap, testPath, `${REASON_RUNTIME_COVERAGE}${REASON_SEPARATOR}${source}`);
       addedCount += 1;
     }
   }
@@ -475,23 +543,19 @@ function countWitnessTests(tests) {
   return count;
 }
 
-function dailyRefusal(changedPaths, refusals) {
+function emptyDailyPlan(changedPaths, overrides) {
   return {
-    kind: SELECTION_REFUSED,
-    inert: false,
-    refusalCode: REFUSAL_UNKNOWN_SCOPE,
-    refusals,
-    changedPaths: [...changedPaths],
-    subsystems: [],
-    tests: [],
-    directCount: 0,
-    smokeCount: 0,
-    spineCount: 0,
-    selectedCount: 0,
-    runLiveE2e: false,
-    observedElsewhere: [],
-    ...noInteractionWitnesses(),
+    kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+    changedPaths: [...changedPaths], subsystems: [], tests: [],
+    directCount: 0, smokeCount: 0, spineCount: 0, selectedCount: 0,
+    runLiveE2e: false, observedElsewhere: [], ...noInteractionWitnesses(), ...overrides,
   };
+}
+
+function dailyRefusal(changedPaths, refusals) {
+  return emptyDailyPlan(changedPaths, {
+    kind: SELECTION_REFUSED, refusalCode: REFUSAL_UNKNOWN_SCOPE, refusals,
+  });
 }
 
 function partitionConvergenceProbes(planMap, primary) {
@@ -514,12 +578,7 @@ function partitionConvergenceProbes(planMap, primary) {
   return {tests, observedElsewhere};
 }
 
-function checkObservationDrift(root, manifest, changedPaths) {
-  const ignored = Object.create(null);
-  for (let index = 0; index < changedPaths.length; index += 1) {
-    ignored[changedPaths[index]] = true;
-  }
-  const drifted = observationDrift(root, manifest, {ignore: ignored});
+function formatDriftMessage(drifted) {
   if (drifted.length === 0) return null;
   const shown = arrayJoin(arraySlice(drifted, 0, OBSERVATION_DRIFT_LIMIT), AMBIGUITY_SEPARATOR);
   const suffix = drifted.length > OBSERVATION_DRIFT_LIMIT ? DRIFT_ELLIPSIS : '';
@@ -527,11 +586,37 @@ function checkObservationDrift(root, manifest, changedPaths) {
     `${OBSERVATION_DRIFT_HINT}`;
 }
 
+function filterDriftedPaths(driftedFiles, changedPaths) {
+  const ignored = createOrderedStringSet(changedPaths);
+  const remaining = [];
+  for (let index = 0; index < driftedFiles.length; index += 1) {
+    if (!orderedStringSetHas(ignored, driftedFiles[index])) {
+      appendArrayValue(remaining, driftedFiles[index]);
+    }
+  }
+  return remaining;
+}
+
+function checkObservationDrift(root, manifest, changedPaths) {
+  const ignored = Object.create(null);
+  for (let index = 0; index < changedPaths.length; index += 1) {
+    ignored[changedPaths[index]] = true;
+  }
+  return formatDriftMessage(observationDrift(root, manifest, {ignore: ignored}));
+}
+
+function resolveDriftMessage(root, manifest, changedPaths, universe) {
+  if (universe) {
+    return formatDriftMessage(filterDriftedPaths(universe.driftedFiles, changedPaths));
+  }
+  return checkObservationDrift(root, manifest, changedPaths);
+}
+
 function collectDailyPaths(state, changedPaths) {
   let hasNonInert = false;
   for (let index = 0; index < changedPaths.length; index += 1) {
     const changedPath = changedPaths[index];
-    admitObserversForPath(state.planMap, state.observations, changedPath, state.classes);
+    admitObserversForPath(state, changedPath);
     if (isInertPath(changedPath)) continue;
     hasNonInert = true;
     admitNonInertPath(state, changedPath);
@@ -548,43 +633,46 @@ function deferredBroadList(deferredBroadMap) {
   return list;
 }
 
-function finalizeDailyPlan(root, state, changedPaths, hasNonInert, universe = null) {
-  const runtimeCoverage = hasNonInert ?
-    addFreshRuntimeCoverage(root, state, universe?.coverage ?? null) : NO_RUNTIME_COVERAGE;
-  const primary = universe?.primary ??
-    (hasNonInert || orderedStringMapKeys(state.planMap).length > 0 ?
-      derivePrimaryClasses(root).classes : {});
-  if (hasNonInert) addPackagingSmokeTests(state, primary);
-  const directCount = orderedStringMapKeys(state.planMap).length;
-  if (!hasNonInert && directCount === 0) {
-    return {
-      kind: SELECTION_PRECISE,
-      inert: true,
-      refusalCode: null,
-      refusals: [],
-      changedPaths: [...changedPaths],
-      subsystems: [],
-      tests: [],
-      directCount: 0,
-      smokeCount: 0,
-      spineCount: 0,
-      selectedCount: 0,
-      runLiveE2e: false,
-      observedElsewhere: [],
-      ...noInteractionWitnesses(),
-    };
-  }
-  const smokeTests = universe?.smokeTests ?? loadDeveloperSmokeTests(root);
+function inertDailyPlan(changedPaths) {
+  return emptyDailyPlan(changedPaths, {inert: true});
+}
+
+function addFixedDailyObligations(root, state, hasNonInert, universe) {
+  const smokeTests = universe ? universe.smokeTests : loadDeveloperSmokeTests(root);
   for (let index = 0; index < smokeTests.length; index += 1) {
     addReason(state.planMap, smokeTests[index], REASON_DEVELOPER_SMOKE);
   }
-  const spineTests = hasNonInert ? (universe?.spineTests ?? loadSafetySpine(root)) : [];
+  const spineTests = hasNonInert ? (universe ? universe.spineTests : loadSafetySpine(root)) : [];
   for (let index = 0; index < spineTests.length; index += 1) {
     addReason(state.planMap, spineTests[index], REASON_SAFETY_SPINE);
   }
   const interaction = hasNonInert ?
-    addInteractionWitnesses(root, state, universe?.registry ?? null) :
+    addInteractionWitnesses(root, state, universe ? universe.registry : null) :
     {contractCount: 0, coupledPairs: []};
+  return {smokeCount: smokeTests.length, spineCount: spineTests.length, interaction};
+}
+
+function resolvePrimaryClasses(root, state, hasNonInert, universe) {
+  if (universe) return universe.primary;
+  const hasSelected = hasNonInert || orderedStringMapKeys(state.planMap).length > 0;
+  return hasSelected ? derivePrimaryClasses(root).classes : {};
+}
+
+function finalizeDailyPlan(root, state, changedPaths, hasNonInert, context) {
+  const {universe, baseCommit, baseDigests} = context;
+  const runtimeCoverage = hasNonInert ?
+    addFreshRuntimeCoverage(root, state, {
+      baseCommit,
+      baseDigests,
+      preloaded: universe ? universe.coverage : null,
+    }) : NO_RUNTIME_COVERAGE;
+  const primary = resolvePrimaryClasses(root, state, hasNonInert, universe);
+  if (hasNonInert) addPackagingSmokeTests(state, primary);
+  const directCount = orderedStringMapKeys(state.planMap).length;
+  if (!hasNonInert && directCount === 0) return inertDailyPlan(changedPaths);
+  const {smokeCount, spineCount, interaction} = addFixedDailyObligations(
+    root, state, hasNonInert, universe,
+  );
   const {tests, observedElsewhere} = partitionConvergenceProbes(state.planMap, primary);
   const witnessCount = countWitnessTests(tests);
   const releaseSurfacePaths = sortStrings(state.releaseSurfacePaths);
@@ -597,8 +685,8 @@ function finalizeDailyPlan(root, state, changedPaths, hasNonInert, universe = nu
     subsystems: sortStrings(orderedStringSetValues(state.subsystems)),
     tests,
     directCount,
-    smokeCount: smokeTests.length,
-    spineCount: spineTests.length,
+    smokeCount,
+    spineCount,
     selectedCount: directCount,
     runLiveE2e: hasNonInert,
     observedElsewhere,
@@ -621,11 +709,11 @@ function finalizeDailyPlan(root, state, changedPaths, hasNonInert, universe = nu
  */
 export function loadDailySelectionUniverse(root) {
   const manifest = readJsonFile(root, SUBSYSTEM_MANIFEST_PATH);
-  const driftMessage = checkObservationDrift(root, manifest, []);
+  const driftedFiles = observationDrift(root, manifest);
   const sealed = loadSealedImporters(root);
   return {
     manifest,
-    driftMessage,
+    driftedFiles,
     sealed,
     primary: derivePrimaryClasses(root).classes,
     smokeTests: loadDeveloperSmokeTests(root),
@@ -635,30 +723,8 @@ export function loadDailySelectionUniverse(root) {
   };
 }
 
-/**
- * Select the bounded Tier 1 daily merge-gate proof plan.
- * @param {{root: string, changedPaths: string[], vanishedPaths?: Object,
- *   baseImporters?: Object<string, string[]>|null, universe?: Object|null}} input
- * @return {Object}
- */
-export function selectDailyProofPlan({
-  root,
-  changedPaths,
-  vanishedPaths = createOrderedStringSet(),
-  baseImporters = null,
-  universe = null,
-}) {
-  const manifest = universe ? universe.manifest : readJsonFile(root, SUBSYSTEM_MANIFEST_PATH);
-  const driftMessage = universe ?
-    universe.driftMessage : checkObservationDrift(root, manifest, changedPaths);
-  if (driftMessage) return dailyRefusal(changedPaths, [driftMessage]);
-  const sealed = universe ? universe.sealed : loadSealedImporters(root);
-  if (!sealed.ok) {
-    return dailyRefusal(changedPaths, [
-      `${REFUSED_IMPORT_GRAPH_PROBLEM} (${sealed.problem}); ${HELPER_IMPORT_GRAPH_HINT}`,
-    ]);
-  }
-  const state = {
+function buildDailySelectionState({manifest, sealed, vanishedPaths, baseImporters}) {
+  return {
     planMap: createOrderedStringMap(),
     subsystems: createOrderedStringSet(),
     refusals: [],
@@ -673,7 +739,41 @@ export function selectDailyProofPlan({
     unavailableKeys: createOrderedStringSet(),
     unavailableTests: [],
   };
+}
+
+/**
+ * Select the bounded Tier 1 daily merge-gate proof plan.
+ * @param {{root: string, changedPaths: string[], vanishedPaths?: Object,
+ *   baseCommit?: string|null, baseDigests?: Object<string, string>|null,
+ *   baseImporters?: Object<string, string[]>|null, universe?: Object|null}} input
+ * @return {Object}
+ */
+export function selectDailyProofPlan({
+  root,
+  changedPaths,
+  vanishedPaths = createOrderedStringSet(),
+  baseCommit = null,
+  baseDigests = null,
+  baseImporters = null,
+  universe = null,
+}) {
+  const manifest = universe ? universe.manifest : readJsonFile(root, SUBSYSTEM_MANIFEST_PATH);
+  const driftMessage = resolveDriftMessage(root, manifest, changedPaths, universe);
+  if (driftMessage) return dailyRefusal(changedPaths, [driftMessage]);
+  const sealed = universe ? universe.sealed : loadSealedImporters(root);
+  if (!sealed.ok) {
+    return dailyRefusal(changedPaths, [
+      `${REFUSED_IMPORT_GRAPH_PROBLEM} (${sealed.problem}); ${HELPER_IMPORT_GRAPH_HINT}`,
+    ]);
+  }
+  const effectiveBaseImporters = baseImporters ??
+    resolveBaseImportersForVanished(root, baseCommit, changedPaths, vanishedPaths);
+  const state = buildDailySelectionState({
+    manifest, sealed, vanishedPaths, baseImporters: effectiveBaseImporters,
+  });
   const hasNonInert = collectDailyPaths(state, changedPaths);
   if (state.refusals.length > 0) return dailyRefusal(changedPaths, state.refusals);
-  return finalizeDailyPlan(root, state, changedPaths, hasNonInert, universe);
+  return finalizeDailyPlan(root, state, changedPaths, hasNonInert, {
+    universe, baseCommit, baseDigests,
+  });
 }

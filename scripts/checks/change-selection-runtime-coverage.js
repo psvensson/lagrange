@@ -1,8 +1,11 @@
 // Strictly additive runtime file-to-test coverage edge loader for Tier 1
-// daily selection. Reads test/shards/impact-coverage.json, checks exact
-// per-file SHA-256 content freshness without lowering freshness thresholds,
-// and only ever adds classified test edges. Missing, corrupt, partial or stale
-// snapshots never prune static, contract or spine obligations.
+// daily selection. Reads test/shards/impact-coverage.json, enforces strict
+// realpath containment (rejecting symlinked leaves and symlinked ancestor
+// escapes), verifies BOTH the pre-edit source blob digest (at `baseCommit`,
+// or live disk when no base commit is given) AND each candidate test file's
+// own live digest against `snapshot.fileDigests` without lowering freshness
+// thresholds, and only ever adds classified test edges. Missing, corrupt,
+// partial or stale snapshots never prune static, contract or spine obligations.
 
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -23,28 +26,78 @@ import {
   orderedStringSetValues,
   sortStrings,
 } from './change-proof-string-collections.js';
+import {spawnGit} from './git-invocation.js';
+import {gitProcessEnvironment} from './git-process-environment.js';
 
 const jsonParse = JSON.parse.bind(JSON);
 const objectHasOwn = Object.hasOwn;
 const objectKeys = Object.keys;
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 
 const UTF8 = 'utf8';
 const DIGEST_ALGO = 'sha256';
 const DIGEST_ENC = 'hex';
 const NO_DIGEST = null;
 const NO_SNAPSHOT = null;
+const EXIT_SUCCESS = 0;
+const GIT_CAT_FILE_BLOB_ARGS = Object.freeze(['cat-file', 'blob']);
+const GIT_SPEC_SEPARATOR = ':';
 const COVERAGE_STATUS = Object.freeze({
   AVAILABLE: 'available',
   MISSING: 'missing',
   INVALID: 'invalid',
 });
 
-function fileSha256(root, relativePath) {
+function resolveRealRoot(root) {
+  try {
+    return fs.realpathSync(root);
+  } catch {
+    return NO_DIGEST;
+  }
+}
+
+function isContainedPath(realRoot, realTarget) {
+  return realRoot !== NO_DIGEST &&
+    stringStartsWith(realTarget, `${realRoot}${path.sep}`);
+}
+
+function fileSha256(root, realRoot, relativePath) {
+  if (realRoot === NO_DIGEST) return NO_DIGEST;
   const absolute = path.join(root, relativePath);
-  if (!fs.existsSync(absolute)) return NO_DIGEST;
-  const stat = fs.lstatSync(absolute);
-  if (!stat.isFile()) return NO_DIGEST;
-  return createHash(DIGEST_ALGO).update(fs.readFileSync(absolute)).digest(DIGEST_ENC);
+  let lstat;
+  try {
+    lstat = fs.lstatSync(absolute);
+  } catch {
+    return NO_DIGEST;
+  }
+  if (!lstat.isFile()) return NO_DIGEST;
+  let realTarget;
+  try {
+    realTarget = fs.realpathSync(absolute);
+  } catch {
+    return NO_DIGEST;
+  }
+  if (!isContainedPath(realRoot, realTarget)) return NO_DIGEST;
+  return createHash(DIGEST_ALGO).update(fs.readFileSync(realTarget)).digest(DIGEST_ENC);
+}
+
+function gitBlobSha256(root, baseCommit, relativePath) {
+  const result = spawnGit(
+    [...GIT_CAT_FILE_BLOB_ARGS, `${baseCommit}${GIT_SPEC_SEPARATOR}${relativePath}`],
+    {cwd: root, encoding: null, env: gitProcessEnvironment()},
+  );
+  if (result.status !== EXIT_SUCCESS || !Buffer.isBuffer(result.stdout)) return NO_DIGEST;
+  return createHash(DIGEST_ALGO).update(result.stdout).digest(DIGEST_ENC);
+}
+
+function resolveSourceDigest({root, realRoot, sourcePath, baseCommit, baseDigests}) {
+  if (baseDigests && objectHasOwn(baseDigests, sourcePath)) {
+    return typeof baseDigests[sourcePath] === 'string' ? baseDigests[sourcePath] : NO_DIGEST;
+  }
+  if (typeof baseCommit === 'string' && baseCommit.length > 0) {
+    return gitBlobSha256(root, baseCommit, sourcePath);
+  }
+  return fileSha256(root, realRoot, sourcePath);
 }
 
 function buildReverseIndex(testsMap, classes) {
@@ -95,33 +148,64 @@ function loadRuntimeCoverageSnapshot(root) {
 export function preloadRuntimeCoverage(root, classes) {
   const loaded = loadRuntimeCoverageSnapshot(root);
   if (loaded.status !== COVERAGE_STATUS.AVAILABLE) return loaded;
-  return {...loaded, bySource: buildReverseIndex(loaded.snapshot.tests, classes)};
+  return {
+    ...loaded,
+    realRoot: resolveRealRoot(root),
+    bySource: buildReverseIndex(loaded.snapshot.tests, classes),
+  };
+}
+
+function freshCandidateTests({root, realRoot, candidates, fileDigests, testDigestCache}) {
+  const fresh = [];
+  for (let index = 0; index < candidates.length; index += 1) {
+    const testPath = candidates[index];
+    const expectedTest = objectHasOwn(fileDigests, testPath) ? fileDigests[testPath] : NO_DIGEST;
+    if (typeof expectedTest !== 'string') continue;
+    let actualTest;
+    if (testDigestCache.has(testPath)) {
+      actualTest = testDigestCache.get(testPath);
+    } else {
+      actualTest = fileSha256(root, realRoot, testPath);
+      testDigestCache.set(testPath, actualTest);
+    }
+    if (actualTest !== NO_DIGEST && actualTest === expectedTest) {
+      appendArrayValue(fresh, testPath);
+    }
+  }
+  return sortStrings(fresh);
+}
+
+function emptyResolution(status) {
+  return {status, observedTestCount: 0, freshPaths: [], stalePaths: [], edges: []};
 }
 
 /**
  * Resolve fresh runtime-observed test edges for `sourcePaths`. Strictly
- * additive: stale, missing, partial or corrupt snapshots return zero edges
- * and explicitly report status so callers never prune obligations.
+ * additive: verifies pre-edit source digest (at `baseCommit` when provided)
+ * AND each candidate test's own live digest with strict realpath containment.
  * @param {{root: string, sourcePaths: string[], classes: Object<string, string>,
- *   isBroadUtility: Function, preloaded?: Object|null}} input
+ *   isBroadUtility: Function, baseCommit?: string|null,
+ *   baseDigests?: Object<string, string>|null, preloaded?: Object|null}} input
  * @return {{status: string, observedTestCount: number, freshPaths: string[],
  *   stalePaths: string[], edges: Array<{source: string, tests: string[]}>}}
  */
 export function resolveFreshRuntimeCoverageEdges({
-  root, sourcePaths, classes, isBroadUtility, preloaded = null,
+  root,
+  sourcePaths,
+  classes,
+  isBroadUtility,
+  baseCommit = null,
+  baseDigests = null,
+  preloaded = null,
 }) {
   const loaded = preloaded ?? loadRuntimeCoverageSnapshot(root);
   if (loaded.status !== COVERAGE_STATUS.AVAILABLE) {
-    return {
-      status: loaded.status,
-      observedTestCount: 0,
-      freshPaths: [],
-      stalePaths: [],
-      edges: [],
-    };
+    return emptyResolution(loaded.status);
   }
   const {snapshot} = loaded;
+  const realRoot = loaded.realRoot ?? resolveRealRoot(root);
   const bySource = loaded.bySource ?? buildReverseIndex(snapshot.tests, classes);
+  const testDigestCache = new Map();
   const freshPaths = [];
   const stalePaths = [];
   const edges = [];
@@ -130,10 +214,19 @@ export function resolveFreshRuntimeCoverageEdges({
     if (isBroadUtility(sourcePath) || !orderedStringMapHas(bySource, sourcePath)) continue;
     const expected = objectHasOwn(snapshot.fileDigests, sourcePath) ?
       snapshot.fileDigests[sourcePath] : NO_DIGEST;
-    const actual = fileSha256(root, sourcePath);
-    if (typeof expected === 'string' && actual !== NO_DIGEST && expected === actual) {
+    const actual = resolveSourceDigest({root, realRoot, sourcePath, baseCommit, baseDigests});
+    if (typeof expected !== 'string' || actual === NO_DIGEST || expected !== actual) {
+      appendArrayValue(stalePaths, sourcePath);
+      continue;
+    }
+    const candidates = sortStrings(
+      orderedStringSetValues(orderedStringMapGet(bySource, sourcePath)),
+    );
+    const tests = freshCandidateTests({
+      root, realRoot, candidates, fileDigests: snapshot.fileDigests, testDigestCache,
+    });
+    if (tests.length > 0) {
       appendArrayValue(freshPaths, sourcePath);
-      const tests = sortStrings(orderedStringSetValues(orderedStringMapGet(bySource, sourcePath)));
       appendArrayValue(edges, {source: sourcePath, tests});
     } else {
       appendArrayValue(stalePaths, sourcePath);

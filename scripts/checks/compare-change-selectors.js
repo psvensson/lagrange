@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Zero-execution in-process comparison of baseline vs proposed Tier 1 daily
-// test selection (Step 4). Evaluates:
-//   1. Every current source path in the sealed import graph (cached once).
+// Zero-execution in-process comparison of independent baseline (pre-Step-4) vs
+// proposed Tier 1 daily test selection (Step 4). Evaluates:
+//   1. Every current source path in the sealed import graph (cached once),
+//      comparing FULL independent baseline vs FULL proposed plans and separating
+//      static deltas from runtime-coverage deltas.
 //   2. The last N (default 40) actual main push ranges using true before/after
 //      Git diffs, explicitly separating historical Git diff inputs from current
 //      sealed-graph projection and recording unavailable historical inputs.
@@ -14,6 +16,7 @@ import {fileURLToPath} from 'node:url';
 
 import {
   CATEGORY_OWNED,
+  REASON_RUNTIME_COVERAGE,
   SELECTION_REFUSED,
 } from './change-selection-constants.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
@@ -21,10 +24,20 @@ import {
   loadDailySelectionUniverse,
   selectDailyProofPlan,
 } from './daily-change-selection.js';
+import {
+  contractsForChangedPath,
+  evaluateCoupledPairGuards,
+  expandContractTests,
+} from './impact-contract-registry.js';
+import {observersOf} from './test-subsystem-classification.js';
+import {OBSERVATION_KIND_FILE} from './test-subsystem-classification-constants.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {isTestCensusPath} from './test-primary-classification.js';
-import {PRIMARY_CLASS_PACKAGING} from './test-primary-classification-constants.js';
+import {
+  PRIMARY_CLASS_CONVERGENCE_PROBE,
+  PRIMARY_CLASS_PACKAGING,
+} from './test-primary-classification-constants.js';
 import {
   estimateFileCosts,
   lastResultsRoots,
@@ -40,7 +53,7 @@ const jsonStringify = JSON.stringify.bind(JSON);
 const mathRound = Math.round;
 const objectHasOwn = Object.hasOwn;
 const objectKeys = Object.keys;
-const stringIncludes = Function.call.bind(String.prototype.includes);
+const regExpTest = Function.call.bind(RegExp.prototype.test);
 const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringSplit = Function.call.bind(String.prototype.split);
@@ -62,8 +75,11 @@ const SUBJECT_LIMIT = 80;
 const MS_PER_SECOND = 1000;
 const DECIMAL_RADIX = 10;
 const RENAME_FIELD_COUNT = 3;
-const LEGACY_DOCS_PREFIX = 'docs/';
-const LEGACY_DATA_PREFIX = 'data/';
+const LEGACY_INERT_PATTERNS = Object.freeze([
+  /^docs\//u,
+  /^data\//u,
+  /^architecture\/(?!models\/|contracts\/invariants\.json$)/u,
+]);
 const STATUS_DELETE = 'D';
 const STATUS_RENAME = 'R';
 const OUT_FLAG = '--out';
@@ -73,25 +89,13 @@ const GIT_DIFF_NAME_STATUS_ARGS = Object.freeze(['diff', '--name-status', '-M'])
 const GIT_LOG_FIRST_PARENT_ARGS = Object.freeze(['log', '--first-parent', '-n']);
 const GIT_LOG_FORMAT_ARG = '--format=%H %s';
 const REPO_RELATIVE_UP = '../..';
-const SHARED_REASON_SMOKE = 'developer-smoke';
-const SHARED_REASON_SPINE = 'safety-spine';
-const SHARED_REASON_CHANGED = 'changed-test';
-const SHARED_PREFIX_OBSERVER = 'observer:';
-const SHARED_PREFIX_COUPLED = 'coupled-pair-witness:';
-const SHARED_PREFIX_IMPACT = 'impact-witness:';
+const CLOUD_TOOLS_CONTRACT = 'cloud-benchmark-provisioning-tools';
+const RUNTIME_REASON_PREFIX = `${REASON_RUNTIME_COVERAGE}:`;
 const HISTORICAL_INPUT_CAVEAT =
   'Push ranges use true historical base..head Git diffs evaluated against the current ' +
   'sealed import graph and test census (historical import-graph files are gitignored). ' +
   'Historical paths deleted before HEAD are counted in unavailableHistoricalPaths.';
 const CLI_HEADER = 'compare-change-selectors (0 suites executed):\n';
-const DIRECT_REASON_PREFIXES = Object.freeze([
-  'direct-importer:',
-  'cross-subsystem-direct-importer:',
-  'same-dir-parent-importer:',
-  'packaging-smoke:',
-  'runtime-coverage:',
-]);
-const CLOUD_TOOLS_CONTRACT = 'cloud-benchmark-provisioning-tools';
 const EVALUATION_MODE = Object.freeze({
   CURRENT_GRAPH_ON_HISTORICAL_DIFF: 'current-sealed-graph-over-historical-git-diff',
   CURRENT_GRAPH_PER_SOURCE: 'current-sealed-graph-all-sources',
@@ -125,9 +129,8 @@ function sumEstimatedMs(files, costByFile) {
 }
 
 function isLegacyInert(filePath) {
-  return isInertPath(filePath) ||
-    stringStartsWith(filePath, LEGACY_DOCS_PREFIX) ||
-    stringStartsWith(filePath, LEGACY_DATA_PREFIX);
+  if (isInertPath(filePath)) return true;
+  return arraySome(LEGACY_INERT_PATTERNS, (pattern) => regExpTest(pattern, filePath));
 }
 
 function addBaselineSameSubDirect(selected, direct, classes, owner) {
@@ -151,32 +154,119 @@ function addBaselineParentFallback(selected, changedPath, direct, importers, cla
     if (isTestCensusPath(parent)) continue;
     if (path.posix.dirname(parent) !== targetDir ||
         path.posix.basename(parent) === BARREL_BASENAME) continue;
-    addBaselineSameSubDirect(selected, importers[parent] || [], classes, owner);
+    const parentImporters = objectHasOwn(importers, parent) ? importers[parent] : [];
+    addBaselineSameSubDirect(selected, parentImporters, classes, owner);
   }
 }
 
-function baselineExtraTestsForPaths({changedPaths, vanished, classes, importers, baseTests}) {
-  const selected = new Set(baseTests);
-  for (let index = 0; index < changedPaths.length; index += 1) {
-    const changedPath = changedPaths[index];
-    if (isLegacyInert(changedPath)) continue;
-    if (isTestCensusPath(changedPath)) {
-      if (!vanished.has(changedPath) && objectHasOwn(classes, changedPath)) {
-        selected.add(changedPath);
-      }
-      continue;
-    }
-    const verdict = categoryForPath(changedPath, classes);
-    if (!verdict.category) continue;
-    const owner = verdict.category === CATEGORY_OWNED ?
-      verdict.subsystem : (subsystemForSourcePath(changedPath).subsystem || null);
-    const direct = importers[changedPath] || [];
-    const directHits = addBaselineSameSubDirect(selected, direct, classes, owner);
-    if (directHits === 0) {
-      addBaselineParentFallback(selected, changedPath, direct, importers, classes, owner);
+function addBaselineObservers(selected, observations, changedPath, classes) {
+  const observers = observersOf(observations, changedPath, classes);
+  for (let index = 0; index < observers.length; index += 1) {
+    if (observers[index].kind === OBSERVATION_KIND_FILE) {
+      selected.add(observers[index].test);
     }
   }
-  return selected;
+}
+
+function addBaselineInteractionWitnesses(root, selected, registry, sourcePaths, classes) {
+  if (!registry || !registry.ok) return;
+  for (let index = 0; index < sourcePaths.length; index += 1) {
+    const matches = contractsForChangedPath(registry.contracts, sourcePaths[index]);
+    for (let mIndex = 0; mIndex < matches.length; mIndex += 1) {
+      const contract = matches[mIndex];
+      if (contract.id === CLOUD_TOOLS_CONTRACT) continue;
+      const expanded = expandContractTests(root, contract);
+      for (let tIndex = 0; tIndex < expanded.length; tIndex += 1) {
+        if (objectHasOwn(classes, expanded[tIndex])) selected.add(expanded[tIndex]);
+      }
+    }
+  }
+  const coupled = evaluateCoupledPairGuards(registry.coupledPairs, sourcePaths);
+  for (let index = 0; index < coupled.length; index += 1) {
+    const tests = coupled[index].requiredTests || [];
+    for (let tIndex = 0; tIndex < tests.length; tIndex += 1) {
+      if (objectHasOwn(classes, tests[tIndex])) selected.add(tests[tIndex]);
+    }
+  }
+}
+
+function partitionBaselineProbes(selected, spineSet, primary) {
+  const tests = new Set();
+  const observedElsewhere = new Set();
+  for (const testPath of selected) {
+    const isProbe = objectHasOwn(primary, testPath) &&
+      primary[testPath] === PRIMARY_CLASS_CONVERGENCE_PROBE;
+    if (isProbe && !spineSet.has(testPath)) observedElsewhere.add(testPath);
+    else tests.add(testPath);
+  }
+  return {tests, observedElsewhere};
+}
+
+function emptyBaselineResult(refused) {
+  return {refused, live: false, testSet: new Set(), observedElsewhere: new Set()};
+}
+
+function admitBaselineNonInertPath(
+  changedPath,
+  {selected, sourcePaths, classes, importers, vanished},
+) {
+  if (isTestCensusPath(changedPath)) {
+    if (vanished.has(changedPath)) return true;
+    if (!objectHasOwn(classes, changedPath)) return false;
+    selected.add(changedPath);
+    return true;
+  }
+  const verdict = categoryForPath(changedPath, classes);
+  if (!verdict.category) return false;
+  sourcePaths.push(changedPath);
+  const owner = verdict.category === CATEGORY_OWNED ?
+    verdict.subsystem : (subsystemForSourcePath(changedPath).subsystem || null);
+  const direct = objectHasOwn(importers, changedPath) ? importers[changedPath] : [];
+  if (addBaselineSameSubDirect(selected, direct, classes, owner) === 0) {
+    addBaselineParentFallback(selected, changedPath, direct, importers, classes, owner);
+  }
+  return true;
+}
+
+function addBaselineFixedObligations({
+  root, selected, universe, sourcePaths, classes, hasNonInert,
+}) {
+  for (let index = 0; index < universe.smokeTests.length; index += 1) {
+    selected.add(universe.smokeTests[index]);
+  }
+  const spineSet = new Set();
+  if (!hasNonInert) return spineSet;
+  for (let index = 0; index < universe.spineTests.length; index += 1) {
+    selected.add(universe.spineTests[index]);
+    spineSet.add(universe.spineTests[index]);
+  }
+  addBaselineInteractionWitnesses(root, selected, universe.registry, sourcePaths, classes);
+  return spineSet;
+}
+
+function evaluateBaselineDailyPlan({root, changedPaths, vanished, universe}) {
+  const classes = universe.manifest?.classes || {};
+  const observations = universe.manifest?.observations || {};
+  const importers = universe.sealed?.importers || {};
+  const selected = new Set();
+  const sourcePaths = [];
+  let hasNonInert = false;
+  for (let index = 0; index < changedPaths.length; index += 1) {
+    const changedPath = changedPaths[index];
+    addBaselineObservers(selected, observations, changedPath, classes);
+    if (isLegacyInert(changedPath)) continue;
+    hasNonInert = true;
+    const admitted = admitBaselineNonInertPath(changedPath, {
+      selected, sourcePaths, classes, importers, vanished,
+    });
+    if (!admitted) return emptyBaselineResult(true);
+  }
+  if (!hasNonInert && selected.size === 0) return emptyBaselineResult(false);
+  const spineSet = addBaselineFixedObligations({
+    root, selected, universe, sourcePaths, classes, hasNonInert,
+  });
+  const {tests, observedElsewhere} = partitionBaselineProbes(selected, spineSet, universe.primary);
+  return {refused: false, live: hasNonInert, testSet: tests, observedElsewhere};
 }
 
 function diffSets(baselineSet, proposedSet) {
@@ -228,39 +318,9 @@ function parseRangeChanges(root, baseSha, headSha) {
   };
 }
 
-function isSharedBaselineReason(reason) {
-  return reason === SHARED_REASON_SMOKE ||
-    reason === SHARED_REASON_SPINE ||
-    reason === SHARED_REASON_CHANGED ||
-    stringStartsWith(reason, SHARED_PREFIX_OBSERVER) ||
-    stringStartsWith(reason, SHARED_PREFIX_COUPLED) ||
-    (stringStartsWith(reason, SHARED_PREFIX_IMPACT) &&
-      !stringIncludes(reason, CLOUD_TOOLS_CONTRACT));
-}
-
-function baselinePlanSummary({proposed, changedPaths, vanished, classes, importers}) {
-  if (proposed.kind === SELECTION_REFUSED) {
-    return {refused: true, live: false, testSet: new Set()};
-  }
-  const hasLegacyNonInert = arraySome(changedPaths, (item) => !isLegacyInert(item));
-  const hasObserver = arraySome(proposed.tests, (entry) =>
-    arraySome(entry.reasons, (reason) => stringStartsWith(reason, SHARED_PREFIX_OBSERVER)));
-  if (!hasLegacyNonInert && !hasObserver) {
-    return {refused: false, live: false, testSet: new Set()};
-  }
-  const shared = new Set();
-  for (let index = 0; index < proposed.tests.length; index += 1) {
-    const entry = proposed.tests[index];
-    if (arraySome(entry.reasons, isSharedBaselineReason)) shared.add(entry.path);
-  }
-  const testSet = baselineExtraTestsForPaths({
-    changedPaths, vanished, classes, importers, baseTests: shared,
-  });
-  return {refused: false, live: hasLegacyNonInert, testSet};
-}
-
-function isDirectOrNewReason(reason) {
-  return arraySome(DIRECT_REASON_PREFIXES, (prefix) => stringStartsWith(reason, prefix));
+function isRuntimeOnlyEntry(entry) {
+  return entry.reasons.length > 0 &&
+    !arraySome(entry.reasons, (reason) => !stringStartsWith(reason, RUNTIME_REASON_PREFIX));
 }
 
 function compareAllCurrentSources({root, universe, classes, importers, costByFile, primary}) {
@@ -270,39 +330,44 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
       !stringStartsWith(filePath, NODE_MODULES_PREFIX) &&
       fs.existsSync(path.join(root, filePath)),
   ));
-  let addedTotal = 0;
+  let addedStaticTotal = 0;
+  let addedRuntimeTotal = 0;
   let removedTotal = 0;
   let changedCount = 0;
   let refusedCount = 0;
   const samples = [];
   for (let index = 0; index < sourcePaths.length; index += 1) {
     const src = sourcePaths[index];
-    const verdict = categoryForPath(src, classes);
-    if (!verdict.category) {
+    const baseline = evaluateBaselineDailyPlan({
+      root, changedPaths: [src], vanished: new Set(), universe,
+    });
+    const proposed = selectDailyProofPlan({root, changedPaths: [src], universe});
+    if (proposed.kind === SELECTION_REFUSED || baseline.refused) {
       refusedCount += 1;
       continue;
     }
-    const owner = verdict.category === CATEGORY_OWNED ?
-      verdict.subsystem : (subsystemForSourcePath(src).subsystem || null);
-    const oldSet = baselineExtraTestsForPaths({
-      changedPaths: [src], vanished: new Set(), classes, importers, baseTests: [],
-    });
-    const proposed = selectDailyProofPlan({root, changedPaths: [src], universe});
-    const combinedEntries = [...proposed.tests, ...(proposed.observedElsewhere || [])];
-    const newDirect = new Set(arrayMap(
-      arrayFilter(combinedEntries, (entry) => arraySome(entry.reasons, isDirectOrNewReason)),
+    const proposedSet = new Set(arrayMap(proposed.tests, (entry) => entry.path));
+    const runtimeOnlySet = new Set(arrayMap(
+      arrayFilter(proposed.tests, isRuntimeOnlyEntry),
       (entry) => entry.path,
     ));
-    const delta = diffSets(oldSet, newDirect);
+    const delta = diffSets(baseline.testSet, proposedSet);
     if (delta.added.length === 0 && delta.removed.length === 0) continue;
+    const runtimeAdded = arrayFilter(delta.added, (item) => runtimeOnlySet.has(item));
+    const staticAdded = arrayFilter(delta.added, (item) => !runtimeOnlySet.has(item));
     changedCount += 1;
-    addedTotal += delta.added.length;
+    addedStaticTotal += staticAdded.length;
+    addedRuntimeTotal += runtimeAdded.length;
     removedTotal += delta.removed.length;
     if (samples.length < SAMPLE_LIMIT) {
+      const verdict = categoryForPath(src, classes);
+      const owner = verdict.category === CATEGORY_OWNED ?
+        verdict.subsystem : (subsystemForSourcePath(src).subsystem || null);
       samples.push({
         source: src,
         owner,
-        addedCount: delta.added.length,
+        addedStaticCount: staticAdded.length,
+        addedRuntimeCount: runtimeAdded.length,
         removedCount: delta.removed.length,
         addedEstimatedMs: sumEstimatedMs(delta.added, costByFile),
       });
@@ -315,13 +380,15 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
     ).length,
     sourcesWithDelta: changedCount,
     sourcesRefused: refusedCount,
-    totalAddedDirectEdges: addedTotal,
+    totalAddedStaticEdges: addedStaticTotal,
+    totalAddedRuntimeEdges: addedRuntimeTotal,
+    totalAddedDirectEdges: addedStaticTotal + addedRuntimeTotal,
     totalRemovedDirectEdges: removedTotal,
     samples,
   };
 }
 
-function evaluatePushRange({root, universe, baseLine, headLine, classes, importers, costByFile}) {
+function evaluatePushRange({root, universe, baseLine, headLine, costByFile}) {
   const headSpace = stringIndexOf(headLine, SPACE);
   const baseSpace = stringIndexOf(baseLine, SPACE);
   const headSha = stringSlice(headLine, 0, headSpace);
@@ -330,12 +397,16 @@ function evaluatePushRange({root, universe, baseLine, headLine, classes, importe
   const parsed = parseRangeChanges(root, baseSha, headSha);
   if (!parsed) return null;
   const proposed = selectDailyProofPlan({
-    root, changedPaths: parsed.changedPaths, vanishedPaths: parsed.vanished, universe,
+    root,
+    changedPaths: parsed.changedPaths,
+    vanishedPaths: parsed.vanished,
+    baseCommit: baseSha,
+    universe,
+  });
+  const baseline = evaluateBaselineDailyPlan({
+    root, changedPaths: parsed.changedPaths, vanished: parsed.vanished, universe,
   });
   const proposedSet = new Set(arrayMap(proposed.tests, (entry) => entry.path));
-  const baseline = baselinePlanSummary({
-    proposed, changedPaths: parsed.changedPaths, vanished: parsed.vanished, classes, importers,
-  });
   const delta = diffSets(baseline.testSet, proposedSet);
   const baseMs = sumEstimatedMs([...baseline.testSet], costByFile);
   const propMs = sumEstimatedMs([...proposedSet], costByFile);
@@ -350,6 +421,7 @@ function evaluatePushRange({root, universe, baseLine, headLine, classes, importe
     addedCount: delta.added.length,
     removedCount: delta.removed.length,
     unchangedCount: delta.unchanged.length,
+    baselineRefused: baseline.refused,
     refused: proposed.kind === SELECTION_REFUSED,
     baselineLive: baseline.live,
     proposedLive: proposed.runLiveE2e,
@@ -362,7 +434,7 @@ function evaluatePushRange({root, universe, baseLine, headLine, classes, importe
   };
 }
 
-function comparePushRanges({root, universe, pushCount, ref, classes, importers, costByFile}) {
+function comparePushRanges({root, universe, pushCount, ref, costByFile}) {
   const commits = gitLines(root, [
     ...GIT_LOG_FIRST_PARENT_ARGS, String(pushCount + 1), GIT_LOG_FORMAT_ARG, ref,
   ]) || [];
@@ -375,8 +447,7 @@ function comparePushRanges({root, universe, pushCount, ref, classes, importers, 
   let unavailableRanges = 0;
   for (let index = 0; index + 1 < commits.length && pushes.length < pushCount; index += 1) {
     const row = evaluatePushRange({
-      root, universe, baseLine: commits[index + 1], headLine: commits[index],
-      classes, importers, costByFile,
+      root, universe, baseLine: commits[index + 1], headLine: commits[index], costByFile,
     });
     if (!row) {
       unavailableRanges += 1;
@@ -404,73 +475,77 @@ function comparePushRanges({root, universe, pushCount, ref, classes, importers, 
 }
 
 /**
- * Run zero-execution in-process old-vs-proposed selector comparison over all
- * current source paths and the last `pushCount` main push ranges.
+ * Run zero-execution in-process independent baseline-vs-proposed comparison
+ * over all current source paths and the last `pushCount` main push ranges.
  * @param {{root: string, pushCount?: number, ref?: string}} options
  * @return {Object}
  */
 export function compareChangeSelectors({
-  root, pushCount = DEFAULT_PUSH_COUNT, ref = DEFAULT_REF,
+  root,
+  pushCount = DEFAULT_PUSH_COUNT,
+  ref = DEFAULT_REF,
 }) {
   const universe = loadDailySelectionUniverse(root);
-  if (!universe.sealed.ok) {
-    throw new Error(`sealed import graph unavailable: ${universe.sealed.problem}`);
-  }
-  const classes = universe.manifest.classes || {};
-  const {importers} = universe.sealed;
+  const classes = universe.manifest?.classes || {};
+  const importers = universe.sealed?.importers || {};
   const costByFile = buildCostLookup(root, classes);
-  const {primary} = universe;
   return {
-    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
     executedTestSuites: 0,
     evaluationModes: EVALUATION_MODE,
     historicalInputCaveat: HISTORICAL_INPUT_CAVEAT,
     allCurrentSources: compareAllCurrentSources({
-      root, universe, classes, importers, costByFile, primary,
+      root, universe, classes, importers, costByFile, primary: universe.primary,
     }),
-    lastMainPushes: comparePushRanges({
-      root, universe, pushCount, ref, classes, importers, costByFile,
+    recentMainPushes: comparePushRanges({
+      root, universe, pushCount, ref, costByFile,
     }),
   };
 }
 
-function parseCliArgs(args) {
-  let outPath = null;
+function parseCliArgs(argv) {
+  let outFile = null;
   let pushCount = DEFAULT_PUSH_COUNT;
   let ref = DEFAULT_REF;
-  for (let index = 0; index < args.length; index += 1) {
-    if (args[index] === OUT_FLAG) {
-      outPath = args[index + 1];
+  for (let index = 2; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag === OUT_FLAG && argv[index + 1]) {
+      outFile = argv[index + 1];
       index += 1;
-    } else if (args[index] === COUNT_FLAG) {
-      pushCount = Number.parseInt(args[index + 1], DECIMAL_RADIX) || DEFAULT_PUSH_COUNT;
+    } else if (flag === COUNT_FLAG && argv[index + 1]) {
+      pushCount = Number.parseInt(argv[index + 1], DECIMAL_RADIX);
       index += 1;
-    } else if (args[index] === REF_FLAG) {
-      ref = args[index + 1];
+    } else if (flag === REF_FLAG && argv[index + 1]) {
+      ref = argv[index + 1];
       index += 1;
     }
   }
-  return {outPath, pushCount, ref};
+  return {outFile, pushCount, ref};
+}
+
+function formatSummaryLine(report) {
+  const src = report.allCurrentSources;
+  const pushes = report.recentMainPushes;
+  const baseSec = (pushes.totalBaselineEstimatedMs / MS_PER_SECOND).toFixed(1);
+  const propSec = (pushes.totalProposedEstimatedMs / MS_PER_SECOND).toFixed(1);
+  return `${CLI_HEADER}` +
+    `  sources: ${src.totalSources} evaluated, ${src.sourcesWithDelta} with delta ` +
+    `(+${src.totalAddedStaticEdges} static, +${src.totalAddedRuntimeEdges} runtime, ` +
+    `-${src.totalRemovedDirectEdges} removed, ${src.sourcesRefused} refused)\n` +
+    `  pushes: ${pushes.evaluated}/${pushes.requested} evaluated ` +
+    `(${pushes.unavailableRanges} unavailable), ` +
+    `tests ${pushes.totalBaselineTests} -> ${pushes.totalProposedTests} ` +
+    `(+${pushes.totalAddedTests}/-${pushes.totalRemovedTests}), ` +
+    `est ${baseSec}s -> ${propSec}s\n`;
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) {
-  const {outPath, pushCount, ref} = parseCliArgs(process.argv.slice(2));
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), REPO_RELATIVE_UP);
+  const {outFile, pushCount, ref} = parseCliArgs(process.argv);
   const report = compareChangeSelectors({root, pushCount, ref});
-  const text = `${jsonStringify(report, null, 2)}${NEWLINE}`;
-  if (outPath) {
-    fs.mkdirSync(path.dirname(outPath), {recursive: true});
-    fs.writeFileSync(outPath, text, UTF8);
+  if (outFile) {
+    fs.mkdirSync(path.dirname(outFile), {recursive: true});
+    fs.writeFileSync(outFile, `${jsonStringify(report, null, 2)}${NEWLINE}`, UTF8);
   }
-  const s = report.allCurrentSources;
-  const p = report.lastMainPushes;
-  process.stdout.write(
-    `${CLI_HEADER}` +
-    `  sources: ${s.totalSources} evaluated, ${s.sourcesWithDelta} with delta ` +
-    `(+${s.totalAddedDirectEdges} added, -${s.totalRemovedDirectEdges} removed, ${s.sourcesRefused} refused)\n` +
-    `  last ${p.evaluated} pushes: baseline=${p.totalBaselineTests} -> proposed=${p.totalProposedTests} ` +
-    `(+${p.totalAddedTests}, -${p.totalRemovedTests}), ` +
-    `estFileTime ${(p.totalBaselineEstimatedMs / MS_PER_SECOND).toFixed(1)}s -> ` +
-    `${(p.totalProposedEstimatedMs / MS_PER_SECOND).toFixed(1)}s\n`,
-  );
+  process.stdout.write(formatSummaryLine(report));
 }

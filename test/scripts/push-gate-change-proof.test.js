@@ -74,6 +74,7 @@ const MACHINERY_FILES = Object.freeze([
   'scripts/check-subsystem.js',
   'scripts/checks/change-selection.js',
   'scripts/checks/change-selection-constants.js',
+  'scripts/checks/change-selection-runtime-coverage.js',
   'scripts/checks/daily-change-selection.js',
   'scripts/checks/changed-paths.js',
   'scripts/checks/change-proof-string-collections.js',

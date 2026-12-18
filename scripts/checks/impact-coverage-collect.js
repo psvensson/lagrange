@@ -119,21 +119,45 @@ function sourceDigest(rootDir) {
   return graph.sourceDigest || null;
 }
 
-function collectFileDigests(rootDir, tests) {
+function hashFileIntoDigests(rootDir, digests, relPath) {
+  if (objectHasOwn(digests, relPath)) return;
+  const absolute = path.join(rootDir, relPath);
+  if (!fs.existsSync(absolute)) return;
+  digests[relPath] = crypto.createHash(HASH_ALGORITHM)
+    .update(fs.readFileSync(absolute)).digest(HASH_ENCODING);
+}
+
+export function collectFileDigests(rootDir, tests) {
   const digests = {};
-  const coveredLists = Object.values(tests);
-  for (let index = 0; index < coveredLists.length; index += 1) {
-    const covered = coveredLists[index];
+  const entries = objectEntries(tests);
+  for (let index = 0; index < entries.length; index += 1) {
+    const [testPath, covered] = entries[index];
+    hashFileIntoDigests(rootDir, digests, testPath);
     for (let itemIndex = 0; itemIndex < covered.length; itemIndex += 1) {
-      const relPath = covered[itemIndex];
-      if (objectHasOwn(digests, relPath)) continue;
-      const absolute = path.join(rootDir, relPath);
-      if (!fs.existsSync(absolute)) continue;
-      digests[relPath] = crypto.createHash(HASH_ALGORITHM)
-        .update(fs.readFileSync(absolute)).digest(HASH_ENCODING);
+      hashFileIntoDigests(rootDir, digests, covered[itemIndex]);
     }
   }
   return digests;
+}
+
+function copyExistingTestsMap(existing) {
+  const mergedTests = {};
+  if (!existing || typeof existing.tests !== 'object' || Array.isArray(existing.tests)) {
+    return mergedTests;
+  }
+  const priorNames = objectKeys(existing.tests);
+  for (let index = 0; index < priorNames.length; index += 1) {
+    const name = priorNames[index];
+    if (Array.isArray(existing.tests[name])) {
+      mergedTests[name] = arraySort([...new Set(existing.tests[name])]);
+    }
+  }
+  return mergedTests;
+}
+
+function existingDigestsOf(existing) {
+  return existing && typeof existing.fileDigests === 'object' &&
+    !Array.isArray(existing.fileDigests) ? existing.fileDigests : {};
 }
 
 /**
@@ -147,31 +171,17 @@ function collectFileDigests(rootDir, tests) {
  * @return {Object}
  */
 export function mergeCoverageSnapshots(existing, collected) {
-  const mergedTests = {};
-  if (existing && typeof existing.tests === 'object' && !Array.isArray(existing.tests)) {
-    const priorNames = objectKeys(existing.tests);
-    for (let index = 0; index < priorNames.length; index += 1) {
-      const name = priorNames[index];
-      if (Array.isArray(existing.tests[name])) {
-        mergedTests[name] = arraySort([...new Set(existing.tests[name])]);
-      }
-    }
-  }
+  const mergedTests = copyExistingTestsMap(existing);
   const freshEntries = objectEntries(collected.tests || {});
   for (let index = 0; index < freshEntries.length; index += 1) {
     const [testName, files] = freshEntries[index];
     mergedTests[testName] = arraySort([...new Set(files)]);
   }
-  const mergedDigests = {
-    ...(existing && typeof existing.fileDigests === 'object' &&
-      !Array.isArray(existing.fileDigests) ? existing.fileDigests : {}),
-    ...(collected.fileDigests || {}),
-  };
   return {
     schemaVersion: COVERAGE_SCHEMA_VERSION,
     sourceDigest: collected.sourceDigest ?? existing?.sourceDigest ?? null,
     collectedAt: collected.collectedAt,
-    fileDigests: mergedDigests,
+    fileDigests: {...existingDigestsOf(existing), ...(collected.fileDigests || {})},
     tests: mergedTests,
   };
 }
