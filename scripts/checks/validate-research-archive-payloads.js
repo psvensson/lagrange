@@ -248,6 +248,11 @@ function validateManifestPayload(filePath, parsed, violations) {
   const declaredCommit = product && isNonEmptyString(product.declaredCommit) ?
     product.declaredCommit : EMPTY;
   requireCommitSha(declaredCommit, `${filePath}${MSG.MANIFEST_COMMIT}`, violations);
+  const harnessCommit = product && isNonEmptyString(product.harnessCommit) ?
+    product.harnessCommit : null;
+  if (harnessCommit !== null) {
+    requireCommitSha(harnessCommit, `${filePath}${MSG.RUN_HARNESS_COMMIT}`, violations);
+  }
   const sourceFingerprintExpected = product && isNonEmptyString(product.sourceFingerprintExpected) ?
     product.sourceFingerprintExpected : null;
   const manifestDigest = verifyManifestDigestSeal(filePath, parsed, violations);
@@ -259,6 +264,7 @@ function validateManifestPayload(filePath, parsed, violations) {
     campaignId: parsed.campaignId || null,
     manifestDigest,
     declaredCommit: declaredCommit || null,
+    harnessCommit,
     sourceFingerprintExpected,
     runIds,
   };
@@ -345,6 +351,25 @@ function validateRawHeaderFields(filePath, header, violations) {
     violations.push(`${filePath}${MSG.RAW_HEADER_COMPARABLE}`);
   }
   requireDigest(header.manifestDigest, `${filePath}${MSG.RAW_HEADER_DIGEST}`, violations);
+  const harnessObj = isPlainObject(header.harness) ? header.harness : {};
+  const productObj = isPlainObject(header.product) ? header.product : {};
+  const gitHarness = isNonEmptyString(harnessObj.gitCommit) ? harnessObj.gitCommit : null;
+  const productHarness = isNonEmptyString(productObj.harnessCommit) ?
+    productObj.harnessCommit : null;
+  if (gitHarness !== null) requireCommitSha(gitHarness, `${filePath}${MSG.RUN_HARNESS_COMMIT}`, violations);
+  if (productHarness !== null) {
+    requireCommitSha(productHarness, `${filePath}${MSG.RUN_HARNESS_COMMIT}`, violations);
+  }
+  if (gitHarness !== null && productHarness !== null && gitHarness !== productHarness) {
+    violations.push(`${filePath}${MSG.RUN_HARNESS_PLAN_MISMATCH} (campaign-header)`);
+  }
+  return {
+    headerDeclaredCommit: isNonEmptyString(productObj.declaredCommit) ?
+      productObj.declaredCommit : null,
+    headerHarnessCommit: gitHarness ?? productHarness,
+    headerSourceFingerprintExpected: isNonEmptyString(productObj.sourceFingerprintExpected) ?
+      productObj.sourceFingerprintExpected : null,
+  };
 }
 
 function parseRawRunLines(filePath, lines, headerCampaignId, violations) {
@@ -385,12 +410,13 @@ function validateRawObservationsPayload(filePath, text, violations) {
     violations.push(`${filePath}${MSG.RAW_HEADER_TYPE}`);
     return {valid: false, campaignId: null, manifestDigest: null, runs: []};
   }
-  validateRawHeaderFields(filePath, header, violations);
+  const headerProvenance = validateRawHeaderFields(filePath, header, violations);
   const runs = parseRawRunLines(filePath, lines, header.campaignId, violations);
   return {
     valid: true,
     campaignId: header.campaignId || null,
     manifestDigest: header.manifestDigest || null,
+    ...headerProvenance,
     runs,
   };
 }
@@ -568,13 +594,17 @@ function crossCheckSummaryAgainstRaw(prefix, raw, summary, manifest, violations)
   }
 }
 
-function checkRawRunProductAgainstManifest(prefix, manifest, run, violations) {
+function checkRawRunProductAgainstManifest(prefix, manifest, raw, run, violations) {
   if (manifest.declaredCommit && run.declaredCommit &&
       run.declaredCommit !== manifest.declaredCommit) {
     violations.push(`${prefix}${MSG.RUN_COMMIT_PLAN_MISMATCH} (${run.runId})`);
   }
-  if (manifest.declaredCommit && run.harnessCommit &&
-      run.harnessCommit !== manifest.declaredCommit) {
+  if (raw.headerDeclaredCommit && run.declaredCommit &&
+      run.declaredCommit !== raw.headerDeclaredCommit) {
+    violations.push(`${prefix}${MSG.RUN_COMMIT_PLAN_MISMATCH} (${run.runId})`);
+  }
+  const expectedHarness = manifest.harnessCommit ?? raw.headerHarnessCommit ?? null;
+  if (expectedHarness && run.harnessCommit && run.harnessCommit !== expectedHarness) {
     violations.push(`${prefix}${MSG.RUN_HARNESS_PLAN_MISMATCH} (${run.runId})`);
   }
   if (!manifest.sourceFingerprintExpected) return;
@@ -590,12 +620,24 @@ function checkRawRunProductAgainstManifest(prefix, manifest, run, violations) {
 }
 
 function crossCheckRawAgainstManifest(prefix, manifest, raw, violations) {
+  if (manifest.declaredCommit && raw.headerDeclaredCommit &&
+      raw.headerDeclaredCommit !== manifest.declaredCommit) {
+    violations.push(`${prefix}${MSG.RUN_COMMIT_PLAN_MISMATCH} (campaign-header)`);
+  }
+  if (manifest.sourceFingerprintExpected && raw.headerSourceFingerprintExpected &&
+      raw.headerSourceFingerprintExpected !== manifest.sourceFingerprintExpected) {
+    violations.push(`${prefix}${MSG.RUN_FP_EXPECTED_MISMATCH} (campaign-header)`);
+  }
+  if (manifest.harnessCommit && raw.headerHarnessCommit &&
+      raw.headerHarnessCommit !== manifest.harnessCommit) {
+    violations.push(`${prefix}${MSG.RUN_HARNESS_PLAN_MISMATCH} (campaign-header)`);
+  }
   const allowedRunIds = new Set(manifest.runIds);
   for (const run of raw.runs) {
     if (run.runId && !allowedRunIds.has(run.runId)) {
       violations.push(`${prefix}${MSG.RAW_UNKNOWN_RUN_A}${run.runId}${MSG.RAW_UNKNOWN_RUN_B}`);
     }
-    checkRawRunProductAgainstManifest(prefix, manifest, run, violations);
+    checkRawRunProductAgainstManifest(prefix, manifest, raw, run, violations);
   }
 }
 

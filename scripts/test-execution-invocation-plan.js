@@ -604,23 +604,64 @@ function outstandingKindOf(result) {
   return result.ok !== true || !(Number(result.assertions) > 0) ? OUTSTANDING_KIND.FAILED : null;
 }
 
+const NEWLINE = '\n';
+
+/**
+ * Canonical sorted signature of a planned list (strings or structured
+ * invocation descriptors) bound to `sha`, preventing `[object Object]` collisions.
+ * @param {Array<string|Object>} entries
+ * @param {string|null} sha
+ * @return {string}
+ */
+export function canonicalPlanSignature(entries, sha = null) {
+  return listOf(entries)
+    .map((entry) => normalizePlannedInvocation(entry, {sha})?.invocationId ?? String(entry))
+    .sort()
+    .join(NEWLINE);
+}
+
+/**
+ * Count automatic re-runs per semantic `invocationId` across subject runs.
+ * Preserves independent retry budgets for distinct seeds/purposes/repetitions
+ * of the same file.
+ * @param {Object} input
+ * @return {Map<string, {identity: Object, count: number}>}
+ */
+export function automaticRerunsByInvocation({
+  runs, inSubject, automatic, settledResultsOf, sha = null,
+}) {
+  const spent = new Map();
+  for (const run of listOf(runs).filter(inSubject)) {
+    const runSha = sha ?? run?.checkout?.head ?? null;
+    const round = automatic.has(run?.runId) ? 1 : 0;
+    for (const result of settledResultsOf(run)) {
+      const identity = invocationIdentityOfResult(result, run, runSha);
+      const prev = spent.get(identity.invocationId) ?? {identity, count: 0};
+      const retries = Math.max(listOf(result?.attempts).length, 1) - 1 + round;
+      spent.set(identity.invocationId, {identity, count: prev.count + retries});
+    }
+  }
+  return spent;
+}
+
 /**
  * Compute outstanding obligations keyed by canonical semantic `invocationId`
  * across subject runs (preserving re-batched settled work and distinct seeds,
  * stages, purposes, and repetitions).
  * @param {Object} input
  * @return {{failed: string[], interrupted: string[], unexecuted: string[],
- *   files: string[], invocations: Object[]}}
+ *   files: string[], invocations: Object[], failedInvocations: Object[]}}
  */
 export function computeOutstandingObligations({
   planned, runs, inSubject, settledResultsOf, creditResult, automatic = new Set(), sha = null,
+  includeStartedRuns = true,
 }) {
   const subjectRuns = listOf(runs).filter(inSubject);
   const resolvedSha = sha ?? subjectRuns[0]?.checkout?.head ?? null;
   const plan = deriveIndependentInvocationPlan({
     report: {planned, runs: subjectRuns},
     sha: resolvedSha,
-    includeStartedRuns: false,
+    includeStartedRuns,
   });
   const latestById = new Map();
   for (const run of subjectRuns) {
@@ -637,12 +678,15 @@ export function computeOutstandingObligations({
       latestById.set(invocationIdentityOfResult(result, run, runSha).invocationId, credited);
     }
   }
-  const outstanding = {failed: [], interrupted: [], unexecuted: [], invocations: []};
+  const outstanding = {
+    failed: [], interrupted: [], unexecuted: [], invocations: [], failedInvocations: [],
+  };
   for (const {identity} of plan.obligations) {
     const kind = outstandingKindOf(latestById.get(identity.invocationId));
     if (kind === null) continue;
     if (!outstanding[kind].includes(identity.file)) outstanding[kind].push(identity.file);
     outstanding.invocations.push(identity);
+    if (kind === OUTSTANDING_KIND.FAILED) outstanding.failedInvocations.push(identity);
   }
   outstanding.failed.sort();
   outstanding.interrupted.sort();

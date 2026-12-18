@@ -28,7 +28,10 @@ const CONTINUATION_REFUSAL = Object.freeze({
   DELTA_RECEIPT_REQUIRED: 'delta-receipt-required', UNREADABLE: 'unreadable', COMPLETE: 'complete',
 });
 const CONTINUATION_SIDE = Object.freeze({EARLIER: 'earlier', LATER: 'later'});
-import {computeOutstandingObligations} from './test-execution-invocation-plan.js';
+import {
+  automaticRerunsByInvocation, computeOutstandingObligations, formatInvocationLabel,
+  invocationIdentityOfResult,
+} from './test-execution-invocation-plan.js';
 import {nonRetryableFailedFiles} from './test-retry-policy.js';
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
@@ -85,9 +88,12 @@ function creditedResult(result, automatic) {
 // What the runs leave outstanding of the planned obligations: latest settled
 // semantic invocation decides (preserving re-batched settled work and distinct
 // seeds/purposes).
-function outstandingOf({planned, runs, inSubject, automatic = new Set(), sha = null}) {
+function outstandingOf({
+  planned, runs, inSubject, automatic = new Set(), sha = null, includeStartedRuns = true,
+}) {
   return computeOutstandingObligations({
-    planned, runs, inSubject, settledResultsOf, creditResult: creditedResult, automatic, sha,
+    planned, runs, inSubject, settledResultsOf, creditResult: creditedResult,
+    automatic, sha, includeStartedRuns,
   });
 }
 
@@ -164,22 +170,43 @@ function runProblems(later, files, inSubject) {
   ];
 }
 
-// Failed files that spent their automatic re-run budget or failed again in a round.
-function spentBudget(report, failed, inSubject) {
+// Failed files/invocations that spent their automatic re-run budget or failed again in a round.
+function spentBudget(report, failed, inSubject, {sha = null, failedInvocations = null} = {}) {
   const runs = listOf(report.runs);
-  const spent = automaticReruns(runs, {inSubject, automatic: automaticRunIds(report.continuation)});
+  const automatic = automaticRunIds(report.continuation);
   const rounds = new Set(isDeclaration(report.continuation) ?
     report.continuation.rounds.flatMap((round) => round.runs) : []);
+  if (Array.isArray(failedInvocations) && failedInvocations.length > 0) {
+    const byId = automaticRerunsByInvocation({runs, inSubject, automatic, settledResultsOf, sha});
+    const againIds = new Set(runs.filter((run) => rounds.has(run?.runId) && inSubject(run))
+      .flatMap((run) => settledResultsOf(run)
+        .map((result) => invocationIdentityOfResult(result, run, sha).invocationId)));
+    return [...new Set(failedInvocations
+      .filter((id) => againIds.has(id.invocationId) ||
+        (byId.get(id.invocationId)?.count ?? 0) >= AUTOMATIC_RERUNS_PER_FILE)
+      .map((id) => id.file))].sort();
+  }
+  const spent = automaticReruns(runs, {inSubject, automatic});
   const again = new Set(runs.filter((run) => rounds.has(run?.runId) && inSubject(run))
     .flatMap((run) => settledResultsOf(run).map((result) => result?.file)));
   return failed.filter((file) => again.has(file) ||
     (spent.get(file) ?? 0) >= AUTOMATIC_RERUNS_PER_FILE);
 }
 
-function budgetProblems(runs, declared, inSubject) {
-  const spent = automaticReruns(runs, {inSubject, automatic: automaticRunIds(declared)});
-  return [...declared.files].filter((file) => (spent.get(file) ?? 0) > AUTOMATIC_RERUNS_PER_FILE)
-    .map((file) => refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + file));
+function budgetProblems(runs, declared, inSubject, sha = null) {
+  const declaredFiles = new Set(declared.files);
+  const spentById = automaticRerunsByInvocation({
+    runs, inSubject, automatic: automaticRunIds(declared), settledResultsOf, sha,
+  });
+  const problems = [];
+  for (const {identity, count} of spentById.values()) {
+    if (declaredFiles.has(identity.file) && count > AUTOMATIC_RERUNS_PER_FILE) {
+      problems.push(
+        refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + formatInvocationLabel(identity)),
+      );
+    }
+  }
+  return problems;
 }
 
 function redFilesOf(run) {
@@ -666,10 +693,10 @@ function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
   const prior = report.runs.filter((run) => !declared.runIds.has(run?.runId));
   const later = report.runs.filter((run) => declared.runIds.has(run?.runId));
   const problems = [
-    ...setProblems(outstandingOf({planned: report.planned, runs: prior, inSubject}).files,
+    ...setProblems(outstandingOf({planned: report.planned, runs: prior, inSubject, sha}).files,
       declared.files),
     ...runProblems(later, declared.files, inSubject),
-    ...budgetProblems(report.runs, report.continuation, inSubject),
+    ...budgetProblems(report.runs, report.continuation, inSubject, sha),
   ];
   if (problems.length > 0) return {...NO_CONTINUATION, problems, runIds: declared.runIds};
   const forgivenRuns = forgivenRunIds(report.runs, declared.rounds, declared.files, inSubject);

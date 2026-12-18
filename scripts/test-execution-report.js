@@ -52,7 +52,8 @@ import {
   retriedPassAdmissionProblems,
 } from './test-retry-policy.js';
 import {
-  collectInvocationResults, deriveIndependentInvocationPlan, formatInvocationLabel,
+  canonicalPlanSignature, collectInvocationResults, deriveIndependentInvocationPlan,
+  formatInvocationLabel,
 } from './test-execution-invocation-plan.js';
 import {qualificationStructureProblems} from './release-proof-obligations.js';
 
@@ -494,11 +495,13 @@ function outstandingObligations(report, {sha}) {
       planned: report.deltaContinuation.executedFiles, runs: report.runs, sha,
       inSubject: inSubjectCheckout(sha),
       automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true}),
+      includeStartedRuns: false,
     });
   }
   return outstandingOfRuns({
     planned: report.planned, runs: report.runs, sha,
     inSubject: inSubjectCheckout(sha), automatic: automaticRunIds(report.continuation),
+    includeStartedRuns: true,
   });
 }
 
@@ -506,7 +509,7 @@ function continuationPlan(report, {sha, tree, planned, allowDelta = false, root 
   const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
   if (shapeProblems(report).length > 0) return refuse(CONTINUATION_REFUSAL.UNREADABLE);
   if (candidateProblems(report.candidate, {sha, tree}).length > 0 ||
-      [...report.planned].sort().join(NEWLINE) !== [...planned].sort().join(NEWLINE)) {
+      canonicalPlanSignature(report.planned, sha) !== canonicalPlanSignature(planned, sha)) {
     return refuse(CONTINUATION_REFUSAL.TREE_CHANGED);
   }
   const inSubject = inSubjectCheckout(sha);
@@ -520,7 +523,8 @@ function continuationPlan(report, {sha, tree, planned, allowDelta = false, root 
   if (owed.obligations.length > 0) return refuse(CONTINUATION_REFUSAL.OBLIGATION_OUTSTANDING);
   const outstanding = outstandingObligations(report, {sha});
   if (outstanding.files.length === 0) return refuse(CONTINUATION_REFUSAL.COMPLETE);
-  const spent = spentBudget(report, outstanding.failed, inSubject);
+  const spent = spentBudget(report, outstanding.failed, inSubject,
+    {sha, failedInvocations: outstanding.failedInvocations});
   const blocked = nonRetryableFailedFiles(report.runs, outstanding.failed,
     {root, runFilter: inSubject});
   return {

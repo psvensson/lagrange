@@ -194,6 +194,59 @@ test('valid append-only research archive (completed and failed runs) admits clea
     root: dir, base: failedHead, head: explainedHead,
   });
   assert.equal(admittedExplained.verdict, RESEARCH_ARCHIVE_VERDICT.ADMITTED);
+
+  // Cross-commit research campaign (--product-commit <older-sha> != harnessCommit)
+  // is ADMITTED when header.harness.gitCommit === header.product.harnessCommit === run.product.harnessCommit
+  // and manifest/header/run declaredCommit all match, while mismatched run.product.harnessCommit is REFUSED.
+  const crossPrefix = `${RESEARCH_PREFIX}-cross-commit`;
+  const crossFiles = validResearchArchiveFiles({
+    prefix: crossPrefix,
+    campaignId: 'lg-b-579cd83a7-261218040404',
+  });
+  const crossRawKey = `${crossPrefix}-raw-observations.ndjson`;
+  const harnessSha = '9'.repeat(40);
+  const [cHdrLine, cRunLine] = crossFiles[crossRawKey].trim().split('\n');
+  const cHdr = JSON.parse(cHdrLine);
+  cHdr.harness = {gitCommit: harnessSha};
+  cHdr.product = {
+    declaredCommit: cHdr.manifest.plan.product.declaredCommit,
+    harnessCommit: harnessSha,
+    sourceFingerprintExpected: cHdr.manifest.plan.product.sourceFingerprintExpected,
+  };
+  const cRun = JSON.parse(cRunLine);
+  cRun.product.harnessCommit = harnessSha;
+  crossFiles[crossRawKey] = `${JSON.stringify(cHdr)}\n${JSON.stringify(cRun)}\n`;
+  const crossHead = commitFiles(dir, crossFiles, 'valid cross-commit research campaign');
+  const admittedCross = classifyAndValidateResearchArchivePush({
+    root: dir, base: explainedHead, head: crossHead,
+  });
+  assert.equal(admittedCross.verdict, RESEARCH_ARCHIVE_VERDICT.ADMITTED,
+    JSON.stringify(admittedCross.reasons));
+
+  // Negative: run.product.harnessCommit diverging from campaign-header harness commit is REFUSED.
+  const badCrossPrefix = `${RESEARCH_PREFIX}-cross-drift`;
+  const badCrossFiles = validResearchArchiveFiles({
+    prefix: badCrossPrefix,
+    campaignId: 'lg-b-579cd83a7-261218050505',
+  });
+  const badRawKey = `${badCrossPrefix}-raw-observations.ndjson`;
+  const [bHdrLine, bRunLine] = badCrossFiles[badRawKey].trim().split('\n');
+  const bHdr = JSON.parse(bHdrLine);
+  bHdr.harness = {gitCommit: harnessSha};
+  bHdr.product = {
+    declaredCommit: bHdr.manifest.plan.product.declaredCommit,
+    harnessCommit: harnessSha,
+    sourceFingerprintExpected: bHdr.manifest.plan.product.sourceFingerprintExpected,
+  };
+  const bRun = JSON.parse(bRunLine);
+  bRun.product.harnessCommit = '8'.repeat(40);
+  badCrossFiles[badRawKey] = `${JSON.stringify(bHdr)}\n${JSON.stringify(bRun)}\n`;
+  const badCrossHead = commitFiles(dir, badCrossFiles, 'drifted harness commit');
+  const refusedCross = classifyAndValidateResearchArchivePush({
+    root: dir, base: crossHead, head: badCrossHead,
+  });
+  assert.equal(refusedCross.verdict, RESEARCH_ARCHIVE_VERDICT.REFUSED);
+  assert.ok(refusedCross.reasons.some((v) => /harnessCommit/u.test(v)));
 });
 
 test('research archive validator refuses overwritten history, deletions, renames, symlinks, modes, secrets, and forged claims', (t) => {

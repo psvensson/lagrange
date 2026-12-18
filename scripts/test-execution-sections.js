@@ -40,8 +40,6 @@ const ENVELOPE_INPUTS = Object.freeze([IMPORT_GRAPH_PATH, MOVIELENS_DATA_RELATIV
 // controller's own copy says nothing about them.
 const GENERATED_INPUTS = Object.freeze([IMPORT_GRAPH_PATH]);
 const PREPARED_FROM_COMMIT = 'prepared-from-commit';
-const DEFAULT_STAGE = 'test';
-const DEFAULT_PURPOSE = 'verification';
 
 function fileDigest(file) {
   return fs.existsSync(file) ?
@@ -113,22 +111,19 @@ export function envelopeForDeltaComparison(envelope) {
 // and what it was given before running anything, every file's verdict as it
 // settles (including after each in-run retry so a kill mid-retry keeps the
 // spent retry budget), and the end section after its last attempt.
-export function executionSections(files, env = process.env, {stage = DEFAULT_STAGE,
-  purpose = DEFAULT_PURPOSE, repetition = 1, seed = null} = {}) {
+export function executionSections(files, env = process.env, options = {}) {
   const file = env[EXECUTION_SECTIONS_ENV];
   if (!file) return {end: () => {}, settled: () => {}};
   const runId = randomUUID();
   const checkout = describeCheckout(process.cwd());
-  const argv = process.argv.slice(2);
-  const invocationContext = extractRunInvocationContext({
-    argv,
-    invocationContext: {
-      stage,
-      purpose,
-      seed: seed ?? env.LAGRANGE_TEST_SEED ?? null,
-      repetition,
-    },
-  });
+  const argv = Array.isArray(options.argv) ? [...options.argv] : process.argv.slice(2);
+  const explicitContext = {};
+  if (options.stage !== undefined) explicitContext.stage = options.stage;
+  if (options.purpose !== undefined) explicitContext.purpose = options.purpose;
+  if (options.repetition !== undefined) explicitContext.repetition = options.repetition;
+  if (options.seed !== undefined) explicitContext.seed = options.seed;
+  else if (env.LAGRANGE_TEST_SEED !== undefined) explicitContext.seed = env.LAGRANGE_TEST_SEED;
+  const invocationContext = extractRunInvocationContext({argv, invocationContext: explicitContext});
   appendExecutionSection(file, {
     kind: SECTION_KIND.START,
     runId,

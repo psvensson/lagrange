@@ -20,7 +20,7 @@ import {
   releaseCommandObligationProblems, releaseModeOfCitations, releaseReceiptV2Problems,
   summarizeEffectiveReceiptVerdict,
 } from './release-proof-obligations.js';
-import {verifyReleaseTailEvidenceAtRecordTime} from './release-tail-evidence.js';
+import {evaluateReleaseRecordTail} from './release-tail-evidence.js';
 import {
   INCREMENTAL_VALIDATION_MODE, evaluateIncrementalCitations, isIncrementalCitation,
 } from './incremental-release-proof.js';
@@ -649,18 +649,15 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
   const reused = plan.reused || (checked.summary ?
     checkReusedProofs({report, sha, contract, remote, cwd, git}) :
     {problems: [], resolvedCitations: []});
-  const releaseProblems = isRelease && checked.summary ? releaseCommandObligationProblems({
-    commands: report.commands,
-    mode: releaseModeOfCitations(report.reusedProofs, isIncrementalCitation),
-    tailObligations: tail,
-  }) : [];
-  const tailEvidence = isRelease && checked.summary ? verifyReleaseTailEvidenceAtRecordTime({
+  const releaseTail = isRelease && checked.summary ? evaluateReleaseRecordTail({
     report, sha, tree, cwd, tailObligations: tail,
+    mode: releaseModeOfCitations(report.reusedProofs, isIncrementalCitation),
     tailCommandLabel: RELEASE_COMMAND_LABEL.HARDENING_TAIL,
+    checkCommands: releaseCommandObligationProblems,
   }) : {problems: [], evidence: null};
   const problems = checked.summary ? [
     ...unverifiable, ...plan.corpusProblems, ...checked.problems,
-    ...reused.problems, ...releaseProblems, ...tailEvidence.problems,
+    ...reused.problems, ...releaseTail.problems,
   ] : checked.problems;
   if (problems.length > 0) throw new ProofRecordRefused(proofId, sha, problems);
   const inheritedQualification = collectInheritedQualifications(reused.resolvedCitations);
@@ -670,7 +667,7 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
       .digest(REPORT_DIGEST.ENCODING),
     producer: {...report.producer},
     summary: {...checked.summary, inheritedPassedOnRetry: inheritedQualification.length},
-    ...(tailEvidence.evidence ? {releaseTailEvidence: tailEvidence.evidence} : {}),
+    ...(releaseTail.evidence ? {releaseTailEvidence: releaseTail.evidence} : {}),
     ...(checked.qualification.length > 0 ? {qualification: checked.qualification} : {}),
     ...(inheritedQualification.length > 0 ? {inheritedQualification} : {}),
   };

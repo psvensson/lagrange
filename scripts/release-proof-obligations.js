@@ -57,6 +57,7 @@ const MS_PER_SECOND = 1000;
 const MANIFEST_ERROR = Object.freeze({
   COMMANDS_MISSING: 'commands missing',
   COMMAND_ID_MISSING: 'command id missing',
+  ARTIFACT_PATH_MISSING: 'command requiredArtifact.path missing',
   GOLDEN_GUARD_UNREADABLE: `${GOLDEN_GUARD_SCRIPT_PATH} unreadable`,
   GOLDEN_GUARD_EMPTY: `${GOLDEN_GUARD_SCRIPT_PATH} names no test files`,
 });
@@ -246,6 +247,7 @@ function collectManifestCommand(cmd, {
   sha, cwd, git, childCommands, testFiles, focusedTestFiles, goldenGuardTestFiles,
 }) {
   if (!isNonEmptyString(cmd?.id)) return MANIFEST_ERROR.COMMAND_ID_MISSING;
+  if (!isNonEmptyString(cmd?.requiredArtifact?.path)) return MANIFEST_ERROR.ARTIFACT_PATH_MISSING;
   const argv = Array.isArray(cmd.argv) ? [...cmd.argv] : [];
   const producerKind = classifyTailChild(cmd);
   const childTests = [];

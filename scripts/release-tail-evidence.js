@@ -26,6 +26,7 @@ const GUARD_REPORT_PREFIX = 'report: ';
 const PASS_MARKER = ': PASS';
 const UNKNOWN_LABEL = 'unknown';
 const ABSENT_LABEL = 'absent';
+const TAIL_EVIDENCE_UNAVAILABLE = 'release tail evidence unavailable';
 const NEWLINE_PATTERN = /\r?\n/gu;
 
 const TAIL_PRODUCER_KIND = Object.freeze({
@@ -335,7 +336,14 @@ function verifyOwnerDebtChild(expected, artifact, cwd) {
 }
 
 function verifySingleChildAtRecordTime(expected, reported, {sha, tree, cwd, passingFiles}) {
-  if (!reported || !expected.artifactPath) return {problems: [], childEvidence: null};
+  if (!reported) return {problems: [], childEvidence: null};
+  if (!expected.artifactPath) {
+    return {
+      problems: [problem(RELEASE_TAIL_PROBLEM.ARTIFACT_MISSING,
+        `${expected.id} manifest omits requiredArtifact.path`)],
+      childEvidence: null,
+    };
+  }
   const bytes = readContainedBytes(cwd, expected.artifactPath);
   if (!bytes) {
     return {
@@ -432,11 +440,36 @@ export function verifyReleaseTailEvidenceAtRecordTime({
     problems.push(...checked.problems);
     if (checked.childEvidence) children.push(checked.childEvidence);
   }
-  if (problems.length > 0 || children.length !== tailObligations.childCommands.length) {
-    return {problems, evidence: null};
+  if (problems.length > 0) return {problems, evidence: null};
+  if (children.length !== tailObligations.childCommands.length) {
+    return {
+      problems: [problem(RELEASE_TAIL_PROBLEM.EVIDENCE_INVALID,
+        `incomplete release tail child evidence (${children.length}/${tailObligations.childCommands.length})`)],
+      evidence: null,
+    };
   }
   const payload = buildCanonicalTailEvidencePayload({tailObligations, sha, tree, children});
   return {problems: [], evidence: {...payload, evidenceDigest: sha256(JSON.stringify(payload))}};
+}
+
+/**
+ * Evaluate release command obligations together with recording-time tail child
+ * evidence, failing closed whenever verified `releaseTailEvidence` is absent.
+ * @param {Object} input
+ * @return {{problems: Array<{code: string, detail: string}>, evidence: Object|null}}
+ */
+export function evaluateReleaseRecordTail({
+  report, sha, tree, cwd, tailObligations, mode, tailCommandLabel, checkCommands,
+}) {
+  const releaseProblems = checkCommands({commands: report.commands, mode, tailObligations});
+  const tailEvidence = verifyReleaseTailEvidenceAtRecordTime({
+    report, sha, tree, cwd, tailObligations, tailCommandLabel,
+  });
+  const problems = [...releaseProblems, ...tailEvidence.problems];
+  if (problems.length === 0 && !tailEvidence.evidence) {
+    problems.push({code: RELEASE_TAIL_PROBLEM.EVIDENCE_MISSING, detail: TAIL_EVIDENCE_UNAVAILABLE});
+  }
+  return {problems, evidence: tailEvidence.evidence};
 }
 
 function verifySingleReceiptChildEvidence(expected, recordedChild, reportedChild, {

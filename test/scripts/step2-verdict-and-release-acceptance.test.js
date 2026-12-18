@@ -30,6 +30,7 @@ import {
   continuationPlan, executionReportProblems, outstandingObligations, readExecutionRuns,
   writeExecutionReport,
 } from '../../scripts/test-execution-report.js';
+import {executionSections} from '../../scripts/test-execution-sections.js';
 import {INVOCATION_PLAN_LEVEL} from '../../scripts/test-execution-invocation-plan.js';
 import {
   FAILURE_CLASS, RETRY_LEDGER_ENV, buildInvocationIdentity, classifyAttemptFailure,
@@ -1207,4 +1208,183 @@ test('Review Item 2: recording-time verification of candidate-bound release-tail
   });
   assert.equal(guardTamperEval.outcome, OUTCOME.UNAVAILABLE);
   assert.match(guardTamperEval.because, /release-tail-golden-guard-test-missing/u);
+
+  // K. Manifest command lacking requiredArtifact.path fails closed BEFORE writing any remote ref!
+  const noArtifactRepo = makeRepo(t, {withTailManifest: false});
+  const missingArtifactManifest = structuredClone(TINY_RELEASE_TAIL_MANIFEST);
+  delete missingArtifactManifest.commands[1].requiredArtifact;
+  writeTinyReleaseTailManifest(noArtifactRepo.source, missingArtifactManifest);
+  git(noArtifactRepo.source, 'add', '.');
+  git(noArtifactRepo.source, 'commit', '--quiet', '-m', 'manifest missing artifact path');
+  const noArtSha = git(noArtifactRepo.source, 'rev-parse', 'HEAD');
+  const noArtTree = git(noArtifactRepo.source, 'rev-parse', 'HEAD^{tree}');
+  const noArtId = computeReleaseProofIdentity(noArtifactRepo.source);
+  const noArtReport = validReleaseExecutionReport({
+    ...noArtifactRepo, sha: noArtSha, tree: noArtTree,
+    identity: {algorithm: noArtId.algorithm, digest: noArtId.digest},
+    mode: RELEASE_MODE_FULL, manifest: missingArtifactManifest,
+  });
+  assertReleaseRefused(
+    {...noArtifactRepo, sha: noArtSha, tree: noArtTree},
+    noArtReport,
+    RELEASE_OBLIGATION_PROBLEM.TAIL_MANIFEST_UNREADABLE,
+  );
+});
+
+test('Review Items 1-2 Round-2: real executionSections honors argv semantic flags, structured continuationPlan & per-invocation retry budgets align', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-r2-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+  // F1: Real executionSections() honors --seed/--stage/--purpose/--repetition from argv.
+  const sectionsFile = path.join(dir, 'real-sections.ndjson');
+  const env = {[EXECUTION_SECTIONS_ENV]: sectionsFile};
+  const sec1 = executionSections([REPORT_FILE_A], env, {
+    argv: ['--seed=1', '--stage=canary', '--purpose=soak', '--repetition=2', REPORT_FILE_A],
+  });
+  const okAttempt = {file: REPORT_FILE_A, ok: true, assertions: 3, reasons: []};
+  sec1.settled(okAttempt);
+  sec1.end({results: [okAttempt]}, new Map(), 0);
+  const sec2 = executionSections([REPORT_FILE_A], env, {
+    argv: ['--seed=2', '--stage=canary', '--purpose=soak', '--repetition=2', REPORT_FILE_A],
+  });
+  sec2.end({results: []}, new Map(), 0);
+  const realRuns = readExecutionRuns(sectionsFile);
+  assert.equal(realRuns.length, 2);
+  assert.equal(realRuns[0].invocationContext.seed, '1');
+  assert.equal(realRuns[0].invocationContext.stage, 'canary');
+  assert.equal(realRuns[0].invocationContext.purpose, 'soak');
+  assert.equal(realRuns[0].invocationContext.repetition, 2);
+  assert.equal(realRuns[1].invocationContext.seed, '2');
+  assert.equal(realRuns[0].results[0].invocation.seed, '1');
+  const head = realRuns[0].checkout.head;
+  const tree = realRuns[0].checkout.tree;
+  const realAppendix = buildExecutionReport({
+    candidate: {sha: head, tree, clean: true, identity: null},
+    producer: {kind: 'test-fixture', id: 'real-sections'},
+    commands: [{label: 'cone', argv: ['node'], exitStatus: 0}],
+    planned: [REPORT_FILE_A, REPORT_FILE_A],
+    runs: realRuns.map((run) => ({...run, checkout: {head, tree, clean: true}})),
+  });
+  const realCheck = executionReportProblems(realAppendix, {
+    sha: head, tree, requiredFiles: [REPORT_FILE_A, REPORT_FILE_A],
+    retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  assert.equal(realCheck.summary.planned, 2);
+  assert.equal(realCheck.summary.executed, 1);
+  assert.ok(realCheck.problems.some((p) =>
+    p.code === EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED && p.detail.includes('seed=2')));
+
+  // F2a: started multi-seed run failure is surfaced by outstandingObligations & continuationPlan.
+  const sha = '1'.repeat(40);
+  const shaTree = '2'.repeat(40);
+  const startedFailReport = buildExecutionReport({
+    candidate: {sha, tree: shaTree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'f2a'},
+    commands: [
+      {label: 'cone', argv: ['node'], exitStatus: 1, obligation: 'test-execution', runs: ['r1', 'r2']},
+    ],
+    planned: [REPORT_FILE_A],
+    runs: [
+      {
+        runId: 'r1', complete: true, checkout: {head: sha, tree: shaTree, clean: true},
+        argv: ['--seed=1', REPORT_FILE_A], planned: [REPORT_FILE_A], exitStatus: 0,
+        results: [{...passingResult(REPORT_FILE_A),
+          invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A, seed: 1})}],
+      },
+      {
+        runId: 'r2', complete: true, checkout: {head: sha, tree: shaTree, clean: true},
+        argv: ['--seed=2', REPORT_FILE_A], planned: [REPORT_FILE_A], exitStatus: 1,
+        results: [{
+          file: REPORT_FILE_A, ok: false, assertions: 0,
+          invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A, seed: 2}),
+          attempts: [{attempt: 1, ok: false, assertions: 0, status: null, signal: 'SIGKILL',
+            reasons: ['test process received SIGKILL']}],
+        }],
+      },
+    ],
+  });
+  const outF2a = outstandingObligations(startedFailReport, {sha});
+  assert.deepEqual(outF2a.failed, [REPORT_FILE_A]);
+  assert.equal(outF2a.invocations[0].seed, '2');
+  const planF2a = continuationPlan(startedFailReport, {
+    sha, tree: shaTree, planned: [REPORT_FILE_A],
+  });
+  assert.equal(planF2a.outcome, 'continue');
+
+  // F2b: structured report.planned must refuse tree-changed when planned differs (no [object Object]).
+  const structReport = buildExecutionReport({
+    candidate: {sha, tree: shaTree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'f2b'},
+    commands: [{label: 'cone', argv: ['node'], exitStatus: 1, obligation: 'test-execution', runs: ['r1']}],
+    planned: [{file: REPORT_FILE_A, seed: '1'}],
+    runs: [{
+      runId: 'r1', complete: true, checkout: {head: sha, tree: shaTree, clean: true},
+      argv: ['--seed=1', REPORT_FILE_A], planned: [REPORT_FILE_A], exitStatus: 1,
+      results: [{
+        file: REPORT_FILE_A, ok: false, assertions: 0,
+        invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A, seed: 1}),
+        attempts: [{attempt: 1, ok: false, assertions: 0, status: null, signal: 'SIGKILL',
+          reasons: ['test process received SIGKILL']}],
+      }],
+    }],
+  });
+  const diffStruct = continuationPlan(structReport, {
+    sha, tree: shaTree, planned: [{file: 'test/other.test.js', seed: '999'}],
+  });
+  assert.equal(diffStruct.outcome, 'refused');
+  assert.equal(diffStruct.reason, 'tree-changed');
+
+  // F2c: distinct seeds of the same file do not share each other's 1-rerun automatic budget.
+  const twoSeedBudgetReport = buildExecutionReport({
+    candidate: {sha, tree: shaTree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'f2c'},
+    commands: [
+      {label: 'cone', argv: ['node'], exitStatus: 1, obligation: 'test-execution', runs: ['s1', 's2']},
+      {label: 'continuation', argv: ['node'], exitStatus: 0, obligation: 'test-execution', runs: ['s2-c']},
+    ],
+    planned: [{file: REPORT_FILE_A, seed: '1'}, {file: REPORT_FILE_A, seed: '2'}],
+    runs: [
+      {
+        runId: 's1', complete: true, checkout: {head: sha, tree: shaTree, clean: true},
+        argv: ['--seed=1', REPORT_FILE_A], planned: [REPORT_FILE_A], exitStatus: 0,
+        results: [{
+          file: REPORT_FILE_A, ok: true, assertions: 3,
+          invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A, seed: 1}),
+          attempts: [
+            {attempt: 1, ok: false, assertions: 0, status: null, signal: 'SIGTERM',
+              reasons: ['ended by SIGTERM']},
+            {attempt: 2, ok: true, assertions: 3, reasons: []},
+          ],
+        }],
+      },
+      {
+        runId: 's2', complete: true, checkout: {head: sha, tree: shaTree, clean: true},
+        argv: ['--seed=2', REPORT_FILE_A], planned: [REPORT_FILE_A], exitStatus: 1,
+        results: [{
+          file: REPORT_FILE_A, ok: false, assertions: 0,
+          invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A, seed: 2}),
+          attempts: [{attempt: 1, ok: false, assertions: 0, status: null, signal: 'SIGKILL',
+            reasons: ['test process received SIGKILL']}],
+        }],
+      },
+      {
+        runId: 's2-c', complete: true, checkout: {head: sha, tree: shaTree, clean: true},
+        argv: ['--seed=2', REPORT_FILE_A], planned: [REPORT_FILE_A], exitStatus: 0,
+        results: [{...passingResult(REPORT_FILE_A),
+          invocation: buildInvocationIdentity({candidateSha: sha, file: REPORT_FILE_A, seed: 2})}],
+      },
+    ],
+    continuation: {
+      files: [REPORT_FILE_A], rounds: [{runs: ['s2-c'], trigger: 'automatic'}], of: 'e'.repeat(64),
+    },
+  });
+  const budgetCheck = executionReportProblems(twoSeedBudgetReport, {
+    sha, tree: shaTree,
+    requiredInvocations: [{file: REPORT_FILE_A, seed: '1'}, {file: REPORT_FILE_A, seed: '2'}],
+    retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  assert.deepEqual(budgetCheck.problems, []);
+  assert.equal(budgetCheck.summary.planned, 2);
+  assert.equal(budgetCheck.summary.executed, 2);
+  assert.equal(budgetCheck.summary.passedOnRetry, 2);
 });
