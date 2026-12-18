@@ -280,7 +280,7 @@ class MovePlannerMoveCalculationMethods {
       entityId: this.entityId,
       entityType: this.entityType,
       pendingCount,
-      isPriorityPartition: this.isControlPlanePriorityPartition(),
+      readIsPriorityPartition: () => this.isControlPlanePriorityPartition(),
       topologyIncreaseUsable: inventory.provenance.topologyIncreaseUsable,
       readInFlightOperations: entityInFlightOperations,
       normalizeOperationType: (op) =>

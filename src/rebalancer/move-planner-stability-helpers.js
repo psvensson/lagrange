@@ -448,12 +448,14 @@ function resolvePendingAddPlanningGate({
   entityId,
   entityType,
   pendingCount,
-  isPriorityPartition,
+  readIsPriorityPartition,
   topologyIncreaseUsable,
   readInFlightOperations,
   normalizeOperationType,
 }) {
+  let isPriorityPartition = false;
   if (pendingCount > 0) {
+    isPriorityPartition = readIsPriorityPartition() === true;
     logger.debug(
       REBALANCER_LOG_MSG.SKIP_PENDING,
       isPriorityPartition ?

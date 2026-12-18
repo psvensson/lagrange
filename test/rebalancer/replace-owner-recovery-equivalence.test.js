@@ -87,23 +87,27 @@ const NODE_IDS = Object.freeze([
 const READY_LEASE_EXTENSION_MS = 3_600_000;
 const PLANNING_EPOCH = 7;
 // Φ1's deferral cause: another node's REMOVE of a peer, not yet terminal.
-const CONCURRENT_OPERATION_ROW = Object.freeze({
-  operation_id: 'p3-concurrent-remove',
-  type: OperationType.REMOVE,
-  partition_id: PARTITION_ID,
-  entity_type: 'partition',
-  entity_id: PARTITION_ID,
-  replica_id: `${PARTITION_ID}-r3`,
-  source_node_id: PEER_NODE_C,
-  target_node_id: PEER_NODE_C,
-  status: 'pending',
-  workflow_step: WORKFLOW_STEP.PENDING,
-  created_at: Date.now(),
-  updated_at: Date.now(),
-  completed_at: null,
-  steps_history: JSON.stringify([{step: WORKFLOW_STEP.PENDING,
-    timestamp: Date.now()}]),
-});
+// Stamped at insertion time (not module load) so slow hosts never age the row
+// across PENDING_TIMEOUT_MS before S9 executes.
+function createConcurrentOperationRow(nowMs) {
+  return Object.freeze({
+    operation_id: 'p3-concurrent-remove',
+    type: OperationType.REMOVE,
+    partition_id: PARTITION_ID,
+    entity_type: 'partition',
+    entity_id: PARTITION_ID,
+    replica_id: `${PARTITION_ID}-r3`,
+    source_node_id: PEER_NODE_C,
+    target_node_id: PEER_NODE_C,
+    status: 'pending',
+    workflow_step: WORKFLOW_STEP.PENDING,
+    created_at: nowMs,
+    updated_at: nowMs,
+    completed_at: null,
+    steps_history: JSON.stringify([{step: WORKFLOW_STEP.PENDING,
+      timestamp: nowMs}]),
+  });
+}
 // One round of the world: past the witness's transfer window, so a backstop
 // that exists is reached within a round or two.
 const ROUND_ADVANCE_MS = 1_100;
@@ -385,10 +389,11 @@ function isTerminalStep(step) {
 async function evolveWorld(world) {
   if (world.concurrentOperationOpen) {
     world.concurrentOperationOpen = false;
+    const nowMs = Date.now() + world.clockOffsetMs;
     await world.cache.replicateRemoteRow(world.coordinator.controlPlaneSystemTableGateway,
-      TABLES.REPLICA_OPERATIONS, {...CONCURRENT_OPERATION_ROW,
+      TABLES.REPLICA_OPERATIONS, {...world.concurrentOperationRow,
         status: ReplicaStatus.FAILED, workflow_step: WORKFLOW_STEP.FAILED,
-        completed_at: Date.now()});
+        updated_at: nowMs, completed_at: nowMs});
     world.readiness.publish(PEER_NODE_C);
   }
   // A named-target handoff moves leadership to the target (whoever led).
@@ -465,14 +470,17 @@ const PHASE_DRIVERS = Object.freeze({
   [REPLACE_OWNER_PHASE.ACTIVE_DEFERRING]: async (world, operation) => {
     // Remove safety defers behind a concurrent operation on the partition
     // (CL-043 serialization), owned by another node.
+    const concurrentRow = createConcurrentOperationRow(
+      Date.now() + world.clockOffsetMs);
     const persisted = await world.coordinator.controlPlaneSystemTableGateway.submitMutation({
       tableName: TABLES.REPLICA_OPERATIONS,
       operation: 'insert',
-      row: CONCURRENT_OPERATION_ROW,
+      row: concurrentRow,
     });
     if (persisted?.partitionResult?.affectedRows !== 1) {
       throw new Error('the competing REMOVE must commit to the fixture ledger');
     }
+    world.concurrentOperationRow = concurrentRow;
     world.concurrentOperationOpen = true;
     await execute(world, operation);
   },
