@@ -147,6 +147,13 @@ function buildReport(scenario, results, timestamp, metadata = {}) {
   };
 }
 
+const EXCERPT_INDENT = '\n      ';
+const NEWLINE_PATTERN = /\r?\n/gu;
+
+function formatIndentedExcerpt(excerpt) {
+  return stringReplace(excerpt, NEWLINE_PATTERN, EXCERPT_INDENT);
+}
+
 function formatFailureDiagnostics(failing) {
   const lines = [];
   for (let index = 0; index < failing.length; index += 1) {
@@ -167,10 +174,10 @@ function formatFailureDiagnostics(failing) {
       );
     }
     if (entry.outputExcerpt) {
-      lines.push(`    outputExcerpt: ${entry.outputExcerpt}`);
+      lines.push(`    outputExcerpt: ${formatIndentedExcerpt(entry.outputExcerpt)}`);
     }
     if (entry.stderrExcerpt) {
-      lines.push(`    stderrExcerpt: ${entry.stderrExcerpt}`);
+      lines.push(`    stderrExcerpt: ${formatIndentedExcerpt(entry.stderrExcerpt)}`);
     }
   }
   return lines.length > 0 ? `${arrayJoin(lines, NEWLINE)}${NEWLINE}` : '';

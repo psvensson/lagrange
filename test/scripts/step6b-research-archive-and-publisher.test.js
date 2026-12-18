@@ -7,7 +7,6 @@ import {test} from 'node:test';
 import {computeBenchmarkProducerPathsForGitRefs} from '../../scripts/checks/check-pushed-benchmark-freshness.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
-import {runGuardTestScenarios} from '../../scripts/checks/guard-test-scenario-runner.js';
 import {
   auditIsOwed, loadProofObligationsRegistry, skippingIsAdmissible,
 } from '../../scripts/checks/run-static-audits.js';
@@ -356,16 +355,19 @@ test('guard-test-scenario-runner preserves failure-window TAP tail even after la
     '  assert.equal("actual-state", "expected-unique-tail-sentinel-7731");',
     '});',
   ].join('\n'), UTF8);
-  const previousArgv = process.argv;
-  const previousExit = process.exitCode;
-  process.argv = [process.execPath, 'runner', 'tail-check'];
-  try {
-    runGuardTestScenarios({'tail-check': [failingFixture]}, {reportDir});
-    assert.equal(process.exitCode, 1);
-  } finally {
-    process.argv = previousArgv;
-    process.exitCode = previousExit;
-  }
+  const runner = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    'import {runGuardTestScenarios} from "./scripts/checks/guard-test-scenario-runner.js";' +
+      'runGuardTestScenarios({"tail-check": [process.env.GUARD_FIXTURE]}, {reportDir: process.env.GUARD_REPORT_DIR});',
+    'tail-check',
+  ], {
+    cwd: REPO_ROOT,
+    encoding: UTF8,
+    env: {...gitProcessEnvironment(), GUARD_FIXTURE: failingFixture, GUARD_REPORT_DIR: reportDir},
+  });
+  assert.equal(runner.status, 1, runner.stderr + runner.stdout);
+  assert.match(runner.stdout, /expected-unique-tail-sentinel-7731/u);
   const reportFiles = fs.readdirSync(reportDir).filter((f) => f.endsWith('.report.json'));
   assert.equal(reportFiles.length, 1);
   const report = JSON.parse(fs.readFileSync(path.join(reportDir, reportFiles[0]), UTF8));
