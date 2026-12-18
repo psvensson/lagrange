@@ -629,23 +629,41 @@ function buildPushProofPlan(records, baseCommit = null) {
   });
 }
 
-async function emitMachinePlan({range, records, plan, decision}) {
+function defaultMachinePlanWrite(text) {
+  process.stdout.write(text);
+}
+
+const DEFAULT_MACHINE_PLAN_DEPS = Object.freeze({
+  checkoutRoot: root,
+  loadPredecessorFn: loadPredecessor,
+  buildPlan: buildEffectivePushProofPlan,
+  write: defaultMachinePlanWrite,
+});
+
+export async function emitMachinePlan(input) {
+  const {range, records, plan, decision} = input;
+  const deps = {...DEFAULT_MACHINE_PLAN_DEPS, ...input};
+  const env = deps.env ?? process.env;
   const machinery = proofMachineryChanges(plan.changedPaths ?? []).length > 0;
   const loaded = machinery && decision.mode !== PROOF_MODE.REFUSED ?
-    await loadPredecessor({root, base: range.base, changedPaths: semanticPaths(records),
-      vanishedPaths: vanishedPaths(records)}) : {};
+    await deps.loadPredecessorFn({
+      root: deps.checkoutRoot,
+      base: range.base,
+      changedPaths: semanticPaths(records),
+      vanishedPaths: vanishedPaths(records),
+    }) : {};
   try {
-    const effective = buildEffectivePushProofPlan({
-      root,
+    const effective = deps.buildPlan({
+      root: deps.checkoutRoot,
       range,
       plan,
       decision,
       predecessor: loaded.predecessor ?? null,
       predecessorProblem: loaded.problem ?? null,
-      env: process.env,
+      env,
     });
-    process.stdout.write(`${JSON.stringify(effective, null, 2)}${NEWLINE}`);
-    process.exitCode = effective.exitCode;
+    deps.write(`${JSON.stringify(effective, null, 2)}${NEWLINE}`);
+    return effective;
   } finally {
     loaded.predecessor?.remove?.();
   }
@@ -659,7 +677,8 @@ async function main() {
   const plan = buildPushProofPlan(records, range.base);
   const decision = decidePushProof({plan, env: process.env});
   if (planJson) {
-    await emitMachinePlan({range, records, plan, decision});
+    const effective = await emitMachinePlan({range, records, plan, decision});
+    process.exitCode = effective.exitCode;
     return;
   }
   process.stdout.write(renderDecision(range, plan, decision));

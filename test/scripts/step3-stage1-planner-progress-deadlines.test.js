@@ -39,6 +39,9 @@ import {
   provePredecessor,
 } from '../../scripts/checks/proof-machinery.js';
 import {
+  emitMachinePlan,
+} from '../../scripts/checks/push-gate-change-proof.js';
+import {
   EFFECTIVE_PLAN_SCHEMA,
   EXECUTION_ROUTE,
   buildEffectivePushProofPlan,
@@ -245,9 +248,17 @@ test('Step 3.1: buildEffectivePushProofPlan emits canonical planDigest, handles 
   assert.equal(withDeleted.predecessor.outstandingDeleted.length, 1);
 });
 
-test('Step 3.1: push-gate-change-proof --plan-json runs side-effect-free on real repo and leaves no temp predecessor dir', () => {
-  const predParent = path.resolve('test-output/predecessor-proof');
-  const beforeEntries = fs.existsSync(predParent) ? fs.readdirSync(predParent).sort() : [];
+function assertOwnedAllocationsRemoved(ownedPaths) {
+  const leaked = ownedPaths.filter((entry) => fs.existsSync(entry));
+  assert.deepEqual(
+    leaked,
+    [],
+    `owned predecessor allocation leaked: ${leaked.join(', ')}`,
+  );
+}
+
+test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and cleans up owned predecessor extractions alongside a live sibling barrier', async (t) => {
+  // 1. Real CLI clean HEAD check (schema, digest, no predecessor extracted).
   const res = spawnSync(process.execPath, [
     'scripts/checks/push-gate-change-proof.js', '--plan-json',
   ], {
@@ -255,16 +266,147 @@ test('Step 3.1: push-gate-change-proof --plan-json runs side-effect-free on real
     env: {...process.env, LAGRANGE_CHECK_BASE: 'HEAD'},
     encoding: UTF8,
   });
-  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.status, 0, res.stderr || res.stdout);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.schema, EFFECTIVE_PLAN_SCHEMA);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.exitCode, 0);
+  assert.equal(parsed.predecessor.active, false);
   assert.equal(parsed.staticObligations.manifestCommandIds.includes('change-proof'), true);
   assert.match(parsed.planDigest, /^[0-9a-f]{64}$/u);
-  const afterEntries = fs.existsSync(predParent) ? fs.readdirSync(predParent).sort() : [];
-  assert.deepEqual(afterEntries, beforeEntries,
-    '--plan-json must not leak extracted predecessor temp directories');
+
+  // 2. Real planning path forced machinery-changing extraction with a concurrent
+  // sibling allocation held open across the check via deterministic barriers.
+  const isolatedParent = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-plan-alloc-'));
+  t.after(() => fs.rmSync(isolatedParent, {recursive: true, force: true}));
+  const headSha = spawnSync('git', ['rev-parse', 'HEAD'], {
+    cwd: process.cwd(), encoding: UTF8,
+  }).stdout.trim();
+  const makeTrackedAllocator = (bucket) => () => {
+    const dir = fs.mkdtempSync(path.join(isolatedParent, 'base-'));
+    bucket.push(dir);
+    return dir;
+  };
+
+  let releaseSibling;
+  const siblingHold = new Promise((resolve) => {
+    releaseSibling = resolve;
+  });
+  let markSiblingActive;
+  const siblingActive = new Promise((resolve) => {
+    markSiblingActive = resolve;
+  });
+  const siblingAllocations = [];
+  const siblingTask = (async () => {
+    const siblingLoaded = await loadPredecessor({
+      root: process.cwd(),
+      base: headSha,
+      changedPaths: ['scripts/checks/proof-machinery.js'],
+      vanishedPaths: new Set(),
+      allocateDirectory: makeTrackedAllocator(siblingAllocations),
+    });
+    assert.equal(siblingLoaded.problem, undefined, siblingLoaded.problem);
+    try {
+      markSiblingActive();
+      await siblingHold;
+    } finally {
+      siblingLoaded.predecessor?.remove?.();
+    }
+  })();
+
+  const machineryInput = {
+    range: {base: headSha, source: 'environment'},
+    records: [{status: 'M', path: 'scripts/checks/proof-machinery.js'}],
+    plan: {
+      kind: SELECTION_PRECISE,
+      inert: false,
+      refusalCode: null,
+      refusals: [],
+      changedPaths: ['scripts/checks/proof-machinery.js'],
+      tests: [],
+      runLiveE2e: false,
+    },
+    decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
+  };
+
+  try {
+    await siblingActive;
+    assert.equal(siblingAllocations.length, 1);
+    const siblingDir = siblingAllocations[0];
+    assert.equal(fs.existsSync(siblingDir), true, 'sibling allocation is held live across check');
+
+    // Normal machinery-changing plan: extracts >=1 owned dir, removes it, leaves sibling intact.
+    const ownedAllocations = [];
+    let output = '';
+    const effective = await emitMachinePlan({
+      ...machineryInput,
+      loadPredecessorFn: (args) => loadPredecessor({
+        ...args,
+        allocateDirectory: makeTrackedAllocator(ownedAllocations),
+      }),
+      write: (text) => {
+        output += text;
+      },
+    });
+    assert.equal(ownedAllocations.length, 1, 'machinery-changing plan must extract predecessor');
+    assert.equal(effective.predecessor.active, true);
+    assert.match(JSON.parse(output).planDigest, /^[0-9a-f]{64}$/u);
+    assertOwnedAllocationsRemoved(ownedAllocations);
+    assert.equal(fs.existsSync(siblingDir), true, 'concurrent sibling allocation must survive');
+
+    // Negative control: a deliberately leaked owned allocation MUST fail the check.
+    const leakedAllocations = [];
+    try {
+      await emitMachinePlan({
+        ...machineryInput,
+        loadPredecessorFn: async (args) => {
+          const loaded = await loadPredecessor({
+            ...args,
+            allocateDirectory: makeTrackedAllocator(leakedAllocations),
+          });
+          return {
+            ...loaded,
+            predecessor: {...loaded.predecessor, remove: () => {}},
+          };
+        },
+        write: () => {},
+      });
+      assert.equal(leakedAllocations.length, 1);
+      assert.throws(
+        () => assertOwnedAllocationsRemoved(leakedAllocations),
+        /owned predecessor allocation leaked/u,
+      );
+      assert.equal(fs.existsSync(siblingDir), true, 'sibling survived negative control');
+    } finally {
+      for (const leakedDir of leakedAllocations) {
+        fs.rmSync(leakedDir, {recursive: true, force: true});
+      }
+    }
+
+    // Exception cleanup: a controlled buildPlan throw must still remove its owned extraction.
+    const failingAllocations = [];
+    await assert.rejects(
+      () => emitMachinePlan({
+        ...machineryInput,
+        loadPredecessorFn: (args) => loadPredecessor({
+          ...args,
+          allocateDirectory: makeTrackedAllocator(failingAllocations),
+        }),
+        buildPlan: () => {
+          throw new Error('controlled-plan-boom');
+        },
+        write: () => {},
+      }),
+      /controlled-plan-boom/u,
+    );
+    assert.equal(failingAllocations.length, 1, 'exception path extracted before throwing');
+    assertOwnedAllocationsRemoved(failingAllocations);
+    assert.equal(fs.existsSync(siblingDir), true, 'sibling survived exception cleanup');
+  } finally {
+    releaseSibling();
+    await siblingTask;
+  }
+  assertOwnedAllocationsRemoved(siblingAllocations);
 });
 
 test('Step 3.2-3.3: atomic predecessor progress binding refuses every single mutated bound input, expiry, corruption, tampered digest, and unresolved worker', (t) => {

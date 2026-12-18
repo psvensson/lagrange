@@ -310,12 +310,14 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
  * checkout at `root`. Anything that cannot be established is a problem, never
  * a fallback to the candidate's own machinery.
  * @param {{root: string, base: string|null, changedPaths: string[],
- *   vanishedPaths: Object}} input
+ *   vanishedPaths: Object, allocateDirectory?: Function}} input
  * @return {Promise<{predecessor?: Object, problem?: string}>}
  */
-export async function loadPredecessor({root, base, changedPaths, vanishedPaths}) {
+export async function loadPredecessor({
+  root, base, changedPaths, vanishedPaths, allocateDirectory = predecessorDirectory,
+}) {
   if (!base) return {problem: PROBLEM.NO_BASE};
-  const directory = predecessorDirectory(root);
+  const directory = allocateDirectory(root);
   const remove = () => fs.rmSync(directory, {recursive: true, force: true});
   try {
     const failure = extract(root, base, directory);
