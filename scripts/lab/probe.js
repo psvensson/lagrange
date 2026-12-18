@@ -1,6 +1,7 @@
 import {discoverNative, nativeShard, workspaceLinks} from './harnessd.js';
 import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} from './placement-deadline-policy.js';
-import {finishLocally, needsController, priceBatches, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
+import {finishLocally, needsController, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
+import {assignShardsBySchedule} from './placement-scheduler.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -1337,39 +1338,10 @@ export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETU
   }
 }
 
-function pickBestShard(shards, cost) {
-  let best = null;
-  let bestFinish = Infinity;
-  for (const shard of shards) {
-    if (!fits(shard.machine, cost)) continue;
-    const finish = shard.loadMs + (cost.ms / jobsOn(shard.machine, cost)) * shard.machine.speed;
-    const tier = shard.machine.tier || 0;
-    const bestTier = best?.machine.tier || 0;
-    if (!best || tier < bestTier || (tier === bestTier && finish < bestFinish)) {
-      best = shard;
-      bestFinish = finish;
-    }
-  }
-  return {best, bestFinish};
-}
-
 function assignByCost(costs, machines, setupMs) {
-  const shards = machines.map((machine) => ({
-    machine, files: [], loadMs: machine.controller ? 0 : setupMs + (machine.waitMs ?? 0),
-  }));
-  const ordered = [...costs].sort((left, right) =>
-    (right.ms / right.jobs) - (left.ms / left.jobs) ||
-    (left.file < right.file ? -1 : 1));
-  const refused = [];
-  for (const cost of ordered) {
-    const {best, bestFinish} = pickBestShard(shards, cost);
-    if (!best) {
-      refused.push(cost);
-      continue;
-    }
-    best.files.push(cost.file);
-    best.loadMs = bestFinish;
-  }
+  const {shards, refused} = assignShardsBySchedule(costs, machines, {
+    fits, jobsOn, coldSetupMs: setupMs,
+  });
   // Every file no machine fits is named at once, never only the first.
   if (refused.length > 0) throw new PlacementRefusal(unplaceableRefusals(machines, refused));
   return shards;
@@ -1654,7 +1626,6 @@ export async function runPlacedTestFiles(files, deps) {
   } catch (error) {
     return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`);
   }
-  priceBatches(remote, PLACEMENT_REMOTE_SETUP_MS);
   reportPlacement({files, shards, headroom, aloneMs, write});
   const executionReportFile = executionReportFileOf(env);
   if (executionReportFile) {
@@ -2765,7 +2736,7 @@ function labShareEstimateMs(machine, files, costOf) {
 function splitLanes(plan, candidates, costs) {
   const costOf = new Map(costs.map((cost) => [cost.file, cost]));
   const priced = plan.flatMap((lane) => lane.files.map((file) =>
-    costOf.get(file) ?? {file, ms: 0, jobs: lane.jobs}));
+    costOf.get(file) ?? {file, lane: lane.name, jobs: lane.jobs, unknown: true}));
   return placeTestFiles(priced, candidates).map((shard) => {
     const files = new Set(shard.files);
     return {machine: shard.machine, loadMs: shard.loadMs,

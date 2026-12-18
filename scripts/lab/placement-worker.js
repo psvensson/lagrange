@@ -3,6 +3,7 @@
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {isDirectExecution} from '../entrypoint-identity.js';
 import {
   CONTROLLER_RESERVATION_OUTCOME, CONTROLLER_RESERVATION_REFUSAL_EXIT,
@@ -52,6 +53,9 @@ const SIGNAL_PASSES = 2;
 const NOOP = () => {};
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const ARGV_START = 2;
+const SUBREAPER_BINARY = 'python3';
+const SUBREAPER_SCRIPT_PATH = fileURLToPath(new URL('./placement-subreaper.py', import.meta.url));
+const SUBREAPER_SEPARATOR = '--';
 
 function writeLine(line) {
   fs.writeSync(STDOUT, line + NEWLINE);
@@ -147,9 +151,11 @@ export function supervisePlacement(args, {
     env[DISPATCH_GATE_THERMAL_ENV] = DISPATCH_GATE_WORKER;
     env[WORKER_STOP_PIPE_ENV] = String(WORKER_STOP_PIPE);
     delete env[THERMAL_SKIP_ENV];
-    child = spawn(process.execPath, childArgs, {
-      env, stdio: prepare ? PREPARE_STDIO : WORKER_STDIO,
-    });
+    child = spawn(
+      SUBREAPER_BINARY,
+      [SUBREAPER_SCRIPT_PATH, SUBREAPER_SEPARATOR, process.execPath, ...childArgs],
+      {env, stdio: prepare ? PREPARE_STDIO : WORKER_STDIO},
+    );
     // A lane or retry can encounter heat between ticks. Consume the pipe
     // before accepting a normal close, even if the worker has already exited.
     child.stdio[WORKER_STOP_PIPE].once(NOTICE, (data) => refuse({reason: String(data)}));

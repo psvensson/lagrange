@@ -252,14 +252,15 @@ for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
     await waitForReadyFile(child, ready, 2, 20);
     assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, getLog());
     const [init] = children(child.pid);
-    const [parent] = children(init);
+    const [reaper] = children(init);
+    const [parent] = children(reaper);
     const sleepers = children(parent);
     assert.equal(sleepers.length, 2);
     assert.ok(sleepers.every(live));
     triggerStopCase(stop, child, cpu, write, remove);
     const [status] = await result;
     assertStopCaseOutcome(stop, status, getLog());
-    assert.ok([init, parent, ...sleepers].every((pid) => !live(pid)));
+    assert.ok([init, reaper, parent, ...sleepers].every((pid) => !live(pid)));
   });
 }
 
@@ -282,20 +283,21 @@ test('private worker pauses namespace descendants on 75C hold, respects 68C hyst
     await waitForReadyFile(child, ready, 2, 15);
     assert.ok(fs.existsSync(ready) && fs.statSync(ready).size === 2, getLog());
     const [init] = children(child.pid);
-    const [parent] = children(init);
+    const [reaper] = children(init);
+    const [parent] = children(reaper);
     const sleepers = children(parent);
     assert.equal(sleepers.length, 2);
     write(cpu, '75000');
     for (let i = 0; i < 100; i += 1) {
-      if ([parent, ...sleepers].every((pid) => procState(pid) === 'T')) break;
+      if ([reaper, parent, ...sleepers].every((pid) => procState(pid) === 'T')) break;
       await delay(15);
     }
-    assert.ok([parent, ...sleepers].every((pid) => procState(pid) === 'T'),
-      '75C hold must SIGSTOP parent and detached descendants: ' + getLog());
+    assert.ok([reaper, parent, ...sleepers].every((pid) => procState(pid) === 'T'),
+      '75C hold must SIGSTOP subreaper, parent and detached descendants: ' + getLog());
     assert.match(getLog(), /thermal: watchdog hold - CPU package 75C >= 75C \(pausing until <= 68C\)/u);
     write(cpu, '70000');
     await delay(80);
-    assert.ok([parent, ...sleepers].every((pid) => procState(pid) === 'T'),
+    assert.ok([reaper, parent, ...sleepers].every((pid) => procState(pid) === 'T'),
       '70C stays paused above the 68C hysteresis resume threshold');
     write('proceed', 'go');
     write(cpu, '68000');
@@ -723,7 +725,8 @@ test('a hot claim stops the namespace without waiting for a watchdog tick', asyn
   }
   assert.ok(fs.existsSync(path.join(root, 'ready')), getLog());
   const [init] = children(child.pid);
-  const [classified] = children(init);
+  const [reaper] = children(init);
+  const [classified] = children(reaper);
   const [active] = children(classified);
   const [sleeper] = children(active);
   assert.ok(sleeper && live(sleeper), getLog());
@@ -731,5 +734,50 @@ test('a hot claim stops the namespace without waiting for a watchdog tick', asyn
   const [status] = await result;
   assert.equal(status, thermal.THERMAL_REFUSAL_EXIT, getLog());
   assert.match(getLog(), /^thermal: thermal-headroom-exhausted - CPU package 88C/mu);
-  assert.ok([init, classified, active, sleeper].every((pid) => !live(pid)));
+  assert.ok([init, reaper, classified, active, sleeper].every((pid) => !live(pid)));
 });
+
+test('private worker PID-2 subreaper reaps orphaned detached grandchildren so process-group probes reach ESRCH',
+  async (t) => {
+    const {root} = fixture(t);
+    const orphanPidFile = path.join(root, 'orphan.pid');
+    const verifiedFile = path.join(root, 'reaped.txt');
+    const runner = `
+      const cp = require('node:child_process');
+      const fs = require('node:fs');
+      const middle = cp.spawn(process.execPath, ['-e', ${JSON.stringify(`
+        const cp = require('node:child_process');
+        const fs = require('node:fs');
+        const orphan = cp.spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 60)'], {
+          detached: true, stdio: 'ignore',
+        });
+        fs.writeFileSync(${JSON.stringify(orphanPidFile)}, String(orphan.pid));
+        orphan.unref();
+        process.exit(0);
+      `)}], {stdio: 'ignore'});
+      middle.on('close', () => {
+        const deadline = Date.now() + 3000;
+        const poll = () => {
+          if (!fs.existsSync(${JSON.stringify(orphanPidFile)})) return setTimeout(poll, 20);
+          const pid = Number(fs.readFileSync(${JSON.stringify(orphanPidFile)}, 'utf8').trim());
+          try {
+            process.kill(-pid, 0);
+            if (Date.now() > deadline) process.exit(2);
+            setTimeout(poll, 20);
+          } catch (error) {
+            if (error.code === 'ESRCH') {
+              fs.writeFileSync(${JSON.stringify(verifiedFile)}, 'reaped');
+              process.exit(0);
+            }
+            process.exit(3);
+          }
+        };
+        setTimeout(poll, 90);
+      });
+    `;
+    const command = buildSuperviseCommand(runner, root, 'intervalMs:100,maxHoldMs:5000');
+    const {result, getLog} = spawnPrivateWorker(t, root, command, 6000);
+    const [status] = await result;
+    assert.equal(status, 0, 'orphaned grandchild must be reaped to ESRCH, not left as zombie: ' + getLog());
+    assert.equal(fs.readFileSync(verifiedFile, 'utf8'), 'reaped');
+  });
