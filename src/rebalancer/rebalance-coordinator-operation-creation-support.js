@@ -454,28 +454,6 @@ const operationCreationSupportMethods = {
     return this.materializePlacementFoundingOperations(options);
   },
 
-  async resolveRuntimeServicePlacementIds(context) {
-    const {move, normalizedMoveType, entityType, entityId, partitionId} = context;
-    if (normalizedMoveType === OperationType.REMOVE) {
-      return {operationReplicaId: move.replicaId || null, sourceReplicaId: null};
-    }
-    if (normalizedMoveType === OperationType.ADD) {
-      const operationReplicaId = move.replicaId || move.replicaIntentId ||
-        await this.allocateCanonicalReplicaId({
-          partitionId, entityType, entityId, excludeReplicaIds: [],
-        });
-      return {operationReplicaId, sourceReplicaId: null};
-    }
-    const sourceReplicaId = move.sourceReplicaId || move.replicaId || null;
-    const explicitTarget = move.replicaId && move.replicaId !== sourceReplicaId ?
-      move.replicaId : move.replicaIntentId;
-    const operationReplicaId = explicitTarget || await this.allocateCanonicalReplicaId({
-      partitionId, entityType, entityId,
-      excludeReplicaIds: sourceReplicaId ? [sourceReplicaId] : [],
-    });
-    return {operationReplicaId, sourceReplicaId};
-  },
-
   async announcePlacementCreatedOperation(operation, context) {
     if (this.stats) this.stats.operationsCreated = (this.stats.operationsCreated || 0) + 1;
     this.rememberOperationIntents?.(
@@ -643,31 +621,32 @@ const operationCreationSupportMethods = {
 
   async createRuntimeServiceOperationViaPlacementAdmission(context) {
     const {requestedMove: move, normalizedMoveType, entityType, entityId} = context;
-    const {operationReplicaId, sourceReplicaId} =
-      await this.resolveRuntimeServicePlacementIds(context);
-    this.assertRuntimeServiceTargetIdentity(
-      operationReplicaId, entityType, entityId, normalizedMoveType,
-    );
     const resolvedSourceNodeId = context.sourceNodeId ?
       context.sourceNodeId : (this.nodeId || DEFAULT_NODE_ID);
-    const statement = buildRuntimeServiceAdmissionStatement({
-      serviceId: entityId,
-      sourceNodeId: resolvedSourceNodeId,
-      formationLatchEpoch:
-        this.resolveFormationLatchEpochForPlacement(PLACEMENT_CLASS.SYSTEM, entityId),
-      membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
-      positions: move?.positions || {},
-      move: {...removePreconditionMoveField(move),
-        type: normalizedMoveType, targetNodeId: move.nodeId,
-        replicaId: operationReplicaId, sourceReplicaId, copySourceNodeId: null,
-        targetNodeBootIncarnation: move.targetNodeBootIncarnation ?? null,
-        targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null,
-      },
-    });
-    return this.commitSingleCreatedPlacementOperation(
-      context, statement, resolveRuntimeServiceIntentKey(context, operationReplicaId),
-      this.runtimeAddGuardHooks(statement, move),
-    );
+    return this.runRuntimeServicePlacementAdmissionWithClaimRetry(
+      context,
+      async (excludeReplicaIds, noteReplicaId) => {
+        const {operationReplicaId, sourceReplicaId} =
+          await this.resolveRuntimeServicePlacementIds(context, excludeReplicaIds);
+        noteReplicaId(operationReplicaId);
+        this.assertRuntimeServiceTargetIdentity(
+          operationReplicaId, entityType, entityId, normalizedMoveType);
+        const statement = buildRuntimeServiceAdmissionStatement({
+          serviceId: entityId, sourceNodeId: resolvedSourceNodeId,
+          formationLatchEpoch:
+            this.resolveFormationLatchEpochForPlacement(PLACEMENT_CLASS.SYSTEM, entityId),
+          membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
+          positions: move?.positions || {},
+          move: {...removePreconditionMoveField(move), type: normalizedMoveType,
+            targetNodeId: move.nodeId, replicaId: operationReplicaId, sourceReplicaId,
+            copySourceNodeId: null,
+            targetNodeBootIncarnation: move.targetNodeBootIncarnation ?? null,
+            targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null},
+        });
+        return this.commitSingleCreatedPlacementOperation(
+          context, statement, resolveRuntimeServiceIntentKey(context, operationReplicaId),
+          this.runtimeAddGuardHooks(statement, move));
+      });
   },
 
   // The one placement-owner factory (ControlPlaneSetup's), required. Binding

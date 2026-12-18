@@ -1,3 +1,4 @@
+import {liveActivationPinNodeIds} from '../service/call-activation-lease-owner.js';
 import {UNIFIED_REBALANCER_SHARED} from './unified-rebalancer-shared.js';
 import {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
@@ -16,9 +17,12 @@ const {
   CRITICAL_SYSTEM_ENDPOINT_VISIBILITY_AUTHORITATIVE_READ,
   CRITICAL_SYSTEM_TOPOLOGY_SETTLING_BLOCKER_REASON,
   ENDPOINT_STATUS,
+  EntityType,
   NodeStatus,
+  OperationType,
   REBALANCER_LOG_MSG,
   REPLICA_OPERATION_VISIBILITY_READ_MODE,
+  ReplicaStatus,
   TABLES,
   TOPOLOGY_IN_FLIGHT_REPLICA_OPERATION_SOURCE,
   TRANSPORT_TYPE,
@@ -374,6 +378,81 @@ async function revalidateEndpointVisibilityBlocker(rebalancer, blocker) {
   }
 }
 
+function collectCoveredRuntimeNodes(rebalancer, inFlightDetails) {
+  const coveredNodeIds = new Set(
+    inFlightDetails.map((detail) => detail.targetNodeId).filter(Boolean),
+  );
+  const currentReplicas = rebalancer.getCurrentReplicas();
+  if (!Array.isArray(currentReplicas)) {
+    return coveredNodeIds;
+  }
+  for (const replica of currentReplicas) {
+    if (replica?.status === ReplicaStatus.ACTIVE && replica?.node_id) {
+      coveredNodeIds.add(replica.node_id);
+    }
+  }
+  return coveredNodeIds;
+}
+
+function resolveEligibleRuntimeNodes(rebalancer, activeNodeIds) {
+  if (activeNodeIds.size > 0) {
+    return activeNodeIds;
+  }
+  return new Set(
+    rebalancer.getAvailableNodes()
+      .map((node) => node?.node_id)
+      .filter(Boolean),
+  );
+}
+
+function hasUncoveredLivePin(livePins, eligibleNodes, coveredNodeIds) {
+  for (const nodeId of livePins) {
+    const eligible = eligibleNodes.size === 0 || eligibleNodes.has(nodeId);
+    if (eligible && !coveredNodeIds.has(nodeId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function hasUnservedBaseTargetCapacity(rebalancer, eligibleNodes, coveredNodeIds) {
+  const policy = await rebalancer.getPolicy();
+  const targetCount = Number(policy?.targetReplicaCount);
+  if (!Number.isFinite(targetCount) || coveredNodeIds.size >= targetCount) {
+    return false;
+  }
+  return [...eligibleNodes].some((nodeId) => !coveredNodeIds.has(nodeId));
+}
+
+function hasUncoveredRuntimeActivationPin(rebalancer, eligibleNodes, coveredNodeIds, nowMs) {
+  const livePins = liveActivationPinNodeIds({
+    nowMs,
+    serviceId: rebalancer.entityId,
+    systemTableCache: rebalancer.systemTableCache,
+  });
+  return hasUncoveredLivePin(livePins, eligibleNodes, coveredNodeIds);
+}
+
+async function hasUnservedRuntimeServiceAddTarget(
+  rebalancer,
+  activeNodeIds,
+  inFlightDetails,
+  nowMs,
+) {
+  if (rebalancer.entityType !== EntityType.RUNTIME_SERVICE) {
+    return false;
+  }
+  if (inFlightDetails.some((detail) => detail.type !== OperationType.ADD)) {
+    return false;
+  }
+  const coveredNodeIds = collectCoveredRuntimeNodes(rebalancer, inFlightDetails);
+  const eligibleNodes = resolveEligibleRuntimeNodes(rebalancer, activeNodeIds);
+  if (hasUncoveredRuntimeActivationPin(rebalancer, eligibleNodes, coveredNodeIds, nowMs)) {
+    return true;
+  }
+  return hasUnservedBaseTargetCapacity(rebalancer, eligibleNodes, coveredNodeIds);
+}
+
 async function revalidateInFlightTopologyBlocker(rebalancer, blocker) {
   let entityOperations;
   try {
@@ -419,6 +498,9 @@ async function revalidateInFlightTopologyBlocker(rebalancer, blocker) {
     },
   );
   if (details.length === 0) {
+    return null;
+  }
+  if (await hasUnservedRuntimeServiceAddTarget(rebalancer, activeNodeIds, details, nowMs)) {
     return null;
   }
   return Object.freeze({

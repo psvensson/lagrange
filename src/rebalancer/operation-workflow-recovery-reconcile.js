@@ -54,6 +54,9 @@ import {
   completeGrowthPromoteOperation,
   reconcileGrowthPromoteLifecycle,
 } from './operation-workflow-growth-promote.js';
+import {
+  wakeRetainedRuntimeCreateOutcomeForServiceRow,
+} from './operation-workflow-executor-outcome-redrive.js';
 
 const {
   OPERATION_WORKFLOW_OWNER_LITERAL,
@@ -117,6 +120,9 @@ class OperationWorkflowRecoveryReconcile extends OperationWorkflowRecoveryDrain 
       tableName, cacheOperation, record);
     if (tableName === SYSTEM_TABLE_NAME.SERVICES) {
       wakeReplaceOwnersForReplicaRow(this, record);
+      wakeRetainedRuntimeCreateOutcomeForServiceRow(
+        this, tableName, cacheOperation, record,
+      );
     }
     // A row still owing a membership obligation, or a hosted witness for its
     // group, re-enters the one debt algorithm; a failure here is logged and

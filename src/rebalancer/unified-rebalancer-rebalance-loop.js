@@ -11,6 +11,8 @@ import {isGroupRetiringInView} from
 
 const {
   EntityType,
+  MoveType,
+  OperationType,
   REBALANCER_EVENT,
   REBALANCER_LOG_MSG,
   REBALANCER_PRE_EXECUTION_RETURN_STATE,
@@ -19,6 +21,120 @@ const {
   TriggerType,
   UNIFIED_REBALANCER_LITERAL,
 } = SHARED;
+
+function isAddMoveType(type) {
+  return type === MoveType.ADD || type === OperationType.ADD;
+}
+
+const NON_RUNTIME_SERVICE_IN_FLIGHT_STATE = Object.freeze({
+  applicable: false,
+  hasInFlight: false,
+  hasNonAdd: false,
+  inFlightAddNodeIds: Object.freeze(new Set()),
+});
+
+function readRuntimeServiceInFlightState(rebalancer) {
+  if (rebalancer.entityType !== EntityType.RUNTIME_SERVICE) {
+    return NON_RUNTIME_SERVICE_IN_FLIGHT_STATE;
+  }
+  const inFlightAddNodeIds = new Set();
+  let hasNonAdd = false;
+  let hasInFlight = false;
+  for (const row of rebalancer.getInFlightOperations()) {
+    hasInFlight = true;
+    const opType = rebalancer.getNormalizedOperationType(row);
+    if (isAddMoveType(opType) && row.target_node_id) {
+      inFlightAddNodeIds.add(row.target_node_id);
+    } else {
+      hasNonAdd = true;
+    }
+  }
+  return Object.freeze({hasInFlight, hasNonAdd, inFlightAddNodeIds});
+}
+
+function filterDisjointRuntimeAddMoves(
+  budgetOrderedMoves,
+  configuredMaxConcurrentMoves,
+  inFlightAddNodeIds,
+) {
+  const selected = [];
+  const seenNodeIds = new Set(inFlightAddNodeIds || []);
+  for (const move of budgetOrderedMoves) {
+    if (selected.length >= configuredMaxConcurrentMoves) break;
+    if (!isAddMoveType(move?.type) || !move.nodeId || seenNodeIds.has(move.nodeId)) {
+      continue;
+    }
+    seenNodeIds.add(move.nodeId);
+    selected.push(move);
+  }
+  return selected;
+}
+
+function selectRuntimeServiceCycleMoves(
+  budgetOrderedMoves,
+  configuredMaxConcurrentMoves,
+  inFlightState,
+) {
+  const zero = UNIFIED_REBALANCER_LITERAL.ZERO;
+  if (configuredMaxConcurrentMoves <= zero) {
+    return {limitedMoves: [], moveLimit: zero, skippedForInFlight: false};
+  }
+  if (inFlightState?.hasNonAdd) {
+    return {limitedMoves: [], moveLimit: zero, skippedForInFlight: true};
+  }
+  const hasInFlightAdds = (inFlightState?.inFlightAddNodeIds?.size || zero) > zero;
+  if (!hasInFlightAdds && !isAddMoveType(budgetOrderedMoves[zero]?.type)) {
+    const singleLimit = Math.min(UNIFIED_REBALANCER_LITERAL.ONE, configuredMaxConcurrentMoves);
+    return {
+      limitedMoves: budgetOrderedMoves.slice(zero, singleLimit),
+      moveLimit: singleLimit,
+      skippedForInFlight: false,
+    };
+  }
+  const selected = filterDisjointRuntimeAddMoves(
+    budgetOrderedMoves,
+    configuredMaxConcurrentMoves,
+    inFlightState?.inFlightAddNodeIds,
+  );
+  return {
+    limitedMoves: selected,
+    moveLimit: configuredMaxConcurrentMoves,
+    skippedForInFlight: hasInFlightAdds && selected.length === zero,
+  };
+}
+
+function resolveCycleMoveSelection(
+  rebalancer,
+  budgetOrderedMoves,
+  configuredMaxConcurrentMoves,
+  runtimeInFlightState,
+) {
+  if (rebalancer.entityType === EntityType.RUNTIME_SERVICE) {
+    return selectRuntimeServiceCycleMoves(
+      budgetOrderedMoves,
+      configuredMaxConcurrentMoves,
+      runtimeInFlightState,
+    );
+  }
+  return {
+    limitedMoves: budgetOrderedMoves.slice(
+      UNIFIED_REBALANCER_LITERAL.ZERO,
+      configuredMaxConcurrentMoves,
+    ),
+    moveLimit: configuredMaxConcurrentMoves,
+    skippedForInFlight: false,
+  };
+}
+
+function attachPlanningMembershipEpoch(moves, planningMembershipPublicationEpoch) {
+  if (!isBoundMembershipPublicationEpoch(planningMembershipPublicationEpoch)) {
+    return moves;
+  }
+  return moves.map((move) => ({
+    ...move,
+    membershipPublicationEpoch: planningMembershipPublicationEpoch,
+  }));
+}
 
 // Whether this rebalancer's partition is a group its durable workflow record
 // retires as a unit (group-retirement-evidence.js), as its view holds it.
@@ -236,7 +352,17 @@ async function planRebalanceCycleMoves(
   const moves = (
     await rebalancer.movePlanner.applyPressureGating(priorityRecoveryAwareMoves)
   ).map((move) => canonicalizeRebalancerMove(move, rebalancer));
+  const runtimeInFlightState = readRuntimeServiceInFlightState(rebalancer);
   if (moves.length === UNIFIED_REBALANCER_LITERAL.ZERO) {
+    if (runtimeInFlightState?.hasInFlight) {
+      return {
+        earlyResult: rebalancer.buildRebalanceResult(true, {
+          skipped: true,
+          moves: [],
+          reason: REBALANCER_SKIP_REASON.CONFLICTING_OPERATION_IN_FLIGHT,
+        }),
+      };
+    }
     rebalancer.logger.debug(REBALANCER_LOG_MSG.NO_REBALANCE_NEEDED, {
       entityId: rebalancer.entityId,
       currentCount: currentReplicas.length,
@@ -268,6 +394,7 @@ async function planRebalanceCycleMoves(
     targetState,
     planningMembershipPublicationEpoch,
     moves,
+    runtimeInFlightState,
   };
 }
 
@@ -382,6 +509,7 @@ class UnifiedRebalancerRebalanceLoop extends UnifiedRebalancerMoveExecution {
       targetState,
       planningMembershipPublicationEpoch,
       moves,
+      runtimeInFlightState,
     } = plannedCycle;
 
     const shouldPrioritizeBudgetedTopologyCleanup =
@@ -400,23 +528,27 @@ class UnifiedRebalancerRebalanceLoop extends UnifiedRebalancerMoveExecution {
       UNIFIED_REBALANCER_LITERAL.ZERO,
       this.maxConcurrentMoves,
     );
-    const moveLimit = this.entityType === EntityType.RUNTIME_SERVICE ?
-      Math.min(UNIFIED_REBALANCER_LITERAL.ONE, configuredMaxConcurrentMoves) :
-      configuredMaxConcurrentMoves;
     const budgetOrderedMoves = shouldPrioritizeBudgetedTopologyCleanup ?
       this.prioritizePriorityTopologyCleanupMoves(moves) :
       this.prioritizeOperationLedgerQuorumCureMoves(moves);
-    const limitedMoves = budgetOrderedMoves.slice(0, moveLimit).map((move) => {
-      if (
-        !isBoundMembershipPublicationEpoch(planningMembershipPublicationEpoch)
-      ) {
-        return move;
-      }
-      return {
-        ...move,
-        membershipPublicationEpoch: planningMembershipPublicationEpoch,
-      };
-    });
+    const cycleSelection = resolveCycleMoveSelection(
+      this,
+      budgetOrderedMoves,
+      configuredMaxConcurrentMoves,
+      runtimeInFlightState,
+    );
+    if (cycleSelection.skippedForInFlight) {
+      return this.buildRebalanceResult(true, {
+        skipped: true,
+        moves: [],
+        reason: REBALANCER_SKIP_REASON.CONFLICTING_OPERATION_IN_FLIGHT,
+      });
+    }
+    const {moveLimit} = cycleSelection;
+    const limitedMoves = attachPlanningMembershipEpoch(
+      cycleSelection.limitedMoves,
+      planningMembershipPublicationEpoch,
+    );
     const results = await this.executeRebalancingMoves(limitedMoves, {
       trigger,
       plannedMoveCount: moves.length,

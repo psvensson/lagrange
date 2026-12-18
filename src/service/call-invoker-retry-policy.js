@@ -14,6 +14,10 @@
 import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
+  collectActiveHostReplicaIds,
+  waitForActivationRetryOrServiceWake,
+} from './call-activation-cdc-wake.js';
+import {
   encodeCanonicalGroupKey,
   encodeCanonicalPartialValue,
 } from './call-canonical-partial-codec.js';
@@ -308,6 +312,11 @@ async function publishAndRecordActivationLease(
 
 async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
   const hostNodeId = request.shard.hostTopology?.hostNodeId;
+  const serviceId = request.resolution?.serviceId;
+  const systemTableCache = deps.routeResolver?.getSystemTableCache?.() ?? null;
+  const priorActiveIds = collectActiveHostReplicaIds(
+    systemTableCache, serviceId, hostNodeId,
+  );
   const nowMs = deps.now();
   const deadlineExceeded =
     nowMs + deps.activationRetryIntervalMs > loopState.activationDeadline;
@@ -334,7 +343,15 @@ async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
     });
     throw error;
   }
-  await sleepAbortable(deps.activationRetryIntervalMs, request.signal);
+  await waitForActivationRetryOrServiceWake(deps.activationRetryIntervalMs, {
+    createAbortOrDeadlineError,
+    hostNodeId,
+    priorActiveIds,
+    serviceId,
+    signal: request.signal,
+    sleepAbortable,
+    systemTableCache,
+  });
 }
 
 async function tryRetryRouteUnavailableShard(

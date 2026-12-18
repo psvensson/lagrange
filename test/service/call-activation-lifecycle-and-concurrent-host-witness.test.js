@@ -1,0 +1,1053 @@
+/**
+ * Cheap deterministic lifecycle and concurrent-host activation witness for
+ * Scenario B call-cell activation recovery (Section 4A).
+ *
+ * Exercises ONLY real production owners with deterministic clocks:
+ *   - CallActivationLeaseOwner + CallBindingRouteResolver + CallCellInvoker
+ *   - MovePlanner + UnifiedRebalancer
+ *   - PLACEMENT_ADMIT (decidePlacementAdmission / RebalanceCoordinator)
+ *   - OperationWorkflowRecoveryReconcile (handleObservedReplicaStateChange)
+ *
+ * Proves:
+ *   1. Lifecycle & reclaim contract across 5 eligible nodes (base RF=3):
+ *      initial demand on an excess host, simultaneous cross-node callers,
+ *      early hit, inside/outside half-life renewal, no-traffic gap straddling
+ *      expiry, and surplus reclamation back to base 3.
+ *   2. Concurrent independent-host RUNTIME_SERVICE ADD admission:
+ *      two disjoint excess hosts admit concurrently while same-host ADD,
+ *      concurrent REMOVE/REPLACE, and K_TGT=3 capacity stay refused.
+ *   3. UnifiedRebalancer independent-host RUNTIME_SERVICE ADD concurrency:
+ *      disjoint pinned hosts dispatch in one cycle and mid-flight new-host
+ *      pins proceed without waiting on unrelated hosts, while REMOVE/REPLACE
+ *      stays serialized at 1 and covered targets defer cleanly (anti-spin).
+ *   4. Event-driven CDC wakeup on SERVICES ACTIVE visibility:
+ *      retained RUNTIME_SERVICE_CREATE_ACTIVE wakes on SERVICES CDC arrival
+ *      instead of waiting for backoff, and CallCellInvoker wakes on local
+ *      SERVICES ACTIVE CDC instead of sleeping the full retry interval.
+ */
+
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+import {SYSTEM_TABLE_NAME} from
+  '../../src/bootstrap/system-table-schemas-constants.js';
+import {
+  CDC_OPERATION,
+  UNIFIED_SERVICE_TYPE,
+} from '../../src/constants/index.js';
+import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {
+  EXECUTOR_OUTCOME_FIELD,
+  EXECUTOR_OUTCOME_TYPE,
+} from '../../src/rebalancer/executor-outcome-constants.js';
+import {MovePlanner} from '../../src/rebalancer/move-planner.js';
+import {
+  buildOperationTransitionOutcome,
+} from '../../src/rebalancer/operation-workflow-transition-outcome.js';
+import {
+  REPLICA_OPERATION_UPDATE_DISPOSITION,
+} from '../../src/rebalancer/replica-operation-update-disposition.js';
+import {
+  OperationType,
+  ReplicaStatus,
+} from '../../src/rebalancer/replica-operation-progress.js';
+import {
+  decidePlacementAdmission,
+} from '../../src/partition/partition-placement-admission-decision.js';
+import {
+  buildRuntimeServiceAdmissionStatement,
+} from '../../src/rebalancer/replica-placement-owner-admission-statement.js';
+import {
+  PLACEMENT_OUTCOME,
+  PLACEMENT_REFUSAL,
+  PLACEMENT_RUNTIME_SERVICE_CAPACITY,
+} from '../../src/rebalancer/replica-placement-owner-constants.js';
+import {
+  EntityType,
+  TriggerType,
+  UnifiedRebalancer,
+} from '../../src/rebalancer/unified-rebalancer.js';
+import {
+  buildActivationLeaseId,
+  createCallActivationLeaseOwner,
+  liveActivationPinNodeIds,
+} from '../../src/service/call-activation-lease-owner.js';
+import {CallBindingRouteResolver} from
+  '../../src/service/call-binding-route-resolver.js';
+import {CallCellInvoker} from '../../src/service/call-cell-invoker.js';
+import {
+  CALL_CELL_PARTIAL_KEY_PREFIX,
+  CALL_CELL_ROUTE_ERROR_CODE,
+} from '../../src/service/call-cell-routing-contract.js';
+import {withNodeReadinessService} from '../helpers/readiness-service-fixture.js';
+import {
+  NODE,
+  onLedgerLeader,
+  stepLedgerRow,
+} from '../partition/placement-admission-fixture.js';
+import {
+  attachAutoCommitLoop,
+  createCoordinatorWithLedger,
+} from '../partition/placement-create-with-ledger-fixture.js';
+import {buildReplicaInventorySnapshot} from
+  '../../src/rebalancer/replica-inventory.js';
+import {
+  createMockControlPlaneSystemTableGateway,
+  createTestCoordinator,
+} from '../rebalancer/test-helpers.js';
+import {
+  buildBindingDeployment,
+  createRuntimeReplicaRow,
+} from './call-binding-fixture-helper.js';
+
+const BASE_NOW_MS = 1_700_000_000_000;
+const ACTIVATION_LEASE_MS = 120_000;
+const BASE_TARGET_RF = 3;
+const FIVE_NODES = Object.freeze([
+  'node-1', 'node-2', 'node-3', 'node-4', 'node-5',
+]);
+const BASE_NODES = Object.freeze(['node-1', 'node-2', 'node-3']);
+const EXCESS_HOST_A = 'node-4';
+const EXCESS_HOST_B = 'node-5';
+const SERVICE_ID = 'svc-risk-account';
+const TENANT_ID = 'tenant-scenario-b';
+const BINDING_NAME = 'score-accounts';
+const DECLARED_STATEMENT = 'SELECT id, score FROM accounts';
+const ARTIFACT_DIGEST = `sha256:${'a'.repeat(64)}`;
+const PACKAGE_ID = `service-package-${'b'.repeat(64)}`;
+const SECURITY_CONTEXT = Object.freeze({
+  principal: 'app-user',
+  roles: Object.freeze(['application']),
+  tenantId: TENANT_ID,
+});
+
+function buildFixture() {
+  return buildBindingDeployment({
+    artifactDigest: ARTIFACT_DIGEST,
+    kind: 'call',
+    name: BINDING_NAME,
+    packageId: PACKAGE_ID,
+    payloadLabel: 'scenario-b-lifecycle-witness',
+    securityContext: SECURITY_CONTEXT,
+    statement: DECLARED_STATEMENT,
+  });
+}
+
+function seedCache(fixture, readyNodes) {
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+    CDC_OPERATION.UPSERT,
+    fixture.bindingRow,
+  );
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+    CDC_OPERATION.UPSERT,
+    {...fixture.definition, replica_count: BASE_TARGET_RF},
+  );
+  for (let i = 0; i < readyNodes.length; i += 1) {
+    const nodeId = readyNodes[i];
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICES,
+      CDC_OPERATION.UPSERT,
+      {
+        ...createRuntimeReplicaRow(
+          fixture.definition.service_id,
+          `${fixture.definition.service_id}-r${i + 1}`,
+          nodeId,
+          ReplicaStatus.ACTIVE,
+        ),
+        created_at: BASE_NOW_MS,
+        updated_at: BASE_NOW_MS,
+      },
+    );
+  }
+  return cache;
+}
+
+function createSharedLeaseStore(caches) {
+  const rows = new Map();
+  let durableWrites = 0;
+  function syncToCaches(row) {
+    for (const cache of caches) {
+      cache.applySystemTableChange(
+        SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES,
+        CDC_OPERATION.UPSERT,
+        {...row},
+      );
+    }
+  }
+  async function executeInternal(sql) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (sql.startsWith('INSERT OR IGNORE')) {
+      const m = /VALUES\s*\('([^']+)',\s*'([^']+)',\s*'([^']+)',\s*(\d+),\s*(\d+)\)/iu.exec(sql);
+      if (!m) throw new Error(`unexpected INSERT: ${sql}`);
+      const row = {
+        lease_id: m[1],
+        service_id: m[2],
+        node_id: m[3],
+        lease_expires_at: Number(m[4]),
+        requested_at: Number(m[5]),
+      };
+      if (rows.has(row.lease_id)) return {affectedRows: 0, rows: [], success: true};
+      rows.set(row.lease_id, row);
+      durableWrites += 1;
+      syncToCaches(row);
+      return {affectedRows: 1, rows: [], success: true};
+    }
+    if (sql.startsWith('UPDATE')) {
+      const m = /lease_expires_at = (\d+),\s*requested_at = (\d+)\s+WHERE lease_id = '([^']+)'\s+AND lease_expires_at < (\d+)/iu.exec(sql);
+      if (!m) throw new Error(`unexpected UPDATE: ${sql}`);
+      const existing = rows.get(m[3]);
+      if (!existing || existing.lease_expires_at >= Number(m[4])) {
+        return {affectedRows: 0, rows: [], success: true};
+      }
+      const next = {
+        ...existing,
+        lease_expires_at: Number(m[1]),
+        requested_at: Number(m[2]),
+      };
+      rows.set(m[3], next);
+      durableWrites += 1;
+      syncToCaches(next);
+      return {affectedRows: 1, rows: [], success: true};
+    }
+    if (sql.startsWith('SELECT')) {
+      const m = /WHERE lease_id = '([^']+)'/iu.exec(sql);
+      const row = m ? rows.get(m[1]) : null;
+      return {rows: row ? [{...row}] : [], success: true};
+    }
+    throw new Error(`unexpected SQL: ${sql}`);
+  }
+  return {
+    executeInternal,
+    getRow: (leaseId) => rows.get(leaseId) || null,
+    getDurableWrites: () => durableWrites,
+  };
+}
+
+function makePlannerForNodes(serviceId, currentReplicas) {
+  return new MovePlanner({
+    entityId: serviceId,
+    entityType: EntityType.RUNTIME_SERVICE,
+    moveStateProvider: {
+      getAvailableNodes: () => FIVE_NODES.map((nodeId) => ({
+        host_cpu_utilization_percent: 0,
+        disk_usage_percent: 0,
+        memory_usage_percent: 0,
+        node_id: nodeId,
+        status: 'active',
+      })),
+      getCurrentReplicas: () => currentReplicas,
+      getGlobalTopologyBlockingInFlightOperations: () => [],
+      getHealthyReplicas: (replicas) => replicas,
+      getInFlightOperations: () => [],
+      getPartitionDescriptorEpochEvidence: () => null,
+      getTerminalFailedReplaceTargetReplicaIds: () => new Set(),
+      hasPendingAddForNode: () => false,
+      hasPendingMove: () => false,
+    },
+  });
+}
+
+function createMinimalCoordinatorStub() {
+  return {
+    acquireReduceLease: async () => {},
+    publishFinalSnapshot: async () => {},
+    publishPartial: async () => {},
+    releaseReduceLease: async () => {},
+    resolveCompletePartialSet: async () => ({
+      partials: [['k', 1]],
+      witness: {slots: [1]},
+    }),
+    seedInvocation: async () => {},
+  };
+}
+
+function makeInvokerNode({
+  cache,
+  leaseStore,
+  nowProvider,
+  hostProvider,
+  retryIntervalMs = 5,
+  activationWaitMs = 5_000,
+  onShardAttempt = null,
+}) {
+  const routeResolver = new CallBindingRouteResolver({systemTableCache: cache});
+  const activationLeases = createCallActivationLeaseOwner({
+    executeInternal: leaseStore.executeInternal,
+    leaseMs: ACTIVATION_LEASE_MS,
+    nowProvider,
+  });
+  const statementAdapter = {
+    invoke: async (req) => {
+      if (req.exportName === 'reduce') {
+        return {componentResult: '{"ok":true}', replicaId: req.expectedReplicaId};
+      }
+      if (onShardAttempt) onShardAttempt(req);
+      const selected = routeResolver.resolve({
+        hostNodeId: req.hostNodeId,
+        invocationId: req.invocationId,
+        name: req.name,
+        securityContext: req.securityContext,
+      });
+      return {
+        componentResult: '{"ok":true}',
+        partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}k`, partial: '1'}],
+        replicaId: selected.replicaId,
+      };
+    },
+  };
+  return new CallCellInvoker({
+    activationLeases,
+    activationRetryIntervalMs: retryIntervalMs,
+    activationWaitMs,
+    batchExecutor: {
+      executeBatches: async () => [],
+      planShards: () => ({
+        shards: [{partitionId: 'accounts-p1'}],
+        tableName: 'accounts',
+      }),
+    },
+    batchRowBound: 64,
+    emitBudget: 8,
+    nestedCallBudget: 4,
+    nowProvider,
+    partialLimit: 64,
+    partitionTopology: {
+      resolveShardHost: (_table, partitionId) => Object.freeze({
+        activePartitionVersion: 1,
+        hostNodeId: hostProvider(),
+        partitionId,
+        partitionVersion: 1,
+      }),
+    },
+    reduceCoordinator: createMinimalCoordinatorStub(),
+    routeResolver,
+    statementAdapter,
+  });
+}
+
+async function flushMicrotasks(turns = 8) {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+function attachEmptyServicesInventory(coordinator) {
+  coordinator.replicaInventoryBuilder = buildReplicaInventorySnapshot;
+  coordinator.controlPlaneSystemTableGateway = createMockControlPlaneSystemTableGateway({
+    async executeQuery(sql) {
+      assert.match(sql, /FROM services/u);
+      return {success: true, rows: []};
+    },
+  });
+}
+
+test('4A-1: 5-node RF3 activation lease lifecycle, cross-node coalescing, ' +
+  'half-life renewal, gap expiry, and surplus reclamation', async () => {
+  const fixture = buildFixture();
+  const serviceId = fixture.definition.service_id;
+  const cacheNodeA = seedCache(fixture, BASE_NODES);
+  const cacheNodeB = seedCache(fixture, BASE_NODES);
+  const leaseStore = createSharedLeaseStore([cacheNodeA, cacheNodeB]);
+  let nowMs = BASE_NOW_MS;
+
+  const invokerA = makeInvokerNode({
+    cache: cacheNodeA,
+    leaseStore,
+    nowProvider: () => nowMs,
+    hostProvider: () => EXCESS_HOST_A,
+  });
+  const invokerB = makeInvokerNode({
+    cache: cacheNodeB,
+    leaseStore,
+    nowProvider: () => nowMs,
+    hostProvider: () => EXCESS_HOST_A,
+  });
+
+  // Simultaneous cold callers across two publishing nodes hit EXCESS_HOST_A.
+  let activatedRowPublished = false;
+  const publishReplicaSoon = async () => {
+    await flushMicrotasks(6);
+    if (activatedRowPublished) return;
+    activatedRowPublished = true;
+    const row = {
+      ...createRuntimeReplicaRow(
+        serviceId, `${serviceId}-r4`, EXCESS_HOST_A, ReplicaStatus.ACTIVE,
+      ),
+      created_at: nowMs,
+      updated_at: nowMs,
+    };
+    cacheNodeA.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, CDC_OPERATION.UPSERT, row);
+    cacheNodeB.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, CDC_OPERATION.UPSERT, row);
+  };
+
+  const [resA, resB] = await Promise.all([
+    invokerA.invoke({argumentsJson: '{}', name: BINDING_NAME, securityContext: SECURITY_CONTEXT}),
+    invokerB.invoke({argumentsJson: '{}', name: BINDING_NAME, securityContext: SECURITY_CONTEXT}),
+    publishReplicaSoon(),
+  ]);
+  assert.equal(resA, '{"ok":true}');
+  assert.equal(resB, '{"ok":true}');
+  const leaseId = buildActivationLeaseId(serviceId, EXCESS_HOST_A);
+  assert.equal(leaseStore.getDurableWrites(), 1,
+    'simultaneous cold misses across two publishing nodes produce 1 durable INSERT');
+  assert.equal(leaseStore.getRow(leaseId)?.lease_expires_at, BASE_NOW_MS + ACTIVATION_LEASE_MS);
+
+  // Early hit (T0 + 15s) and hit just inside half-life (T0 + 59.999s): 0 writes.
+  nowMs = BASE_NOW_MS + 15_000;
+  await invokerA.invoke({argumentsJson: '{}', name: BINDING_NAME, securityContext: SECURITY_CONTEXT});
+  nowMs = BASE_NOW_MS + 59_999;
+  await invokerB.invoke({argumentsJson: '{}', name: BINDING_NAME, securityContext: SECURITY_CONTEXT});
+  await flushMicrotasks();
+  assert.equal(leaseStore.getDurableWrites(), 1, 'hits before half-life emit 0 durable writes');
+
+  // Simultaneous cross-node hits just past half-life (T0 + 60.001s): 1 durable UPDATE.
+  nowMs = BASE_NOW_MS + 60_001;
+  await Promise.all([
+    invokerA.invoke({argumentsJson: '{}', name: BINDING_NAME, securityContext: SECURITY_CONTEXT}),
+    invokerB.invoke({argumentsJson: '{}', name: BINDING_NAME, securityContext: SECURITY_CONTEXT}),
+  ]);
+  await flushMicrotasks();
+  assert.equal(leaseStore.getDurableWrites(), 2,
+    'simultaneous cross-node hits past half-life coalesce into 1 durable UPDATE');
+  const renewedExpiry = leaseStore.getRow(leaseId)?.lease_expires_at;
+  assert.equal(renewedExpiry, BASE_NOW_MS + 60_001 + ACTIVATION_LEASE_MS);
+
+  // No-traffic gap straddling expiry (like a 123s verification readback): pin lapses
+  // and MovePlanner legitimately reclaims EXCESS_HOST_A back to base 3.
+  const fourReplicas = [
+    ...BASE_NODES.map((n, i) => createRuntimeReplicaRow(serviceId, `${serviceId}-r${i + 1}`, n, ReplicaStatus.ACTIVE)),
+    createRuntimeReplicaRow(serviceId, `${serviceId}-r4`, EXCESS_HOST_A, ReplicaStatus.ACTIVE),
+  ];
+  const planner = makePlannerForNodes(serviceId, fourReplicas);
+  const pinnedBeforeExpiry = liveActivationPinNodeIds({
+    nowMs: renewedExpiry - 1,
+    serviceId,
+    systemTableCache: cacheNodeA,
+  });
+  assert.deepEqual(pinnedBeforeExpiry, [EXCESS_HOST_A]);
+  const targetPinned = await planner.calculateTargetState(fourReplicas, {
+    activationPinNodeIds: pinnedBeforeExpiry,
+    spreadAcrossNodes: true,
+    targetReplicaCount: BASE_TARGET_RF,
+  });
+  assert.equal(targetPinned.targetNodes.includes(EXCESS_HOST_A), true);
+
+  const pinnedAfterGap = liveActivationPinNodeIds({
+    nowMs: renewedExpiry + 1,
+    serviceId,
+    systemTableCache: cacheNodeA,
+  });
+  assert.deepEqual(pinnedAfterGap, [], 'expired lease drops pin cleanly');
+  const targetReclaimed = await planner.calculateTargetState(fourReplicas, {
+    activationPinNodeIds: pinnedAfterGap,
+    spreadAcrossNodes: true,
+    targetReplicaCount: BASE_TARGET_RF,
+  });
+  assert.equal(targetReclaimed.targetNodes.length, BASE_TARGET_RF,
+    'surplus excess replica reclaims back to base RF=3 after idle expiry');
+});
+
+test('4A-2: PLACEMENT_ADMIT admits concurrent independent-host RUNTIME_SERVICE ADDs ' +
+  'while keeping same-host ADD, concurrent REMOVE/REPLACE, and K_TGT=3 refused', async () => {
+  await onLedgerLeader(async (leader, proposed) => {
+    const stopAutoCommit = attachAutoCommitLoop(leader, proposed);
+    try {
+      const coordinator = createCoordinatorWithLedger(leader);
+      attachEmptyServicesInventory(coordinator);
+
+      const addHostA = await coordinator.createOperation({
+        type: OperationType.ADD,
+        entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+        entityId: SERVICE_ID,
+        partitionId: SERVICE_ID,
+        nodeId: NODE.A,
+        replicaId: `${SERVICE_ID}-r1`,
+      });
+      assert.equal(addHostA.targetNodeId, NODE.A);
+
+      // Disjoint host NODE.B must admit concurrently without PARTITION_BUSY.
+      const addHostB = await coordinator.createOperation({
+        type: OperationType.ADD,
+        entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+        entityId: SERVICE_ID,
+        partitionId: SERVICE_ID,
+        nodeId: NODE.B,
+        replicaId: `${SERVICE_ID}-r2`,
+        operationIntentId: 'concurrent-disjoint-host-b',
+      });
+      assert.equal(addHostB.targetNodeId, NODE.B);
+
+      // Same host NODE.A must remain strictly refused (topology guard or ledger PARTITION_BUSY).
+      await assert.rejects(
+        () => coordinator.createOperation({
+          type: OperationType.ADD,
+          entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: SERVICE_ID,
+          partitionId: SERVICE_ID,
+          nodeId: NODE.A,
+          replicaId: `${SERVICE_ID}-r3`,
+          operationIntentId: 'duplicate-same-host-a',
+        }),
+        (error) => error.failureCode === PLACEMENT_REFUSAL.PARTITION_BUSY ||
+          error.failureCode === PLACEMENT_REFUSAL.RUNTIME_CLAIMS_CHANGED ||
+          error.admissionResult?.reason === 'target_node_already_occupied',
+      );
+
+      // Concurrent REMOVE while ADDs are incomplete must remain refused.
+      await assert.rejects(
+        () => coordinator.createOperation({
+          type: OperationType.REMOVE,
+          entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: SERVICE_ID,
+          partitionId: SERVICE_ID,
+          nodeId: NODE.C,
+          replicaId: `${SERVICE_ID}-r0`,
+          operationIntentId: 'remove-during-add',
+        }),
+        (error) => error.failureCode === PLACEMENT_REFUSAL.PARTITION_BUSY,
+      );
+
+      // Direct PLACEMENT_ADMIT same-host ADD must refuse with PARTITION_BUSY.
+      const directSameHost = decidePlacementAdmission(leader.db, {
+        command: {
+          entryId: 'direct-same-host-a',
+          partitionId: leader.partitionId,
+          timestamp: BASE_NOW_MS,
+        },
+        index: 99,
+        statement: buildRuntimeServiceAdmissionStatement({
+          serviceId: SERVICE_ID,
+          sourceNodeId: NODE.A,
+          formationLatchEpoch: 1,
+          membershipPublicationEpoch: null,
+          positions: {ledgerAppliedIndex: 1},
+          move: {
+            type: OperationType.ADD,
+            targetNodeId: NODE.A,
+            replicaId: `${SERVICE_ID}-r99`,
+            sourceReplicaId: null,
+            copySourceNodeId: null,
+            targetNodeBootIncarnation: null,
+            targetNodeStorageIncarnation: null,
+          },
+        }),
+      });
+      assert.equal(directSameHost.result.outcome, PLACEMENT_OUTCOME.REFUSED);
+      assert.equal(directSameHost.result.reason, PLACEMENT_REFUSAL.PARTITION_BUSY);
+
+      // Concurrent auto-allocated disjoint-host ADDs (no explicit replicaId) must
+      // both succeed via TARGET_CLAIM_TAKEN re-allocation with distinct replica IDs.
+      const [autoC, autoD] = await Promise.all([
+        coordinator.createOperation({
+          type: OperationType.ADD,
+          entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: `${SERVICE_ID}-auto`,
+          partitionId: `${SERVICE_ID}-auto`,
+          nodeId: NODE.C,
+        }),
+        coordinator.createOperation({
+          type: OperationType.ADD,
+          entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: `${SERVICE_ID}-auto`,
+          partitionId: `${SERVICE_ID}-auto`,
+          nodeId: NODE.D,
+        }),
+      ]);
+      assert.notEqual(autoC.replicaId, autoD.replicaId,
+        'concurrent auto-allocated disjoint-host ADDs obtain distinct replica IDs');
+
+      // Per-target K_TGT=3 capacity across services must still enforce cap on NODE.A.
+      for (let i = 1; i < PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT; i += 1) {
+        await coordinator.createOperation({
+          type: OperationType.ADD,
+          entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: `${SERVICE_ID}-sibling-${i}`,
+          partitionId: `${SERVICE_ID}-sibling-${i}`,
+          nodeId: NODE.A,
+          replicaId: `${SERVICE_ID}-sibling-${i}-r1`,
+        });
+      }
+      await assert.rejects(
+        () => coordinator.createOperation({
+          type: OperationType.ADD,
+          entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: `${SERVICE_ID}-overflow`,
+          partitionId: `${SERVICE_ID}-overflow`,
+          nodeId: NODE.A,
+          replicaId: `${SERVICE_ID}-overflow-r1`,
+        }),
+        (error) => error.failureCode === PLACEMENT_REFUSAL.RUNTIME_TARGET_AT_CAPACITY,
+      );
+
+      stepLedgerRow(leader, addHostA.operationId, WORKFLOW_STEP.ACTIVE);
+      stepLedgerRow(leader, addHostB.operationId, WORKFLOW_STEP.ACTIVE);
+    } finally {
+      stopAutoCommit();
+    }
+  });
+});
+
+test('4A-3: UnifiedRebalancer dispatches disjoint RUNTIME_SERVICE ADDs in one cycle ' +
+  'and allows mid-flight new-host pins while preserving REMOVE serialization and anti-spin',
+async () => {
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+    CDC_OPERATION.UPSERT,
+    {service_id: SERVICE_ID, status: 'active', replica_count: BASE_TARGET_RF},
+  );
+  const currentReplicas = BASE_NODES.map((nodeId, idx) =>
+    createRuntimeReplicaRow(SERVICE_ID, `${SERVICE_ID}-r${idx + 1}`, nodeId, ReplicaStatus.ACTIVE));
+  let inFlightOps = [];
+  const executedMoves = [];
+  const rebalancer = new UnifiedRebalancer(withNodeReadinessService('UnifiedRebalancer', {
+    cdcIntegrationService: {
+      insertSystemTableRow: async () => ({success: true}),
+      updateSystemTableRow: async () => ({success: true}),
+    },
+    entityId: SERVICE_ID,
+    entityType: EntityType.RUNTIME_SERVICE,
+    maxConcurrentMoves: 4,
+    messageRouter: {
+      deliver: async () => ({success: true}),
+      register() {},
+      send: async () => ({success: true}),
+    },
+    nodeId: 'planner-node',
+    rebalanceCoordinator: {
+      createOperation: async () => ({success: true}),
+      getOperationsByEntity: async () => inFlightOps,
+      waitForReplicaOperationCacheVisibility: async () => true,
+    },
+    systemTableCache: cache,
+    tablePolicyService: {
+      getMessageGroupPolicy: async () => ({targetReplicaCount: BASE_TARGET_RF}),
+      getPolicyForPartition: () => ({
+        minReplicaCount: BASE_TARGET_RF,
+        targetReplicaCount: BASE_TARGET_RF,
+      }),
+    },
+  }));
+  rebalancer.setLeader(true);
+  rebalancer.getPublishedActiveNodeIdSet = () => new Set(FIVE_NODES);
+  rebalancer.getCurrentReplicas = () => currentReplicas;
+  rebalancer.getAvailableNodes = () => FIVE_NODES.map((nodeId) => ({
+    node_id: nodeId, status: 'active',
+  }));
+  rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
+  rebalancer.executeRebalancingMoves = async (moves) => {
+    executedMoves.push(...moves);
+    return moves.map((move) => ({success: true, operation: move.type, nodeId: move.nodeId}));
+  };
+
+  try {
+    // Part A: Simultaneous pins on EXCESS_HOST_A and EXCESS_HOST_B execute in ONE cycle.
+    rebalancer.movePlanner.calculateTargetState = async () => ({
+      activationPinNodeIds: [EXCESS_HOST_A, EXCESS_HOST_B],
+      targetNodes: [...FIVE_NODES],
+      targetReplicaCount: 5,
+    });
+    rebalancer.movePlanner.calculateMoves = () => ([
+      {type: OperationType.ADD, nodeId: EXCESS_HOST_A},
+      {type: OperationType.ADD, nodeId: EXCESS_HOST_B},
+    ]);
+    const batchResult = await rebalancer.rebalance(TriggerType.PERIODIC, {
+      activationPinNodeIds: [EXCESS_HOST_A, EXCESS_HOST_B],
+      targetReplicaCount: BASE_TARGET_RF,
+    });
+    assert.equal(batchResult.success, true);
+    assert.deepEqual(
+      executedMoves.map((m) => m.nodeId),
+      [EXCESS_HOST_A, EXCESS_HOST_B],
+      'both independent excess hosts dispatch in one RUNTIME_SERVICE cycle',
+    );
+
+    // Part B: REMOVE leading move stays strictly serialized at 1 (never mixed with ADD).
+    executedMoves.length = 0;
+    rebalancer.movePlanner.calculateMoves = () => ([
+      {type: OperationType.REMOVE, nodeId: 'node-1', replicaId: `${SERVICE_ID}-r1`},
+      {type: OperationType.ADD, nodeId: EXCESS_HOST_A},
+    ]);
+    await rebalancer.rebalance(TriggerType.PERIODIC, {
+      activationPinNodeIds: [EXCESS_HOST_A],
+      targetReplicaCount: BASE_TARGET_RF,
+    });
+    assert.deepEqual(
+      executedMoves.map((m) => m.type),
+      [OperationType.REMOVE],
+      'REMOVE stays strictly serialized at 1 and never mixes with ADD',
+    );
+
+    // Part C: Mid-flight ADD on EXCESS_HOST_A does not block a newly pinned ADD on EXCESS_HOST_B.
+    executedMoves.length = 0;
+    const nowInFlight = Date.now();
+    inFlightOps = [{
+      operationId: 'op-inflight-host-a',
+      entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+      entityId: SERVICE_ID,
+      partitionId: SERVICE_ID,
+      type: OperationType.ADD,
+      targetNodeId: EXCESS_HOST_A,
+      status: ReplicaStatus.PENDING,
+      workflowStep: WORKFLOW_STEP.CREATING,
+      createdAt: nowInFlight,
+      updatedAt: nowInFlight,
+    }];
+    cache.applySystemTableChange(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, CDC_OPERATION.UPSERT, {
+      operation_id: 'op-inflight-host-a',
+      entity_type: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+      entity_id: SERVICE_ID,
+      partition_id: SERVICE_ID,
+      type: OperationType.ADD,
+      target_node_id: EXCESS_HOST_A,
+      status: ReplicaStatus.PENDING,
+      workflow_step: WORKFLOW_STEP.CREATING,
+      created_at: nowInFlight,
+      updated_at: nowInFlight,
+    });
+    rebalancer.movePlanner.calculateMoves = () => ([
+      {type: OperationType.ADD, nodeId: EXCESS_HOST_B},
+    ]);
+    const midFlightResult = await rebalancer.rebalance(TriggerType.PERIODIC, {
+      activationPinNodeIds: [EXCESS_HOST_A, EXCESS_HOST_B],
+      targetReplicaCount: BASE_TARGET_RF,
+    });
+    assert.equal(midFlightResult.success, true);
+    assert.deepEqual(
+      executedMoves.map((m) => m.nodeId),
+      [EXCESS_HOST_B],
+      'mid-flight ADD on host A allows independent-host ADD on host B',
+    );
+
+    // Part D: Anti-spin — when no unserved independent-host ADD remains, defer cleanly.
+    executedMoves.length = 0;
+    rebalancer.movePlanner.calculateMoves = () => ([]);
+    const coveredResult = await rebalancer.rebalance(TriggerType.PERIODIC, {
+      activationPinNodeIds: [EXCESS_HOST_A],
+      targetReplicaCount: BASE_TARGET_RF,
+    });
+    assert.equal(executedMoves.length, 0);
+    assert.equal(coveredResult.skipped, true,
+      'covered targets still skip cleanly without spinning');
+
+    // Part E: checkRebalance topology-settling revalidation mirrors the same contract.
+    cache.applySystemTableChange(SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES, CDC_OPERATION.UPSERT, {
+      lease_id: buildActivationLeaseId(SERVICE_ID, EXCESS_HOST_A),
+      service_id: SERVICE_ID,
+      node_id: EXCESS_HOST_A,
+      lease_expires_at: Date.now() + ACTIVATION_LEASE_MS,
+      requested_at: Date.now(),
+    });
+    const coveredBlocker = await rebalancer.revalidateCriticalSystemTopologySettlingBlocker(null);
+    assert.equal(coveredBlocker?.reason, 'topology_operations_in_flight',
+      'covered in-flight ADD keeps topology_operations_in_flight anti-spin blocker');
+
+    cache.applySystemTableChange(SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES, CDC_OPERATION.UPSERT, {
+      lease_id: buildActivationLeaseId(SERVICE_ID, EXCESS_HOST_B),
+      service_id: SERVICE_ID,
+      node_id: EXCESS_HOST_B,
+      lease_expires_at: Date.now() + ACTIVATION_LEASE_MS,
+      requested_at: Date.now(),
+    });
+    const unservedBlocker = await rebalancer.revalidateCriticalSystemTopologySettlingBlocker(null);
+    assert.equal(unservedBlocker, null,
+      'unserved independent-host pin clears topology_operations_in_flight blocker');
+
+    inFlightOps = [{
+      operationId: 'op-inflight-remove',
+      entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+      entityId: SERVICE_ID,
+      partitionId: SERVICE_ID,
+      type: OperationType.REMOVE,
+      targetNodeId: 'node-1',
+      status: ReplicaStatus.REMOVING,
+      workflowStep: WORKFLOW_STEP.REMOVING,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }];
+    const removeBlocker = await rebalancer.revalidateCriticalSystemTopologySettlingBlocker(null);
+    assert.equal(removeBlocker?.reason, 'topology_operations_in_flight',
+      'in-flight REMOVE always preserves topology_operations_in_flight blocker');
+  } finally {
+    rebalancer.shutdown();
+  }
+});
+
+test('4A-4a: SERVICES ACTIVE CDC wakes retained executor outcome immediately', async () => {
+  const cache = new SystemTableCache();
+  const targetReplicaId = `${SERVICE_ID}-r4`;
+  const authoritativeRow = createRuntimeReplicaRow(
+    SERVICE_ID, targetReplicaId, EXCESS_HOST_A, ReplicaStatus.ACTIVE,
+  );
+  const operation = {
+    operationId: 'op-cdc-wake-r4',
+    entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+    entityId: SERVICE_ID,
+    partitionId: SERVICE_ID,
+    type: OperationType.ADD,
+    sourceNodeId: 'coord-node',
+    targetNodeId: EXCESS_HOST_A,
+    replicaId: targetReplicaId,
+    coordinatorNodeId: 'coord-node',
+    ownerNodeId: 'coord-node',
+    createdBy: 'coord-node',
+    status: ReplicaStatus.PENDING,
+    workflowStep: WORKFLOW_STEP.CREATING,
+  };
+  const coordinator = createTestCoordinator({
+    nodeId: 'coord-node',
+    systemTableCache: cache,
+    cdcIntegrationService: {
+      refreshTableFromAuthoritative: async () => ({
+        rows: cache.getAll(SYSTEM_TABLE_NAME.SERVICES),
+      }),
+    },
+  });
+  const completedOpIds = [];
+  coordinator.repository.getOperationByIdVisibilityObservation = async () => ({
+    state: 'present',
+    operation,
+    deferredOutcome: null,
+    retryAfterMs: null,
+  });
+  coordinator.workflowOwner.completeOperation = async (op) => {
+    completedOpIds.push(op.operationId);
+    return buildOperationTransitionOutcome({
+      persisted: true,
+      disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED,
+      operation: {
+        ...op,
+        workflowStep: WORKFLOW_STEP.ACTIVE,
+        status: ReplicaStatus.ACTIVE,
+        createdAt: BASE_NOW_MS,
+        updatedAt: BASE_NOW_MS,
+        completedAt: BASE_NOW_MS,
+        stepsHistory: [],
+      },
+    });
+  };
+  const outcome = Object.freeze({
+    [EXECUTOR_OUTCOME_FIELD.OPERATION_ID]: operation.operationId,
+    [EXECUTOR_OUTCOME_FIELD.OUTCOME_TYPE]:
+      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_ACTIVE,
+    [EXECUTOR_OUTCOME_FIELD.WORKFLOW_STEP]: WORKFLOW_STEP.ACTIVE,
+    [EXECUTOR_OUTCOME_FIELD.REPLICA_ID]: targetReplicaId,
+    [EXECUTOR_OUTCOME_FIELD.PARTITION_ID]: SERVICE_ID,
+    [EXECUTOR_OUTCOME_FIELD.TIMESTAMP]: BASE_NOW_MS,
+  });
+  try {
+    await coordinator.workflowOwner.reconcileExecutorOutcome(outcome);
+    assert.deepEqual(completedOpIds, [],
+      'must not complete before canonical SERVICES ACTIVE row is visible');
+    assert.equal(
+      coordinator.workflowOwner.executorOutcomeRetryTimerByOperationId.size,
+      1,
+      'deferred executor outcome arms retry timer while SERVICES row is absent',
+    );
+    // Deliver SERVICES ACTIVE CDC through real SystemTableCache subscription:
+    // must wake & complete immediately (no 250ms timer wait!).
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICES,
+      CDC_OPERATION.UPSERT,
+      authoritativeRow,
+    );
+    await flushMicrotasks(12);
+    assert.deepEqual(
+      completedOpIds,
+      [operation.operationId],
+      'SERVICES ACTIVE CDC wakes retained executor outcome immediately without waiting for timer',
+    );
+    assert.equal(
+      coordinator.workflowOwner.executorOutcomeRetryTimerByOperationId.size,
+      0,
+      'retry timer cleared upon event-driven completion',
+    );
+  } finally {
+    await coordinator.shutdown();
+  }
+});
+
+test('4A-4b: CallCellInvoker wakes immediately on SERVICES ACTIVE CDC below retry ceiling ' +
+  'and cleans up listeners on abort',
+async () => {
+  const fixture = buildFixture();
+  const invokerCache = seedCache(fixture, BASE_NODES);
+  const leaseStore = createSharedLeaseStore([invokerCache]);
+  const invoker = makeInvokerNode({
+    cache: invokerCache,
+    leaseStore,
+    nowProvider: () => Date.now(),
+    hostProvider: () => EXCESS_HOST_A,
+    retryIntervalMs: 2_000,
+    activationWaitMs: 5_000,
+  });
+  const listenersBefore = invokerCache.cacheChangeListeners?.size ?? 0;
+  const startedAt = Date.now();
+  setTimeout(() => {
+    invokerCache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICES,
+      CDC_OPERATION.UPSERT,
+      createRuntimeReplicaRow(
+        fixture.definition.service_id,
+        `${fixture.definition.service_id}-r4`,
+        EXCESS_HOST_A,
+        ReplicaStatus.ACTIVE,
+      ),
+    );
+  }, 25);
+  const result = await invoker.invoke({
+    argumentsJson: '{}',
+    name: BINDING_NAME,
+    securityContext: SECURITY_CONTEXT,
+  });
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(result, '{"ok":true}');
+  assert.ok(
+    elapsedMs < 500,
+    `CallCellInvoker must wake immediately on SERVICES ACTIVE CDC (took ${elapsedMs}ms vs 2000ms retry interval)`,
+  );
+  assert.equal(
+    invokerCache.cacheChangeListeners?.size ?? 0,
+    listenersBefore,
+    'CDC wake listener is removed cleanly after activation settles',
+  );
+
+  // Cancellation during activation wait rejects promptly and leaves zero leaked listeners.
+  const abortCache = seedCache(fixture, BASE_NODES);
+  const abortInvoker = makeInvokerNode({
+    cache: abortCache,
+    leaseStore: createSharedLeaseStore([abortCache]),
+    nowProvider: () => Date.now(),
+    hostProvider: () => EXCESS_HOST_B,
+    retryIntervalMs: 2_000,
+    activationWaitMs: 5_000,
+  });
+  const abortListenersBefore = abortCache.cacheChangeListeners?.size ?? 0;
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Error('caller cancelled')), 20);
+  await assert.rejects(
+    () => abortInvoker.invoke({
+      argumentsJson: '{}',
+      name: BINDING_NAME,
+      securityContext: SECURITY_CONTEXT,
+      signal: controller.signal,
+    }),
+    (error) => error?.code === CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+  );
+  assert.equal(
+    abortCache.cacheChangeListeners?.size ?? 0,
+    abortListenersBefore,
+    'CDC wake listener is removed cleanly after caller cancellation',
+  );
+});
+
+test('4A-5: MovePlanner emits disjoint-host RUNTIME_SERVICE ADD while another ADD is in flight ' +
+  'without duplicating same-host ADDs or relaxing REMOVE/REPLACE/PARTITION serialization', async () => {
+  const baseReplicas = BASE_NODES.map((nodeId, idx) =>
+    createRuntimeReplicaRow(SERVICE_ID, `${SERVICE_ID}-r${idx + 1}`, nodeId, ReplicaStatus.ACTIVE),
+  );
+  const availableNodes = FIVE_NODES.map((nodeId) => ({node_id: nodeId, status: 'active'}));
+  const createPlanner = (entityType, entityId, inFlightOps) => new MovePlanner({
+    entityId,
+    entityType,
+    moveStateProvider: {
+      getAvailableNodes: () => availableNodes,
+      getCurrentReplicas: () => baseReplicas,
+      getHealthyReplicas: (replicas) => replicas.filter((r) => r.status === ReplicaStatus.ACTIVE),
+      getInFlightOperations: () => inFlightOps,
+      getTopologyBlockingInFlightOperations: () => inFlightOps,
+      hasPendingAddForNode: (nodeId) => inFlightOps.some(
+        (op) => op.type === OperationType.ADD && op.target_node_id === nodeId,
+      ),
+      hasPendingMove: () => false,
+    },
+  });
+
+  const inFlightAddOnHostA = [{
+    operation_id: 'op-rt-add-host-a',
+    entity_type: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+    entity_id: SERVICE_ID,
+    partition_id: SERVICE_ID,
+    type: OperationType.ADD,
+    target_node_id: EXCESS_HOST_A,
+    workflow_step: WORKFLOW_STEP.CREATING,
+    status: ReplicaStatus.PENDING,
+  }];
+  const runtimePlanner = createPlanner(
+    UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE, SERVICE_ID, inFlightAddOnHostA,
+  );
+  const policy = {
+    activationPinNodeIds: [EXCESS_HOST_A, EXCESS_HOST_B],
+    spreadAcrossNodes: true,
+    targetReplicaCount: BASE_TARGET_RF,
+  };
+  const targetState = await runtimePlanner.calculateTargetState(baseReplicas, policy);
+  const movesWhileAddInFlight = runtimePlanner.calculateMoves(baseReplicas, targetState);
+  assert.deepEqual(
+    movesWhileAddInFlight.map((m) => ({type: m.type, nodeId: m.nodeId})),
+    [{type: 'add', nodeId: EXCESS_HOST_B}],
+    'RUNTIME_SERVICE emits disjoint-host ADD for EXCESS_HOST_B while ADD on EXCESS_HOST_A is in flight',
+  );
+
+  // In-flight REMOVE or REPLACE keeps RUNTIME_SERVICE strictly serialized (no concurrent ADD).
+  for (const blockingType of [OperationType.REMOVE, OperationType.REPLACE]) {
+    const blockingOps = [{
+      operation_id: `op-rt-${blockingType.toLowerCase()}`,
+      entity_type: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+      entity_id: SERVICE_ID,
+      partition_id: SERVICE_ID,
+      type: blockingType,
+      target_node_id: EXCESS_HOST_A,
+      replica_id: `${SERVICE_ID}-r1`,
+      workflow_step: blockingType === OperationType.REMOVE ?
+        WORKFLOW_STEP.STOPPING : WORKFLOW_STEP.CREATING,
+      status: ReplicaStatus.PENDING,
+    }];
+    const blockedPlanner = createPlanner(
+      UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE, SERVICE_ID, blockingOps,
+    );
+    const blockedTarget = await blockedPlanner.calculateTargetState(baseReplicas, policy);
+    const blockedMoves = blockedPlanner.calculateMoves(baseReplicas, blockedTarget);
+    assert.deepEqual(
+      blockedMoves.filter((m) => m.type === 'add'),
+      [],
+      `in-flight ${blockingType} blocks concurrent RUNTIME_SERVICE ADDs`,
+    );
+  }
+
+  // Non-priority user PARTITION remains strictly cleanup-only while an ADD is in flight.
+  const partitionId = 'accounts-p1';
+  const partitionReplicas = BASE_NODES.slice(0, 2).map((nodeId, idx) => ({
+    partition_id: partitionId,
+    replica_id: `${partitionId}-r${idx + 1}`,
+    node_id: nodeId,
+    status: ReplicaStatus.ACTIVE,
+  }));
+  const partitionInFlightAdd = [{
+    operation_id: 'op-part-add',
+    entity_type: UNIFIED_SERVICE_TYPE.PARTITION,
+    entity_id: partitionId,
+    partition_id: partitionId,
+    type: OperationType.ADD,
+    target_node_id: BASE_NODES[2],
+    workflow_step: WORKFLOW_STEP.CREATING,
+    status: ReplicaStatus.PENDING,
+  }];
+  const partitionPlanner = createPlanner(
+    UNIFIED_SERVICE_TYPE.PARTITION, partitionId, partitionInFlightAdd,
+  );
+  const partitionTarget = await partitionPlanner.calculateTargetState(partitionReplicas, {
+    spreadAcrossNodes: true,
+    targetReplicaCount: 4,
+  });
+  const partitionMoves = partitionPlanner.calculateMoves(partitionReplicas, partitionTarget);
+  assert.deepEqual(
+    partitionMoves.filter((m) => m.type === 'add'),
+    [],
+    'user PARTITION keeps cleanupOnlyWhilePending suppression for concurrent ADDs',
+  );
+});

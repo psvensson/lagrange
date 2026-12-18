@@ -34,6 +34,7 @@ import {
   deferSerializedOverTargetAdds,
   getMoveExecutionPriority,
   partitionPriorityAndPairableAddMoves,
+  resolvePendingAddPlanningGate,
   suppressOverTargetCountIncreasingAdds,
 } from './move-planner-stability-helpers.js';
 import {
@@ -270,34 +271,21 @@ class MovePlannerMoveCalculationMethods {
       this.getTerminalFailedCreateTargetReplicaIds();
     const scheduledRemoveReplicaIds = new Set();
     const pendingCount = transitionSnapshot.pendingCount;
-    if (pendingCount > 0) {
-      // Operation lifecycle is owned by replica_operations. Service-row status
-      // can be stale (for example bootstrap-local syncing followers), so we only
-      // treat in-flight operations as authoritative transitional state for
-      // topology-increasing work. Cleanup-only removals may still proceed when
-      // the entity is already above target.
-      if (!this.isControlPlanePriorityPartition()) {
-        this.logger.debug(REBALANCER_LOG_MSG.SKIP_PENDING, {
-          entityId: this.entityId,
-          pendingCount,
-          cleanupOnly: true,
-        });
-      } else {
-        this.logger.debug(REBALANCER_LOG_MSG.SKIP_PENDING, {
-          entityId: this.entityId,
-          pendingCount,
-          bypassedForPriorityRecovery: true,
-        });
-      }
-    }
-    const cleanupOnlyWhilePending =
-      pendingCount > 0 && !this.isControlPlanePriorityPartition() ||
-      inventory.provenance.topologyIncreaseUsable !== true;
-    // A non-terminal REPLACE's drain phase is not a pending (topology
-    // blocking) operation, so cleanupOnlyWhilePending alone would let a
-    // topology cleanup REMOVE take a bystander for the surplus the REPLACE
-    // itself owns. While a source is excluded, a cleanup REMOVE is admitted
-    // only above target in the counted replicas.
+    const {
+      cleanupOnlyWhilePending,
+      allowAddGeneration,
+      allowReplacePairing,
+    } = resolvePendingAddPlanningGate({
+      logger: this.logger,
+      entityId: this.entityId,
+      entityType: this.entityType,
+      pendingCount,
+      isPriorityPartition: this.isControlPlanePriorityPartition(),
+      topologyIncreaseUsable: inventory.provenance.topologyIncreaseUsable,
+      readInFlightOperations: entityInFlightOperations,
+      normalizeOperationType: (op) =>
+        normalizeReplicaOperationRecord(op, {nowMs: this.resolveMovePlannerNowMs()}).type,
+    });
     const replaceSourceExcludedCount = () =>
       activePlacementReplicas.length - countedPlacementReplicas().length;
     const cleanupCountGuarded = () =>
@@ -453,7 +441,7 @@ class MovePlannerMoveCalculationMethods {
     // Generate ADD moves for under-represented nodes FIRST
     const addMoves = [];
     const replaceMoves = [];
-    if (!cleanupOnlyWhilePending) {
+    if (allowAddGeneration) {
       for (const [nodeId, targetCount] of targetCounts) {
         if (this.moveStateProvider.hasPendingAddForNode(nodeId)) {
           continue;
@@ -760,7 +748,8 @@ class MovePlannerMoveCalculationMethods {
         deficitEffectiveCount, shouldDeferAddsInDegraded,
       });
     const priorityAddMoves = [...pinnedAddMoves, ...deficitAddMoves];
-    if (pairableAddMoves.length > 0 && candidateRemoves.length > 0 &&
+    if (allowReplacePairing &&
+        pairableAddMoves.length > 0 && candidateRemoves.length > 0 &&
         (!isDegradedPlacement || canUseDegradedReplace)) {
       const replaceCandidates = candidateRemoves.filter((move) =>
         move.reason === MOVE_REASON.NODE_NOT_IN_TARGET ||

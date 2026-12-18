@@ -13,6 +13,7 @@ import {
   REBALANCER_LOG_MSG,
   REBALANCER_MOVE_TYPE,
 } from './rebalancer-constants.js';
+import {OperationType} from './replica-status.js';
 
 const MOVE_EXECUTION_PRIORITY_REMOVE = 3;
 
@@ -404,6 +405,81 @@ function getMoveExecutionPriority(move) {
   return MOVE_EXECUTION_PRIORITY_REMOVE;
 }
 
+/**
+ * Allow a RUNTIME_SERVICE planner to emit disjoint-host ADD moves while an
+ * earlier ADD is already in flight, provided every in-flight operation for the
+ * entity is an ADD and topology-increase provenance is usable. REMOVE/REPLACE
+ * lifecycles and non-runtime entities remain strictly serialized.
+ * @param {Object} options
+ * @return {boolean}
+ */
+function canPlanDisjointRuntimeServiceAddsWhilePending({
+  entityType,
+  pendingCount,
+  topologyIncreaseUsable,
+  readInFlightOperations,
+  normalizeOperationType,
+}) {
+  if (
+    entityType !== REBALANCER_ENTITY_TYPE.RUNTIME_SERVICE ||
+    pendingCount <= 0 ||
+    topologyIncreaseUsable !== true
+  ) {
+    return false;
+  }
+  const inFlight = readInFlightOperations();
+  if (!Array.isArray(inFlight) || inFlight.length === 0) {
+    return false;
+  }
+  return inFlight.every(
+    (operation) => normalizeOperationType(operation) === OperationType.ADD,
+  );
+}
+
+/**
+ * Resolve pending-operation add/cleanup/replace planning flags for one
+ * calculateMoves cycle without increasing planner method complexity.
+ * @param {Object} options
+ * @return {{cleanupOnlyWhilePending: boolean, allowAddGeneration: boolean,
+ *   allowReplacePairing: boolean}}
+ */
+function resolvePendingAddPlanningGate({
+  logger,
+  entityId,
+  entityType,
+  pendingCount,
+  isPriorityPartition,
+  topologyIncreaseUsable,
+  readInFlightOperations,
+  normalizeOperationType,
+}) {
+  if (pendingCount > 0) {
+    logger.debug(
+      REBALANCER_LOG_MSG.SKIP_PENDING,
+      isPriorityPartition ?
+        {entityId, pendingCount, bypassedForPriorityRecovery: true} :
+        {entityId, pendingCount, cleanupOnly: true},
+    );
+  }
+  const cleanupOnlyWhilePending =
+    pendingCount > 0 && !isPriorityPartition ||
+    topologyIncreaseUsable !== true;
+  const allowDisjointRuntimeAddsWhilePending =
+    canPlanDisjointRuntimeServiceAddsWhilePending({
+      entityType,
+      pendingCount,
+      topologyIncreaseUsable,
+      readInFlightOperations,
+      normalizeOperationType,
+    });
+  return {
+    cleanupOnlyWhilePending,
+    allowAddGeneration:
+      !cleanupOnlyWhilePending || allowDisjointRuntimeAddsWhilePending,
+    allowReplacePairing: !allowDisjointRuntimeAddsWhilePending,
+  };
+}
+
 export {
   buildOrderedMovesWithAdds,
   deferSerializedOverTargetAdds,
@@ -412,5 +488,6 @@ export {
   partitionPriorityAndPairableAddMoves,
   resolveDeferredMemberRetentionForPlacement,
   resolveEffectiveTargetReplicaCountForObservation,
+  resolvePendingAddPlanningGate,
   suppressOverTargetCountIncreasingAdds,
 };

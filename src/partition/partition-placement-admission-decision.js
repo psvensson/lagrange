@@ -332,6 +332,21 @@ function entityRefused(result) {
   return {state: ENTITY_ADMISSION_STATE.REFUSED, result};
 }
 
+function isConcurrentIndependentRuntimeAdd(statement, entityRows) {
+  if (statement.transitionKind !== KIND.RUNTIME_SERVICE ||
+      statement.moves.length !== 1 ||
+      statement.moves[0].type !== OperationType.ADD) {
+    return false;
+  }
+  const targetNodeId = statement.moves[0].targetNodeId;
+  if (!targetNodeId) return false;
+  return entityRows.every((row) =>
+    row.type === OperationType.ADD &&
+    Boolean(row.targetNodeId) &&
+    row.targetNodeId !== targetNodeId,
+  );
+}
+
 function entityAdmissionDecision(statement, census) {
   const entityRows = census.filter((row) => row.incomplete &&
     row.entityType === statement.entityType && row.entityId === statement.entityId);
@@ -351,7 +366,7 @@ function entityAdmissionDecision(statement, census) {
         {operationIds: idsOf(active)}));
     }
   }
-  if (entityRows.length > 0) {
+  if (entityRows.length > 0 && !isConcurrentIndependentRuntimeAdd(statement, entityRows)) {
     return entityRefused(refused(REFUSAL.PARTITION_BUSY, {operationIds: idsOf(entityRows)}));
   }
   if (ledgerRows.length > 0) {

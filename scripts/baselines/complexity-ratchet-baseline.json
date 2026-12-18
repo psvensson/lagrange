@@ -718,7 +718,7 @@
   "src/raft/raft-rs-runtime-owner.js::Function 'runtimeRecoveryOutcome'#1": 13,
   "src/rebalancer/assignment-epoch.js::Method '_validateOptions'#1": 19,
   "src/rebalancer/move-planner-move-calculation-methods.js::Arrow function#1": 13,
-  "src/rebalancer/move-planner-move-calculation-methods.js::Method 'calculateMoves'#1": 91,
+  "src/rebalancer/move-planner-move-calculation-methods.js::Method 'calculateMoves'#1": 88,
   "src/rebalancer/move-planner.js::Async method 'filterNodesByCapacity'#1": 14,
   "src/rebalancer/node-storage-budget-service.js::Method 'resolveBudget'#1": 17,
   "src/rebalancer/operation-lifecycle-event-resolution.js::Function 'resolveOperationLifecycleEvent'#1": 36,

@@ -91,8 +91,8 @@ export function registerUnifiedRebalancerBudgetQueryGatewayTests(context) {
       t.equal(gatewayCalls, 0, 'no Layer 1 global budget gateway read is issued');
       t.equal(
         executedMoves.length,
-        1,
-        'RUNTIME_SERVICE planning cycle is capped to 1 move to match PARTITION_BUSY',
+        Math.min(3, rebalancer.maxConcurrentMoves),
+        'RUNTIME_SERVICE dispatches disjoint-host ADDs concurrently up to maxConcurrentMoves',
       );
     } finally {
       rebalancer.shutdown();

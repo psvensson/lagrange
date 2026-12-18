@@ -302,20 +302,25 @@ describe('WP-F: RUNTIME_SERVICE, PARTITION & FOUND production routing via PLACEM
           buildRuntimeServiceTargetClaimKey(`${SERVICE_ID}-r1`, SERVICE_ID),
         );
 
+        // Disjoint-host RUNTIME_SERVICE ADD admits concurrently; REMOVE still refuses PARTITION_BUSY.
+        const concurrentAddOp = await coordinator.createOperation({
+          type: OperationType.ADD, entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+          entityId: SERVICE_ID, partitionId: SERVICE_ID, nodeId: NODE.C,
+          replicaId: `${SERVICE_ID}-r3`, operationIntentId: 'concurrent-disjoint-intent-r3',
+        });
+        assert.equal(concurrentAddOp.targetNodeId, NODE.C);
+
         await assert.rejects(
           () => coordinator.createOperation({
-            type: OperationType.ADD,
-            entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
-            entityId: SERVICE_ID,
-            partitionId: SERVICE_ID,
-            nodeId: NODE.B,
-            replicaId: `${SERVICE_ID}-r2`,
-            operationIntentId: 'busy-intent-r2',
+            type: OperationType.REMOVE, entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+            entityId: SERVICE_ID, partitionId: SERVICE_ID, nodeId: NODE.B,
+            replicaId: `${SERVICE_ID}-r2`, operationIntentId: 'busy-remove-intent-r2',
           }),
           (error) => error.failureCode === PLACEMENT_REFUSAL.PARTITION_BUSY,
         );
 
         stepLedgerRow(leader, addOp.operationId, WORKFLOW_STEP.ACTIVE);
+        stepLedgerRow(leader, concurrentAddOp.operationId, WORKFLOW_STEP.ACTIVE);
 
         await assert.rejects(
           () => coordinator.createOperation({
@@ -362,7 +367,7 @@ describe('WP-F: RUNTIME_SERVICE, PARTITION & FOUND production routing via PLACEM
         assert.equal(removeOp.targetClaimKey, null);
 
         const rows = ledgerRows(leader);
-        assert.equal(rows.length, 3);
+        assert.equal(rows.length, 4);
         assert.ok(proposed.every(
           (cmd) => cmd.body?.transitionKind ===
             PLACEMENT_TRANSITION_KIND.RUNTIME_SERVICE,

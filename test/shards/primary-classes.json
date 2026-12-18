@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2755,
+    "unit": 2756,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3143,
-  "digest": "fnv1a32-791ebcbd",
+  "censusSize": 3144,
+  "digest": "fnv1a32-4ca1eb7c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2851,6 +2851,7 @@
     "test/service/artifact-payload-store-owner-fact-read.test.js": "unit",
     "test/service/artifact-payload-store.test.js": "unit",
     "test/service/call-activation-lease-renewal-on-hit.test.js": "unit",
+    "test/service/call-activation-lifecycle-and-concurrent-host-witness.test.js": "unit",
     "test/service/call-binding-route-resolver.test.js": "unit",
     "test/service/call-canonical-partial-byte-length.test.js": "unit",
     "test/service/call-cell-authority-custody-contracts.test.js": "unit",

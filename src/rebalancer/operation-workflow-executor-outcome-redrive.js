@@ -1,3 +1,14 @@
+import {CDC_OPERATION} from '../constants/cdc.js';
+import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
+import {
+  EXECUTOR_OUTCOME_FIELD,
+  EXECUTOR_OUTCOME_TYPE,
+} from './executor-outcome-constants.js';
+import {ReplicaStatus} from './replica-status.js';
+import {
+  runtimeServiceReplicaBelongsToEntity,
+} from './runtime-service-replica-identity.js';
+
 // CL-029: bound on consecutive lane waits in the re-drive loop (each wait
 // is a full holder execution, not a poll); past it the timed retry owns
 // the evidence.
@@ -104,4 +115,60 @@ async function redriveExecutorOutcomeReconcile(owner, operationId) {
   }
 }
 
-export {redriveExecutorOutcomeReconcile};
+function matchesRetainedRuntimeCreateOutcome(payload, record) {
+  if (
+    payload?.[EXECUTOR_OUTCOME_FIELD.OUTCOME_TYPE] !==
+    EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_ACTIVE
+  ) {
+    return false;
+  }
+  const replicaId = payload[EXECUTOR_OUTCOME_FIELD.REPLICA_ID];
+  const rowReplicaId = record.service_id || record.replica_id || null;
+  if (!replicaId || rowReplicaId !== replicaId) {
+    return false;
+  }
+  const partitionId = payload[EXECUTOR_OUTCOME_FIELD.PARTITION_ID];
+  if (!partitionId) {
+    return true;
+  }
+  return record.partition_id === partitionId ||
+    runtimeServiceReplicaBelongsToEntity(rowReplicaId, partitionId);
+}
+
+function redriveWokenRuntimeCreateOutcome(owner, operationId) {
+  owner.cancelExecutorOutcomeRetryTimer(operationId);
+  owner.redriveExecutorOutcomeReconcile(operationId).catch((error) => {
+    const retryOutcome =
+      owner.executorOutcomeRetryPayloadByOperationId.get(operationId);
+    if (!retryOutcome) return;
+    owner.handleDeferredExecutorOutcomeRetryFailure(retryOutcome, error, null);
+  });
+}
+
+function wakeRetainedRuntimeCreateOutcomeForServiceRow(
+  owner,
+  tableName,
+  cdcOperation,
+  record,
+) {
+  if (
+    tableName !== SYSTEM_TABLE_NAME.SERVICES ||
+    cdcOperation === CDC_OPERATION.DELETE ||
+    record?.status !== ReplicaStatus.ACTIVE ||
+    owner.isShuttingDown ||
+    !owner.isInitialized ||
+    !owner.executorOutcomeRetryPayloadByOperationId?.size
+  ) {
+    return;
+  }
+  for (const [operationId, payload] of owner.executorOutcomeRetryPayloadByOperationId.entries()) {
+    if (matchesRetainedRuntimeCreateOutcome(payload, record)) {
+      redriveWokenRuntimeCreateOutcome(owner, operationId);
+    }
+  }
+}
+
+export {
+  redriveExecutorOutcomeReconcile,
+  wakeRetainedRuntimeCreateOutcomeForServiceRow,
+};

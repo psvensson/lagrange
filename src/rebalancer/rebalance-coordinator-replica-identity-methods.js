@@ -1,5 +1,6 @@
 import {readOperationRecordWorkflowStep} from './replica-operation-progress.js';
 import {readLowerStateField} from '../utils/state-field-read.js';
+import {PLACEMENT_REFUSAL} from './replica-placement-owner-constants.js';
 import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
 import {
   isEngagedLedgerQuorumSpreadCureMove,
@@ -21,6 +22,7 @@ const {
 const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_FUNCTION = 'function';
 const CANONICAL_REPLICA_ID_DECIMAL_RADIX = 10;
+const RUNTIME_CLAIM_RETRY_ATTEMPTS = 8;
 const RETIRED_REPLACE_SOURCE_OPERATION_STATUSES = new Set([
   ReplicaStatus.REMOVED,
 ]);
@@ -458,6 +460,94 @@ class RebalanceCoordinatorReplicaIdentityMethods {
       }
     }
     return `${canonicalPrefix}${highestObservedReplicaIndex + 1}`;
+  }
+
+  async resolveRuntimeAddPlacementIds(context, excludeReplicaIds) {
+    const {move, entityType, entityId, partitionId} = context;
+    const explicit = move.replicaId || move.replicaIntentId;
+    const operationReplicaId = explicit ||
+      await this.allocateCanonicalReplicaId({
+        partitionId, entityType, entityId, excludeReplicaIds,
+      });
+    return {operationReplicaId, sourceReplicaId: null};
+  }
+
+  async resolveRuntimeReplacePlacementIds(context) {
+    const {move, entityType, entityId, partitionId} = context;
+    const sourceReplicaId = move.sourceReplicaId || move.replicaId || null;
+    const explicitTarget = resolveExplicitRuntimeTargetReplicaId(move, sourceReplicaId);
+    const excludeReplicaIds = sourceReplicaId ? [sourceReplicaId] : [];
+    const operationReplicaId = explicitTarget ||
+      await this.allocateCanonicalReplicaId({
+        partitionId, entityType, entityId, excludeReplicaIds,
+      });
+    return {operationReplicaId, sourceReplicaId};
+  }
+
+  async resolveRuntimeServicePlacementIds(context, excludeReplicaIds = []) {
+    const {move, normalizedMoveType} = context;
+    if (normalizedMoveType === OperationType.REMOVE) {
+      return {operationReplicaId: move.replicaId || null, sourceReplicaId: null};
+    }
+    if (normalizedMoveType === OperationType.ADD) {
+      return this.resolveRuntimeAddPlacementIds(context, excludeReplicaIds);
+    }
+    return this.resolveRuntimeReplacePlacementIds(context);
+  }
+
+  async runRuntimeServicePlacementAdmissionWithClaimRetry(context, admitAttempt) {
+    const maxAttempts = isAutoAllocatedRuntimeAdd(context) ?
+      RUNTIME_CLAIM_RETRY_ATTEMPTS :
+      1;
+    return admitRuntimeAddWithClaimReallocation(admitAttempt, [], maxAttempts);
+  }
+}
+
+function isAutoAllocatedRuntimeAdd(context) {
+  const {requestedMove: move, normalizedMoveType} = context;
+  if (normalizedMoveType !== OperationType.ADD) {
+    return false;
+  }
+  return !move?.replicaId && !move?.replicaIntentId && !move?.entryId;
+}
+
+function isRetryableRuntimeClaimCollision(error, attemptedReplicaId, canRetry) {
+  if (!canRetry) {
+    return false;
+  }
+  return error?.failureCode === PLACEMENT_REFUSAL.TARGET_CLAIM_TAKEN &&
+    typeof attemptedReplicaId === LOCAL_STR_STRING &&
+    attemptedReplicaId.length > 0;
+}
+
+function resolveExplicitRuntimeTargetReplicaId(move, sourceReplicaId) {
+  if (move.replicaId && move.replicaId !== sourceReplicaId) {
+    return move.replicaId;
+  }
+  return move.replicaIntentId || null;
+}
+
+async function admitRuntimeAddWithClaimReallocation(
+  admitAttempt,
+  excludedReplicaIds,
+  remainingAttempts,
+) {
+  let attemptedReplicaId = null;
+  try {
+    return await admitAttempt(excludedReplicaIds, (replicaId) => {
+      attemptedReplicaId = replicaId;
+    });
+  } catch (error) {
+    const canReallocate = remainingAttempts > 1 &&
+      isRetryableRuntimeClaimCollision(error, attemptedReplicaId, true);
+    if (!canReallocate) {
+      throw error;
+    }
+    return admitRuntimeAddWithClaimReallocation(
+      admitAttempt,
+      [...excludedReplicaIds, attemptedReplicaId],
+      remainingAttempts - 1,
+    );
   }
 }
 

@@ -993,38 +993,39 @@ describe('Wave 1 composed stability, activation leases, and graceful drain', () 
         'policy consumes exactly the 5 live SQLite activation pins (excluding expired n7)',
       );
 
-      // Steps 1..3 under real moveLimit=1: all 3 unplaced activation pins
-      // (n4, n5, n6) MUST be added strictly ahead of the competing REPLACE.
+      // Step 1: all 3 unplaced activation pins (n4, n5, n6) dispatch concurrently
+      // as independent-host ADDs strictly ahead of the competing REPLACE (which
+      // is never mixed into an ADD cycle).
       const unplacedPins = new Set(['n4', 'n5', 'n6']);
-      for (let step = 0; step < 3; step += 1) {
+      while (unplacedPins.size > 0) {
         const result = await rebalancer.rebalance(REBALANCER_TRIGGER.PERIODIC);
         assert.equal(result.success, true);
-        assert.equal(
-          result.moves.length,
-          1,
-          `step ${step + 1}: RUNTIME_SERVICE enforces moveLimit = 1`,
+        assert.ok(
+          result.moves.length >= 1,
+          'expected at least one independent-host ADD move',
         );
-        assert.equal(
-          result.moves[0].skipped,
-          undefined,
-          `step ${step + 1}: expected executable move, got ${JSON.stringify(result.moves[0])}`,
-        );
-        const emitted = dispatchedMoves.at(-1);
-        assert.equal(
-          emitted.type,
-          OperationType.ADD,
-          `step ${step + 1}: live activation pin ADD must precede competing REPLACE`,
-        );
-        assert.equal(
-          unplacedPins.has(emitted.nodeId),
-          true,
-          `step ${step + 1}: ADD targets unplaced pin (got ${emitted.nodeId})`,
-        );
-        unplacedPins.delete(emitted.nodeId);
+        for (const moveResult of result.moves) {
+          assert.equal(
+            moveResult.skipped,
+            undefined,
+            `expected executable move, got ${JSON.stringify(moveResult)}`,
+          );
+          assert.equal(
+            moveResult.operation.toUpperCase(),
+            OperationType.ADD,
+            'live activation pin ADDs must precede competing REPLACE and never mix with REPLACE',
+          );
+          assert.equal(
+            unplacedPins.has(moveResult.nodeId),
+            true,
+            `ADD targets unplaced pin (got ${moveResult.nodeId})`,
+          );
+          unplacedPins.delete(moveResult.nodeId);
+        }
       }
       assert.equal(unplacedPins.size, 0, 'all 3 unplaced pins placed with zero starvation');
 
-      // Step 4: now that all 5 activation pins are satisfied, the single
+      // Next cycle: now that all 5 activation pins are satisfied, the single
       // legitimate affinity REPLACE (n3 -> n7) executes cleanly.
       const affinityStep = await rebalancer.rebalance(REBALANCER_TRIGGER.PERIODIC);
       assert.equal(affinityStep.success, true);
