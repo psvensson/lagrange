@@ -94,6 +94,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `audit:rule-set` — `node scripts/checks/check-rule-set.js`
 - `audit:runtime-grammar` — Check runtime grammar contracts plus state-machine pressure preflight.
 - `audit:runtime-grammar:file` — `node scripts/check-runtime-grammar-contracts.js`
+- `audit:selection:compare` — `node scripts/checks/compare-change-selectors.js`
 - `audit:service-portability-claims` — `node scripts/check-service-portability-claims.js`
 - `audit:shards` — `node scripts/check-curated-test-shards.js && node scripts/generate-test-primary-classes.js --check && node scripts/generate-test-resource-classes.js --check && node scripts/generate-test-subsystem-classes.js --check`
 - `audit:source-owner-index` — Check every src directory INDEX.md against its generator; prints each missing or stale index, then their count as the last line.
@@ -316,4 +317,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-214 scripts indexed; 41 have a curated description, 173 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+215 scripts indexed; 41 have a curated description, 174 fall back to their raw command. Improve coverage in the two sources named in the header comment.
