@@ -6,8 +6,16 @@ export const PREDECESSOR_PROGRESS_SCHEMA = 'lagrange-predecessor-progress/v1';
 export const PREDECESSOR_PROGRESS_CAPABILITY = 'predecessor-progress-v1';
 export const PREDECESSOR_PROGRESS_DIRECTORY = 'lagrange-predecessor-progress';
 export const PREDECESSOR_PROGRESS_TTL_MS = 24 * 3600000;
-export const PREDECESSOR_PROGRESS_STAGE = 'stage-1-persist-only';
-export const PREDECESSOR_PROGRESS_CONSUME_ENABLED = false;
+export const PREDECESSOR_PROGRESS_STAGE = 'stage-2-consume-enabled';
+export const PREDECESSOR_PROGRESS_CONSUME_ENABLED = true;
+export const PREDECESSOR_ROUND_SECTION_KIND = 'predecessor-round';
+export const PREDECESSOR_RETRY_LEDGER_FILE = 'retry-ledger.json';
+export const RECOVERY_ACTION = Object.freeze({
+  FRESH: 'fresh',
+  RESUME: 'resume',
+  REUSE_COMPLETE: 'reuse-complete',
+  BLOCK: 'block',
+});
 
 export const PREDECESSOR_PROGRESS_FILES = Object.freeze({
   STATE: 'state.json',

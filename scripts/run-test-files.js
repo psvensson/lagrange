@@ -323,13 +323,12 @@ function prepareTestRun(file, options) {
     TAP_FAIL_TODO: '1',
     _TAPJS_PROCESSINFO_COVERAGE_: '0',
   };
-  // A node:test parent sets NODE_TEST_CONTEXT=child-v8. A separately spawned
-  // file inheriting it emits binary test events even with the TAP reporter
-  // selected. Each file belongs to this runner's TAP capture, not its caller's
-  // internal test stream; establish that boundary for both launch methods.
+  // Strip NODE_TEST_CONTEXT so separately spawned files emit TAP rather than
+  // inheriting a parent node:test runner's binary event stream.
   delete env.NODE_TEST_CONTEXT;
   // Nested fixtures own their own reports and have no worker control channel.
   delete env[EXECUTION_SECTIONS_ENV];
+  delete env[RETRY_LEDGER_ENV];
   delete env[DISPATCH_GATE_INTERVAL_MS_ENV];
   delete env[DISPATCH_GATE_REFUSAL_FILE_ENV];
   delete env[DISPATCH_GATE_THERMAL_ENV];

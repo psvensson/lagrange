@@ -176,8 +176,11 @@ const THERMAL_SKIP_VALUE = '1';
 const WORD_SEPARATOR = ' ';
 // What one lane came to, and what that does to the run.
 const BATCH_OUTCOME = Object.freeze({
-  PASSED: 'passed', FAILED: 'failed', REFUSED: 'refused',
+  PASSED: 'passed', FAILED: 'failed', REFUSED: 'refused', SIGNALED: 'signaled',
 });
+const SIGNAL_EXIT_BASE = 128;
+const TERMINATING_SIGNALS = Object.freeze({SIGHUP: 1, SIGINT: 2, SIGTERM: 15});
+const SIGNAL_REASON_PREFIX = 'signal-';
 const RUN_STEP = Object.freeze({CONTINUE: 'continue', STOP: 'stop'});
 const MIXED_INPUT_PROBLEM =
   'classified test plan cannot combine filters and stdin';
@@ -559,7 +562,12 @@ function isAdmissionRefusalExit(status) {
     status === CONTROLLER_RESERVATION_REFUSAL_EXIT;
 }
 
+function isTerminatingSignal(signal) {
+  return typeof signal === 'string' && objectHasOwn(TERMINATING_SIGNALS, signal);
+}
+
 function laneOutcome(result, status) {
+  if (isTerminatingSignal(result.signal)) return BATCH_OUTCOME.SIGNALED;
   if (status === 0) return BATCH_OUTCOME.PASSED;
   if (!result.signal && isAdmissionRefusalExit(status)) return BATCH_OUTCOME.REFUSED;
   return BATCH_OUTCOME.FAILED;
@@ -585,19 +593,24 @@ function withDispatchRefusalFile(runLane) {
 function laneResult({spawnResult: result, refusalLabel}, plan, laneIndex, run) {
   const files = plan[laneIndex].files;
   if (result.signal) run.write(`${formatBatchSignalLine(result.signal, files.length)}${NEWLINE}`);
-  const status = result.status ?? 1;
+  const terminating = isTerminatingSignal(result.signal);
+  const status = terminating ? SIGNAL_EXIT_BASE + TERMINATING_SIGNALS[result.signal] :
+    (result.status ?? 1);
   const outcome = laneOutcome(result, status);
   if (outcome === BATCH_OUTCOME.REFUSED && laneIndex + 1 < plan.length) {
     reportNotRun(plan, laneIndex + 1, 0, run.write, refusalLabel ?? UNKNOWN_ADMISSION_REFUSAL);
+  } else if (outcome === BATCH_OUTCOME.SIGNALED && laneIndex + 1 < plan.length) {
+    reportNotRun(plan, laneIndex + 1, 0, run.write, `${SIGNAL_REASON_PREFIX}${result.signal}`);
   }
   return {outcome, status};
 }
 
 // What a lane does to the run. Keep-going keeps the first red as the status;
-// a refusal ends the run with it (or with the refusal when nothing was red),
-// and a red ends it only under the explicit fail-fast.
+// a refusal or terminating signal ends the run immediately, and a red ends it
+// only under the explicit fail-fast.
 function settleBatch(firstFailure, batch, failFast) {
   const stops = batch.outcome === BATCH_OUTCOME.REFUSED ||
+    batch.outcome === BATCH_OUTCOME.SIGNALED ||
     (failFast && batch.outcome === BATCH_OUTCOME.FAILED);
   return {step: stops ? RUN_STEP.STOP : RUN_STEP.CONTINUE,
     status: firstFailure === 0 ? batch.status : firstFailure};

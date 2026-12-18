@@ -61,6 +61,7 @@ import {
   PREDECESSOR_PROGRESS_REFUSAL,
   buildPredecessorProgressBinding,
   computePredecessorPlanDigest,
+  loadPredecessorProgress,
   persistPredecessorProgress,
   updatePredecessorLivePhase,
   validatePredecessorProgress,
@@ -267,8 +268,8 @@ test('Step 3.1: push-gate-change-proof --plan-json runs side-effect-free on real
 });
 
 test('Step 3.2-3.3: atomic predecessor progress binding refuses every single mutated bound input, expiry, corruption, tampered digest, and unresolved worker', (t) => {
-  assert.equal(PREDECESSOR_PROGRESS_STAGE, 'stage-1-persist-only');
-  assert.equal(PREDECESSOR_PROGRESS_CONSUME_ENABLED, false);
+  assert.equal(PREDECESSOR_PROGRESS_STAGE, 'stage-2-consume-enabled');
+  assert.equal(PREDECESSOR_PROGRESS_CONSUME_ENABLED, true);
 
   const repo = makeDisposableGitRepo(t);
   const planned = ['test/a.test.js', 'test/b.test.js', 'test/c.test.js'];
@@ -459,20 +460,37 @@ test('Step 3.2: loadPredecessor handles older base without progress module safel
     older.predecessor?.remove?.();
   }
 
-  // Stage 1 provePredecessor persists progress when predecessor exposes progress owner,
-  // while executing every planned test without consuming prior state yet.
+  // Real Stage 1 base 0a2e00b6b exposes hasProgressSupport === true and full progress owner.
+  const stage1Base = await loadPredecessor({
+    root: process.cwd(),
+    base: '0a2e00b6b124b0bc66acfff58a5f927f09f8f5a2',
+    changedPaths: ['scripts/checks/proof-machinery.js'],
+    vanishedPaths: new Set(),
+  });
+  assert.equal(stage1Base.problem, undefined);
+  try {
+    assert.equal(stage1Base.predecessor.hasProgressSupport, true);
+    assert.equal(typeof stage1Base.predecessor.progress.loadPredecessorProgress, 'function');
+  } finally {
+    stage1Base.predecessor?.remove?.();
+  }
+
+  // Stage 2 provePredecessor persists progress when predecessor exposes progress owner
+  // and runs all tests on first invocation when no prior state exists.
   const progressDir = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-prove-progress-'));
   const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-prove-report-'));
   try {
     const checkout = describeCheckout(process.cwd());
     const executedFiles = [];
     const predecessor = {
-      base: '125ce422cc6d9afc2999e58e9c219b49e85b6017',
+      base: '0a2e00b6b124b0bc66acfff58a5f927f09f8f5a2',
       directory: process.cwd(),
       hasPlacedRunner: false,
       hasProgressSupport: true,
       progressCapability: PREDECESSOR_PROGRESS_CAPABILITY,
-      progress: {buildPredecessorProgressBinding, persistPredecessorProgress},
+      progress: {
+        buildPredecessorProgressBinding, persistPredecessorProgress, loadPredecessorProgress,
+      },
       retained: {required: [], outstanding: []},
       plan: () => ({tests: [{path: 'test/a.test.js'}], runLiveE2e: false, refusals: []}),
       planTestPaths: (p) => p.tests.map((e) => e.path),
@@ -858,12 +876,15 @@ test('Step 3 Stage 1 adversarial regressions (Findings 1-6): retry eligibility, 
   assert.equal(gcExec.deadlineDrained, true);
   if (fs.existsSync(gcPidFile)) {
     const gcPid = Number(fs.readFileSync(gcPidFile, UTF8).trim());
-    let alive = false;
-    try {
-      process.kill(gcPid, 0);
-      alive = true;
-    } catch {
-      alive = false;
+    let alive = true;
+    const reapDeadline = Date.now() + 1000;
+    while (alive && Date.now() < reapDeadline) {
+      try {
+        process.kill(gcPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      } catch {
+        alive = false;
+      }
     }
     assert.equal(alive, false, 'grandchild ignoring SIGTERM must be SIGKILLed with process group');
   }

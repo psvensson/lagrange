@@ -107,6 +107,7 @@ const VALIDATOR_CLOSURE_PATHS = Object.freeze([
   'scripts/checks/changed-paths.js',
   'scripts/checks/proof-machinery.js',
   'scripts/checks/proof-machinery-execution-closure.js',
+  'scripts/checks/proof-machinery-recovery.js',
   'scripts/checks/push-gate-change-proof.js',
   'scripts/checks/push-gate-effective-plan.js',
   'scripts/checks/change-selection-constants.js',

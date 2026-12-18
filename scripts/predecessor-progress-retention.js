@@ -248,12 +248,19 @@ function summarizeRunProgress(runs, planned, binding, {root = process.cwd()} = {
   );
   const settledSet = new Set([...state.completedSet, ...state.failedMap.keys()]);
   const unsettledFiles = arraySort(arrayFilter(planned, (file) => !settledSet.has(file)));
+  const retryCounts = {...state.extraAttemptsByFile};
+  arrayMap(completedFiles, (file) => {
+    const priorFails = state.failedAttemptCount[file] ?? 0;
+    if (priorFails > 0) {
+      retryCounts[file] = mathMax(retryCounts[file] ?? 0, priorFails);
+    }
+  });
   return {
     checkoutMismatch,
     completedFiles,
     failedFiles,
     unsettledFiles,
-    retryCounts: state.extraAttemptsByFile,
+    retryCounts,
   };
 }
 

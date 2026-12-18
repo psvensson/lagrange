@@ -297,6 +297,7 @@ test('C (Finding 3): a kill mid-retry preserves completed retry attempts and blo
   const env = {...gitProcessEnvironment(), [EXECUTION_SECTIONS_ENV]: sections,
     [RETRY_FAILED_ONCE_ENV]: RETRY_FAILED_ONCE_ENABLED};
   delete env.NODE_TEST_CONTEXT;
+  delete env.LAGRANGE_RETRY_LEDGER_FILE;
   const child = spawn(process.execPath, [RUNNER, '--jobs=1', ...CONE_FILES], {
     cwd: fixture.root, stdio: 'ignore', env,
   });

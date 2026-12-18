@@ -39,6 +39,7 @@ import {describeCheckout} from '../test-execution-report.js';
 import {
   EFFECTIVE_PLAN_SCHEMA,
   EXECUTION_ROUTE,
+  PREDECESSOR_PROGRESS_CONSUME_ENABLED,
 } from '../predecessor-progress-constants.js';
 
 export {EFFECTIVE_PLAN_SCHEMA, EXECUTION_ROUTE};
@@ -480,6 +481,8 @@ export function buildEffectivePushProofPlan({
       active: predecessorState.active,
       base: predecessorState.base,
       supportsProgressPersistence: predecessorState.supportsProgressPersistence,
+      progressConsumptionEnabled:
+        PREDECESSOR_PROGRESS_CONSUME_ENABLED && predecessorState.supportsProgressPersistence,
       placementEligible: predecessorState.placementEligible,
       placementReason: predecessorState.placementReason,
       selectedCount: predecessorState.selectedCount,

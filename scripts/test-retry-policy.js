@@ -62,6 +62,8 @@ const PROOF_INTEGRITY_PATTERNS = Object.freeze([
   /^test\/scripts\/push-gate-change-proof\.test\.js$/u,
   /^test\/scripts\/push-gate-execution-integrity\.test\.js$/u,
   /^test\/scripts\/step2-verdict-and-release-acceptance\.test\.js$/u,
+  /^test\/scripts\/step3-stage1-planner-progress-deadlines\.test\.js$/u,
+  /^test\/scripts\/step3-stage2-predecessor-recovery\.test\.js$/u,
   /^test\/scripts\/guard-test-scenario-runner\.test\.js$/u,
   /^test\/scripts\/delta-continuation-acceptance\.test\.js$/u,
   /^test\/scripts\/release-proof-identity\.test\.js$/u,

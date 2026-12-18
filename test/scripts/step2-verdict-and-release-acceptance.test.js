@@ -597,6 +597,7 @@ test('2A/2C adversarial regressions: real runner->relay immutability, forged fai
     LAGRANGE_RETRY_FAILED_ONCE: '1',
   };
   delete childEnv.NODE_TEST_CONTEXT;
+  delete childEnv[RETRY_LEDGER_ENV];
   const runResult = spawnSync(
     process.execPath,
     [path.resolve('scripts/run-test-files.js'), '--jobs=1', flakyTest, passTest],

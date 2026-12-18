@@ -460,7 +460,8 @@ function executeProof(ops) {
     candidateTests: selectedPlanTestPaths(plan), checkoutRoot: ops.checkoutRoot,
     reportRoot: ops.reportRoot, sha, write: ops.write, selected, now: ops.now,
     candidateRunLiveE2e: plan.runLiveE2e === true,
-    nonTestObligations: ops.nonTestObligations ?? {}});
+    nonTestObligations: ops.nonTestObligations ?? {},
+    progressDirectory: ops.progressDirectory ?? null});
   return {
     status: proved.status === EXIT_SUCCESS && fullCorpus ?
       reportedGateRun({checkoutRoot: ops.checkoutRoot, reportRoot: ops.reportRoot,
@@ -472,6 +473,7 @@ function executeProof(ops) {
       proved.runLiveE2e === true, tests: arrayMap(proved.tests, (file) => ({path: file}))}},
     records: false,
     progressState: proved.progressState ?? null,
+    livePhase: proved.livePhase ?? null,
   };
 }
 
@@ -519,8 +521,13 @@ export function runDecision(plan, decision, runners = {}) {
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
   if (executed.status !== EXIT_SUCCESS) return executed.status;
-  const liveE2eStatus = runDecisionLiveE2e(executed.scope.plan, ops.runLiveE2e);
-  if (executed.progressState && ops.predecessor?.progress?.updatePredecessorLivePhase) {
+  const verifiedLiveArtifacts = Object.keys(executed.livePhase?.artifactDigests ?? {}).length > 0;
+  const reuseVerifiedLive = executed.livePhase?.required === true &&
+    executed.livePhase.status === LIVE_PHASE_STATUS.PASSED && verifiedLiveArtifacts;
+  const liveE2eStatus = reuseVerifiedLive ?
+    EXIT_SUCCESS : runDecisionLiveE2e(executed.scope.plan, ops.runLiveE2e);
+  if (!reuseVerifiedLive && executed.progressState &&
+      ops.predecessor?.progress?.updatePredecessorLivePhase) {
     ops.predecessor.progress.updatePredecessorLivePhase({
       directory: executed.progressState.directory,
       bindingDigest: executed.progressState.bindingDigest,

@@ -629,6 +629,7 @@ test('runner: sections carry the checkout, assertion counts and the retry record
   const env = {...gitProcessEnvironment(), LAGRANGE_EXECUTION_REPORT: sections,
     LAGRANGE_RETRY_FAILED_ONCE: '1'};
   delete env.NODE_TEST_CONTEXT;
+  delete env.LAGRANGE_RETRY_LEDGER_FILE;
   const result = spawnSync(process.execPath, [RUNNER, REPORT_FILE_A, REPORT_FILE_B],
     {cwd: context.source, encoding: 'utf8', env});
   assert.equal(result.status, 0, 'the retry passed, so the runner exits green');
@@ -695,6 +696,26 @@ test('runner: a test file never inherits the sections file its run reports to', 
   assert.deepEqual(lines.map((line) => [line.kind, line.planned ?? line.results?.length]),
     [['start', [REPORT_FILE_A]], ['file', undefined], ['end', 1]],
     'only the proof run itself reports; the run its test spawned does not');
+});
+
+test('runner: a test file never inherits the retry ledger its run reports to', () => {
+  const context = fixture();
+  fs.mkdirSync(path.join(context.source, 'test'), {recursive: true});
+  fs.writeFileSync(path.join(context.source, REPORT_FILE_A),
+    'import {test} from \'node:test\';\nimport assert from \'node:assert\';\n' +
+    'test(\'a\', () => {\n' +
+    '  assert.equal(process.env.LAGRANGE_RETRY_LEDGER_FILE, undefined,\n' +
+    '    \'nested test must never inherit the outer runner retry ledger\');\n' +
+    '});\n');
+  git(context.source, 'add', 'test');
+  git(context.source, 'commit', '--quiet', '-m', 'retry ledger isolation test');
+  const ledger = path.join(context.root, 'outer-retry-ledger.json');
+  const env = {...gitProcessEnvironment(), LAGRANGE_RETRY_LEDGER_FILE: ledger};
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, [RUNNER, REPORT_FILE_A],
+    {cwd: context.source, encoding: 'utf8', env});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(fs.existsSync(ledger), false);
 });
 
 test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncated, missing-producer and failed-retry runs while admitting qualified-retry and clean execution', () => {

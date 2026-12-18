@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3108,
+    "ordinary": 3109,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3136,
-  "digest": "fnv1a32-aad2d86b",
+  "censusSize": 3137,
+  "digest": "fnv1a32-ee7cdf66",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2818,6 +2818,7 @@
     "test/scripts/steering-diet.test.js": "ordinary",
     "test/scripts/step2-verdict-and-release-acceptance.test.js": "ordinary",
     "test/scripts/step3-stage1-planner-progress-deadlines.test.js": "ordinary",
+    "test/scripts/step3-stage2-predecessor-recovery.test.js": "ordinary",
     "test/scripts/stop-distributed-harness-containers.test.js": "ordinary",
     "test/scripts/strict-operation-outcomes-evidence.test.js": "ordinary",
     "test/scripts/summarize-distributed-failure-report.test.js": "ordinary",

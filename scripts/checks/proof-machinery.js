@@ -41,12 +41,26 @@ import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   predecessorExecutionClosureIdentical,
 } from './proof-machinery-execution-closure.js';
+import {
+  RECOVERY_ACTION,
+  abortIfSignaled,
+  appendSectionBlocks,
+  buildCombinedExecution,
+  buildRoundEnv,
+  executeWithSignalCapture,
+  formatRoundMarker,
+  persistSettledPredecessorState,
+  readTextOrEmpty,
+  resolveLedgerDirectory,
+  resolvePriorRounds,
+  resolveRecoveryPlan,
+} from './proof-machinery-recovery.js';
 import {canonicalizeDirectoryPath} from '../entrypoint-identity.js';
 import {
-  LIVE_PHASE_STATUS,
   PREDECESSOR_PROGRESS_CAPABILITY,
   PREDECESSOR_PROGRESS_CONSUME_ENABLED,
   PREDECESSOR_PROGRESS_STAGE,
+  PREDECESSOR_RETRY_LEDGER_FILE,
 } from '../predecessor-progress-constants.js';
 
 export {PREDECESSOR_PROGRESS_CONSUME_ENABLED, PREDECESSOR_PROGRESS_STAGE};
@@ -113,9 +127,10 @@ const PROGRESS_EXPORTS = Object.freeze([
   'validatePredecessorProgress',
   'loadPredecessorProgress',
 ]);
-const LIVE_CHECK_NAME = 'movielens-3node';
-const PREDECESSOR_ROUTE = 'predecessor';
 const NO_PERSISTED_STATE = null;
+const NO_LIVE_PHASE = null;
+const EMPTY_TEXT = '';
+const ROUND_SECTIONS_SUFFIX = '.round';
 // The classified runner launches this leaf by its repository-relative path; the
 // predecessor's leaf runs instead of the candidate's.
 const LEAF_RUNNER = 'scripts/run-test-files.js';
@@ -125,9 +140,6 @@ const REQUIRED_EXPORTS = Object.freeze([
   [MODULE.RUNNER, 'runClassifiedTestFiles'],
   ...arrayMap(REPORT_EXPORTS, (name) => [MODULE.REPORT, name]),
 ]);
-const REPORT_PRODUCER = Object.freeze({kind: 'push-gate-predecessor', idPrefix: 'pid-'});
-const REPORT_LABEL = 'predecessor';
-const DEFAULT_TEST_OBLIGATION = 'test-execution';
 const PROBLEM = Object.freeze({
   NO_BASE: 'a range that changes the proof machinery is proved under its predecessor, ' +
     'and this range has no base to take it from',
@@ -149,6 +161,12 @@ const TEXT = Object.freeze({
   PLACED_ACTIVE: 'predecessor placement active: execution closure identical to',
   PLACED_LOCAL_CLOSURE: 'predecessor execution closure changed; staying local',
   PLACED_LOCAL_CHECKOUT: 'predecessor placement refused; staying local',
+  PROGRESS_REFUSED: 'predecessor progress not reused; running full union:',
+  PROGRESS_RESUMING: 'resuming predecessor progress:',
+  PROGRESS_REUSED_COMPLETE: 'reusing validated complete predecessor test progress:',
+  PROGRESS_BLOCKED_WORKER: 'refusing predecessor recovery: unresolved active worker must close first',
+  PROGRESS_BLOCKED_FAILURE: 'predecessor progress preserved blocking failure:',
+  PROGRESS_BLOCKED_BUDGET: 'predecessor progress retry budget exhausted; refusing automatic retry',
 });
 
 export {proofMachineryChanges};
@@ -236,16 +254,18 @@ function predecessorLeaf(directory) {
   const leaf = canonicalizeDirectoryPath(path.join(directory, LEAF_RUNNER));
   return (command, args, options) => {
     if (args[0] !== LEAF_RUNNER) throw new Error(`${PROBLEM.UNEXPECTED_LEAF} ${args[0]}`);
-    return spawnSync(command, [leaf, ...args.slice(1)], {...options, stdio: [...RUNNER_STDIO]});
+    return abortIfSignaled(
+      spawnSync(command, [leaf, ...args.slice(1)], {...options, stdio: [...RUNNER_STDIO]}),
+    );
   };
 }
 
 function runPlacedRunner(files, {root, env}) {
   const canonicalRoot = canonicalizeDirectoryPath(root);
-  const result = spawnSync(process.execPath, [MODULE.RUNNER, STDIN_FLAG], {
+  const result = abortIfSignaled(spawnSync(process.execPath, [MODULE.RUNNER, STDIN_FLAG], {
     cwd: canonicalRoot, env, input: arrayJoin(files, NEWLINE) + NEWLINE,
     stdio: [...PLACED_RUNNER_STDIO],
-  });
+  }));
   return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
 }
 
@@ -422,80 +442,99 @@ function executePredecessorTests(predecessor, tests, {checkoutRoot, checkout, sh
   return predecessor.runPlacedFiles(tests, {root: checkoutRoot, env});
 }
 
-function persistSettledPredecessorState({
-  predecessor, tests, checkoutRoot, checkout, sha, tree, sections, runLiveE2e,
-  nonTestObligations = {}, status, now, progressDirectory,
-}) {
-  const progress = predecessor?.progress;
-  if (!progress || !hasCleanCandidateCheckout(checkout, sha, tree)) return NO_PERSISTED_STATE;
-  const retained = predecessor?.retained?.required ?? [];
-  const liveChecks = runLiveE2e ? [LIVE_CHECK_NAME] : [];
-  const {binding, bindingDigest} = progress.buildPredecessorProgressBinding({
-    checkoutRoot,
-    baseSha: predecessor.base,
-    candidateSha: sha,
-    candidateTree: tree,
-    planned: tests,
-    retained,
-    liveChecks,
-    route: PREDECESSOR_ROUTE,
-  });
-  const persisted = progress.persistPredecessorProgress({
-    checkoutRoot,
-    sectionsFile: sections,
-    binding,
-    bindingDigest,
-    planned: tests,
-    retained,
-    nonTestObligations,
-    livePhase: {
-      required: runLiveE2e === true,
-      status: runLiveE2e === true ? LIVE_PHASE_STATUS.PENDING : LIVE_PHASE_STATUS.NOT_REQUIRED,
-    },
-    activeWorkers: [],
-    incomplete: status !== EXIT_SUCCESS,
-    terminationReason: status === EXIT_SUCCESS ? null : `exit-${status}`,
-    now: typeof now === 'function' ? now() : Date.now(),
-    directory: progressDirectory ?? null,
-  });
-  return persisted.ok ? {directory: persisted.directory, bindingDigest} : NO_PERSISTED_STATE;
-}
-
-// The predecessor's runner executes `tests` once; its report owner writes and
-// validates the report. The problems that refuse admission, none when admitted.
+// The predecessor's runner executes `tests` (or only validated remaining files on
+// same-candidate Stage 2 recovery); its report owner writes and validates the report.
 function executeAndAdmit(predecessor, tests, {
   checkoutRoot, reportRoot, sha, say, runLiveE2e = false, nonTestObligations = {},
-  now, progressDirectory = null,
+  now, progressDirectory = null, env = process.env,
 }) {
   const {report} = predecessor;
-  const sections = report.openExecutionSections(
-    path.resolve(reportRoot, report.EXECUTION_SECTIONS_PATH));
+  const nowMs = typeof now === 'function' ? now() : Date.now();
   const checkout = report.describeCheckout(checkoutRoot);
   const tree = treeOf(checkoutRoot, sha);
-  const env = {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections};
-  const status = executePredecessorTests(predecessor, tests,
-    {checkoutRoot, checkout, sha, tree, env, say});
-  const persisted = persistSettledPredecessorState({
-    predecessor, tests, checkoutRoot, checkout, sha, tree, sections,
-    runLiveE2e, nonTestObligations, status, now, progressDirectory,
+  const checkoutClean = hasCleanCandidateCheckout(checkout, sha, tree);
+  const recovery = resolveRecoveryPlan({
+    predecessor, tests, checkout, checkoutRoot, checkoutClean, sha, tree, runLiveE2e,
+    nowMs, progressDirectory, env, say, text: TEXT,
   });
-  const runs = report.readExecutionRuns(sections);
-  const execution = report.buildExecutionReport({
-    candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
-    producer: {kind: REPORT_PRODUCER.kind, id: `${REPORT_PRODUCER.idPrefix}${process.pid}`},
-    commands: [{
-      label: REPORT_LABEL, argv: process.argv, exitStatus: status,
-      obligation: report.TEST_EXECUTION_OBLIGATION ?? DEFAULT_TEST_OBLIGATION,
-      runs: arrayMap(runs, (run) => run.runId),
-    }],
-    planned: tests,
-    runs,
+  if (recovery.action === RECOVERY_ACTION.BLOCK) {
+    return {
+      problems: [{code: recovery.reason, detail: recovery.reason}],
+      persisted: recovery.loaded ?
+        {directory: recovery.loaded.directory, bindingDigest: recovery.bindingInfo?.bindingDigest} :
+        NO_PERSISTED_STATE,
+      livePhase: recovery.loaded?.livePhase ?? NO_LIVE_PHASE,
+    };
+  }
+  const combinedSections = report.openExecutionSections(
+    path.resolve(reportRoot, report.EXECUTION_SECTIONS_PATH));
+  const priorText = recovery.loaded ? readTextOrEmpty(recovery.loaded.sectionsPath) : EMPTY_TEXT;
+  const priorRounds = recovery.loaded ?
+    resolvePriorRounds(recovery.loaded.priorRuns, priorText) : [];
+  let status = EXIT_SUCCESS;
+  let interruptedSignal = null;
+  let rounds = priorRounds;
+
+  if (recovery.action === RECOVERY_ACTION.REUSE_COMPLETE) {
+    appendSectionBlocks(combinedSections, [priorText]);
+  } else {
+    const isResume = recovery.action === RECOVERY_ACTION.RESUME && priorRounds.length > 0;
+    const filesToRun = isResume ? recovery.filesToRun : tests;
+    const roundSections = report.openExecutionSections(`${combinedSections}${ROUND_SECTIONS_SUFFIX}`);
+    const ledgerDir = resolveLedgerDirectory({
+      progressDirectory, loaded: recovery.loaded, predecessor, checkoutRoot,
+      sha, bindingInfo: recovery.bindingInfo, reportRoot,
+    });
+    if (!isResume && ledgerDir) {
+      fs.rmSync(path.join(ledgerDir, PREDECESSOR_RETRY_LEDGER_FILE), {force: true});
+    }
+    const runEnv = buildRoundEnv({
+      baseEnv: env, sectionsPath: roundSections, report, isResume, ledgerDir,
+    });
+    try {
+      const ran = executeWithSignalCapture(() => executePredecessorTests(
+        predecessor, filesToRun, {checkoutRoot, checkout, sha, tree, env: runEnv, say},
+      ));
+      status = ran.status;
+      interruptedSignal = ran.interruptedSignal;
+      const newRuns = report.readExecutionRuns(roundSections);
+      const newRunIds = arrayMap(newRuns, (run) => run.runId);
+      const roundMarker = formatRoundMarker(priorRounds.length, newRunIds, status);
+      appendSectionBlocks(
+        combinedSections, [priorText, readTextOrEmpty(roundSections), roundMarker],
+      );
+      rounds = newRunIds.length > 0 ?
+        [...priorRounds, {roundIndex: priorRounds.length, runIds: newRunIds, exitStatus: status}] :
+        priorRounds;
+    } finally {
+      fs.rmSync(roundSections, {force: true});
+    }
+  }
+
+  const persisted = recovery.action === RECOVERY_ACTION.REUSE_COMPLETE ?
+    {directory: recovery.loaded.directory, bindingDigest: recovery.bindingInfo.bindingDigest} :
+    persistSettledPredecessorState({
+      predecessor, tests, checkoutRoot, checkoutClean, sha, tree, sections: combinedSections,
+      runLiveE2e, nonTestObligations, status, nowMs, progressDirectory,
+      bindingInfo: recovery.bindingInfo, env,
+      terminationReason: interruptedSignal ? `signal-${interruptedSignal}` : null,
+      preservedLivePhase: recovery.loaded?.livePhase ?? null,
+    });
+  const allRuns = report.readExecutionRuns(combinedSections);
+  const execution = buildCombinedExecution({
+    report, checkout, tests, allRuns, rounds, priorSectionsText: priorText, sha, status,
   });
   report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
-  const problems = report.executionReportProblems(execution, {sha,
-    tree, retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
-    requiredFiles: tests, allowPlacement: true}).problems;
-  return {problems, persisted};
+  const problems = report.executionReportProblems(execution, {
+    sha, tree, retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
+    requiredFiles: tests, allowPlacement: true, root: checkoutRoot,
+  }).problems;
+  return {
+    problems,
+    persisted,
+    livePhase: recovery.loaded?.livePhase ?? NO_LIVE_PHASE,
+    ...(interruptedSignal ? {interruptedSignal} : {}),
+  };
 }
 
 /**
@@ -529,7 +568,8 @@ export function selectPredecessorProof({predecessor, candidateTests}) {
  */
 export function provePredecessor({predecessor, candidateTests, checkoutRoot, reportRoot,
   sha, write = (line) => process.stdout.write(line), selected = null, now = Date.now,
-  candidateRunLiveE2e = false, nonTestObligations = {}, progressDirectory = null}) {
+  candidateRunLiveE2e = false, nonTestObligations = {}, progressDirectory = null,
+  env = process.env}) {
   const say = (line) => write(`${LOG_PREFIX} ${line}${NEWLINE}`);
   const resolved = selected ?? selectPredecessorProof({predecessor, candidateTests});
   if (!resolved.ready) {
@@ -540,10 +580,10 @@ export function provePredecessor({predecessor, candidateTests, checkoutRoot, rep
   const effectiveLive = candidateRunLiveE2e === true || runLiveE2e === true;
   say(`${TEXT.PLAN} ${predecessor.base}: ${tests.length} ${TEXT.UNION} ${ownCount}, ` +
     `${retainedCount} ${TEXT.RETAINED}`);
-  const {problems, persisted} = executeAndAdmit(
+  const {problems, persisted, livePhase, interruptedSignal} = executeAndAdmit(
     predecessor, tests, {
       checkoutRoot, reportRoot, sha, say, runLiveE2e: effectiveLive,
-      nonTestObligations, now, progressDirectory,
+      nonTestObligations, now, progressDirectory, env,
     },
   );
   for (const found of problems) say(`${PROBLEM.NOT_ADMITTED} ${found.code} ${found.detail}`);
@@ -553,6 +593,8 @@ export function provePredecessor({predecessor, candidateTests, checkoutRoot, rep
     tests,
     runLiveE2e,
     ...(persisted ? {progressState: persisted} : {}),
+    ...(livePhase ? {livePhase} : {}),
+    ...(interruptedSignal ? {interruptedSignal} : {}),
   };
 }
 
