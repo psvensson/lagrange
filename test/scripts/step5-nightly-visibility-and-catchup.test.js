@@ -17,17 +17,18 @@ import {
   readNightlyConvergenceProbes, recordNightlyConvergenceProbes,
 } from '../../scripts/lab/nightly-execution.js';
 import {
-  planNightlyCatchUp, runNightlyCatchUp,
+  planNightlyCatchUp, runNightlyCatchUp, runNightlyCatchUpCli, runNightlyControllerCatchUp,
 } from '../../scripts/lab/nightly-catchup.js';
 import {
   classifyNightlyObservationExecution, retryNightlyDelivery,
 } from '../../scripts/solve/nightly-admission-status.js';
 import {
   CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CATCHUP_DECISION, NIGHTLY_CATCHUP_REASON,
-  NIGHTLY_COVERAGE_STATUS_SCHEMA, NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DELIVERY_RETRY_SCHEMA,
-  NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION, NIGHTLY_FRESHNESS_STATE,
-  NIGHTLY_INVESTIGATION_REASON, NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PROOF_OUTCOME_CLEAN,
-  NIGHTLY_SUMMARY_SCHEMA, NIGHTLY_WARNING_REASON, NIGHTLY_WITNESS_STATE,
+  NIGHTLY_CITATION_STATUS, NIGHTLY_COVERAGE_STATUS_SCHEMA, NIGHTLY_DELIVERY_DISPOSITION,
+  NIGHTLY_DELIVERY_RETRY_SCHEMA, NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION,
+  NIGHTLY_FRESHNESS_STATE, NIGHTLY_INVESTIGATION_REASON, NIGHTLY_OUTSTANDING_CHANGES_REASON,
+  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_SUMMARY_SCHEMA,
+  NIGHTLY_WARNING_REASON, NIGHTLY_WITNESS_STATE,
 } from '../../scripts/solve/nightly-coverage-constants.js';
 import {
   loadCanonicalConvergenceProbes, summarizeOutstandingChanges, summarizeProofFreshness,
@@ -37,6 +38,7 @@ import {
 } from '../../scripts/solve/nightly-coverage-summary.js';
 import {
   expectedStockholmDates, formatNightlyCoverageStatus, readNightlyCoverageStatus,
+  runNightlyCoverageStatusCli,
 } from '../../scripts/solve/nightly-coverage-status.js';
 import {
   publishNightlyEvidence, readNightlyDeliveryState, recordNightlyDeliveryState,
@@ -1288,4 +1290,198 @@ test('finding 6 & 9: date traversal refused before fs access, untrusted approval
       }],
     });
     assert.doesNotMatch(savedProbes.probes[0].reason, /super-secret-reason-token/u);
+  });
+
+const V045_CORPUS_TAG_OID = '7f8614946d4959332619aad627c844cda8b2d371';
+const V045_RELEASE_TAG_OID = '888eb892';
+const V045_SUBJECT_SHA = '9e176795ea91807c12f60d754b3c494dcbb94485';
+
+function seedRealV045TagIntoRepo(repo, oid, refName) {
+  const raw = execGit(['-C', REPO_ROOT, 'cat-file', 'tag', oid], {encoding: 'utf8'});
+  const writtenOid = execGit(['-C', repo, 'hash-object', '-t', 'tag', '-w', '--stdin'], {
+    input: raw, encoding: 'utf8',
+  }).trim();
+  execGit(['-C', repo, 'update-ref', refName, writtenOid]);
+  return writtenOid;
+}
+
+test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean proof and incomplete citations fail closed',
+  (t) => {
+    const fx = makeFixture(t);
+    const now = new Date('2026-12-18T06:00:00.000Z');
+    const repo = path.join(fx.root, 'v045-citations');
+    fs.mkdirSync(repo);
+    execGit(['init', '-q', '-b', 'main', repo]);
+    const cleanSha = commitInRepo(repo, 'src/clean.js', 'export const ok = 1;\n',
+      '2026-12-14T00:00:00Z', 'earlier clean commit');
+    const corpusOid = seedRealV045TagIntoRepo(
+      repo, V045_CORPUS_TAG_OID, `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${V045_SUBJECT_SHA}`,
+    );
+    seedRealV045TagIntoRepo(
+      repo, V045_RELEASE_TAG_OID, `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${V045_SUBJECT_SHA}`,
+    );
+    assert.equal(corpusOid, V045_CORPUS_TAG_OID);
+
+    // Real v0.4.5 pair alone: lastCleanProof MUST stay unknown/null while lastQualifiedProof advances.
+    const v045Only = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
+    assert.equal(v045Only.lastCleanProofSha, null);
+    assert.equal(v045Only.lastCleanProofAgeHours, null);
+    assert.equal(v045Only.lastCleanProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(v045Only.lastQualifiedProofSha, V045_SUBJECT_SHA);
+    assert.equal(v045Only.lastQualifiedProofAt, '2026-12-15T01:31:17.887Z');
+    assert.equal(v045Only.citationStatus, NIGHTLY_CITATION_STATUS.VERIFIED);
+    assert.deepEqual(v045Only.incompleteCitations, []);
+
+    // With an earlier truly clean proof, v0.4.5 still NEVER advances lastCleanProof.
+    writeCanonicalProofTag(repo, {
+      proofId: PROOF.CORPUS_FULL,
+      sha: cleanSha,
+      receipt: buildReceipt({
+        proofId: PROOF.CORPUS_FULL, sha: cleanSha, completedAt: '2026-12-14T06:00:00.000Z',
+      }),
+    });
+    const withEarlierClean = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
+    assert.equal(withEarlierClean.lastCleanProofSha, cleanSha);
+    assert.equal(withEarlierClean.lastCleanProofAgeHours, 96);
+    assert.equal(withEarlierClean.lastQualifiedProofSha, V045_SUBJECT_SHA);
+
+    // Incomplete citation history (v0.4.5 release tag without its cited corpus tag): never advances clean!
+    const incompleteRepo = path.join(fx.root, 'v045-missing-citation');
+    fs.mkdirSync(incompleteRepo);
+    execGit(['init', '-q', '-b', 'main', incompleteRepo]);
+    seedRealV045TagIntoRepo(
+      incompleteRepo, V045_RELEASE_TAG_OID,
+      `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${V045_SUBJECT_SHA}`,
+    );
+    const incomplete = summarizeProofFreshness({
+      now, repoRoot: incompleteRepo, readGitProofs: true,
+    });
+    assert.equal(incomplete.lastCleanProofSha, null);
+    assert.equal(incomplete.lastCleanProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(incomplete.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(incomplete.incompleteCitations.length, 1);
+    assert.equal(incomplete.incompleteCitations[0].reason, 'cited-proof-unavailable');
+
+    // Unknown / unreadable Git proof history never fabricates a clean proof timestamp.
+    const unreadable = summarizeProofFreshness({
+      now, repoRoot: repo, readGitProofs: true, git: () => ({status: 128, stdout: ''}),
+    });
+    assert.equal(unreadable.lastCleanProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(unreadable.citationStatus, NIGHTLY_CITATION_STATUS.UNKNOWN);
+  });
+
+test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs and distinguishes unknown from no-changes',
+  (t) => {
+    if (process.platform !== 'linux') return;
+    const fx = makeFixture(t);
+    const now = new Date('2026-12-18T12:00:00.000Z');
+    const probeShard = fs.readFileSync(
+      path.join(REPO_ROOT, 'test/shards/convergence-probes.txt'), 'utf8',
+    );
+    const repo = path.join(fx.root, 'cli-defaults-repo');
+    fs.mkdirSync(repo);
+    execGit(['init', '-q', '-b', 'main', repo]);
+    const baseSha = commitInRepo(repo, 'test/shards/convergence-probes.txt', probeShard,
+      '2026-12-16T00:00:00Z', 'base');
+    const cliArgs = [
+      '--repo', repo, '--lookback', '2',
+      '--admissions', fx.admissions, '--observations', fx.observations, '--custody', fx.custody,
+    ];
+    const uidOverrides = {
+      now, admissionUid: fx.uid, observerUid: fx.uid, evidenceUid: fx.uid,
+    };
+
+    // No proof tags yet: state=unknown, hasBehavioralChanges=null (NOT false!), earlyWarning NOT suppressed.
+    const noProofs = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
+    assert.equal(noProofs.report.outstandingChanges.state, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(noProofs.report.outstandingChanges.hasBehavioralChanges, null);
+    assert.equal(noProofs.report.outstandingChanges.reason,
+      NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_BASE_PROOF);
+    assert.equal(noProofs.report.earlyWarning, true);
+    assert.equal(noProofs.report.earlyWarningReason,
+      NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY);
+    assert.match(noProofs.output, /outstandingChanges=unknown\(missing-base-proof-sha\)/u);
+
+    // Add clean proof at HEAD: CLI resolves HEAD + Git proof by default -> known, hasBehavioralChanges=false.
+    writeCanonicalProofTag(repo, {
+      proofId: PROOF.CORPUS_FULL,
+      sha: baseSha,
+      receipt: buildReceipt({
+        proofId: PROOF.CORPUS_FULL, sha: baseSha, completedAt: '2026-12-18T06:00:00.000Z',
+      }),
+    });
+    const atCleanHead = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
+    assert.equal(atCleanHead.report.outstandingChanges.state, NIGHTLY_FRESHNESS_STATE.KNOWN);
+    assert.equal(atCleanHead.report.outstandingChanges.hasBehavioralChanges, false);
+    assert.equal(atCleanHead.report.earlyWarning, false);
+    assert.equal(atCleanHead.report.proofFreshness.lastCleanProofSha, baseSha);
+    assert.match(atCleanHead.output, /outstandingChanges=known\(behavioral=false,paths=0\)/u);
+
+    // Behavioral commit >24h old triggers 24h warning; 2 missed closed nights keep investigation escalation.
+    commitInRepo(repo, 'src/engine.js', 'export const v = 2;\n',
+      '2026-12-17T06:00:00Z', 'behavioral change >24h');
+    const staleCli = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
+    assert.equal(staleCli.report.outstandingChanges.hasBehavioralChanges, true);
+    assert.equal(staleCli.report.earlyWarning, true);
+    assert.equal(staleCli.report.earlyWarningReason,
+      NIGHTLY_WARNING_REASON.BEHAVIORAL_UNVERIFIED_24H);
+    assert.equal(staleCli.report.investigationRequired, true);
+  });
+
+test('item 4.3: controller-wired catch-up entrypoint handles window wake, double invocation, cutoff refusal, and slept-through midnight',
+  async (t) => {
+    if (process.platform !== 'linux') return;
+    const fx = makeFixture(t);
+    const workers = makeFleet();
+    const states = healthyStates(workers);
+    const dispatched = [];
+    const baseOpts = {
+      directory: fx.admissions, observationsDirectory: fx.observations, lockDirectory: fx.locks,
+      approval: fx.approval, ownerUid: fx.uid, approvalUid: fx.uid, observerUid: fx.uid,
+      mainSha: () => SHA_A, readWorkers: () => workers, workerStates: states,
+      dispatch: async ({admission}) => {
+        dispatched.push({date: admission.date, sha: admission.sha});
+      },
+    };
+
+    // 1. Wake inside approved window (00:05 Stockholm on 2026-12-18) admits & dispatches once.
+    const wake = await runNightlyControllerCatchUp({
+      ...baseOpts, now: () => new Date('2026-12-17T23:05:00.000Z'),
+    });
+    assert.equal(wake.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
+    assert.equal(wake.admitted, true);
+    assert.equal(wake.executed, true);
+    assert.deepEqual(dispatched, [{date: '2026-12-18', sha: SHA_A}]);
+
+    // 2. Double invocation via CLI in the same window prevents duplicate admission & dispatch.
+    const dup = await runNightlyCatchUpCli(
+      ['--json', '--admissions', fx.admissions, '--observations', fx.observations,
+        '--locks', fx.locks, '--approval', fx.approval],
+      {...baseOpts, now: () => new Date('2026-12-18T00:30:00.000Z')},
+    );
+    assert.equal(dup.exitCode, 0);
+    assert.equal(dup.result.decision, NIGHTLY_CATCHUP_DECISION.VALID_REUSE);
+    assert.equal(dup.result.reason, NIGHTLY_CATCHUP_REASON.ALREADY_ADMITTED);
+    assert.equal(dup.result.duplicatePrevented, true);
+    assert.equal(dispatched.length, 1);
+
+    // 3. Refusal after 06:00 Stockholm cutoff on next day: exit 1, zero admissions, zero dispatches.
+    const afterCutoff = await runNightlyCatchUpCli([], {
+      ...baseOpts, now: () => new Date('2026-12-19T05:05:00.000Z'),
+    });
+    assert.equal(afterCutoff.exitCode, 1);
+    assert.equal(afterCutoff.result.decision, NIGHTLY_CATCHUP_DECISION.REFUSED);
+    assert.equal(afterCutoff.result.reason, NIGHTLY_CATCHUP_REASON.WINDOW_CLOSED);
+    assert.equal(fs.existsSync(path.join(fx.admissions, '2026-12-19.json')), false);
+    assert.equal(dispatched.length, 1);
+
+    // 4. Slept-through midnight (wakes 03:30 Stockholm on 2026-12-20): admits & dispatches once.
+    const slept = await runNightlyControllerCatchUp({
+      ...baseOpts, now: () => new Date('2026-12-20T02:30:00.000Z'),
+    });
+    assert.equal(slept.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
+    assert.equal(slept.reason, NIGHTLY_CATCHUP_REASON.SLEPT_THROUGH_MIDNIGHT);
+    assert.equal(slept.admitted, true);
+    assert.equal(dispatched.length, 2);
+    assert.deepEqual(dispatched[1], {date: '2026-12-20', sha: SHA_A});
   });

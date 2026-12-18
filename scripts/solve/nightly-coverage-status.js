@@ -24,14 +24,14 @@ import {NIGHTLY_OBSERVATIONS_DIRECTORY} from '../nightly-lab-observation.js';
 import {
   NIGHTLY_COVERAGE_STATUS_SCHEMA, NIGHTLY_DEFAULT_LOOKBACK_NIGHTS, NIGHTLY_DELIVERY_DISPOSITION,
   NIGHTLY_DISPOSITION, NIGHTLY_EARLY_WARNING_HOURS, NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
-  NIGHTLY_INVESTIGATION_MISSED_NIGHTS, NIGHTLY_INVESTIGATION_REASON,
+  NIGHTLY_FRESHNESS_STATE, NIGHTLY_INVESTIGATION_MISSED_NIGHTS, NIGHTLY_INVESTIGATION_REASON,
   NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_WARNING_REASON, NIGHTLY_WINDOW_CLOSE_HOUR,
 } from './nightly-coverage-constants.js';
 import {
   buildNightlySummary, formatNightlySummary,
 } from './nightly-coverage-summary.js';
 import {
-  summarizeOutstandingChanges, summarizeProofFreshness,
+  resolveGitHeadSha, summarizeOutstandingChanges, summarizeProofFreshness,
 } from './nightly-proof-freshness.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -57,6 +57,8 @@ const FLAG_LOOKBACK = '--lookback';
 const FLAG_ADMISSIONS = '--admissions';
 const FLAG_OBSERVATIONS = '--observations';
 const FLAG_CUSTODY = '--custody';
+const FLAG_REPO = '--repo';
+const FLAG_HEAD = '--head';
 const JSON_INDENT = 2;
 const NO_EARLY_WARNING_REASON = null;
 const EARLY_WARNING_RULES = Object.freeze([
@@ -197,16 +199,21 @@ function trailingUnverifiedStreak(nights, stockholmToday, windowOpen) {
 }
 
 function evaluateEarlyWarning({outstandingChanges, proofFreshness}) {
-  if (!outstandingChanges.hasBehavioralChanges) {
-    return {earlyWarning: false, earlyWarningReason: NO_EARLY_WARNING_REASON};
+  const isUnknown = outstandingChanges.state !== NIGHTLY_FRESHNESS_STATE.KNOWN ||
+    outstandingChanges.hasBehavioralChanges === null;
+  let earlyWarningReason = NO_EARLY_WARNING_REASON;
+  if (isUnknown) {
+    earlyWarningReason = NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY;
+  } else if (outstandingChanges.hasBehavioralChanges) {
+    const changeAge = outstandingChanges.unverifiedBehavioralChangeAgeHours;
+    const proofAge = proofFreshness.lastCleanProofAgeHours;
+    const effectiveAge = changeAge !== null ? changeAge : proofAge;
+    const matched = EARLY_WARNING_RULES.find((rule) => rule.matches({effectiveAge}));
+    earlyWarningReason = matched ? matched.reason : NO_EARLY_WARNING_REASON;
   }
-  const changeAge = outstandingChanges.unverifiedBehavioralChangeAgeHours;
-  const proofAge = proofFreshness.lastCleanProofAgeHours;
-  const effectiveAge = changeAge !== null ? changeAge : proofAge;
-  const matched = EARLY_WARNING_RULES.find((rule) => rule.matches({effectiveAge}));
   return {
-    earlyWarning: Boolean(matched),
-    earlyWarningReason: matched ? matched.reason : NO_EARLY_WARNING_REASON,
+    earlyWarning: earlyWarningReason !== NO_EARLY_WARNING_REASON,
+    earlyWarningReason,
   };
 }
 
@@ -310,6 +317,13 @@ export function readNightlyCoverageStatus(options = {}) {
   };
 }
 
+function formatOutstandingChangesSummary(changes) {
+  if (!changes || changes.state !== NIGHTLY_FRESHNESS_STATE.KNOWN) {
+    return `${LABEL_UNKNOWN}(${changes?.reason ?? LABEL_UNKNOWN})`;
+  }
+  return `known(behavioral=${changes.hasBehavioralChanges},paths=${changes.behavioralPathCount})`;
+}
+
 /**
  * Format a concise human-readable coverage status report across expected nights.
  * @param {Object} report
@@ -320,11 +334,15 @@ export function formatNightlyCoverageStatus(report) {
     `${report.lastCleanProofAgeHours}h`;
   const qualifiedAge = report.lastQualifiedProofAgeHours === null ? LABEL_UNKNOWN :
     `${report.lastQualifiedProofAgeHours}h`;
+  const warningSuffix = report.earlyWarningReason ? `(${report.earlyWarningReason})` : '';
+  const changesText = formatOutstandingChangesSummary(report.outstandingChanges);
   const lines = [
     `Nightly coverage as of ${report.evaluatedAt} (Stockholm ${report.stockholmToday}, ` +
       `windowOpen=${report.windowOpen}, catchUpEligible=${report.catchUpEligible})`,
     `  proofAge: clean=${cleanAge} qualified=${qualifiedAge} ` +
-      `earlyWarning=${report.earlyWarning} investigationRequired=${report.investigationRequired} ` +
+      `outstandingChanges=${changesText} ` +
+      `earlyWarning=${report.earlyWarning}${warningSuffix} ` +
+      `investigationRequired=${report.investigationRequired} ` +
       `consecutiveUnverified=${report.consecutiveUnverifiedNights}`,
     `  missedAdmissions: ${report.missedAdmissions.join(COMMA_SPACE) || LABEL_NONE}`,
     `  unavailableStaff: ${report.unavailableStaffNights.join(COMMA_SPACE) || LABEL_NONE}`,
@@ -348,14 +366,39 @@ function parseCliArgs(argv) {
     else if (arg === FLAG_ADMISSIONS) parsed.options.admissionDirectory = argv[++index];
     else if (arg === FLAG_OBSERVATIONS) parsed.options.observationsDirectory = argv[++index];
     else if (arg === FLAG_CUSTODY) parsed.options.custodyDirectory = argv[++index];
+    else if (arg === FLAG_REPO) parsed.options.repoRoot = argv[++index];
+    else if (arg === FLAG_HEAD) parsed.options.headSha = argv[++index];
   }
   return parsed;
 }
 
-if (isDirectExecution(import.meta.url, process.argv[1])) {
-  const {json, options} = parseCliArgs(process.argv.slice(2));
-  const report = readNightlyCoverageStatus(options);
+/**
+ * Evaluate nightly coverage status with CLI defaults: verified Git proof
+ * history (`readGitProofs: true`) and canonical `HEAD` resolved from `repoRoot`.
+ * @param {string[]} [argv]
+ * @param {Object} [overrides]
+ * @return {{report: Object, output: string, json: boolean}}
+ */
+export function runNightlyCoverageStatusCli(argv = process.argv.slice(2), overrides = {}) {
+  const {json, options} = parseCliArgs(argv);
+  const repoRoot = overrides.repoRoot ?? options.repoRoot ?? REPO_ROOT;
+  const headSha = overrides.headSha !== undefined ?
+    overrides.headSha :
+    (options.headSha ?? resolveGitHeadSha({repoRoot, git: overrides.git}));
+  const readGitProofs = overrides.readGitProofs !== undefined ? overrides.readGitProofs : true;
+  const report = readNightlyCoverageStatus({
+    ...options,
+    ...overrides,
+    repoRoot,
+    readGitProofs,
+    headSha,
+  });
   const output = json ? JSON.stringify(report, null, JSON_INDENT) + NEWLINE :
     formatNightlyCoverageStatus(report);
+  return {report, output, json};
+}
+
+if (isDirectExecution(import.meta.url, process.argv[1])) {
+  const {output} = runNightlyCoverageStatusCli(process.argv.slice(2));
   process.stdout.write(output);
 }

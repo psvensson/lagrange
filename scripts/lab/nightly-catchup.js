@@ -15,7 +15,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 
+import {isDirectExecution} from '../entrypoint-identity.js';
 import {
   NIGHTLY_ADMISSIONS_DIRECTORY, assertNightlyDirectory, canonicalMainSha,
   freezeNightlyAdmission, readNightlyAdmission, readNightlyFile, stockholmDate,
@@ -24,7 +26,8 @@ import {
   NIGHTLY_EXECUTION_PHASES, NIGHTLY_INSUFFICIENT_HOSTS_REASON, NIGHTLY_OBSERVATIONS_DIRECTORY,
   NIGHTLY_UNSTAFFED_REASON, readNightlyObservation,
 } from '../nightly-lab-observation.js';
-import {nightlyDeadline} from './nightly-worker-config.js';
+import {requestNightlyDispatch} from './nightly-dispatch.js';
+import {nightlyDeadline, readNightlyWorkers} from './nightly-worker-config.js';
 import {THERMAL_STATE} from '../checks/wait-for-thermal-headroom.js';
 import {
   NIGHTLY_CATCHUP_DECISION, NIGHTLY_CATCHUP_LOCK_SUFFIX, NIGHTLY_CATCHUP_PLAN_SCHEMA,
@@ -53,6 +56,17 @@ const NEWLINE = '\n';
 const LOCK_MAX_BYTES = 512;
 const INVALID_DATE_ERROR = 'invalid-nightly-catchup-date';
 const CANONICAL_MAIN_UNAVAILABLE_MESSAGE = 'nightly-admission-canonical-main-unavailable';
+const CLI_FLAG = Object.freeze({
+  JSON: '--json',
+  ADMISSIONS: '--admissions',
+  OBSERVATIONS: '--observations',
+  LOCKS: '--locks',
+  APPROVAL: '--approval',
+  DATE: '--date',
+});
+const JSON_INDENT = 2;
+const EXIT_SUCCESS = 0;
+const EXIT_REFUSED = 1;
 const WORKER_READINESS = Object.freeze({
   ELIGIBLE: 'eligible',
   BUSY: 'busy',
@@ -640,4 +654,65 @@ export async function runNightlyCatchUp(options = {}) {
   } finally {
     releaseSingleAdmissionLock(lockPath);
   }
+}
+
+/**
+ * Controller-wired nightly catch-up entrypoint. Reads the commissioned worker
+ * inventory, enforces the approved Stockholm window and single-admission lock,
+ * freezes today's reviewed SHA once, and hands off newly admitted runs to the
+ * controller dispatch path (`requestNightlyDispatch` by default).
+ * @param {Object} [options]
+ * @return {Promise<Object>}
+ */
+export async function runNightlyControllerCatchUp(options = {}) {
+  const {
+    readWorkers = readNightlyWorkers,
+    dispatch = ({admission}) => requestNightlyDispatch(admission),
+    workers = null,
+    ...rest
+  } = options;
+  const commissionedWorkers = Array.isArray(workers) ? workers : readWorkers();
+  return runNightlyCatchUp({
+    ...rest,
+    workers: commissionedWorkers,
+    observe: async ({admission, plan, now}) => (await dispatch({admission, plan, now})) ?? null,
+  });
+}
+
+function parseCatchUpCliArgs(argv) {
+  const parsed = {json: false, options: {}};
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === CLI_FLAG.JSON) parsed.json = true;
+    else if (arg === CLI_FLAG.ADMISSIONS) parsed.options.directory = argv[++index];
+    else if (arg === CLI_FLAG.OBSERVATIONS) parsed.options.observationsDirectory = argv[++index];
+    else if (arg === CLI_FLAG.LOCKS) parsed.options.lockDirectory = argv[++index];
+    else if (arg === CLI_FLAG.APPROVAL) parsed.options.approval = argv[++index];
+    else if (arg === CLI_FLAG.DATE) parsed.options.targetDate = argv[++index];
+  }
+  return parsed;
+}
+
+/**
+ * CLI wrapper for the controller catch-up entrypoint.
+ * @param {string[]} [argv]
+ * @param {Object} [overrides]
+ * @return {Promise<{result: Object, exitCode: number, output: string}>}
+ */
+export async function runNightlyCatchUpCli(argv = process.argv.slice(2), overrides = {}) {
+  const {json, options} = parseCatchUpCliArgs(argv);
+  const result = await runNightlyControllerCatchUp({...options, ...overrides});
+  const exitCode = result.decision === NIGHTLY_CATCHUP_DECISION.REFUSED ?
+    EXIT_REFUSED : EXIT_SUCCESS;
+  const summary = `nightly catch-up ${result.date}: decision=${result.decision} ` +
+    `reason=${result.reason} admitted=${result.admitted} ` +
+    `duplicatePrevented=${result.duplicatePrevented}${NEWLINE}`;
+  const output = json ? JSON.stringify(result, null, JSON_INDENT) + NEWLINE : summary;
+  return {result, exitCode, output};
+}
+
+if (isDirectExecution(import.meta.url, process.argv[1])) {
+  const {exitCode, output} = await runNightlyCatchUpCli(process.argv.slice(2));
+  process.stdout.write(output);
+  process.exitCode = exitCode;
 }

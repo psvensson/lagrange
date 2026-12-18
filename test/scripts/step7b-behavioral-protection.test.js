@@ -17,11 +17,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
+import {SELECTION_PRECISE} from '../../scripts/checks/change-selection-constants.js';
+import {selectDailyProofPlan} from '../../scripts/checks/daily-change-selection.js';
+import {TABLES} from '../../src/constants/index.js';
 import {
   PARTITION_MAP_INCOMPLETE_REASON,
   assertCompleteTablePartitionMap,
   evaluateTablePartitionMapCompleteness,
 } from '../../src/partition/partition-routing-completeness.js';
+import {PARTITION_SERVICE_REMOTE_QUERY_METHODS} from '../../src/partition/partition-service-remote-query-methods.js';
+import {QUERY_ERROR_CODE} from '../../src/query/query-constants.js';
+import {
+  isPartitionVisibleForRouting,
+  resolveActivePartitionVersion,
+} from '../../src/query/sql-query-engine-table-routing-methods.js';
 import {
   ADMISSION_REASON,
   checkSemanticGate,
@@ -57,32 +66,84 @@ const EXPECTED_CONVERGENCE_PROBES = Object.freeze([
   'test/integration/node-join-convergence-slo.integration.test.js',
   'test/integration/user-table-metadata-fanout.integration.test.js',
 ]);
+const MEMBERSHIP_WITNESS_TEST = 'test/node/lost-joiner-write-pause-bounded.test.js';
+const MEMBERSHIP_ADMISSION_OWNERS = Object.freeze([
+  'src/partition/partition-participant-transaction-pause.js',
+  'src/partition/partition-participant-release-contract.js',
+  'src/partition/partition-service-raft-membership-administration.js',
+  'src/node/replica-handler-membership-recovery-decision.js',
+]);
 
-function checkSplitAndRoutingInvariant(evaluateCompleteness, assertComplete) {
+function checkMembershipWitnessSelected(selectPlan) {
+  for (const ownerPath of MEMBERSHIP_ADMISSION_OWNERS) {
+    const plan = selectPlan({root: REPO_ROOT, changedPaths: [ownerPath]});
+    assert.equal(plan.kind, SELECTION_PRECISE, `${ownerPath} must produce a precise daily plan`);
+    assert.ok(
+      plan.tests.some((entry) => entry.path === MEMBERSHIP_WITNESS_TEST),
+      `${ownerPath} must select promoted-leader witness ${MEMBERSHIP_WITNESS_TEST}`,
+    );
+  }
+}
+
+function makeEpochFencedService(activeVersion, partitionVersion) {
+  const rows = new Map([
+    [`${TABLES.TABLES}:accounts`, {table_id: 'accounts', active_partition_version: activeVersion}],
+    [`${TABLES.PARTITIONS}:p1`, {partition_id: 'p1', partition_version: partitionVersion}],
+  ]);
+  return {
+    tableId: 'accounts',
+    tableName: 'accounts',
+    partitionId: 'p1',
+    splitReplication: null,
+    mergeReplication: null,
+    logger: {warn() {}, info() {}},
+    systemTableCache: {get: (table, key) => rows.get(`${table}:${key}`) ?? null},
+    resolveLocalActivePartitionVersion:
+      PARTITION_SERVICE_REMOTE_QUERY_METHODS.resolveLocalActivePartitionVersion,
+    resolveEpochEvidenceGapOutcome:
+      PARTITION_SERVICE_REMOTE_QUERY_METHODS.resolveEpochEvidenceGapOutcome,
+    rejectStalePartitionEpochWrite:
+      PARTITION_SERVICE_REMOTE_QUERY_METHODS.rejectStalePartitionEpochWrite,
+  };
+}
+
+function checkSplitAndRoutingInvariant(
+  evaluateCompleteness,
+  assertComplete,
+  isVisibleForRouting,
+  rejectWriteEpoch,
+) {
   const tableInfo = {
     table_name: 'accounts',
     key_type: 'INTEGER',
     partition_count: 3,
-    catalogEpoch: 4,
+    active_partition_version: 4,
   };
   const gappedMap = [
-    {partitionId: 'p1', keyRange: {start: null, end: 100}, catalogEpoch: 4},
-    {partitionId: 'p2', keyRange: {start: 200, end: 300}, catalogEpoch: 4},
-    {partitionId: 'p3', keyRange: {start: 300, end: null}, catalogEpoch: 4},
+    {partitionId: 'p1', keyRange: {start: null, end: 100}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p2', keyRange: {start: 200, end: 300}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p3', keyRange: {start: 300, end: null}, partition_version: 4, state: 'NORMAL'},
   ];
   const overlappingMap = [
-    {partitionId: 'p1', keyRange: {start: null, end: 200}, catalogEpoch: 4},
-    {partitionId: 'p2', keyRange: {start: 150, end: 300}, catalogEpoch: 4},
-    {partitionId: 'p3', keyRange: {start: 300, end: null}, catalogEpoch: 4},
+    {partitionId: 'p1', keyRange: {start: null, end: 200}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p2', keyRange: {start: 150, end: 300}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p3', keyRange: {start: 300, end: null}, partition_version: 4, state: 'NORMAL'},
   ];
-  const staleEpochMap = [
-    {partitionId: 'p1', keyRange: {start: null, end: 100}, catalogEpoch: 3},
-    {partitionId: 'p2', keyRange: {start: 100, end: null}, catalogEpoch: 3},
+  // Separate 2-of-3 count mismatch control (distinct from pure stale-epoch rejection).
+  const countMismatchMap = [
+    {partitionId: 'p1', keyRange: {start: null, end: 100}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p2', keyRange: {start: 100, end: null}, partition_version: 4, state: 'NORMAL'},
+  ];
+  // Structurally valid, correctly sized 3-of-3 map from stale catalog epoch 3 (zero count/gap error).
+  const validCountStaleEpochMap = [
+    {partitionId: 'p1', keyRange: {start: null, end: 100}, partition_version: 3, state: 'NORMAL'},
+    {partitionId: 'p2', keyRange: {start: 100, end: 200}, partition_version: 3, state: 'NORMAL'},
+    {partitionId: 'p3', keyRange: {start: 200, end: null}, partition_version: 3, state: 'NORMAL'},
   ];
   const recoveredCutoverMap = [
-    {partitionId: 'p1', keyRange: {start: null, end: 100}, catalogEpoch: 4},
-    {partitionId: 'p2', keyRange: {start: 100, end: 200}, catalogEpoch: 4},
-    {partitionId: 'p3', keyRange: {start: 200, end: null}, catalogEpoch: 4},
+    {partitionId: 'p1', keyRange: {start: null, end: 100}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p2', keyRange: {start: 100, end: 200}, partition_version: 4, state: 'NORMAL'},
+    {partitionId: 'p3', keyRange: {start: 200, end: null}, partition_version: 4, state: 'NORMAL'},
   ];
 
   const gapResult = evaluateCompleteness(tableInfo, gappedMap);
@@ -95,20 +156,47 @@ function checkSplitAndRoutingInvariant(evaluateCompleteness, assertComplete) {
   assert.equal(overlapResult.reason, PARTITION_MAP_INCOMPLETE_REASON.RANGE_OVERLAP);
   assert.throws(() => assertComplete('accounts', tableInfo, overlappingMap));
 
-  const staleResult = evaluateCompleteness(tableInfo, staleEpochMap);
-  assert.equal(staleResult.complete, false, 'stale catalog epoch count mismatch must fail closed');
-  assert.equal(staleResult.reason, PARTITION_MAP_INCOMPLETE_REASON.PARTITION_COUNT_MISMATCH);
+  const countResult = evaluateCompleteness(tableInfo, countMismatchMap);
+  assert.equal(countResult.complete, false, '2-of-3 count mismatch must fail closed');
+  assert.equal(countResult.reason, PARTITION_MAP_INCOMPLETE_REASON.PARTITION_COUNT_MISMATCH);
 
-  // After cutover recovery, completeness succeeds and routed keys map uniquely to committed contents.
-  const recoveredResult = evaluateCompleteness(tableInfo, recoveredCutoverMap);
+  // Confirm the 3-of-3 stale-epoch map is structurally complete on its own (no count/gap defect),
+  // then prove the REAL routing-visibility and write-fence owners reject epoch 3 and accept epoch 4.
+  const completeStale = evaluateTablePartitionMapCompleteness(
+    tableInfo, validCountStaleEpochMap,
+  );
+  assert.equal(completeStale.complete, true);
+  const activeVersion = resolveActivePartitionVersion(tableInfo);
+  assert.equal(activeVersion, 4);
+  const visibleStale = validCountStaleEpochMap.filter((p) => isVisibleForRouting(p, activeVersion));
+  assert.equal(visibleStale.length, 0, 'stale-epoch partitions must not be visible for current-epoch routing');
+  const staleRoutingResult = evaluateCompleteness(tableInfo, visibleStale);
+  assert.equal(staleRoutingResult.complete, false, 'structurally valid stale-epoch map must fail closed');
+  assert.equal(staleRoutingResult.reason, PARTITION_MAP_INCOMPLETE_REASON.EMPTY_PARTITION_MAP);
+  assert.throws(() => assertComplete('accounts', tableInfo, visibleStale));
+
+  const staleWriteRefusal = rejectWriteEpoch(3, {sql: 'INSERT INTO accounts VALUES (10, 100)'});
+  assert.ok(staleWriteRefusal, 'write planned against valid-count stale epoch 3 must be rejected');
+  assert.equal(staleWriteRefusal.success, false);
+  assert.equal(staleWriteRefusal.errorCode, QUERY_ERROR_CODE.STALE_PARTITION_EPOCH);
+  assert.equal(
+    rejectWriteEpoch(4, {sql: 'INSERT INTO accounts VALUES (10, 100)'}),
+    null,
+    'write planned against current epoch 4 must succeed',
+  );
+
+  // After cutover recovery, epoch-4 partitions are visible, completeness succeeds, and keys route uniquely.
+  const visibleCurrent = recoveredCutoverMap.filter((p) => isVisibleForRouting(p, activeVersion));
+  assert.equal(visibleCurrent.length, 3);
+  const recoveredResult = evaluateCompleteness(tableInfo, visibleCurrent);
   assert.equal(recoveredResult.complete, true);
-  assert.doesNotThrow(() => assertComplete('accounts', tableInfo, recoveredCutoverMap));
+  assert.doesNotThrow(() => assertComplete('accounts', tableInfo, visibleCurrent));
   const committedByKey = new Map([
     [10, {partitionId: 'p1', balance: 100}],
     [150, {partitionId: 'p2', balance: 250}],
     [350, {partitionId: 'p3', balance: 400}],
   ]);
-  const ownerOf = (key) => recoveredCutoverMap.filter((p) => {
+  const ownerOf = (key) => visibleCurrent.filter((p) => {
     const lo = p.keyRange.start === null ? -Infinity : Number(p.keyRange.start);
     const hi = p.keyRange.end === null ? Infinity : Number(p.keyRange.end);
     return key >= lo && key < hi;
@@ -120,25 +208,52 @@ function checkSplitAndRoutingInvariant(evaluateCompleteness, assertComplete) {
   }
 }
 
-test('Invariant 1 & 2: membership witness retained and split/routing rejects gaps, overlaps, and stale epochs', () => {
-  const membershipWitness = fs.readFileSync(
-    path.join(REPO_ROOT, 'test/node/lost-joiner-write-pause-bounded.test.js'),
-    'utf8',
+test('Invariant 1 & 2: membership witness stays selected and split/routing rejects gaps, overlaps, count mismatches, and valid-count stale epochs', () => {
+  // Invariant 1: real daily selector keeps lost-joiner-write-pause-bounded selected on admission owner edits.
+  checkMembershipWitnessSelected(selectDailyProofPlan);
+  assert.throws(
+    () => checkMembershipWitnessSelected(() => ({kind: SELECTION_PRECISE, tests: []})),
+    /must select promoted-leader witness/u,
   );
-  assert.match(membershipWitness, /stale.*proof|STALE_RELEASE_PROOF/u);
-  assert.match(membershipWitness, /fresh.*proof|fresh release/u);
 
-  // Real owner satisfies the split & routing invariant.
+  // Invariant 2: real routing completeness, routing visibility, and partition-boundary epoch fence pass.
+  const service = makeEpochFencedService(4, 4);
+  const realRejectWriteEpoch = (expectedVersion, payload) =>
+    service.rejectStalePartitionEpochWrite(expectedVersion, payload);
   checkSplitAndRoutingInvariant(
     evaluateTablePartitionMapCompleteness,
     assertCompleteTablePartitionMap,
+    isPartitionVisibleForRouting,
+    realRejectWriteEpoch,
   );
 
-  // Deliberately broken variant that ignores gaps/overlaps fails the invariant check.
-  const brokenCompleteness = () => ({complete: true, reason: null});
+  // Deliberately broken completeness, broken epoch visibility, and broken write epoch fence each fail.
   assert.throws(
-    () => checkSplitAndRoutingInvariant(brokenCompleteness, () => {}),
+    () => checkSplitAndRoutingInvariant(
+      () => ({complete: true, reason: null}),
+      () => {},
+      isPartitionVisibleForRouting,
+      realRejectWriteEpoch,
+    ),
     /gap must never return a misleading complete map/u,
+  );
+  assert.throws(
+    () => checkSplitAndRoutingInvariant(
+      evaluateTablePartitionMapCompleteness,
+      assertCompleteTablePartitionMap,
+      () => true,
+      realRejectWriteEpoch,
+    ),
+    /stale-epoch partitions must not be visible/u,
+  );
+  assert.throws(
+    () => checkSplitAndRoutingInvariant(
+      evaluateTablePartitionMapCompleteness,
+      assertCompleteTablePartitionMap,
+      isPartitionVisibleForRouting,
+      () => null,
+    ),
+    /write planned against valid-count stale epoch 3 must be rejected/u,
   );
 });
 

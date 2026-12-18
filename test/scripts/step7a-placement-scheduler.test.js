@@ -72,16 +72,65 @@ test('slow host, per-lane speed, indivisible 240s file, and unknown-file uncerta
 
   // Mixed-lane batch with serial file first still runs parallel files across full worker count.
   const mixedCosts = [
-    {file: 'test/serial.test.js', ms: 30_000, jobs: 1},
-    ...Array.from({length: 8}, (_, i) => ({file: `test/par-${i}.test.js`, ms: 10_000, jobs: 4})),
+    {file: 'test/serial.test.js', ms: 30_000, jobs: 1, lane: 'exclusive'},
+    ...Array.from({length: 8}, (_, i) => ({
+      file: `test/par-${i}.test.js`, ms: 10_000, jobs: 4, lane: 'ordinary',
+    })),
   ];
   const mixedSim = simulateAssignedShards(
     [{machine: CONTROLLER, files: mixedCosts.map((c) => c.file), loadMs: 50_000}],
     new Map(mixedCosts.map((c) => [c.file, c])),
     {jobsOn, coldSetupMs: 25_000},
   );
-  assert.equal(mixedSim.actualMakespanMs, 50_000,
+  assert.equal(mixedSim.simulatedMakespanMs, 50_000,
     'serial file at index 0 must not collapse 4-worker parallel files to 1 worker');
+
+  // Concrete lane-sequential counterexamples (1 host, speed 1, same batch, 0 setup, 0 wait):
+  // 1) 240s ordinary (4 slots) + 240s bootstrap (2 slots) -> BOTH predicted and simulated = 480s.
+  const singleHost = labHost('single-host', 1.0, {cores: 12, memKiB: 16e6});
+  const unCappedJobsOn = (_machine, cost) => cost.jobs;
+  const ordBootCosts = [
+    {file: 'test/ord-240s.test.js', ms: 240_000, jobs: 4, lane: 'ordinary'},
+    {file: 'test/boot-240s.test.js', ms: 240_000, jobs: 2, lane: 'bootstrap'},
+  ];
+  assert.equal(
+    estimateShardWallMs(singleHost, ordBootCosts, {jobsOn: unCappedJobsOn, coldSetupMs: 0}),
+    480_000,
+    '240s ordinary + 240s bootstrap must predict 480s sequentially',
+  );
+  const ordBootAssigned = assignShardsBySchedule(ordBootCosts, [singleHost], {
+    fits: () => true, jobsOn: unCappedJobsOn, coldSetupMs: 0, warmSetupMs: 0,
+  });
+  assert.equal(ordBootAssigned.shards[0].loadMs, 480_000);
+  const ordBootSim = simulateAssignedShards(
+    ordBootAssigned.shards,
+    new Map(ordBootCosts.map((c) => [c.file, c])),
+    {jobsOn: unCappedJobsOn, coldSetupMs: 0, warmSetupMs: 0},
+  );
+  assert.equal(ordBootSim.predictedMakespanMs, 480_000);
+  assert.equal(ordBootSim.simulatedMakespanMs, 480_000);
+
+  // 2) 240s ordinary (4 slots) + 240s exclusive (1 slot) -> BOTH predicted and simulated = 480s.
+  const ordExclCosts = [
+    {file: 'test/ord-240s.test.js', ms: 240_000, jobs: 4, lane: 'ordinary'},
+    {file: 'test/excl-240s.test.js', ms: 240_000, jobs: 1, lane: 'exclusive'},
+  ];
+  assert.equal(
+    estimateShardWallMs(singleHost, ordExclCosts, {jobsOn: unCappedJobsOn, coldSetupMs: 0}),
+    480_000,
+    '240s ordinary + 240s exclusive must predict 480s sequentially',
+  );
+  const ordExclAssigned = assignShardsBySchedule(ordExclCosts, [singleHost], {
+    fits: () => true, jobsOn: unCappedJobsOn, coldSetupMs: 0, warmSetupMs: 0,
+  });
+  assert.equal(ordExclAssigned.shards[0].loadMs, 480_000);
+  const ordExclSim = simulateAssignedShards(
+    ordExclAssigned.shards,
+    new Map(ordExclCosts.map((c) => [c.file, c])),
+    {jobsOn: unCappedJobsOn, coldSetupMs: 0, warmSetupMs: 0},
+  );
+  assert.equal(ordExclSim.predictedMakespanMs, 480_000);
+  assert.equal(ordExclSim.simulatedMakespanMs, 480_000);
 
   // One 240s test on 4 workers cannot finish in 60s.
   const hugeCost = {file: 'test/huge-240s.test.js', ms: 240_000, jobs: 4, lane: 'ordinary'};
@@ -152,13 +201,70 @@ test('hot controller, busy lease, and incompatible hosts respect tiers and capab
     'tier-1 busy host is unused when tier-0 free hosts fit');
 });
 
-test('preflight refuses oversized native bundles (>720 KiB), stale telemetry, missing objects, and incompatible toolchain',
+test('local placement cutoff uses lane-sequential makespan rather than divided work sum',
+  async () => {
+    const files = ['test/ord-240s.test.js', 'test/boot-240s.test.js'];
+    let discovered = false;
+    let ranRemotely = false;
+    const fastPeer = labHost('peer-1', 1.0);
+    const status = await runPlacedTestFiles(files, {
+      env: {},
+      write: () => {},
+      commitAt: () => SHA,
+      checkBase: () => null,
+      // Divided sum would be 240s/4 + 240s/2 = 180s (< 300s cutoff), but true lane-sequential
+      // wall time is 480s (>= 300s cutoff) so placement MUST engage.
+      planCosts: () => [
+        {file: files[0], ms: 240_000, jobs: 4, lane: 'ordinary'},
+        {file: files[1], ms: 240_000, jobs: 2, lane: 'bootstrap'},
+      ],
+      discover: async () => {
+        discovered = true;
+        return {machines: [fastPeer]};
+      },
+      runLocal: () => 0,
+      runRemote: ({files: remoteFiles}) => {
+        ranRemotely = true;
+        return {
+          done: Promise.resolve({
+            status: 0,
+            log: remoteFiles.map((f) => `ok ${f} (1 assertions, 5ms)`).join('\n'),
+          }),
+        };
+      },
+    });
+    assert.equal(status, 0);
+    assert.equal(discovered, true, '480s lane-sequential plan must cross the 300s local cutoff');
+    assert.equal(ranRemotely, true, 'crossing cutoff must place one lane onto the ready lab host');
+  });
+
+test('preflight fails closed on missing/unknown facts and refuses oversized native bundles (>720 KiB)',
   async (t) => {
-    assert.deepEqual(preflightNativeShard({bundleBytes: 64 * 1024}), {ok: true, reasons: []});
-    assert.deepEqual(preflightNativeShard({bundleBytes: Number.NaN}), {
+    const allTrue = {
+      bundleBytes: 64 * 1024,
+      shaReachable: true,
+      nodeMajorCompatible: true,
+      hasRequiredTools: true,
+      telemetryFresh: true,
+      identityValid: true,
+    };
+    assert.deepEqual(preflightNativeShard(allTrue), {ok: true, reasons: []});
+
+    // Missing/omitted/undefined readiness facts MUST fail closed (never treated as true).
+    const omitted = preflightNativeShard({bundleBytes: 64 * 1024});
+    assert.equal(omitted.ok, false);
+    assert.deepEqual(omitted.reasons, [
+      PREFLIGHT_REASON.MISSING_OBJECTS,
+      PREFLIGHT_REASON.NODE_INCOMPATIBLE,
+      PREFLIGHT_REASON.TOOLS_MISSING,
+      PREFLIGHT_REASON.TELEMETRY_STALE,
+      PREFLIGHT_REASON.IDENTITY_INVALID,
+    ]);
+
+    assert.deepEqual(preflightNativeShard({...allTrue, bundleBytes: Number.NaN}), {
       ok: false, reasons: [PREFLIGHT_REASON.BUNDLE_TOO_LARGE],
     });
-    const oversized = preflightNativeShard({bundleBytes: NATIVE_MAX_BUNDLE_BYTES + 1});
+    const oversized = preflightNativeShard({...allTrue, bundleBytes: NATIVE_MAX_BUNDLE_BYTES + 1});
     assert.equal(oversized.ok, false);
     assert.deepEqual(oversized.reasons, [PREFLIGHT_REASON.BUNDLE_TOO_LARGE]);
 
@@ -168,6 +274,7 @@ test('preflight refuses oversized native bundles (>720 KiB), stale telemetry, mi
       nodeMajorCompatible: false,
       hasRequiredTools: false,
       telemetryFresh: false,
+      identityValid: false,
     });
     assert.equal(multiFail.ok, false);
     assert.deepEqual(multiFail.reasons, [
@@ -176,6 +283,7 @@ test('preflight refuses oversized native bundles (>720 KiB), stale telemetry, mi
       PREFLIGHT_REASON.NODE_INCOMPATIBLE,
       PREFLIGHT_REASON.TOOLS_MISSING,
       PREFLIGHT_REASON.TELEMETRY_STALE,
+      PREFLIGHT_REASON.IDENTITY_INVALID,
     ]);
 
     // Real nativeShard enforces the 720 KiB bundle limit fail-closed without calling Harnessd.
@@ -184,24 +292,45 @@ test('preflight refuses oversized native bundles (>720 KiB), stale telemetry, mi
     let remoteCalls = 0;
     const bundlePath = path.join(root, 'oversized.bundle');
     fs.writeFileSync(bundlePath, Buffer.alloc(NATIVE_MAX_BUNDLE_BYTES + 16, 0x41));
+    const fixedNow = 1_760_000_000_000;
     const machine = {
-      name: 'alpha', capability: {bootId: 'boot-1'}, factor: 1,
-      target: {host: 'alpha', endpoint: 'peer@alpha'},
-      repoPath: '/repo', speed: 1, nodeMajor: '22', avoid: [],
-    };
-    const outcome = await nativeShard({machine, files: ['test/a.test.js']}, {sha: SHA, deadlineMs: 5000}, {
-      root,
-      args: ['', '', '', '', ''],
-      bundleFor: () => bundlePath,
-      script: (list, head) => placementScript(list, true, head),
-      call: async () => {
-        remoteCalls += 1;
-        return {status: 0, log: `placement-head=${SHA}`};
+      name: 'alpha',
+      capability: {
+        bootId: 'boot-1',
+        probedAt: fixedNow - 10_000,
+        nodeVersion: 'v22.22.3',
+        thermal: 'measured',
+        repoPath: '/repo',
+        repo: {present: true, head: SHA, nodeModules: true, dependenciesCurrent: true},
+        tools: {git: true},
+        usernsAvailable: true,
       },
-    }).done;
+      readiness: {ready: true, missing: [], gaps: []},
+      requirement: {nodeMinimum: '22.12.0'},
+      factor: 1,
+      target: {host: 'alpha', endpoint: 'peer@alpha'},
+      repoPath: '/repo',
+      speed: 1,
+      nodeMajor: '22',
+      avoid: [],
+    };
+    const outcome = await nativeShard(
+      {machine, files: ['test/a.test.js']},
+      {sha: SHA, deadlineMs: 5000, now: () => fixedNow},
+      {
+        root,
+        args: ['', '', '', '', ''],
+        bundleFor: () => bundlePath,
+        script: (list, head) => placementScript(list, true, head),
+        call: async () => {
+          remoteCalls += 1;
+          return {status: 0, log: `placement-head=${SHA}`};
+        },
+      },
+    ).done;
     assert.equal(remoteCalls, 0, 'oversized delta never invokes remote Harnessd');
     assert.equal(outcome.status, 1);
-    assert.match(outcome.reason, /bundle-exceeds-native-limit/u);
+    assert.equal(outcome.reason, `Harnessd native preflight refused: ${PREFLIGHT_REASON.BUNDLE_TOO_LARGE}`);
     assert.equal(fs.existsSync(bundlePath), false, 'temporary bundle cleaned up on refusal');
   });
 
@@ -343,10 +472,10 @@ test('batch-aware scheduler beats legacy assignment on multi-batch makespan and 
       proposedShards, costByFile, {jobsOn, coldSetupMs, warmSetupMs},
     );
 
-    const legacyErr = Math.abs(legacySim.predictedMakespanMs - legacySim.actualMakespanMs);
-    const proposedErr = Math.abs(proposedSim.predictedMakespanMs - proposedSim.actualMakespanMs);
+    const legacyErr = Math.abs(legacySim.predictedMakespanMs - legacySim.simulatedMakespanMs);
+    const proposedErr = Math.abs(proposedSim.predictedMakespanMs - proposedSim.simulatedMakespanMs);
     assert.ok(proposedErr < legacyErr,
       `proposed prediction error (${proposedErr}ms) must beat legacy (${legacyErr}ms)`);
-    assert.ok(proposedSim.actualMakespanMs <= legacySim.actualMakespanMs,
-      `proposed actual makespan (${proposedSim.actualMakespanMs}ms) must not exceed legacy (${legacySim.actualMakespanMs}ms)`);
+    assert.ok(proposedSim.simulatedMakespanMs <= legacySim.simulatedMakespanMs,
+      `proposed simulated makespan (${proposedSim.simulatedMakespanMs}ms) must not exceed legacy (${legacySim.simulatedMakespanMs}ms)`);
   });

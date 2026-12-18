@@ -15,19 +15,12 @@ import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 
 import {
-  CATEGORY_OWNED,
-  REASON_RUNTIME_COVERAGE,
-  SELECTION_REFUSED,
+  CATEGORY_OWNED, REASON_RUNTIME_COVERAGE, SELECTION_REFUSED,
 } from './change-selection-constants.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
+import {loadDailySelectionUniverse, selectDailyProofPlan} from './daily-change-selection.js';
 import {
-  loadDailySelectionUniverse,
-  selectDailyProofPlan,
-} from './daily-change-selection.js';
-import {
-  contractsForChangedPath,
-  evaluateCoupledPairGuards,
-  expandContractTests,
+  contractsForChangedPath, evaluateCoupledPairGuards, expandContractTests,
 } from './impact-contract-registry.js';
 import {observersOf} from './test-subsystem-classification.js';
 import {OBSERVATION_KIND_FILE} from './test-subsystem-classification-constants.js';
@@ -35,29 +28,31 @@ import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {isTestCensusPath} from './test-primary-classification.js';
 import {
-  PRIMARY_CLASS_CONVERGENCE_PROBE,
-  PRIMARY_CLASS_PACKAGING,
+  PRIMARY_CLASS_CONVERGENCE_PROBE, PRIMARY_CLASS_PACKAGING,
 } from './test-primary-classification-constants.js';
 import {
-  estimateFileCosts,
-  lastResultsRoots,
-  planClassifiedTestFiles,
+  estimateFileCosts, lastResultsRoots, planClassifiedTestFiles,
 } from '../run-classified-test-files.js';
 import {isDirectExecution} from '../entrypoint-identity.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayMap = Function.call.bind(Array.prototype.map);
+const arraySlice = Function.call.bind(Array.prototype.slice);
 const arraySome = Function.call.bind(Array.prototype.some);
 const arraySort = Function.call.bind(Array.prototype.sort);
+const jsonParse = JSON.parse.bind(JSON);
 const jsonStringify = JSON.stringify.bind(JSON);
 const mathRound = Math.round;
+const numberParseInt = Number.parseInt;
 const objectHasOwn = Object.hasOwn;
 const objectKeys = Object.keys;
 const regExpTest = Function.call.bind(RegExp.prototype.test);
+const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringSplit = Function.call.bind(String.prototype.split);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
+const stringTrim = Function.call.bind(String.prototype.trim);
 
 const UTF8 = 'utf8';
 const NEWLINE = '\n';
@@ -85,6 +80,19 @@ const STATUS_RENAME = 'R';
 const OUT_FLAG = '--out';
 const COUNT_FLAG = '--count';
 const REF_FLAG = '--ref';
+const PUSH_RANGES_FLAG = '--push-ranges';
+const FIRST_PARENT_FLAG = '--first-parent';
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const JSON_SUFFIX = '.json';
+const PUBLISH_RECEIPTS_DIR = 'publish-receipts';
+const MAIN_REMOTE_REF = 'refs/heads/main';
+const LINEAGE_SCAN_LIMIT = '1000';
+const GIT_COMMON_DIR_ARGS = Object.freeze(['rev-parse', '--git-common-dir']);
+const GIT_CAT_COMMIT_ARGS = Object.freeze(['cat-file', '-e']);
+const GIT_COMMIT_SUFFIX = '^{commit}';
+const GIT_REV_LIST_COUNT_ARGS = Object.freeze(['rev-list', '--count']);
+const GIT_REV_LIST_LINEAGE_ARGS = Object.freeze(['rev-list', '--first-parent', '-n', LINEAGE_SCAN_LIMIT]);
+const GIT_SHOW_SUBJECT_ARGS = Object.freeze(['show', '-s', '--format=%s']);
 const GIT_DIFF_NAME_STATUS_ARGS = Object.freeze(['diff', '--name-status', '-M']);
 const GIT_LOG_FIRST_PARENT_ARGS = Object.freeze(['log', '--first-parent', '-n']);
 const GIT_LOG_FORMAT_ARG = '--format=%H %s';
@@ -92,16 +100,37 @@ const REPO_RELATIVE_UP = '../..';
 const CLOUD_TOOLS_CONTRACT = 'cloud-benchmark-provisioning-tools';
 const RUNTIME_REASON_PREFIX = `${REASON_RUNTIME_COVERAGE}:`;
 const HISTORICAL_INPUT_CAVEAT =
-  'Push ranges use true historical base..head Git diffs evaluated against the current ' +
+  'Ranges use historical base..head Git diffs projected onto the CURRENT ' +
   'sealed import graph and test census (historical import-graph files are gitignored). ' +
   'Historical paths deleted before HEAD are counted in unavailableHistoricalPaths.';
+const HISTORICAL_RECONSTRUCTION_UNAVAILABLE_REASON =
+  'historical-sealed-import-graph-not-retained-in-git';
 const SEALED_GRAPH_ERROR_PREFIX =
   'compare-change-selectors requires a valid sealed import graph: ';
 const SEALED_GRAPH_UNREADABLE = 'unreadable';
 const CLI_HEADER = 'compare-change-selectors (0 suites executed):\n';
 const EVALUATION_MODE = Object.freeze({
-  CURRENT_GRAPH_ON_HISTORICAL_DIFF: 'current-sealed-graph-over-historical-git-diff',
-  CURRENT_GRAPH_PER_SOURCE: 'current-sealed-graph-all-sources',
+  CURRENT_GRAPH_PROJECTION: 'current-sealed-graph-projection',
+  HISTORICAL_RECONSTRUCTION: 'historical-sealed-graph-reconstruction',
+});
+const RANGE_SOURCE = Object.freeze({
+  ACTUAL_PUSH_RANGES: 'actual-push-ranges',
+  FIRST_PARENT_COMMITS: 'first-parent-commits',
+});
+const RANGE_SOURCE_DETAIL = Object.freeze({
+  EXPLICIT_PUSH_RANGES: 'explicit-push-ranges',
+  LOCAL_PUBLISH_RECEIPTS: 'local-publish-receipts',
+  GIT_FIRST_PARENT_LOG: 'git-first-parent-log',
+});
+const MISSING_RANGE_REASON = Object.freeze({
+  INVALID_SHA: 'invalid-sha',
+  BASE_COMMIT_UNRESOLVABLE: 'base-commit-unresolvable',
+  HEAD_COMMIT_UNRESOLVABLE: 'head-commit-unresolvable',
+  GIT_DIFF_UNAVAILABLE: 'git-diff-unavailable',
+  INSUFFICIENT_HISTORY: 'insufficient-history',
+});
+const RECONSTRUCTION_STATUS = Object.freeze({
+  UNAVAILABLE: 'unavailable',
 });
 
 function gitLines(root, args) {
@@ -392,20 +421,166 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
   };
 }
 
-function evaluatePushRange({root, universe, baseLine, headLine, costByFile}) {
-  const headSpace = stringIndexOf(headLine, SPACE);
-  const baseSpace = stringIndexOf(baseLine, SPACE);
-  const headSha = stringSlice(headLine, 0, headSpace);
-  const baseSha = stringSlice(baseLine, 0, baseSpace);
-  const subject = stringSlice(headLine, headSpace + 1);
+function isValidFullSha(value) {
+  return typeof value === 'string' && regExpTest(FULL_SHA_PATTERN, value);
+}
+
+function gitStatusZero(root, args) {
+  const result = spawnGit(args, {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+  return result.status === EXIT_SUCCESS;
+}
+
+function gitFirstLine(root, args) {
+  const lines = gitLines(root, args);
+  return lines && lines.length > 0 ? stringTrim(lines[0]) : null;
+}
+
+function resolvePublishReceiptsDir(root, explicitDir) {
+  if (typeof explicitDir === 'string' && explicitDir.length > 0) return explicitDir;
+  const commonDir = gitFirstLine(root, GIT_COMMON_DIR_ARGS);
+  if (!commonDir) return null;
+  return path.join(path.resolve(root, commonDir), PUBLISH_RECEIPTS_DIR);
+}
+
+function readPublishReceiptCandidate(filePath) {
+  try {
+    const rec = jsonParse(fs.readFileSync(filePath, UTF8));
+    if (!rec || typeof rec !== 'object' || rec.remoteRef !== MAIN_REMOTE_REF) return null;
+    if (!isValidFullSha(rec.remoteBefore) || !isValidFullSha(rec.remoteAfter) ||
+        rec.remoteBefore === rec.remoteAfter) return null;
+    return {
+      baseSha: rec.remoteBefore, headSha: rec.remoteAfter,
+      publishedAt: typeof rec.publishedAt === 'string' ? rec.publishedAt : null,
+      label: typeof rec.head === 'string' ? stringSlice(rec.head, 0, SHORT_SHA_LEN) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function compareReceiptsDesc(left, right) {
+  const leftAt = left.publishedAt || '';
+  const rightAt = right.publishedAt || '';
+  if (rightAt !== leftAt) return rightAt < leftAt ? -1 : 1;
+  return right.headSha < left.headSha ? -1 : 1;
+}
+
+function loadLocalPublishPushRanges({root, ref, pushCount, publishReceiptsDir}) {
+  const dir = resolvePublishReceiptsDir(root, publishReceiptsDir);
+  if (!dir || !fs.existsSync(dir)) return [];
+  const lineage = new Set(gitLines(root, [...GIT_REV_LIST_LINEAGE_ARGS, ref]) || []);
+  if (lineage.size === 0) return [];
+  const candidates = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!stringEndsWith(name, JSON_SUFFIX)) continue;
+    const parsed = readPublishReceiptCandidate(path.join(dir, name));
+    if (parsed && lineage.has(parsed.headSha)) candidates.push(parsed);
+  }
+  arraySort(candidates, compareReceiptsDesc);
+  const seen = new Set();
+  const deduped = [];
+  for (let index = 0; index < candidates.length && deduped.length < pushCount; index += 1) {
+    const key = `${candidates[index].baseSha}..${candidates[index].headSha}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(candidates[index]);
+  }
+  return deduped;
+}
+
+function loadFirstParentCommitRanges({root, ref, pushCount}) {
+  const commits = gitLines(root, [
+    ...GIT_LOG_FIRST_PARENT_ARGS, String(pushCount + 1), GIT_LOG_FORMAT_ARG, ref,
+  ]) || [];
+  const ranges = [];
+  for (let index = 0; index + 1 < commits.length && ranges.length < pushCount; index += 1) {
+    const headSpace = stringIndexOf(commits[index], SPACE);
+    const baseSpace = stringIndexOf(commits[index + 1], SPACE);
+    ranges.push({
+      baseSha: stringSlice(commits[index + 1], 0, baseSpace),
+      headSha: stringSlice(commits[index], 0, headSpace),
+      subject: stringSlice(commits[index], headSpace + 1),
+      publishedAt: null, label: null,
+    });
+  }
+  return ranges;
+}
+
+function rangeSelection(rangeSource, rangeSourceDetail, requested, candidates) {
+  return {rangeSource, rangeSourceDetail, requested, candidates};
+}
+
+function resolveCandidateRanges({
+  root, ref, pushCount, pushRanges, publishReceiptsDir, useFirstParentCommits,
+}) {
+  if (Array.isArray(pushRanges)) {
+    const limit = Number.isInteger(pushCount) && pushCount > 0 ? pushCount : pushRanges.length;
+    return rangeSelection(
+      RANGE_SOURCE.ACTUAL_PUSH_RANGES, RANGE_SOURCE_DETAIL.EXPLICIT_PUSH_RANGES,
+      limit, arraySlice(pushRanges, 0, limit),
+    );
+  }
+  const effectiveCount = Number.isInteger(pushCount) && pushCount > 0 ?
+    pushCount : DEFAULT_PUSH_COUNT;
+  if (!useFirstParentCommits) {
+    const receipts = loadLocalPublishPushRanges({
+      root, ref, pushCount: effectiveCount, publishReceiptsDir,
+    });
+    if (receipts.length > 0) {
+      return rangeSelection(
+        RANGE_SOURCE.ACTUAL_PUSH_RANGES, RANGE_SOURCE_DETAIL.LOCAL_PUBLISH_RECEIPTS,
+        effectiveCount, receipts,
+      );
+    }
+  }
+  return rangeSelection(
+    RANGE_SOURCE.FIRST_PARENT_COMMITS, RANGE_SOURCE_DETAIL.GIT_FIRST_PARENT_LOG,
+    effectiveCount, loadFirstParentCommitRanges({root, ref, pushCount: effectiveCount}),
+  );
+}
+
+function missingRangeRecord(index, candidate, reason) {
+  return {
+    index,
+    baseSha: typeof candidate?.baseSha === 'string' ? candidate.baseSha : null,
+    headSha: typeof candidate?.headSha === 'string' ? candidate.headSha : null,
+    label: typeof candidate?.label === 'string' ? candidate.label : null,
+    reason,
+  };
+}
+
+function failRange(index, candidate, reason) {
+  return {ok: false, missing: missingRangeRecord(index, candidate, reason)};
+}
+
+function validateAndParseRange(root, candidate, index) {
+  const baseSha = candidate?.baseSha;
+  const headSha = candidate?.headSha;
+  if (!isValidFullSha(baseSha) || !isValidFullSha(headSha)) {
+    return failRange(index, candidate, MISSING_RANGE_REASON.INVALID_SHA);
+  }
+  if (!gitStatusZero(root, [...GIT_CAT_COMMIT_ARGS, `${baseSha}${GIT_COMMIT_SUFFIX}`])) {
+    return failRange(index, candidate, MISSING_RANGE_REASON.BASE_COMMIT_UNRESOLVABLE);
+  }
+  if (!gitStatusZero(root, [...GIT_CAT_COMMIT_ARGS, `${headSha}${GIT_COMMIT_SUFFIX}`])) {
+    return failRange(index, candidate, MISSING_RANGE_REASON.HEAD_COMMIT_UNRESOLVABLE);
+  }
   const parsed = parseRangeChanges(root, baseSha, headSha);
-  if (!parsed) return null;
+  if (!parsed) return failRange(index, candidate, MISSING_RANGE_REASON.GIT_DIFF_UNAVAILABLE);
+  const countText = gitFirstLine(root, [...GIT_REV_LIST_COUNT_ARGS, `${baseSha}..${headSha}`]);
+  const commitCount = countText !== null ? numberParseInt(countText, DECIMAL_RADIX) : null;
+  const subject = typeof candidate?.subject === 'string' && candidate.subject.length > 0 ?
+    candidate.subject : (gitFirstLine(root, [...GIT_SHOW_SUBJECT_ARGS, headSha]) || '');
+  return {ok: true, baseSha, headSha, subject, commitCount, parsed};
+}
+
+function evaluateSingleRange({root, universe, candidate, index, costByFile}) {
+  const validated = validateAndParseRange(root, candidate, index);
+  if (!validated.ok) return validated;
+  const {baseSha, headSha, subject, commitCount, parsed} = validated;
   const proposed = selectDailyProofPlan({
-    root,
-    changedPaths: parsed.changedPaths,
-    vanishedPaths: parsed.vanished,
-    baseCommit: baseSha,
-    universe,
+    root, changedPaths: parsed.changedPaths, vanishedPaths: parsed.vanished,
+    baseCommit: baseSha, universe,
   });
   const baseline = evaluateBaselineDailyPlan({
     root, changedPaths: parsed.changedPaths, vanished: parsed.vanished, universe,
@@ -415,79 +590,108 @@ function evaluatePushRange({root, universe, baseLine, headLine, costByFile}) {
   const baseMs = sumEstimatedMs([...baseline.testSet], costByFile);
   const propMs = sumEstimatedMs([...proposedSet], costByFile);
   return {
-    baseSha: stringSlice(baseSha, 0, SHORT_SHA_LEN),
-    headSha: stringSlice(headSha, 0, SHORT_SHA_LEN),
-    subject: stringSlice(subject, 0, SUBJECT_LIMIT),
-    changedCount: parsed.changedPaths.length,
-    unavailableHistoricalPaths: parsed.unavailableInCurrentTree.length,
-    baselineCount: baseline.testSet.size,
-    proposedCount: proposedSet.size,
-    addedCount: delta.added.length,
-    removedCount: delta.removed.length,
-    unchangedCount: delta.unchanged.length,
-    baselineRefused: baseline.refused,
-    refused: proposed.kind === SELECTION_REFUSED,
-    baselineLive: baseline.live,
-    proposedLive: proposed.runLiveE2e,
-    deferredBroadUtilities: proposed.deferredBroadUtilities || [],
-    observedElsewhereCount: (proposed.observedElsewhere || []).length,
-    unavailableTestsCount: (proposed.unavailableTests || []).length,
-    baselineEstimatedMs: baseMs,
-    proposedEstimatedMs: propMs,
-    addedEstimatedMs: sumEstimatedMs(delta.added, costByFile),
+    ok: true,
+    row: {
+      baseSha: stringSlice(baseSha, 0, SHORT_SHA_LEN),
+      headSha: stringSlice(headSha, 0, SHORT_SHA_LEN),
+      fullBaseSha: baseSha, fullHeadSha: headSha, commitCount,
+      publishedAt: candidate?.publishedAt ?? null, label: candidate?.label ?? null,
+      subject: stringSlice(subject, 0, SUBJECT_LIMIT),
+      changedCount: parsed.changedPaths.length,
+      unavailableHistoricalPaths: parsed.unavailableInCurrentTree.length,
+      baselineCount: baseline.testSet.size, proposedCount: proposedSet.size,
+      addedCount: delta.added.length, removedCount: delta.removed.length,
+      unchangedCount: delta.unchanged.length,
+      baselineRefused: baseline.refused, refused: proposed.kind === SELECTION_REFUSED,
+      baselineLive: baseline.live, proposedLive: proposed.runLiveE2e,
+      deferredBroadUtilities: proposed.deferredBroadUtilities || [],
+      observedElsewhereCount: (proposed.observedElsewhere || []).length,
+      unavailableTestsCount: (proposed.unavailableTests || []).length,
+      baselineEstimatedMs: baseMs, proposedEstimatedMs: propMs,
+      addedEstimatedMs: sumEstimatedMs(delta.added, costByFile),
+    },
   };
 }
 
-function comparePushRanges({root, universe, pushCount, ref, costByFile}) {
-  const commits = gitLines(root, [
-    ...GIT_LOG_FIRST_PARENT_ARGS, String(pushCount + 1), GIT_LOG_FORMAT_ARG, ref,
-  ]) || [];
-  const pushes = [];
-  let baselineTotal = 0;
-  let proposedTotal = 0;
-  let baselineMs = 0;
-  let proposedMs = 0;
-  let removedTotal = 0;
-  let unavailableRanges = 0;
-  for (let index = 0; index + 1 < commits.length && pushes.length < pushCount; index += 1) {
-    const row = evaluatePushRange({
-      root, universe, baseLine: commits[index + 1], headLine: commits[index], costByFile,
+function comparePushRanges({
+  root, universe, pushCount, ref, pushRanges, publishReceiptsDir,
+  useFirstParentCommits, costByFile,
+}) {
+  const resolved = resolveCandidateRanges({
+    root, ref, pushCount, pushRanges, publishReceiptsDir, useFirstParentCommits,
+  });
+  const entries = [];
+  const missingRanges = [];
+  const totals = {
+    baseline: 0, proposed: 0, baselineMs: 0, proposedMs: 0, removed: 0, commits: 0,
+  };
+  for (let index = 0; index < resolved.candidates.length; index += 1) {
+    const outcome = evaluateSingleRange({
+      root, universe, candidate: resolved.candidates[index], index, costByFile,
     });
-    if (!row) {
-      unavailableRanges += 1;
+    if (!outcome.ok) {
+      missingRanges.push(outcome.missing);
       continue;
     }
-    baselineTotal += row.baselineCount;
-    proposedTotal += row.proposedCount;
-    baselineMs += row.baselineEstimatedMs;
-    proposedMs += row.proposedEstimatedMs;
-    removedTotal += row.removedCount;
-    pushes.push(row);
+    const row = outcome.row;
+    totals.baseline += row.baselineCount;
+    totals.proposed += row.proposedCount;
+    totals.baselineMs += row.baselineEstimatedMs;
+    totals.proposedMs += row.proposedEstimatedMs;
+    totals.removed += row.removedCount;
+    if (Number.isInteger(row.commitCount)) totals.commits += row.commitCount;
+    entries.push(row);
+  }
+  if (resolved.candidates.length < resolved.requested) {
+    missingRanges.push(missingRangeRecord(
+      resolved.candidates.length, null, MISSING_RANGE_REASON.INSUFFICIENT_HISTORY,
+    ));
   }
   return {
-    requested: pushCount,
-    evaluated: pushes.length,
-    unavailableRanges,
-    totalBaselineTests: baselineTotal,
-    totalProposedTests: proposedTotal,
-    totalAddedTests: proposedTotal - baselineTotal + removedTotal,
-    totalRemovedTests: removedTotal,
-    totalBaselineEstimatedMs: baselineMs,
-    totalProposedEstimatedMs: proposedMs,
-    pushes,
+    rangeSource: resolved.rangeSource, rangeSourceDetail: resolved.rangeSourceDetail,
+    requested: resolved.requested, evaluated: entries.length,
+    unavailableRanges: missingRanges.length, missingRanges,
+    totalCommitsSpanned: totals.commits, totalBaselineTests: totals.baseline,
+    totalProposedTests: totals.proposed,
+    totalAddedTests: totals.proposed - totals.baseline + totals.removed,
+    totalRemovedTests: totals.removed, totalBaselineEstimatedMs: totals.baselineMs,
+    totalProposedEstimatedMs: totals.proposedMs, entries,
+  };
+}
+
+function buildHistoricalReconstructionSection(rangeSummary) {
+  const missingRanges = [
+    ...arrayMap(rangeSummary.entries, (entry) => ({
+      baseSha: entry.fullBaseSha,
+      headSha: entry.fullHeadSha,
+      reason: HISTORICAL_RECONSTRUCTION_UNAVAILABLE_REASON,
+    })),
+    ...arrayMap(rangeSummary.missingRanges, (entry) => ({
+      baseSha: entry.baseSha,
+      headSha: entry.headSha,
+      reason: entry.reason,
+    })),
+  ];
+  return {
+    mode: EVALUATION_MODE.HISTORICAL_RECONSTRUCTION,
+    available: false,
+    status: RECONSTRUCTION_STATUS.UNAVAILABLE,
+    reason: HISTORICAL_RECONSTRUCTION_UNAVAILABLE_REASON,
+    evaluatedRanges: 0,
+    missingRanges,
   };
 }
 
 /**
  * Run zero-execution in-process independent baseline-vs-proposed comparison
- * over all current source paths and the last `pushCount` main push ranges.
- * @param {{root: string, pushCount?: number, ref?: string}} options
+ * over all current source paths and actual push ranges (or explicitly labeled
+ * first-parent commit ranges when push receipts/ranges are absent).
+ * @param {Object} options
  * @return {Object}
  */
 export function compareChangeSelectors({
-  root,
-  pushCount = DEFAULT_PUSH_COUNT,
-  ref = DEFAULT_REF,
+  root, pushCount = null, ref = DEFAULT_REF, pushRanges = null,
+  publishReceiptsDir = null, useFirstParentCommits = false,
 }) {
   const universe = loadDailySelectionUniverse(root);
   if (!universe.sealed?.ok) {
@@ -498,60 +702,83 @@ export function compareChangeSelectors({
   const classes = universe.manifest?.classes || {};
   const importers = universe.sealed?.importers || {};
   const costByFile = buildCostLookup(root, classes);
+  const allCurrentSources = compareAllCurrentSources({
+    root, universe, classes, importers, costByFile, primary: universe.primary,
+  });
+  const ranges = comparePushRanges({
+    root, universe, pushCount, ref, pushRanges, publishReceiptsDir,
+    useFirstParentCommits, costByFile,
+  });
   return {
-    generatedAt: new Date().toISOString(),
-    executedTestSuites: 0,
+    generatedAt: new Date().toISOString(), executedTestSuites: 0,
     evaluationModes: EVALUATION_MODE,
-    historicalInputCaveat: HISTORICAL_INPUT_CAVEAT,
-    allCurrentSources: compareAllCurrentSources({
-      root, universe, classes, importers, costByFile, primary: universe.primary,
-    }),
-    recentMainPushes: comparePushRanges({
-      root, universe, pushCount, ref, costByFile,
-    }),
+    currentGraphProjection: {
+      mode: EVALUATION_MODE.CURRENT_GRAPH_PROJECTION, caveat: HISTORICAL_INPUT_CAVEAT,
+      allCurrentSources, ranges,
+    },
+    historicalReconstruction: buildHistoricalReconstructionSection(ranges),
   };
 }
 
+function readPushRangesFile(filePath) {
+  const parsed = jsonParse(fs.readFileSync(filePath, UTF8));
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && Array.isArray(parsed.ranges)) return parsed.ranges;
+  throw new Error(`Invalid --push-ranges JSON in ${filePath}: expected array or {ranges: []}`);
+}
+
+const VALUE_CLI_FLAGS = Object.freeze({
+  [OUT_FLAG]: ['outFile', (v) => v],
+  [COUNT_FLAG]: ['pushCount', (v) => numberParseInt(v, DECIMAL_RADIX)],
+  [REF_FLAG]: ['ref', (v) => v],
+  [PUSH_RANGES_FLAG]: ['pushRangesFile', (v) => v],
+});
+
 function parseCliArgs(argv) {
-  let outFile = null;
-  let pushCount = DEFAULT_PUSH_COUNT;
-  let ref = DEFAULT_REF;
+  const opts = {
+    outFile: null, pushCount: null, ref: DEFAULT_REF,
+    pushRangesFile: null, useFirstParentCommits: false,
+  };
   for (let index = 2; index < argv.length; index += 1) {
     const flag = argv[index];
-    if (flag === OUT_FLAG && argv[index + 1]) {
-      outFile = argv[index + 1];
-      index += 1;
-    } else if (flag === COUNT_FLAG && argv[index + 1]) {
-      pushCount = Number.parseInt(argv[index + 1], DECIMAL_RADIX);
-      index += 1;
-    } else if (flag === REF_FLAG && argv[index + 1]) {
-      ref = argv[index + 1];
-      index += 1;
+    if (flag === FIRST_PARENT_FLAG) {
+      opts.useFirstParentCommits = true;
+    } else if (objectHasOwn(VALUE_CLI_FLAGS, flag) && argv[index + 1]) {
+      const [key, parse] = VALUE_CLI_FLAGS[flag];
+      opts[key] = parse(argv[++index]);
     }
   }
-  return {outFile, pushCount, ref};
+  return opts;
 }
 
 function formatSummaryLine(report) {
-  const src = report.allCurrentSources;
-  const pushes = report.recentMainPushes;
-  const baseSec = (pushes.totalBaselineEstimatedMs / MS_PER_SECOND).toFixed(1);
-  const propSec = (pushes.totalProposedEstimatedMs / MS_PER_SECOND).toFixed(1);
+  const src = report.currentGraphProjection.allCurrentSources;
+  const ranges = report.currentGraphProjection.ranges;
+  const hist = report.historicalReconstruction;
+  const baseSec = (ranges.totalBaselineEstimatedMs / MS_PER_SECOND).toFixed(1);
+  const propSec = (ranges.totalProposedEstimatedMs / MS_PER_SECOND).toFixed(1);
   return `${CLI_HEADER}` +
-    `  sources: ${src.totalSources} evaluated, ${src.sourcesWithDelta} with delta ` +
+    `  currentGraphProjection.sources: ${src.totalSources} evaluated, ${src.sourcesWithDelta} with delta ` +
     `(+${src.totalAddedStaticEdges} static, +${src.totalAddedRuntimeEdges} runtime, ` +
     `-${src.totalRemovedDirectEdges} removed, ${src.sourcesRefused} refused)\n` +
-    `  pushes: ${pushes.evaluated}/${pushes.requested} evaluated ` +
-    `(${pushes.unavailableRanges} unavailable), ` +
-    `tests ${pushes.totalBaselineTests} -> ${pushes.totalProposedTests} ` +
-    `(+${pushes.totalAddedTests}/-${pushes.totalRemovedTests}), ` +
-    `est ${baseSec}s -> ${propSec}s\n`;
+    `  currentGraphProjection.ranges [${ranges.rangeSource}/${ranges.rangeSourceDetail}]: ` +
+    `${ranges.evaluated}/${ranges.requested} evaluated (${ranges.unavailableRanges} missing, ` +
+    `${ranges.totalCommitsSpanned} commits spanned), ` +
+    `tests ${ranges.totalBaselineTests} -> ${ranges.totalProposedTests} ` +
+    `(+${ranges.totalAddedTests}/-${ranges.totalRemovedTests}), ` +
+    `est ${baseSec}s -> ${propSec}s\n` +
+    `  historicalReconstruction: ${hist.status} (${hist.reason}; ` +
+    `${hist.missingRanges.length} ranges unverified historically)\n`;
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), REPO_RELATIVE_UP);
-  const {outFile, pushCount, ref} = parseCliArgs(process.argv);
-  const report = compareChangeSelectors({root, pushCount, ref});
+  const {outFile, pushCount, ref, pushRangesFile, useFirstParentCommits} =
+    parseCliArgs(process.argv);
+  const pushRanges = pushRangesFile ? readPushRangesFile(pushRangesFile) : null;
+  const report = compareChangeSelectors({
+    root, pushCount, ref, pushRanges, useFirstParentCommits,
+  });
   if (outFile) {
     fs.mkdirSync(path.dirname(outFile), {recursive: true});
     fs.writeFileSync(outFile, `${jsonStringify(report, null, 2)}${NEWLINE}`, UTF8);

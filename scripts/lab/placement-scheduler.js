@@ -5,19 +5,46 @@ const DEFAULT_MAX_FILES_PER_BATCH = 48;
 const DEFAULT_WARM_SETUP_RATIO = 0.5;
 const DEFAULT_UNKNOWN_FILE_MS = 10_000;
 const DEFAULT_UNKNOWN_UNCERTAINTY = 1.5;
+const DEFAULT_MAX_TELEMETRY_AGE_MS = 5 * 60 * 1000;
 const ZERO = 0;
 const ONE = 1;
 const MIN_JOBS = 1;
 const KIB = 1024;
 const NATIVE_MAX_BUNDLE_KIB = 720;
 const NATIVE_MAX_BUNDLE_BYTES = NATIVE_MAX_BUNDLE_KIB * KIB;
+const DERIVED_LANE_SERIAL = 'serial';
+const DERIVED_LANE_JOBS_PREFIX = 'jobs-';
 const PREFLIGHT_REASON = Object.freeze({
   BUNDLE_TOO_LARGE: 'bundle-exceeds-native-limit',
   MISSING_OBJECTS: 'missing-git-objects',
   NODE_INCOMPATIBLE: 'node-major-incompatible',
   TOOLS_MISSING: 'required-tools-missing',
   TELEMETRY_STALE: 'telemetry-stale',
+  IDENTITY_INVALID: 'host-identity-invalid',
 });
+
+function laneKeyOf(cost) {
+  if (typeof cost?.lane === 'string' && cost.lane.length > ZERO) return cost.lane;
+  const jobs = Math.max(MIN_JOBS, cost?.jobs || MIN_JOBS);
+  return jobs === ONE ? DERIVED_LANE_SERIAL : `${DERIVED_LANE_JOBS_PREFIX}${jobs}`;
+}
+
+/**
+ * Expand planned lanes into lane-annotated cost entries for scheduling and
+ * wall-clock estimation so assignment, cutoff, and replay share one model.
+ * @param {Array<Object>} lanes
+ * @param {Map<string, Object>} costByFile
+ * @return {Array<Object>}
+ */
+function costsForPlannedLanes(lanes, costByFile) {
+  return lanes.flatMap((lane) => lane.files.map((file) => {
+    const found = costByFile.get(file);
+    const laneName = found?.lane ?? lane.resourceClass ?? lane.name;
+    return found ?
+      {...found, lane: laneName, jobs: found.jobs ?? lane.jobs} :
+      {file, lane: laneName, jobs: lane.jobs, unknown: true};
+  }));
+}
 
 function effectiveSpeedForCost(machine, cost) {
   const laneSpeed = cost?.lane && machine?.laneSpeeds ? machine.laneSpeeds[cost.lane] : null;
@@ -46,16 +73,22 @@ function resolveWarmSetupMs(coldSetupMs, warmSetupMs) {
 }
 
 function batchWallMs(machine, batchCosts, jobsOn, options) {
-  let parallelWorkMs = ZERO;
-  let maxSingleFileMs = ZERO;
+  const byLane = new Map();
   for (const cost of batchCosts) {
+    const key = laneKeyOf(cost);
     const speed = effectiveSpeedForCost(machine, cost);
     const singleMs = effectiveFileMs(cost, options) * speed;
     const jobs = Math.max(MIN_JOBS, jobsOn(machine, cost));
-    parallelWorkMs += singleMs / jobs;
-    if (singleMs > maxSingleFileMs) maxSingleFileMs = singleMs;
+    const entry = byLane.get(key) ?? {workMs: ZERO, maxSingleMs: ZERO};
+    entry.workMs += singleMs / jobs;
+    if (singleMs > entry.maxSingleMs) entry.maxSingleMs = singleMs;
+    byLane.set(key, entry);
   }
-  return Math.max(parallelWorkMs, maxSingleFileMs);
+  let totalMs = ZERO;
+  for (const entry of byLane.values()) {
+    totalMs += Math.max(entry.workMs, entry.maxSingleMs);
+  }
+  return totalMs;
 }
 
 /**
@@ -101,8 +134,8 @@ function createShardState(machine, coldSetupMs, warmSetupMs) {
     fileCosts: [],
     completedBatchesMs: waitMs,
     currentBatchCount: ZERO,
-    currentBatchWorkMs: ZERO,
-    currentBatchMaxMs: ZERO,
+    currentBatchLanes: new Map(),
+    currentBatchWallMs: ZERO,
     batchIndex: ZERO,
     loadMs: waitMs + resolveBatchSetupMs(machine, ZERO, coldSetupMs, warmSetupMs),
   };
@@ -111,6 +144,7 @@ function createShardState(machine, coldSetupMs, warmSetupMs) {
 function projectShardFinishMs(state, cost, {
   jobsOn, coldSetupMs, warmSetupMs, maxFilesPerBatch, unknownFileMs, unknownUncertainty,
 }) {
+  const laneKey = laneKeyOf(cost);
   const speed = effectiveSpeedForCost(state.machine, cost);
   const singleMs = effectiveFileMs(cost, {unknownFileMs, unknownUncertainty}) * speed;
   const jobs = Math.max(MIN_JOBS, jobsOn(state.machine, cost));
@@ -119,30 +153,37 @@ function projectShardFinishMs(state, cost, {
     state.currentBatchCount >= maxFilesPerBatch;
   if (!startsNewBatch) {
     const setup = resolveBatchSetupMs(state.machine, state.batchIndex, coldSetupMs, warmSetupMs);
-    const nextWork = state.currentBatchWorkMs + workDelta;
-    const nextMax = Math.max(state.currentBatchMaxMs, singleMs);
+    const prev = state.currentBatchLanes.get(laneKey) ?? {workMs: ZERO, maxSingleMs: ZERO};
+    const prevWall = Math.max(prev.workMs, prev.maxSingleMs);
+    const nextLaneWork = prev.workMs + workDelta;
+    const nextLaneMax = Math.max(prev.maxSingleMs, singleMs);
+    const nextBatchWall = state.currentBatchWallMs - prevWall +
+      Math.max(nextLaneWork, nextLaneMax);
     return {
       startsNewBatch: false,
-      nextWork,
-      nextMax,
-      finishMs: state.completedBatchesMs + setup + Math.max(nextWork, nextMax),
+      laneKey,
+      nextLaneWork,
+      nextLaneMax,
+      nextBatchWall,
+      finishMs: state.completedBatchesMs + setup + nextBatchWall,
     };
   }
   const finishedSetup = resolveBatchSetupMs(
     state.machine, state.batchIndex, coldSetupMs, warmSetupMs,
   );
-  const finishedBatchMs = finishedSetup +
-    Math.max(state.currentBatchWorkMs, state.currentBatchMaxMs);
+  const nextCompleted = state.completedBatchesMs + finishedSetup + state.currentBatchWallMs;
   const nextBatchSetup = resolveBatchSetupMs(
     state.machine, state.batchIndex + ONE, coldSetupMs, warmSetupMs,
   );
-  const nextCompleted = state.completedBatchesMs + finishedBatchMs;
+  const nextBatchWall = Math.max(workDelta, singleMs);
   return {
     startsNewBatch: true,
+    laneKey,
     nextCompleted,
-    nextWork: workDelta,
-    nextMax: singleMs,
-    finishMs: nextCompleted + nextBatchSetup + Math.max(workDelta, singleMs),
+    nextLaneWork: workDelta,
+    nextLaneMax: singleMs,
+    nextBatchWall,
+    finishMs: nextCompleted + nextBatchSetup + nextBatchWall,
   };
 }
 
@@ -151,11 +192,15 @@ function commitShardAddition(state, cost, projection) {
     state.completedBatchesMs = projection.nextCompleted;
     state.batchIndex += ONE;
     state.currentBatchCount = ONE;
+    state.currentBatchLanes = new Map();
   } else {
     state.currentBatchCount += ONE;
   }
-  state.currentBatchWorkMs = projection.nextWork;
-  state.currentBatchMaxMs = projection.nextMax;
+  state.currentBatchLanes.set(projection.laneKey, {
+    workMs: projection.nextLaneWork,
+    maxSingleMs: projection.nextLaneMax,
+  });
+  state.currentBatchWallMs = projection.nextBatchWall;
   state.files.push(cost.file);
   state.fileCosts.push(cost);
   state.loadMs = projection.finishMs;
@@ -231,42 +276,57 @@ function assignShardsBySchedule(costs, machines, options) {
   return {shards, refused};
 }
 
-function simulateExactBatchWallMs(machine, batchCosts, jobsOn, options) {
-  if (batchCosts.length === ZERO) return ZERO;
-  const durations = batchCosts
-    .map((cost) => ({
-      ms: effectiveFileMs(cost, options) * effectiveSpeedForCost(machine, cost),
-      jobs: Math.max(MIN_JOBS, jobsOn(machine, cost)),
-    }))
-    .sort((left, right) => right.ms - left.ms);
-  let maxParallelJobs = MIN_JOBS;
-  for (const item of durations) {
-    if (item.jobs > maxParallelJobs) maxParallelJobs = item.jobs;
+function simulateLaneWallMs(items) {
+  if (items.length === ZERO) return ZERO;
+  const ordered = [...items].sort((left, right) => right.ms - left.ms);
+  let maxJobs = MIN_JOBS;
+  for (const item of ordered) {
+    if (item.jobs > maxJobs) maxJobs = item.jobs;
   }
-  const slots = new Array(maxParallelJobs).fill(ZERO);
-  let serialTailMs = ZERO;
-  for (const item of durations) {
-    if (item.jobs === ONE) {
-      serialTailMs += item.ms;
-      continue;
-    }
+  if (maxJobs === ONE) {
+    let total = ZERO;
+    for (const item of ordered) total += item.ms;
+    return total;
+  }
+  const slots = new Array(maxJobs).fill(ZERO);
+  for (const item of ordered) {
+    const cap = Math.min(slots.length, item.jobs);
     let minIndex = ZERO;
-    for (let idx = ONE; idx < slots.length; idx += ONE) {
+    for (let idx = ONE; idx < cap; idx += ONE) {
       if (slots[idx] < slots[minIndex]) minIndex = idx;
     }
     slots[minIndex] += item.ms;
   }
-  return Math.max(ZERO, ...slots) + serialTailMs;
+  return Math.max(ZERO, ...slots);
+}
+
+function simulateExactBatchWallMs(machine, batchCosts, jobsOn, options) {
+  if (batchCosts.length === ZERO) return ZERO;
+  const byLane = new Map();
+  for (const cost of batchCosts) {
+    const key = laneKeyOf(cost);
+    const list = byLane.get(key) ?? [];
+    list.push({
+      ms: effectiveFileMs(cost, options) * effectiveSpeedForCost(machine, cost),
+      jobs: Math.max(MIN_JOBS, jobsOn(machine, cost)),
+    });
+    byLane.set(key, list);
+  }
+  let totalMs = ZERO;
+  for (const items of byLane.values()) {
+    totalMs += simulateLaneWallMs(items);
+  }
+  return totalMs;
 }
 
 /**
- * Simulate actual LPT execution makespan for an assignment produced by either
- * the legacy or batch-aware policy, pricing cold/warm setup, waitMs, serial
- * boundaries, and exact indivisible file durations.
+ * Simulate lane-sequential LPT execution makespan for an assignment produced by
+ * either the legacy or batch-aware policy, pricing cold/warm setup, waitMs,
+ * per-lane sequential boundaries, and exact indivisible file durations.
  * @param {Array<Object>} shards
  * @param {Map<string, Object>} costByFile
  * @param {Object} options
- * @return {{predictedMakespanMs: number, actualMakespanMs: number, perHost: Array<Object>}}
+ * @return {{predictedMakespanMs: number, simulatedMakespanMs: number, perHost: Array<Object>}}
  */
 function simulateAssignedShards(shards, costByFile, options) {
   const {
@@ -278,11 +338,11 @@ function simulateAssignedShards(shards, costByFile, options) {
   const resolvedWarm = resolveWarmSetupMs(coldSetupMs, warmSetupMs);
   const perHost = [];
   let predictedMakespanMs = ZERO;
-  let actualMakespanMs = ZERO;
+  let simulatedMakespanMs = ZERO;
   for (const shard of shards) {
     const machine = shard.machine;
     const waitMs = machine.controller ? ZERO : (machine.waitMs ?? ZERO);
-    let actualMs = waitMs;
+    let simulatedMs = waitMs;
     const batches = machine.controller ?
       [shard.files] :
       splitIntoBatches(shard.files, maxFilesPerBatch);
@@ -290,20 +350,20 @@ function simulateAssignedShards(shards, costByFile, options) {
       const batchCosts = batches[b].map(
         (file) => costByFile.get(file) ?? {file, jobs: ONE, unknown: true},
       );
-      actualMs += resolveBatchSetupMs(machine, b, coldSetupMs, resolvedWarm);
-      actualMs += simulateExactBatchWallMs(machine, batchCosts, jobsOn, options);
+      simulatedMs += resolveBatchSetupMs(machine, b, coldSetupMs, resolvedWarm);
+      simulatedMs += simulateExactBatchWallMs(machine, batchCosts, jobsOn, options);
     }
     if (shard.loadMs > predictedMakespanMs) predictedMakespanMs = shard.loadMs;
-    if (actualMs > actualMakespanMs) actualMakespanMs = actualMs;
+    if (simulatedMs > simulatedMakespanMs) simulatedMakespanMs = simulatedMs;
     perHost.push({
       name: machine.name,
       fileCount: shard.files.length,
       batchCount: batches.length,
       predictedMs: Math.round(shard.loadMs),
-      actualMs: Math.round(actualMs),
+      simulatedMs: Math.round(simulatedMs),
     });
   }
-  return {predictedMakespanMs, actualMakespanMs, perHost};
+  return {predictedMakespanMs, simulatedMakespanMs, perHost};
 }
 
 function splitIntoBatches(files, maxFilesPerBatch) {
@@ -319,34 +379,40 @@ const PREFLIGHT_FLAG_CHECKS = Object.freeze([
   ['nodeMajorCompatible', PREFLIGHT_REASON.NODE_INCOMPATIBLE],
   ['hasRequiredTools', PREFLIGHT_REASON.TOOLS_MISSING],
   ['telemetryFresh', PREFLIGHT_REASON.TELEMETRY_STALE],
+  ['identityValid', PREFLIGHT_REASON.IDENTITY_INVALID],
 ]);
 
 /**
- * Preflight a native Harnessd shard before dispatch: check bundle size against
- * the 720 KiB native transport cap, Git object reachability, toolchain
- * readiness, and telemetry freshness.
+ * Preflight a native Harnessd shard before dispatch: fail closed unless bundle
+ * size is within the 720 KiB native transport cap and every required readiness
+ * fact (Git objects, Node version compatibility, tools, telemetry freshness,
+ * and host identity) is explicitly verified true.
  * @param {Object} input
  * @return {{ok: boolean, reasons: string[]}}
  */
-function preflightNativeShard(input = {}) {
-  const bundleBytes = input.bundleBytes ?? ZERO;
-  const maxBundleBytes = input.maxBundleBytes ?? NATIVE_MAX_BUNDLE_BYTES;
-  const invalidSize = !Number.isFinite(bundleBytes) || bundleBytes < ZERO ||
-    bundleBytes > maxBundleBytes;
-  const checks = invalidSize ? [PREFLIGHT_REASON.BUNDLE_TOO_LARGE] : [];
+function preflightNativeShard(input) {
+  const record = input && typeof input === 'object' && !Array.isArray(input) ? input : null;
+  const bundleBytes = record ? record.bundleBytes : Number.NaN;
+  const maxBundleBytes = record?.maxBundleBytes ?? NATIVE_MAX_BUNDLE_BYTES;
+  const validBound = Number.isFinite(maxBundleBytes) && maxBundleBytes >= ZERO;
+  const validSize = validBound && Number.isFinite(bundleBytes) &&
+    bundleBytes >= ZERO && bundleBytes <= maxBundleBytes;
+  const checks = validSize ? [] : [PREFLIGHT_REASON.BUNDLE_TOO_LARGE];
   for (const [flag, reason] of PREFLIGHT_FLAG_CHECKS) {
-    if (input[flag] === false) checks.push(reason);
+    if (record?.[flag] !== true) checks.push(reason);
   }
   return {ok: checks.length === ZERO, reasons: checks};
 }
 
 export {
   DEFAULT_MAX_FILES_PER_BATCH,
+  DEFAULT_MAX_TELEMETRY_AGE_MS,
   DEFAULT_UNKNOWN_FILE_MS,
   DEFAULT_UNKNOWN_UNCERTAINTY,
   NATIVE_MAX_BUNDLE_BYTES,
   PREFLIGHT_REASON,
   assignShardsBySchedule,
+  costsForPlannedLanes,
   effectiveFileMs,
   effectiveSpeedForCost,
   estimateShardWallMs,

@@ -5,7 +5,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
-import {NATIVE_MAX_BUNDLE_BYTES, preflightNativeShard} from './placement-scheduler.js';
+import {spawnGit} from '../checks/git-invocation.js';
+import {gitProcessEnvironment} from '../checks/git-process-environment.js';
+import {
+  nodeAtLeast, parseVersion, unmetRequirements,
+} from '../checks/test-resource-classification-requirements.js';
+import {THERMAL_SOURCE} from '../checks/wait-for-thermal-headroom.js';
+import {
+  DEFAULT_MAX_TELEMETRY_AGE_MS, NATIVE_MAX_BUNDLE_BYTES, preflightNativeShard,
+} from './placement-scheduler.js';
 
 const CLIENT = '.local/share/harnessd/native-work-v1/scripts/native-lab-work.mjs';
 const HOSTS = 'hosts';
@@ -38,6 +46,11 @@ const REASON_SEP = ', ';
 const BUNDLE_HASH = 'sha256';
 const DIGEST_FORMAT = 'hex';
 const NEWLINE = '\n';
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const PACKAGE_MANIFEST = 'package.json';
+const ENGINE_FLOOR_PREFIX = /^>=\s*/u;
+const GIT_ANCESTOR_ARGS = Object.freeze(['merge-base', '--is-ancestor']);
+const VALID_THERMAL_SOURCES = new Set([THERMAL_SOURCE.MEASURED, THERMAL_SOURCE.UNMEASURABLE]);
 
 function request(body, signal) {
   return new Promise((resolve, reject) => {
@@ -129,8 +142,17 @@ async function discoverNative({state, root, requirement, discoverFleet, localPro
   }
   const eligible = placementMachines(fleet, {nodes: Object.fromEntries(
     nodes.map((node) => [node.name, node]))}, {controllerFactor, held: true});
+  const fleetByName = new Map(fleet.map((entry) => [entry.name, entry]));
+  const pinnedRequirement = requirement ? {
+    nodeMinimum: requirement.nodeMinimum ?? null,
+    lockGraphSha256: requirement.lockGraphSha256 ?? null,
+  } : null;
   return {fleet, machines: eligible.map((machine) => ({
-    ...machine, waitMs: 0, target: targets.get(machine.name),
+    ...machine,
+    waitMs: 0,
+    target: targets.get(machine.name),
+    readiness: fleetByName.get(machine.name)?.readiness ?? null,
+    requirement: pinnedRequirement,
   }))};
 }
 
@@ -178,6 +200,100 @@ function isolatedCommand() {
   return [SHELL, COMMAND, enter, SHELL, mount];
 }
 
+function nonEmptyText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function readRepoNodeMinimum(root) {
+  if (!nonEmptyText(root)) return null;
+  const manifestPath = path.join(root, PACKAGE_MANIFEST);
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, CODE));
+    return String(manifest?.engines?.node || EMPTY).replace(ENGINE_FLOOR_PREFIX, EMPTY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function isNodeCompatible(machine, options, root) {
+  const capVersion = machine?.capability?.nodeVersion;
+  const parsedCap = parseVersion(capVersion);
+  if (!parsedCap) return false;
+  const nodeMinimum = options.nodeMinimum ?? machine?.requirement?.nodeMinimum ??
+    readRepoNodeMinimum(root);
+  if (!parseVersion(nodeMinimum) || !nodeAtLeast(capVersion, nodeMinimum)) return false;
+  if (nonEmptyText(machine?.nodeMajor) &&
+      String(parsedCap[0]) !== String(machine.nodeMajor).trim()) {
+    return false;
+  }
+  return true;
+}
+
+function areObjectsReachable(machine, options, {root, sha, bundleBytes}) {
+  if (options.objectsAvailable === false) return false;
+  const repo = machine?.capability?.repo;
+  if (repo?.present !== true || !FULL_SHA_PATTERN.test(String(repo.head || EMPTY))) return false;
+  if (!nonEmptyText(machine?.repoPath)) return false;
+  if (bundleBytes > 0 || repo.head === sha || options.objectsAvailable === true) return true;
+  const ancestor = spawnGit([...GIT_ANCESTOR_ARGS, sha, repo.head],
+    {cwd: root, env: gitProcessEnvironment(), encoding: CODE});
+  return ancestor.status === 0;
+}
+
+function areToolsReady(machine, shard, options) {
+  if (options.toolchainReady === false) return false;
+  const cap = machine?.capability;
+  if (cap?.tools?.git !== true || cap?.usernsAvailable !== true) return false;
+  if (machine?.readiness && typeof machine.readiness === 'object') {
+    if (machine.readiness.ready !== true) return false;
+  } else if (cap?.repo?.nodeModules !== true || cap?.repo?.dependenciesCurrent !== true) {
+    return false;
+  }
+  const required = Array.isArray(options.requiredTools) ?
+    options.requiredTools :
+    (Array.isArray(shard?.requires) ? shard.requires : []);
+  return required.length === 0 || unmetRequirements(cap, required).length === 0;
+}
+
+function isTelemetryFresh(machine, options) {
+  const cap = machine?.capability;
+  if (!nonEmptyText(cap?.bootId) || !VALID_THERMAL_SOURCES.has(cap?.thermal)) return false;
+  const probedAt = cap?.probedAt;
+  const maxAgeMs = options.maxTelemetryAgeMs ?? DEFAULT_MAX_TELEMETRY_AGE_MS;
+  const nowMs = typeof options.now === 'function' ? options.now() : Date.now();
+  if (!Number.isFinite(probedAt) || !Number.isFinite(maxAgeMs) || maxAgeMs < 0 ||
+      !Number.isFinite(nowMs)) {
+    return false;
+  }
+  const ageMs = nowMs - probedAt;
+  return ageMs >= 0 && ageMs <= maxAgeMs;
+}
+
+function isHostIdentityValid(machine) {
+  if (!nonEmptyText(machine?.name) || !nonEmptyText(machine?.target?.host)) return false;
+  if (machine.target.host !== machine.name) return false;
+  if (!nonEmptyText(machine?.capability?.bootId) || !nonEmptyText(machine?.repoPath)) return false;
+  if (nonEmptyText(machine.capability.repoPath) &&
+      machine.capability.repoPath !== machine.repoPath) {
+    return false;
+  }
+  return true;
+}
+
+function deriveNativePreflightInput(shard, options, {root, bundleBytes}) {
+  const {machine} = shard;
+  return {
+    bundleBytes,
+    maxBundleBytes: MAX_BUNDLE,
+    shaReachable: areObjectsReachable(machine, options, {root, sha: options.sha, bundleBytes}),
+    nodeMajorCompatible: isNodeCompatible(machine, options, root),
+    hasRequiredTools: areToolsReady(machine, shard, options),
+    telemetryFresh: isTelemetryFresh(machine, options),
+    identityValid: isHostIdentityValid(machine),
+  };
+}
+
 function nativeShard(shard, options, {root, script, bundleFor, args, call = request}) {
   const controller = new AbortController();
   const {machine, files} = shard;
@@ -189,12 +305,9 @@ function nativeShard(shard, options, {root, script, bundleFor, args, call = requ
     let bundle;
     try {
       const bundleBytes = file ? fs.statSync(file).size : 0;
-      const preflight = preflightNativeShard({
-        bundleBytes,
-        maxBundleBytes: MAX_BUNDLE,
-        nodeMajorCompatible: Boolean(machine.nodeMajor),
-        telemetryFresh: Boolean(machine.capability?.bootId),
-      });
+      const preflight = preflightNativeShard(
+        deriveNativePreflightInput(shard, options, {root, bundleBytes}),
+      );
       if (!preflight.ok) {
         throw new Error(`${PREFLIGHT_REFUSED}: ${preflight.reasons.join(REASON_SEP)}`);
       }

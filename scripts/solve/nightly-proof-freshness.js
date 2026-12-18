@@ -7,10 +7,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {
-  CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_EARLY_WARNING_HOURS, NIGHTLY_FRESHNESS_STATE,
-  NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_OUTSTANDING_COMMITS, NIGHTLY_MAX_OUTSTANDING_PATHS,
-  NIGHTLY_MS_PER_HOUR, NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_PROOF_OUTCOME_QUALIFIED,
-  NIGHTLY_WITNESS_STATE,
+  CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CITATION_STATUS, NIGHTLY_EARLY_WARNING_HOURS,
+  NIGHTLY_FRESHNESS_STATE, NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_OUTSTANDING_COMMITS,
+  NIGHTLY_MAX_OUTSTANDING_PATHS, NIGHTLY_MS_PER_HOUR, NIGHTLY_OUTSTANDING_CHANGES_REASON,
+  NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_PROOF_OUTCOME_QUALIFIED, NIGHTLY_WITNESS_STATE,
 } from './nightly-coverage-constants.js';
 import {CONVERGENCE_PROBES_SHARD_PATH} from '../checks/test-primary-classification-constants.js';
 import {isInertPath, subsystemForSourcePath} from '../checks/change-selection.js';
@@ -18,7 +18,8 @@ import {
   evaluateCoupledPairGuards, loadImpactContractRegistry,
 } from '../checks/impact-contract-registry.js';
 import {spawnGit} from '../checks/git-invocation.js';
-import {PROOF, RECEIPT_SCHEMA, REUSE} from '../proof-authority.js';
+import {isIncrementalCitation} from '../incremental-release-proof.js';
+import {CONTRACTS, PROOF, RECEIPT_SCHEMA, REUSE} from '../proof-authority.js';
 import {
   parseAnnotatedTag, summarizeEffectiveReceiptVerdict,
 } from '../release-proof-obligations.js';
@@ -35,6 +36,7 @@ const GIT_LIST_PROOFS = Object.freeze([
   'for-each-ref', '--format=%(refname)%09%(objectname)', PROOF_REF_PREFIX,
 ]);
 const GIT_CAT_TAG = Object.freeze(['cat-file', 'tag']);
+const GIT_REV_PARSE_HEAD = Object.freeze(['rev-parse', 'HEAD']);
 const GIT_LOG_FORMAT = '--format=%x1e%H%x09%cI%x09%s';
 const GIT_LOG_ARGS = Object.freeze(['log', GIT_LOG_FORMAT, '--name-only']);
 const GIT_DIFF_NAME_ONLY = Object.freeze(['diff', '--name-only']);
@@ -51,11 +53,20 @@ const GIT_TIMEOUT_MS = 15_000;
 const TAG_OBJECT_TYPE_COMMIT = 'commit';
 const ROUND_SCALE = 100;
 const EMPTY_PROBES_ERROR = 'convergence probes shard is empty';
+const NO_CHANGE_REASON = null;
 const BEHAVIORAL_PROOF_IDS = new Set([PROOF.CORPUS_FULL, PROOF.RELEASE_FULL]);
 const ALLOWED_PROOF_OUTCOMES = new Set([
   NIGHTLY_PROOF_OUTCOME_CLEAN,
   NIGHTLY_PROOF_OUTCOME_QUALIFIED,
 ]);
+const CITATION_PROBLEM = Object.freeze({
+  INVALID_REUSED: 'invalid-reused-proofs',
+  NOT_CITABLE: 'cited-proof-not-citable',
+  CYCLE: 'citation-cycle',
+  UNAVAILABLE: 'cited-proof-unavailable',
+  PROOF_ID_MISMATCH: 'cited-proof-id-mismatch',
+  SUBJECT_MISMATCH: 'cited-proof-subject-mismatch',
+});
 
 function defaultGit(args, {cwd}) {
   return spawnGit(args, {cwd, env: GIT_ENV, encoding: UTF8, timeout: GIT_TIMEOUT_MS});
@@ -94,22 +105,22 @@ export function loadCanonicalConvergenceProbes(repoRoot = REPO_ROOT) {
   return Object.freeze(probes);
 }
 
-function normalizeProofReceipt(entry, nowMs) {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-  if (!BEHAVIORAL_PROOF_IDS.has(entry.proofId)) return null;
-  if (entry.reuse !== REUSE.IMMUTABLE_SHA) return null;
-  if (!isValidSha(entry.subjectSha)) return null;
-  const completedMs = typeof entry.completedAt === 'string' ? Date.parse(entry.completedAt) : NaN;
-  if (!Number.isFinite(completedMs) || completedMs > nowMs) return null;
-  const effective = summarizeEffectiveReceiptVerdict(entry).effectiveVerdict;
-  if (!ALLOWED_PROOF_OUTCOMES.has(effective)) return null;
-  return {
-    proofId: entry.proofId,
-    sha: entry.subjectSha,
-    outcome: effective,
-    completedAt: new Date(completedMs).toISOString(),
-    completedMs,
-  };
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Resolve the canonical 40-char `HEAD` commit SHA from `repoRoot`, or `null`
+ * when Git or HEAD is unavailable.
+ * @param {{repoRoot?: string, git?: Function}} [options]
+ * @return {string|null}
+ */
+export function resolveGitHeadSha({repoRoot = REPO_ROOT, git = defaultGit} = {}) {
+  if (typeof repoRoot !== 'string' || repoRoot.length === 0) return null;
+  const result = git(GIT_REV_PARSE_HEAD, {cwd: repoRoot});
+  if (result.status !== 0 || typeof result.stdout !== 'string') return null;
+  const sha = result.stdout.trim();
+  return isValidSha(sha) ? sha : null;
 }
 
 function validProofTagHeaders(parsed) {
@@ -118,26 +129,199 @@ function validProofTagHeaders(parsed) {
     parsed.headers?.object === parsed.receipt?.subjectSha;
 }
 
-function parseTagProofLine(line, repoRoot, git, nowMs) {
-  const parts = line.split(TAB);
-  if (parts.length !== 2) return null;
-  const tagRead = git([...GIT_CAT_TAG, parts[1]], {cwd: repoRoot});
+function loadGitTagObject(objectSha, repoRoot, git) {
+  if (!isValidSha(objectSha) || typeof repoRoot !== 'string' || repoRoot.length === 0) return null;
+  const tagRead = git([...GIT_CAT_TAG, objectSha], {cwd: repoRoot});
   if (tagRead.status !== 0 || typeof tagRead.stdout !== 'string') return null;
   const parsed = parseAnnotatedTag(tagRead.stdout);
   if (!validProofTagHeaders(parsed)) return null;
-  return normalizeProofReceipt(parsed.receipt, nowMs);
+  return {objectSha, receipt: parsed.receipt};
 }
 
-function readGitProofReceipts(repoRoot, git, nowMs) {
-  const listed = git(GIT_LIST_PROOFS, {cwd: repoRoot});
-  if (listed.status !== 0 || typeof listed.stdout !== 'string') return [];
+function extractReceiptCandidate(entry) {
+  if (!isPlainObject(entry)) return null;
+  if (isPlainObject(entry.receipt)) {
+    return {
+      objectSha: isValidSha(entry.objectSha) ? entry.objectSha : null,
+      receipt: entry.receipt,
+    };
+  }
+  return {
+    objectSha: isValidSha(entry.objectSha) ? entry.objectSha : null,
+    receipt: entry,
+  };
+}
+
+function createReceiptStore({entries, repoRoot, git}) {
+  const byObjectSha = new Map();
+  for (const entry of entries) {
+    if (entry?.objectSha) byObjectSha.set(entry.objectSha, entry);
+  }
+  return {
+    loadByObjectSha(objectSha) {
+      if (!isValidSha(objectSha)) return null;
+      if (byObjectSha.has(objectSha)) return byObjectSha.get(objectSha);
+      const loaded = loadGitTagObject(objectSha, repoRoot, git);
+      byObjectSha.set(objectSha, loaded);
+      return loaded;
+    },
+  };
+}
+
+function baseReceiptInfo(receipt, nowMs) {
+  if (!isPlainObject(receipt) || !BEHAVIORAL_PROOF_IDS.has(receipt.proofId)) return null;
+  if (receipt.reuse !== REUSE.IMMUTABLE_SHA || !isValidSha(receipt.subjectSha)) return null;
+  const completedMs = typeof receipt.completedAt === 'string' ? Date.parse(receipt.completedAt) : NaN;
+  if (!Number.isFinite(completedMs) || completedMs > nowMs) return null;
+  return {completedMs};
+}
+
+function citedSubjectMatches(cited, citedReceipt, parentReceipt) {
+  if (isIncrementalCitation(cited)) {
+    return isValidSha(cited.baseSha) && citedReceipt.subjectSha === cited.baseSha;
+  }
+  return citedReceipt.subjectSha === parentReceipt.subjectSha;
+}
+
+const CITATION_PRECHECKS = Object.freeze([
+  {
+    reason: CITATION_PROBLEM.NOT_CITABLE,
+    failed: ({validRef}) => !validRef,
+  },
+  {
+    reason: CITATION_PROBLEM.CYCLE,
+    failed: ({cited, visiting}) => visiting.has(cited.objectSha),
+  },
+  {
+    reason: CITATION_PROBLEM.UNAVAILABLE,
+    failed: ({loaded}) => !loaded,
+  },
+  {
+    reason: CITATION_PROBLEM.PROOF_ID_MISMATCH,
+    failed: ({cited, loaded}) => loaded.receipt.proofId !== cited.proofId,
+  },
+  {
+    reason: CITATION_PROBLEM.SUBJECT_MISMATCH,
+    failed: ({cited, loaded, parentReceipt}) =>
+      !citedSubjectMatches(cited, loaded.receipt, parentReceipt),
+  },
+]);
+
+function validateSingleCitation(cited, parentReceipt, contract, store, nowMs, visiting) {
+  const validRef = isPlainObject(cited) && isValidSha(cited.objectSha) &&
+    Boolean(contract?.citableProofs?.includes(cited.proofId));
+  const loaded = validRef && !visiting.has(cited.objectSha) ?
+    store.loadByObjectSha(cited.objectSha) :
+    null;
+  const context = {cited, parentReceipt, validRef, loaded, visiting};
+  const failed = CITATION_PRECHECKS.find((rule) => rule.failed(context));
+  if (failed) return {ok: false, reason: failed.reason};
+  const nextVisiting = new Set(visiting);
+  nextVisiting.add(cited.objectSha);
+  const resolved = resolveValidatedReceipt(loaded, store, nowMs, nextVisiting);
+  return resolved.ok ? {
+    ok: true,
+    citation: {
+      proofId: cited.proofId,
+      objectSha: cited.objectSha,
+      subjectSha: loaded.receipt.subjectSha,
+      receipt: loaded.receipt,
+    },
+    outcome: resolved.normalized.outcome,
+  } : {ok: false, reason: resolved.reason ?? CITATION_PROBLEM.UNAVAILABLE};
+}
+
+function resolveReceiptCitations(receipt, store, nowMs, visiting) {
+  const reused = receipt.execution?.summary?.reusedProofs;
+  if (reused === undefined || reused === null) {
+    return {ok: true, citations: [], anyCitedQualified: false};
+  }
+  if (!Array.isArray(reused)) {
+    return {ok: false, reason: CITATION_PROBLEM.INVALID_REUSED};
+  }
+  const contract = CONTRACTS[receipt.proofId];
+  const citations = [];
+  let anyCitedQualified = false;
+  for (const cited of reused) {
+    const checked = validateSingleCitation(cited, receipt, contract, store, nowMs, visiting);
+    if (!checked.ok) return checked;
+    citations.push(checked.citation);
+    if (checked.outcome === NIGHTLY_PROOF_OUTCOME_QUALIFIED) anyCitedQualified = true;
+  }
+  return {ok: true, citations, anyCitedQualified};
+}
+
+function resolveValidatedReceipt(candidate, store, nowMs, visiting) {
+  const receipt = candidate?.receipt;
+  const info = baseReceiptInfo(receipt, nowMs);
+  if (!info) return {ok: false, ignored: true};
+  const citationResult = resolveReceiptCitations(receipt, store, nowMs, visiting);
+  if (!citationResult.ok) {
+    return {
+      ok: false,
+      ignored: false,
+      reason: citationResult.reason,
+      proofId: receipt.proofId,
+      sha: receipt.subjectSha,
+    };
+  }
+  const verdict = summarizeEffectiveReceiptVerdict(receipt, citationResult.citations);
+  if (!ALLOWED_PROOF_OUTCOMES.has(verdict.effectiveVerdict)) return {ok: false, ignored: true};
+  const isQualified = verdict.effectiveVerdict === NIGHTLY_PROOF_OUTCOME_QUALIFIED ||
+    citationResult.anyCitedQualified;
+  return {
+    ok: true,
+    normalized: {
+      proofId: receipt.proofId,
+      sha: receipt.subjectSha,
+      outcome: isQualified ? NIGHTLY_PROOF_OUTCOME_QUALIFIED : NIGHTLY_PROOF_OUTCOME_CLEAN,
+      completedAt: new Date(info.completedMs).toISOString(),
+      completedMs: info.completedMs,
+      inheritedPassedOnRetry: verdict.inheritedPassedOnRetry,
+    },
+  };
+}
+
+function resolveCitationStatus(incompleteCount, verifiedCount) {
+  if (incompleteCount > 0) return NIGHTLY_CITATION_STATUS.INCOMPLETE;
+  return verifiedCount > 0 ? NIGHTLY_CITATION_STATUS.VERIFIED : NIGHTLY_CITATION_STATUS.UNKNOWN;
+}
+
+function evaluateCandidateStore(entries, store, nowMs) {
   const receipts = [];
+  const incompleteCitations = [];
+  for (const entry of entries) {
+    const visiting = new Set(entry?.objectSha ? [entry.objectSha] : []);
+    const resolved = resolveValidatedReceipt(entry, store, nowMs, visiting);
+    if (resolved.ok) {
+      receipts.push(resolved.normalized);
+    } else if (!resolved.ignored) {
+      incompleteCitations.push({
+        proofId: resolved.proofId,
+        sha: resolved.sha,
+        reason: resolved.reason,
+      });
+    }
+  }
+  const citationStatus = resolveCitationStatus(incompleteCitations.length, receipts.length);
+  return {receipts, incompleteCitations, citationStatus};
+}
+
+function readGitTagEntries(repoRoot, git) {
+  const listed = git(GIT_LIST_PROOFS, {cwd: repoRoot});
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') return null;
+  const seenOids = new Set();
+  const entries = [];
   for (const line of listed.stdout.split(NEWLINE)) {
     if (!line.trim()) continue;
-    const normalized = parseTagProofLine(line, repoRoot, git, nowMs);
-    if (normalized) receipts.push(normalized);
+    const parts = line.split(TAB);
+    const objectSha = parts.length === 2 ? parts[1] : null;
+    if (!isValidSha(objectSha) || seenOids.has(objectSha)) continue;
+    seenOids.add(objectSha);
+    const loaded = loadGitTagObject(objectSha, repoRoot, git);
+    if (loaded) entries.push(loaded);
   }
-  return receipts;
+  return entries;
 }
 
 const PROOF_FRESHNESS_DEFAULTS = Object.freeze({
@@ -148,14 +332,29 @@ const PROOF_FRESHNESS_DEFAULTS = Object.freeze({
   git: defaultGit,
 });
 
-function loadRawReceipts(opts, nowMs) {
+function loadValidatedReceipts(opts, nowMs) {
   if (Array.isArray(opts.proofReceipts)) {
-    return opts.proofReceipts.map((entry) => normalizeProofReceipt(entry, nowMs)).filter(Boolean);
+    const entries = opts.proofReceipts.map(extractReceiptCandidate).filter(Boolean);
+    const store = createReceiptStore({entries, repoRoot: opts.repoRoot, git: opts.git});
+    return evaluateCandidateStore(entries, store, nowMs);
   }
   if (opts.readGitProofs && typeof opts.repoRoot === 'string' && opts.repoRoot.length > 0) {
-    return readGitProofReceipts(opts.repoRoot, opts.git, nowMs);
+    const entries = readGitTagEntries(opts.repoRoot, opts.git);
+    if (entries === null) {
+      return {
+        receipts: [],
+        incompleteCitations: [],
+        citationStatus: NIGHTLY_CITATION_STATUS.UNKNOWN,
+      };
+    }
+    const store = createReceiptStore({entries, repoRoot: opts.repoRoot, git: opts.git});
+    return evaluateCandidateStore(entries, store, nowMs);
   }
-  return [];
+  return {
+    receipts: [],
+    incompleteCitations: [],
+    citationStatus: NIGHTLY_CITATION_STATUS.UNKNOWN,
+  };
 }
 
 function newestReceipt(receipts, filterFn) {
@@ -196,11 +395,11 @@ function mergeDefined(defaults, options) {
 export function summarizeProofFreshness(options = {}) {
   const opts = mergeDefined(PROOF_FRESHNESS_DEFAULTS, options);
   const nowMs = toInstantDate(opts.now).getTime();
-  const rawReceipts = loadRawReceipts(opts, nowMs);
+  const {receipts, incompleteCitations, citationStatus} = loadValidatedReceipts(opts, nowMs);
   const clean = formatProofWindow(
-    newestReceipt(rawReceipts, (r) => r.outcome === NIGHTLY_PROOF_OUTCOME_CLEAN), nowMs,
+    newestReceipt(receipts, (r) => r.outcome === NIGHTLY_PROOF_OUTCOME_CLEAN), nowMs,
   );
-  const qualified = formatProofWindow(newestReceipt(rawReceipts, () => true), nowMs);
+  const qualified = formatProofWindow(newestReceipt(receipts, () => true), nowMs);
   return {
     lastCleanProofAgeHours: clean.ageHours,
     lastCleanProofStatus: clean.status,
@@ -212,12 +411,15 @@ export function summarizeProofFreshness(options = {}) {
     lastQualifiedProofAt: qualified.at,
     staleCleanProof: clean.stale,
     staleQualifiedProof: qualified.stale,
+    citationStatus,
+    incompleteCitations,
   };
 }
 
-function unknownOutstandingChanges(baseProofSha, headSha) {
+function unknownOutstandingChanges(baseProofSha, headSha, reason) {
   return {
     state: NIGHTLY_FRESHNESS_STATE.UNKNOWN,
+    reason,
     baseProofSha,
     headSha,
     commitCount: null,
@@ -226,7 +428,7 @@ function unknownOutstandingChanges(baseProofSha, headSha) {
     paths: [],
     behavioralPathCount: null,
     behavioralPaths: [],
-    hasBehavioralChanges: false,
+    hasBehavioralChanges: null,
     earliestUnverifiedBehavioralChangeAt: null,
     unverifiedBehavioralChangeAgeHours: null,
   };
@@ -301,6 +503,7 @@ function assembleOutstandingChanges({baseProofSha, headSha, commits, paths, nowM
   const preview = normalizedAll.slice(0, NIGHTLY_MAX_OUTSTANDING_COMMITS);
   return {
     state: NIGHTLY_FRESHNESS_STATE.KNOWN,
+    reason: NO_CHANGE_REASON,
     baseProofSha,
     headSha,
     commitCount: normalizedAll.length,
@@ -349,22 +552,36 @@ export function summarizeOutstandingChanges(options = {}) {
       commits: data.commits, paths: data.paths, nowMs,
     });
   }
-  const hasRange = isValidSha(opts.baseProofSha) && isValidSha(opts.headSha);
-  if (hasRange && opts.baseProofSha === opts.headSha) {
+  if (!isValidSha(opts.baseProofSha)) {
+    return unknownOutstandingChanges(
+      opts.baseProofSha, opts.headSha, NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_BASE_PROOF,
+    );
+  }
+  if (!isValidSha(opts.headSha)) {
+    return unknownOutstandingChanges(
+      opts.baseProofSha, opts.headSha, NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_HEAD_SHA,
+    );
+  }
+  if (opts.baseProofSha === opts.headSha) {
     return assembleOutstandingChanges({
       baseProofSha: opts.baseProofSha, headSha: opts.headSha, commits: [], paths: [], nowMs,
     });
   }
-  if (hasRange && typeof opts.repoRoot === 'string' && opts.repoRoot.length > 0) {
-    const observed = readGitOutstandingData(opts);
-    if (observed) {
-      return assembleOutstandingChanges({
-        baseProofSha: opts.baseProofSha, headSha: opts.headSha,
-        commits: observed.commits, paths: observed.paths, nowMs,
-      });
-    }
+  if (typeof opts.repoRoot !== 'string' || opts.repoRoot.length === 0) {
+    return unknownOutstandingChanges(
+      opts.baseProofSha, opts.headSha, NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_REPO_ROOT,
+    );
   }
-  return unknownOutstandingChanges(opts.baseProofSha, opts.headSha);
+  const observed = readGitOutstandingData(opts);
+  if (observed) {
+    return assembleOutstandingChanges({
+      baseProofSha: opts.baseProofSha, headSha: opts.headSha,
+      commits: observed.commits, paths: observed.paths, nowMs,
+    });
+  }
+  return unknownOutstandingChanges(
+    opts.baseProofSha, opts.headSha, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE,
+  );
 }
 
 function summarizeCoupledPairObligations(repoRoot, behavioralPaths, corpusComplete) {

@@ -704,18 +704,127 @@ test('Step 4.6: non-inert changes preserve fixed 45 distinct smoke+safety files 
   // Zero-execution independent comparison check (0 suites executed, real baseline witnesses, static vs runtime split).
   const comparison = compareChangeSelectors({root: REPO_ROOT, pushCount: 3, ref: 'HEAD'});
   assert.equal(comparison.executedTestSuites, 0);
-  assert.equal(comparison.allCurrentSources.totalRemovedDirectEdges, 0);
-  const addedSum = comparison.allCurrentSources.totalAddedStaticEdges +
-    comparison.allCurrentSources.totalAddedRuntimeEdges;
-  assert.equal(addedSum, comparison.allCurrentSources.totalAddedDirectEdges);
-  assert.ok(comparison.allCurrentSources.totalAddedStaticEdges > 0);
+  const currentSources = comparison.currentGraphProjection.allCurrentSources;
+  const rangeSummary = comparison.currentGraphProjection.ranges;
+  assert.equal(comparison.currentGraphProjection.mode, 'current-sealed-graph-projection');
+  assert.equal(comparison.historicalReconstruction.mode, 'historical-sealed-graph-reconstruction');
+  assert.equal(comparison.historicalReconstruction.available, false);
+  assert.equal(comparison.historicalReconstruction.status, 'unavailable');
+  assert.equal(currentSources.totalRemovedDirectEdges, 0);
+  const addedSum = currentSources.totalAddedStaticEdges +
+    currentSources.totalAddedRuntimeEdges;
+  assert.equal(addedSum, currentSources.totalAddedDirectEdges);
+  assert.ok(currentSources.totalAddedStaticEdges > 0);
   // Real baseline must include impact-contract witnesses (not drop them into 100k+ phantom deltas).
   assert.ok(
-    comparison.allCurrentSources.totalAddedStaticEdges < 20000,
-    `baseline must include impact-contract witnesses; got suspicious static delta ${comparison.allCurrentSources.totalAddedStaticEdges}`,
+    currentSources.totalAddedStaticEdges < 20000,
+    `baseline must include impact-contract witnesses; got suspicious static delta ${currentSources.totalAddedStaticEdges}`,
   );
-  assert.equal(comparison.recentMainPushes.totalRemovedTests, 0);
-  assert.equal(comparison.recentMainPushes.evaluated, 3);
+  assert.equal(rangeSummary.totalRemovedTests, 0);
+  assert.equal(rangeSummary.evaluated, 3);
+  assert.ok(
+    rangeSummary.rangeSource === 'actual-push-ranges' ||
+    rangeSummary.rangeSource === 'first-parent-commits',
+  );
+});
+
+test('Step 4.6b: compareChangeSelectors supports multi-commit push ranges, reports missing ranges, and separates currentGraphProjection vs historicalReconstruction', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {
+      'test/raft/alpha.test.js': 'storage-raft',
+      'test/query/cross.test.js': 'query-sql',
+    },
+    extraFiles: {
+      'src/raft/alpha.js': 'export const A = 1;\n',
+      'src/raft/beta.js': 'export const B = 1;\n',
+    },
+    importers: {
+      'src/raft/alpha.js': ['test/raft/alpha.test.js', 'test/query/cross.test.js'],
+      'src/raft/beta.js': ['test/raft/alpha.test.js'],
+    },
+  });
+  const gitExec = (args) => {
+    const r = spawnGit(args, {cwd: dir, encoding: UTF8, env: gitProcessEnvironment()});
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  gitExec(['init', '-q']);
+  gitExec(['config', 'user.email', 'test@lagrange.invalid']);
+  gitExec(['config', 'user.name', 'Test']);
+  gitExec(['add', '-A']);
+  gitExec(['commit', '-q', '-m', 'base c0']);
+  const c0 = gitExec(['rev-parse', 'HEAD']);
+  writeText(dir, 'src/raft/alpha.js', 'export const A = 2;\n');
+  gitExec(['add', 'src/raft/alpha.js']);
+  gitExec(['commit', '-q', '-m', 'push1 commit 1']);
+  writeText(dir, 'src/raft/beta.js', 'export const B = 2;\n');
+  gitExec(['add', 'src/raft/beta.js']);
+  gitExec(['commit', '-q', '-m', 'push1 commit 2']);
+  writeText(dir, 'docs/note.md', 'push1 commit 3\n');
+  gitExec(['add', 'docs/note.md']);
+  gitExec(['commit', '-q', '-m', 'push1 commit 3']);
+  const c3 = gitExec(['rev-parse', 'HEAD']);
+
+  // 1. Explicit multi-commit push range (1 push spanning 3 commits) + 2 unresolvable/invalid missing ranges.
+  const bogusSha = 'f'.repeat(40);
+  const explicit = compareChangeSelectors({
+    root: dir,
+    pushRanges: [
+      {baseSha: c0, headSha: c3, label: 'push-multi-3', publishedAt: '2026-12-18T12:00:00.000Z'},
+      {baseSha: bogusSha, headSha: c3, label: 'missing-base'},
+      {baseSha: 'not-a-sha', headSha: c3, label: 'invalid-base'},
+    ],
+  });
+  assert.equal(explicit.executedTestSuites, 0);
+  assert.equal(explicit.currentGraphProjection.mode, 'current-sealed-graph-projection');
+  assert.equal(explicit.historicalReconstruction.mode, 'historical-sealed-graph-reconstruction');
+  assert.equal(explicit.historicalReconstruction.available, false);
+  assert.equal(explicit.historicalReconstruction.status, 'unavailable');
+  assert.equal(explicit.historicalReconstruction.evaluatedRanges, 0);
+  assert.equal(explicit.historicalReconstruction.missingRanges.length, 3);
+  const expRanges = explicit.currentGraphProjection.ranges;
+  assert.equal(expRanges.rangeSource, 'actual-push-ranges');
+  assert.equal(expRanges.rangeSourceDetail, 'explicit-push-ranges');
+  assert.equal(expRanges.requested, 3);
+  assert.equal(expRanges.evaluated, 1);
+  assert.equal(expRanges.unavailableRanges, 2);
+  assert.equal(expRanges.totalCommitsSpanned, 3);
+  assert.equal(expRanges.entries[0].commitCount, 3);
+  assert.equal(expRanges.entries[0].addedCount, 1);
+  assert.deepEqual(
+    expRanges.missingRanges.map((entry) => ({label: entry.label, reason: entry.reason})),
+    [
+      {label: 'missing-base', reason: 'base-commit-unresolvable'},
+      {label: 'invalid-base', reason: 'invalid-sha'},
+    ],
+  );
+
+  // 2. Local publish-receipts directory supplies actual multi-commit push ranges automatically.
+  const receiptsDir = path.join(dir, '.git', 'publish-receipts');
+  fs.mkdirSync(receiptsDir, {recursive: true});
+  fs.writeFileSync(path.join(receiptsDir, `${c3}.json`), JSON.stringify({
+    schemaVersion: 1,
+    head: c3,
+    remote: 'origin',
+    remoteRef: 'refs/heads/main',
+    remoteBefore: c0,
+    remoteAfter: c3,
+    publishedAt: '2026-12-18T12:00:00.000Z',
+  }));
+  const fromReceipts = compareChangeSelectors({root: dir, pushCount: 2, ref: 'HEAD'});
+  assert.equal(fromReceipts.currentGraphProjection.ranges.rangeSource, 'actual-push-ranges');
+  assert.equal(fromReceipts.currentGraphProjection.ranges.rangeSourceDetail, 'local-publish-receipts');
+  assert.equal(fromReceipts.currentGraphProjection.ranges.evaluated, 1);
+  assert.equal(fromReceipts.currentGraphProjection.ranges.totalCommitsSpanned, 3);
+  assert.equal(fromReceipts.currentGraphProjection.ranges.missingRanges[0].reason, 'insufficient-history');
+
+  // 3. Without publish receipts (or with useFirstParentCommits), explicitly labels first-parent-commits.
+  fs.rmSync(receiptsDir, {recursive: true, force: true});
+  const firstParent = compareChangeSelectors({root: dir, pushCount: 3, ref: 'HEAD'});
+  assert.equal(firstParent.currentGraphProjection.ranges.rangeSource, 'first-parent-commits');
+  assert.equal(firstParent.currentGraphProjection.ranges.rangeSourceDetail, 'git-first-parent-log');
+  assert.equal(firstParent.currentGraphProjection.ranges.evaluated, 3);
+  assert.equal(firstParent.currentGraphProjection.ranges.totalCommitsSpanned, 3);
 });
 
 test('Step 4.5b: delta continuation invalidates runtime-coverage-selected tests across single-hop (C0->C1) AND multi-commit chains (C0->C1->C2)', (t) => {

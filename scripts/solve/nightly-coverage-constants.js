@@ -59,6 +59,19 @@ export const NIGHTLY_FRESHNESS_STATE = Object.freeze({
   UNKNOWN: 'unknown',
 });
 
+export const NIGHTLY_CITATION_STATUS = Object.freeze({
+  VERIFIED: 'verified',
+  INCOMPLETE: 'incomplete',
+  UNKNOWN: 'unknown',
+});
+
+export const NIGHTLY_OUTSTANDING_CHANGES_REASON = Object.freeze({
+  MISSING_BASE_PROOF: 'missing-base-proof-sha',
+  MISSING_HEAD_SHA: 'missing-head-sha',
+  MISSING_REPO_ROOT: 'missing-repo-root',
+  GIT_RANGE_UNAVAILABLE: 'git-range-unavailable',
+});
+
 export const NIGHTLY_CATCHUP_DECISION = Object.freeze({
   ADMIT: 'admit',
   VALID_REUSE: 'valid-reuse',
@@ -84,6 +97,7 @@ export const NIGHTLY_CATCHUP_REASON = Object.freeze({
 export const NIGHTLY_WARNING_REASON = Object.freeze({
   BEHAVIORAL_UNVERIFIED_24H: 'behavioral-changes-unverified-24h',
   UNKNOWN_PROOF_AGE_WITH_BEHAVIORAL_CHANGES: 'unknown-proof-age-with-behavioral-changes',
+  UNKNOWN_CHANGE_HISTORY: 'unknown-change-or-proof-history',
 });
 
 export const NIGHTLY_INVESTIGATION_REASON = Object.freeze({

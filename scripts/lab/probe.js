@@ -2,7 +2,7 @@ import {discoverNative, nativeShard, workspaceLinks} from './harnessd.js';
 import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} from './placement-deadline-policy.js';
 import {finishLocally, needsController, refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
 import {
-  assignShardsBySchedule as scheduleShards, effectiveFileMs as costMs,
+  assignShardsBySchedule as scheduleShards, costsForPlannedLanes, effectiveFileMs as costMs,
   effectiveSpeedForCost as costSpeed, estimateShardWallMs as shardWallMs,
 } from './placement-scheduler.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
@@ -1600,7 +1600,7 @@ export async function runPlacedTestFiles(files, deps) {
   if (failFast) return local(PLACEMENT_TEXT.FAIL_FAST);
   const costs = deps.planCosts(files).map((cost) =>
     needsController(cost.file) ? {...cost, controllerOnly: true} : cost);
-  const aloneMs = costs.reduce((sum, cost) => sum + costMs(cost) / cost.jobs, 0);
+  const aloneMs = shardWallMs(CONTROLLER_MACHINE, costs, {jobsOn});
   if (aloneMs < PLACEMENT_MIN_PLAN_MS) return local(null);
   const sha = deps.commitAt();
   if (!sha) return local(PLACEMENT_TEXT.NOT_A_COMMIT);
@@ -2698,10 +2698,10 @@ export function planLabSplit(plan, machines, {controller = CONTROLLER_MACHINE, c
 // lock wait - its estimate, capped as every lab lock wait is - so the share
 // would refuse busy rather than run.
 function lateQueuedShares(assignments, costs) {
-  const costOf = new Map(costs.map((cost) => [cost.file, cost.ms / cost.jobs]));
+  const costOf = new Map(costs.map((cost) => [cost.file, cost]));
   return assignments.filter(({machine, lanes}) => machine.waitMs !== undefined &&
     machine.waitMs > Math.min(LAB_LOCK_WAIT_MAX_MS,
-      labShareEstimateMs(machine, lanes.flatMap((lane) => lane.files), costOf)));
+      labShareEstimateMs(machine, lanes, costOf)));
 }
 
 function queuedReason(machines, held, assignments) {
@@ -2727,16 +2727,14 @@ export function formatLabController({assignments, controller}) {
 
 // A lab machine's estimate for a share, as its shard announces it and waits
 // for the lock: its setup, then its files' cost scaled by its speed.
-function labShareEstimateMs(machine, files, costOf) {
-  return PLACEMENT_REMOTE_SETUP_MS +
-    files.reduce((sum, f) => sum + (costOf.get(f) ?? costMs({unknown: true})), 0) * machine.speed;
+function labShareEstimateMs(machine, lanes, costOf) {
+  return shardWallMs({...machine, waitMs: 0}, costsForPlannedLanes(lanes, costOf),
+    {jobsOn, coldSetupMs: PLACEMENT_REMOTE_SETUP_MS});
 }
 
 // The plan's files spread by cost, each machine's share as its own lanes.
 function splitLanes(plan, candidates, costs) {
-  const costOf = new Map(costs.map((cost) => [cost.file, cost]));
-  const priced = plan.flatMap((lane) => lane.files.map((file) => costOf.get(file) ??
-    {file, lane: lane.resourceClass ?? lane.name, jobs: lane.jobs, unknown: true}));
+  const priced = costsForPlannedLanes(plan, new Map(costs.map((cost) => [cost.file, cost])));
   return placeTestFiles(priced, candidates).map((shard) => {
     const files = new Set(shard.files);
     return {machine: shard.machine, loadMs: shard.loadMs,
@@ -2831,7 +2829,7 @@ function startLabShare({machine, lanes}, {commit, deps, forward, results, execut
     return {machine, files, lines,
       run: deps.runLocalChild(files, {onLine, checkBase: forward.checkBase})};
   }
-  const loadMs = labShareEstimateMs(machine, files, costOf);
+  const loadMs = labShareEstimateMs(machine, lanes, costOf);
   const run = deps.runRemote({machine, files}, {sha: commit.sha, gitRoot: commit.gitRoot,
     deadlineMs: deadlineFor({loadMs}), forward, results, onLine,
     ...executionReportOption(executionReportFile),
@@ -2912,7 +2910,7 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
     if (assignments.some(({machine}) => machine.controller) && deps.commitAt() !== commit.sha) {
       throw new Error(`${LAB_TEST_TEXT.CONTROLLER_TREE}${commit.sha}`);
     }
-    const costOf = new Map(costs.map((cost) => [cost.file, cost.ms / cost.jobs]));
+    const costOf = new Map(costs.map((cost) => [cost.file, cost]));
     const context = {commit, deps, forward: forwardedPolicy(env, checkBase), results,
       executionReportFile, costOf, write};
     shares = assignments.map((assignment) => startLabShare(assignment, context));
