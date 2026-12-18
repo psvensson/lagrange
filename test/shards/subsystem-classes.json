@@ -28,7 +28,7 @@
   "censusSize": 3143,
   "digest": "fnv1a32-563fbc20",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-bceacc2d",
+  "observationDigest": "fnv1a32-696672e1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -35687,7 +35687,8 @@
         "scripts/lab",
         "solve/quests",
         "src",
-        "src/test-helpers"
+        "src/test-helpers",
+        "test"
       ],
       "env": [
         "APPDATA",
@@ -36845,6 +36846,7 @@
     },
     "test/scripts/push-gate-execution-integrity.test.js": {
       "files": [
+        ".gitignore",
         ".taprc",
         "CHANGELOG.md",
         "dependency-cruiser.config.cjs",
@@ -36935,7 +36937,8 @@
         "scripts/lab",
         "solve/quests",
         "src",
-        "src/test-helpers"
+        "src/test-helpers",
+        "test"
       ],
       "env": [
         "APPDATA",
@@ -37518,6 +37521,7 @@
     },
     "test/scripts/selected-obligation-prerequisites.test.js": {
       "files": [
+        ".gitignore",
         ".taprc",
         "CHANGELOG.md",
         "dependency-cruiser.config.cjs",
@@ -37634,6 +37638,7 @@
         "solve/quests",
         "src",
         "src/test-helpers",
+        "test",
         "test/scripts",
         "test/shards"
       ],

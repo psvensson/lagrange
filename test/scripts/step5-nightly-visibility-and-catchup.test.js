@@ -5,7 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 
-import {execGit} from '../../scripts/checks/git-invocation.js';
+import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
+import {HISTORICAL_RECEIPT_TAGS} from './historical-receipt-fixtures.js';
 import {nightlyCheckRoster} from '../../scripts/checks/nightly-static-models.js';
 import {THERMAL_STATE} from '../../scripts/checks/wait-for-thermal-headroom.js';
 import {PROOF, buildReceipt, buildTagBody} from '../../scripts/proof-authority.js';
@@ -1279,14 +1280,17 @@ test('finding 6 & 9: date traversal refused before fs access, untrusted approval
     assert.doesNotMatch(savedProbes.probes[0].reason, /super-secret-reason-token/u);
   });
 
-const V045_CORPUS_TAG_OID = '7f8614946d4959332619aad627c844cda8b2d371';
-const V045_RELEASE_TAG_OID = '888eb892';
 const V045_SUBJECT_SHA = '9e176795ea91807c12f60d754b3c494dcbb94485';
 
-function seedRealV045TagIntoRepo(repo, oid, refName) {
-  const raw = execGit(['-C', REPO_ROOT, 'cat-file', 'tag', oid], {encoding: 'utf8'});
+function seedRealV045TagIntoRepo(repo, entry, refName) {
+  const raw = Buffer.from(entry.base64, 'base64');
+  const local = spawnGit(['-C', REPO_ROOT, 'cat-file', 'tag', entry.objectSha], {});
+  if (local.status === 0 && Buffer.isBuffer(local.stdout)) {
+    assert.equal(local.stdout.equals(raw), true, 'local v0.4.5 Git tag must match fixture verbatim');
+  }
   const writtenOid = execGit(['-C', repo, 'hash-object', '-t', 'tag', '-w', '--stdin'],
     {input: raw, encoding: 'utf8'}).trim();
+  assert.equal(writtenOid, entry.objectSha, 'seeded tag OID must match exact historical v0.4.5 SHA-1');
   execGit(['-C', repo, 'update-ref', refName, writtenOid]);
   return writtenOid;
 }
@@ -1302,9 +1306,8 @@ test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean
       '2026-12-14T00:00:00Z', 'earlier clean commit');
     const corpusRef = `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${V045_SUBJECT_SHA}`;
     const releaseRef = `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${V045_SUBJECT_SHA}`;
-    const corpusOid = seedRealV045TagIntoRepo(repo, V045_CORPUS_TAG_OID, corpusRef);
-    assert.equal(corpusOid, V045_CORPUS_TAG_OID);
-    seedRealV045TagIntoRepo(repo, V045_RELEASE_TAG_OID, releaseRef);
+    seedRealV045TagIntoRepo(repo, HISTORICAL_RECEIPT_TAGS.V045_CORPUS, corpusRef);
+    seedRealV045TagIntoRepo(repo, HISTORICAL_RECEIPT_TAGS.V045_RELEASE, releaseRef);
 
     // Real v0.4.5 pair alone: lastCleanProof MUST stay unknown/null while lastQualifiedProof advances.
     const v045Only = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
@@ -1332,7 +1335,7 @@ test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean
     const incRepo = path.join(fx.root, 'v045-missing-citation');
     fs.mkdirSync(incRepo);
     execGit(['init', '-q', '-b', 'main', incRepo]);
-    seedRealV045TagIntoRepo(incRepo, V045_RELEASE_TAG_OID, releaseRef);
+    seedRealV045TagIntoRepo(incRepo, HISTORICAL_RECEIPT_TAGS.V045_RELEASE, releaseRef);
     const incomplete = summarizeProofFreshness({now, repoRoot: incRepo, readGitProofs: true});
     assert.equal(incomplete.lastCleanProofSha, null);
     assert.equal(incomplete.lastCleanProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);

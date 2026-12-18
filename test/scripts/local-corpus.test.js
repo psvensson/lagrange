@@ -28,6 +28,7 @@ import {
   EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
   executionReportProblems, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
+import {candidateCheckout} from './push-gate-change-proof-fixture.js';
 
 const HEAD = 'a'.repeat(40);
 const WORKER = {executable: process.execPath, script: path.resolve('scripts/publish-head.js')};
@@ -80,12 +81,14 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   // The scope the real gate writes, from a real decision over a real plan:
   // what the cone proved is not run again, and together they are the corpus.
   const dir = scratch(t, 'local-corpus-plan-');
-  const checkout = describeCheckout(process.cwd());
+  const fx = candidateCheckout(t);
+  const checkout = describeCheckout(fx.root);
   const plan = {kind: 'SELECTED', changedPaths: ['docs/change.md'],
     tests: corpus.slice(0, 3).map((file) => ({path: file}))};
   let ranCone = null;
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF, reasons: []}, {
-    head: () => checkout.head,
+    head: () => fx.sha,
+    checkoutRoot: fx.root,
     runCone: (tests, {env} = {}) => {
       ranCone = tests;
       const sections = env?.[EXECUTION_SECTIONS_ENV];
@@ -106,7 +109,7 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   const written = JSON.parse(fs.readFileSync(scopeFile, 'utf8'));
   assert.deepEqual(written.testPaths, planTestPaths(plan), 'the gate names the files it proved');
   assert.deepEqual(written.testPaths, ranCone, 'which are the files it ran');
-  const {owed, files} = localCorpusPlan(process.cwd(), checkout.head, {scopeFile});
+  const {owed, files} = localCorpusPlan(process.cwd(), fx.sha, {scopeFile});
   assert.equal(owed, LOCAL_CORPUS_OWED.REST);
   assert.equal(files.length, corpus.length - 3);
   assert.ok(ranCone.every((file) => !files.includes(file)), 'the cone is not run twice');

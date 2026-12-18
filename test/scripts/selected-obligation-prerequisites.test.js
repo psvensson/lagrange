@@ -35,6 +35,7 @@ import {
 import {
   prepareSelectedObligations,
 } from '../../scripts/checks/test-resource-classification-prerequisites.js';
+import {candidateCheckout} from './push-gate-change-proof-fixture.js';
 import {
   CAPABILITY_SCRIPT,
   parseCapability,
@@ -289,13 +290,15 @@ test('the dataset is provisioned by one owner: the gate holds no provisioning of
 function gateRun(t, {prepare, runLiveE2e = true, tests = [NEEDS_DOCKER],
   changedPaths = ['src/x.js'], predecessor = undefined}) {
   const scratch = temporary(t, 'gate-prerequisites-');
-  const checkout = describeCheckout(process.cwd());
+  const fx = candidateCheckout(t);
+  const checkout = describeCheckout(fx.root);
   const events = [];
   const lines = [];
   const plan = {kind: 'SELECTED', inert: false, changedPaths,
     tests: tests.map((file) => ({path: file, reasons: ['direct-importer']})), runLiveE2e};
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => checkout.head,
+    head: () => fx.sha,
+    checkoutRoot: fx.root,
     reportRoot: scratch,
     predecessor,
     runDuplication: () => {

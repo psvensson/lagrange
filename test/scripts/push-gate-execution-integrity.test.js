@@ -25,6 +25,7 @@ import {isDirectExecution} from '../../scripts/entrypoint-identity.js';
 import {
   EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
 } from '../../scripts/test-execution-report.js';
+import {corpusCandidateCheckout} from './push-gate-change-proof-fixture.js';
 
 const UTF8 = 'utf8';
 
@@ -154,6 +155,7 @@ test('2C: reportedGateRun reconciles every successful run against frozen expecte
   };
   const inertStatus = runDecision(inertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
     head: () => checkout.head,
+    checkoutRoot,
     reportRoot,
     runCone: () => assert.fail('inert plan must not run tests'),
     runLiveE2e: () => assert.fail('inert plan must not run live E2E'),
@@ -165,7 +167,9 @@ test('2C: reportedGateRun reconciles every successful run against frozen expecte
 test('2C: full option is additive to daily plan, preserves live 3-node MovieLens E2E, and keeps candidate full report distinct from predecessor', (t) => {
   const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'step2c-additive-'));
   t.after(() => fs.rmSync(reportRoot, {recursive: true, force: true}));
-  const checkout = describeCheckout(process.cwd());
+  const fx = corpusCandidateCheckout(t);
+  const checkoutRoot = fx.root;
+  const checkout = describeCheckout(checkoutRoot);
   const events = [];
   const plan = {
     kind: SELECTION_PRECISE,
@@ -223,6 +227,7 @@ test('2C: full option is additive to daily plan, preserves live 3-node MovieLens
   // and distinct report file separation.
   const statusFailFull = runDecision(plan, {mode: PROOF_MODE.FULL_CORPUS}, {
     head: () => checkout.head,
+    checkoutRoot,
     reportRoot,
     predecessor,
     prepare: () => ({refusals: []}),
