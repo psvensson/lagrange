@@ -1,10 +1,12 @@
 // Pure payload and cross-file validation for append-only research archive
 // pushes under `data/tidb-comparison/gcp-research-*`.
 //
-// Zero external dependencies (Node built-ins only) so `.githooks/pre-push` and
-// `.github/workflows/ci.yml` can classify and validate archives before
-// installing toolchains or running unrelated product proof stages.
+// Zero external dependencies (Node built-ins + intrinsics-hardened
+// `src/utils/canonical-json-data.js` only) so `.githooks/pre-push` and
+// `.github/workflows/ci.yml` can classify and validate research archives
+// before installing toolchains or running unrelated product proof stages.
 
+import {digest as canonicalJsonDigest} from '../../src/utils/canonical-json-data.js';
 import {
   ARCHIVE_FILE_KIND,
   COMMIT_SHA_PATTERN,
@@ -62,6 +64,8 @@ const EMPTY = '';
 const COMMA_SEP = ', ';
 const TYPE_STRING = 'string';
 const TYPE_OBJECT = 'object';
+const FIELD_CAMPAIGN_ID = 'campaignId';
+const FIELD_MANIFEST_DIGEST = 'manifestDigest';
 
 const MSG = Object.freeze({
   REDACTION_PREFIX: ': redaction failure (',
@@ -71,10 +75,13 @@ const MSG = Object.freeze({
   MANIFEST_CAMPAIGN: ': missing manifest campaignId',
   MANIFEST_COMPARABLE: ': research manifest must declare comparable=false',
   MANIFEST_COMMIT: ': missing or invalid plan.product.declaredCommit',
+  MANIFEST_DIGEST_FORMAT: ': missing or invalid manifestDigest',
+  MANIFEST_DIGEST_MISMATCH: ': manifestDigest does not match recomputed canonical manifest body',
   MANIFEST_RUNS: ': manifest must declare non-empty runs array',
   RUN_RECORD_TYPE: ': expected recordType=',
   RUN_CAMPAIGN_MISMATCH: ': run campaignId does not match campaign-header',
   RUN_MISSING_ID: ': missing runId',
+  RUN_DUPLICATE_ID: ': duplicate runId in raw observations: ',
   RUN_COMMIT: ': missing or invalid product.declaredCommit',
   RUN_MISSING_STATUS: ': missing observations.runStatus',
   RUN_FORGED_RECONCILED_A: ': non-completed run (',
@@ -94,17 +101,21 @@ const MSG = Object.freeze({
   SUMMARY_ADMISSION:
     `: research archive summary must remain segregated (admission.status=${RESEARCH_ADMISSION_NOT_ADMISSIBLE})`,
   SUMMARY_ATTEMPTED: ': summary must contain attempted array',
+  SUMMARY_DUPLICATE_RUN: ': duplicate runId in summary attempted: ',
   SUMMARY_FORGED_EXIT: ': failed or incomplete attempted run cannot claim exitCode=0',
   OTHER_OBJECT_MID: ' payload must be a JSON object',
   SESSION_CAMPAIGN: ': research-session-summary missing campaignId',
   STORAGE_RUN_ID: ': storage-breakdown missing runId',
   STORAGE_STATUS: ': invalid storage-breakdown status (',
   STORAGE_NODES: ': storage-breakdown missing nodes array',
+  INCOMPLETE_BUNDLE: ': research archive prefix requires manifest, raw-observations, and summary',
   CONFLICTING_CAMPAIGN: ': conflicting campaignIds across archive files (',
-  DIGEST_MISMATCH: ': raw-observations manifestDigest does not match summary manifestDigest',
+  DIGEST_MISMATCH: ': conflicting manifestDigest across manifest/raw/summary',
+  SUMMARY_MISSING_RAW_RUN: ': summary omits raw observation runId ',
   SUMMARY_PROMOTES_A: ': summary promotes non-completed run ',
   SUMMARY_PROMOTES_B: ' (',
   SUMMARY_PROMOTES_C: ') to completed',
+  SUMMARY_RAW_FAILED_EXIT: ': summary exitCode=0 conflicts with non-completed raw observation run ',
   RAW_UNKNOWN_RUN_A: ': raw observation runId ',
   RAW_UNKNOWN_RUN_B: ' is absent from manifest',
   COLON_SPACE: ': ',
@@ -119,10 +130,20 @@ function isPlainObject(value) {
   return value !== null && typeof value === TYPE_OBJECT && !isArray(value);
 }
 
+function requireCommitSha(value, message, violations) {
+  const text = typeof value === TYPE_STRING ? value : EMPTY;
+  if (!COMMIT_SHA_PATTERN.test(text)) violations.push(message);
+}
+
+function requireDigest(value, message, violations) {
+  const text = typeof value === TYPE_STRING ? value : EMPTY;
+  if (!SHA256_DIGEST_PATTERN.test(text)) violations.push(message);
+}
+
 /**
  * Classify a repo-relative path under the permitted research archive schema.
  * @param {string} filePath
- * @return {{matched: boolean, prefix: string|null, kind: string|null}}
+ * @return {{matched: boolean, prefix: string|null, kind: string}}
  */
 export function classifyResearchPath(filePath) {
   const match = PERMITTED_FILE_PATTERN.exec(filePath);
@@ -150,20 +171,30 @@ export function scanRedaction(text, filePath, violations) {
   }
 }
 
-function requireCommitSha(value, message, violations) {
-  const text = typeof value === TYPE_STRING ? value : EMPTY;
-  if (!COMMIT_SHA_PATTERN.test(text)) violations.push(message);
-}
-
-function requireDigest(value, message, violations) {
-  const text = typeof value === TYPE_STRING ? value : EMPTY;
-  if (!SHA256_DIGEST_PATTERN.test(text)) violations.push(message);
+function verifyManifestDigestSeal(filePath, parsed, violations) {
+  const recorded = typeof parsed.manifestDigest === TYPE_STRING ? parsed.manifestDigest : EMPTY;
+  if (!SHA256_DIGEST_PATTERN.test(recorded)) {
+    violations.push(`${filePath}${MSG.MANIFEST_DIGEST_FORMAT}`);
+    return null;
+  }
+  const body = {...parsed};
+  delete body.manifestDigest;
+  let recomputed = null;
+  try {
+    recomputed = canonicalJsonDigest(body);
+  } catch {
+    recomputed = null;
+  }
+  if (recomputed !== recorded) {
+    violations.push(`${filePath}${MSG.MANIFEST_DIGEST_MISMATCH}`);
+  }
+  return recorded;
 }
 
 function validateManifestPayload(filePath, parsed, violations) {
   if (!isPlainObject(parsed)) {
     violations.push(`${filePath}${MSG.MANIFEST_OBJECT}`);
-    return {valid: false, campaignId: null, runIds: []};
+    return {valid: false, campaignId: null, manifestDigest: null, runIds: []};
   }
   if (parsed.schema !== MANIFEST_SCHEMA) {
     violations.push(
@@ -178,11 +209,16 @@ function validateManifestPayload(filePath, parsed, violations) {
   }
   const product = isPlainObject(parsed.plan) && isPlainObject(parsed.plan.product) ?
     parsed.plan.product : null;
-  requireCommitSha(product ? product.declaredCommit : EMPTY, `${filePath}${MSG.MANIFEST_COMMIT}`, violations);
+  requireCommitSha(
+    product ? product.declaredCommit : EMPTY,
+    `${filePath}${MSG.MANIFEST_COMMIT}`,
+    violations,
+  );
+  const manifestDigest = verifyManifestDigestSeal(filePath, parsed, violations);
   const runs = isArray(parsed.runs) ? parsed.runs : [];
   if (runs.length === ZERO) violations.push(`${filePath}${MSG.MANIFEST_RUNS}`);
   const runIds = arrayFilter(arrayMap(runs, (entry) => entry?.runId), Boolean);
-  return {valid: true, campaignId: parsed.campaignId || null, runIds};
+  return {valid: true, campaignId: parsed.campaignId || null, manifestDigest, runIds};
 }
 
 function checkRunOracleAndReconciliation(prefix, record, runStatus, violations) {
@@ -201,7 +237,8 @@ function checkRunOracleAndReconciliation(prefix, record, runStatus, violations) 
   const oracleCount = verification.oracleVerifiedCount;
   if (isInteger(oracleCount) && isArray(requests) && oracleCount > requests.length) {
     violations.push(
-      `${prefix}${MSG.RUN_ORACLE_A}${oracleCount}${MSG.RUN_ORACLE_B}${requests.length}${MSG.CLOSE_PAREN}`,
+      `${prefix}${MSG.RUN_ORACLE_A}${oracleCount}${MSG.RUN_ORACLE_B}` +
+      `${requests.length}${MSG.CLOSE_PAREN}`,
     );
   }
   return finalStatus;
@@ -251,9 +288,30 @@ function validateRawHeaderFields(filePath, header, violations) {
   if (header.comparable !== false) {
     violations.push(`${filePath}${MSG.RAW_HEADER_COMPARABLE}`);
   }
-  if (!SHA256_DIGEST_PATTERN.test(String(header.manifestDigest || EMPTY))) {
-    violations.push(`${filePath}${MSG.RAW_HEADER_DIGEST}`);
+  requireDigest(header.manifestDigest, `${filePath}${MSG.RAW_HEADER_DIGEST}`, violations);
+}
+
+function parseRawRunLines(filePath, lines, headerCampaignId, violations) {
+  const runs = [];
+  const seenRunIds = new Set();
+  for (let index = ONE; index < lines.length; index += ONE) {
+    const lineNum = index + ONE;
+    const linePrefix = `${filePath}${MSG.COLON}${lineNum}`;
+    const parsedLine = parseJsonLine(lines[index], linePrefix, violations);
+    if (!parsedLine.ok) continue;
+    const checked = validateRawRunRecord(
+      filePath, lineNum, parsedLine.value, headerCampaignId, violations,
+    );
+    if (!checked.valid) continue;
+    if (checked.run.runId) {
+      if (seenRunIds.has(checked.run.runId)) {
+        violations.push(`${linePrefix}${MSG.RUN_DUPLICATE_ID}${checked.run.runId}`);
+      }
+      seenRunIds.add(checked.run.runId);
+    }
+    runs.push(checked.run);
   }
+  return runs;
 }
 
 function validateRawObservationsPayload(filePath, text, violations) {
@@ -272,16 +330,7 @@ function validateRawObservationsPayload(filePath, text, violations) {
     return {valid: false, campaignId: null, manifestDigest: null, runs: []};
   }
   validateRawHeaderFields(filePath, header, violations);
-  const runs = [];
-  for (let index = ONE; index < lines.length; index += ONE) {
-    const lineNum = index + ONE;
-    const parsedLine = parseJsonLine(lines[index], `${filePath}${MSG.COLON}${lineNum}`, violations);
-    if (!parsedLine.ok) continue;
-    const checked = validateRawRunRecord(
-      filePath, lineNum, parsedLine.value, header.campaignId, violations,
-    );
-    if (checked.valid) runs.push(checked.run);
-  }
+  const runs = parseRawRunLines(filePath, lines, header.campaignId, violations);
   return {
     valid: true,
     campaignId: header.campaignId || null,
@@ -298,6 +347,13 @@ function checkSummaryAttempts(filePath, parsed, violations) {
   if (!isArray(parsed.attempted)) {
     violations.push(`${filePath}${MSG.SUMMARY_ATTEMPTED}`);
     return [];
+  }
+  const seen = new Set();
+  for (const entry of parsed.attempted) {
+    if (entry?.runId && seen.has(entry.runId)) {
+      violations.push(`${filePath}${MSG.SUMMARY_DUPLICATE_RUN}${entry.runId}`);
+    }
+    if (entry?.runId) seen.add(entry.runId);
   }
   if (arraySome(parsed.attempted, isAttemptFailed) && parsed.exitCode === ZERO) {
     violations.push(`${filePath}${MSG.SUMMARY_FORGED_EXIT}`);
@@ -395,17 +451,21 @@ export function validateArchiveTextPayload(filePath, kind, text, group, violatio
 }
 
 function crossCheckSummaryAgainstRaw(prefix, raw, summary, violations) {
-  const rawByRunId = new Map(arrayMap(raw.runs, (run) => [run.runId, run]));
-  for (const attempt of summary.attempted) {
-    const observed = rawByRunId.get(attempt?.runId);
-    const promoted = observed &&
-      observed.runStatus !== RUN_STATUS_COMPLETED &&
-      attempt.state === RUN_STATUS_COMPLETED;
-    if (promoted) {
+  const attemptsByRunId = new Map(arrayMap(summary.attempted, (entry) => [entry?.runId, entry]));
+  for (const observed of raw.runs) {
+    if (!observed.runId) continue;
+    const attempt = attemptsByRunId.get(observed.runId);
+    if (!attempt) {
+      violations.push(`${prefix}${MSG.SUMMARY_MISSING_RAW_RUN}${observed.runId}`);
+    } else if (observed.runStatus !== RUN_STATUS_COMPLETED &&
+        attempt.state === RUN_STATUS_COMPLETED) {
       violations.push(
-        `${prefix}${MSG.SUMMARY_PROMOTES_A}${attempt.runId}${MSG.SUMMARY_PROMOTES_B}` +
+        `${prefix}${MSG.SUMMARY_PROMOTES_A}${observed.runId}${MSG.SUMMARY_PROMOTES_B}` +
         `${observed.runStatus}${MSG.SUMMARY_PROMOTES_C}`,
       );
+    }
+    if (observed.runStatus !== RUN_STATUS_COMPLETED && summary.exitCode === ZERO) {
+      violations.push(`${prefix}${MSG.SUMMARY_RAW_FAILED_EXIT}${observed.runId}`);
     }
   }
 }
@@ -419,33 +479,36 @@ function crossCheckRawAgainstManifest(prefix, manifest, raw, violations) {
   }
 }
 
-function collectGroupCampaignIds(group) {
-  const candidates = [
-    group.manifest ? group.manifest.campaignId : null,
-    group.raw ? group.raw.campaignId : null,
-    group.summary ? group.summary.campaignId : null,
-    group.sessionSummary ? group.sessionSummary.campaignId : null,
+function collectGroupFieldSet(group, field) {
+  const values = [
+    group.manifest ? group.manifest[field] : null,
+    group.raw ? group.raw[field] : null,
+    group.summary ? group.summary[field] : null,
+    group.sessionSummary ? group.sessionSummary[field] : null,
   ];
-  return new Set(arrayFilter(candidates, Boolean));
+  return new Set(arrayFilter(values, Boolean));
 }
 
 /**
- * Cross-check campaign IDs, manifest digests, failure preservation and run-ID
- * membership across all files sharing a research archive prefix.
+ * Cross-check core bundle completeness, campaign IDs, manifest digests,
+ * failure preservation and run-ID membership across all files sharing a
+ * research archive prefix.
  * @param {string} prefix
  * @param {Object} group
  * @param {string[]} violations
  */
 export function crossCheckPrefixGroup(prefix, group, violations) {
-  const campaignIds = collectGroupCampaignIds(group);
+  if (!group.manifest || !group.raw || !group.summary) {
+    violations.push(`${prefix}${MSG.INCOMPLETE_BUNDLE}`);
+  }
+  const campaignIds = collectGroupFieldSet(group, FIELD_CAMPAIGN_ID);
   if (campaignIds.size > ONE) {
     violations.push(
       `${prefix}${MSG.CONFLICTING_CAMPAIGN}${[...campaignIds].join(COMMA_SEP)}${MSG.CLOSE_PAREN}`,
     );
   }
-  const rawDigest = group.raw ? group.raw.manifestDigest : null;
-  const summaryDigest = group.summary ? group.summary.manifestDigest : null;
-  if (rawDigest && summaryDigest && rawDigest !== summaryDigest) {
+  const manifestDigests = collectGroupFieldSet(group, FIELD_MANIFEST_DIGEST);
+  if (manifestDigests.size > ONE) {
     violations.push(`${prefix}${MSG.DIGEST_MISMATCH}`);
   }
   if (group.raw && group.summary) {

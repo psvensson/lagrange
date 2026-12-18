@@ -12,7 +12,7 @@
  */
 
 import path from 'node:path';
-import {METRIC_REPORTS} from './metric-report-constants.js';
+import {METRIC_CACHE_REASON, METRIC_REPORTS} from './metric-report-constants.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
   readReusableMetricReportWithDiagnostics, requireCurrentMetricReport,
@@ -377,13 +377,17 @@ async function measureTargetDuplication(target) {
   }
   const lookup = readReusableMetricReportWithDiagnostics(process.cwd(), target.metricId);
   const cached = lookup.report;
-  if (cached?.statistics?.formats?.javascript?.sources && cached?.statistics?.total) {
+  const hasStructuredStats = Boolean(
+    cached?.statistics?.formats?.javascript?.sources && cached?.statistics?.total,
+  );
+  if (hasStructuredStats) {
     process.stderr.write(
       `[${target.name}] duplication stage: cache=hit source=${lookup.source} ` +
       `reason=${lookup.reason} lookupMs=${lookup.elapsedMs} totalMs=${Date.now() - stageStartedAt}\n`,
     );
     return summarizeDuplicationReport(cached, reportRelativePath);
   }
+  const missReason = cached ? METRIC_CACHE_REASON.MISS_SCHEMA : lookup.reason;
   const measurement = beginMetricMeasurement(target.metricId);
   const scanStartedAt = Date.now();
   await detectClones({
@@ -411,7 +415,7 @@ async function measureTargetDuplication(target) {
   const sealStartedAt = Date.now();
   finishMetricMeasurement(measurement, report);
   process.stderr.write(
-    `[${target.name}] duplication stage: cache=miss reason=${lookup.reason} ` +
+    `[${target.name}] duplication stage: cache=miss reason=${missReason} ` +
     `lookupMs=${lookup.elapsedMs} scanMs=${scanMs} sealMs=${Date.now() - sealStartedAt} ` +
     `totalMs=${Date.now() - stageStartedAt}\n`,
   );

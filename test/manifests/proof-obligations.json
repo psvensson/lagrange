@@ -664,6 +664,7 @@
         "data/tidb-comparison/**",
         "docs/benchmarks/**",
         "scripts/**",
+        "src/**",
         "test/distributed/harness/**"
       ]
     },
@@ -677,6 +678,7 @@
         "data/tidb-comparison/**",
         "docs/benchmarks/**",
         "scripts/**",
+        "src/**",
         "test/distributed/harness/**"
       ]
     }

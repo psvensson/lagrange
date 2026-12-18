@@ -479,3 +479,26 @@ test('a receipt pushed alongside a branch gates on the branch', () => {
   assert.equal(call?.argv[1], shas.head,
     'one receipt in the ref lines cannot exempt the source push beside it');
 });
+
+test('research-archive-route exit 0 admits without downstream product stages, exit 1 refuses fail-closed, exit 2 continues ordinary gate', () => {
+  const line = `refs/heads/main ${shas.head} refs/heads/main ${shas.base}\n`;
+  const exactEnv = {
+    LAGRANGE_GATE_PUSHED_SHA: shas.head,
+    LAGRANGE_GATE_RED_MAIN_CHECKED: '1',
+    LAGRANGE_WORKSPACE_INJECTIONS: 'node_modules',
+  };
+  const admitted = runHook(line, {...exactEnv, PRE_PUSH_FLOW_RESEARCH_ARCHIVE_STATUS: '0'});
+  assert.equal(admitted.status, 0, admitted.output);
+  assert.deepEqual(contentStageCalls(admitted.recorded), [],
+    'admitted research archive runs zero downstream product stages');
+
+  const refused = runHook(line, {...exactEnv, PRE_PUSH_FLOW_RESEARCH_ARCHIVE_STATUS: '1'});
+  assert.equal(refused.status, 1, refused.output);
+  assert.deepEqual(contentStageCalls(refused.recorded), [],
+    'refused research archive stops before downstream product stages');
+
+  const ordinary = runHook(line, {...exactEnv, PRE_PUSH_FLOW_RESEARCH_ARCHIVE_STATUS: '2'});
+  assert.equal(ordinary.status, 0, ordinary.output);
+  assert.ok(contentStageCalls(ordinary.recorded).length > 0,
+    'non-archive exit 2 proceeds into ordinary gate stages');
+});

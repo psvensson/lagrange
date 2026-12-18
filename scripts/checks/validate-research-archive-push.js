@@ -8,22 +8,22 @@
 // before installing toolchains or running unrelated product proof stages.
 //
 // Exit codes:
-//   0 (ADMITTED): Pure append-only research archive push verified end-to-end.
-//                 Mints NO product proof receipt and admits NO observations to
-//                 the published comparative store.
-//   1 (REFUSED):  Pure research-archive push that violated immutability,
+//   0 (ADMITTED): Pure linear append-only research archive push verified
+//                 end-to-end. Mints NO product proof receipt and admits NO
+//                 observations to the published comparative store.
+//   1 (REFUSED):  Pure linear research-archive push that violated immutability,
 //                 file mode, naming, size, redaction, schema, provenance,
-//                 digest, count, or failure-preservation rules (or invalid range).
-//   2 (NOT_RESEARCH_ARCHIVE): Range touches at least one non-research path
-//                 (code, docs, derived summaries, hooks, schemas, unknown);
-//                 caller must run the ordinary full proof gate.
+//                 digest, count, or failure-preservation rules.
+//   2 (NOT_RESEARCH_ARCHIVE): Range touches non-research paths, contains merge
+//                 commits, or is not a fast-forward descendant of base; caller
+//                 must run the ordinary full proof gate.
 
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {isDirectExecution} from '../entrypoint-identity.js';
-import {spawnGit} from './git-invocation.js';
+import {GIT_OUTPUT_BOUND, spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   COMMIT_SHA_PATTERN,
@@ -45,11 +45,11 @@ const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
 const {isBuffer} = Buffer;
+const {isFinite: isFiniteNumber} = Number;
 const {stringify: stringifyJson} = JSON;
 
 export {
   RESEARCH_ARCHIVE_EXIT,
-  RESEARCH_ARCHIVE_PREFIX,
   RESEARCH_ARCHIVE_VERDICT,
 };
 
@@ -59,7 +59,6 @@ const KIB = 1024;
 const MIB = KIB * KIB;
 const DEFAULT_MAX_FILE_BYTES = 64 * MIB;
 const DEFAULT_MAX_TOTAL_BYTES = 256 * MIB;
-const GIT_MAX_BUFFER = 96 * MIB;
 
 const ZERO = 0;
 const ONE = 1;
@@ -68,6 +67,7 @@ const MIN_DIFF_HEADER_PARTS = 5;
 const SHORT_SHA_LEN = 9;
 const JSON_INDENT = 2;
 const NUL_BYTE = 0;
+const LINEAR_PARENT_TOKENS_MAX = 2;
 
 const NUL = '\0';
 const NEWLINE = '\n';
@@ -101,12 +101,14 @@ const GIT_FLAG = Object.freeze({
   NO_RENAMES: '--no-renames',
   Z_SEP: '-z',
   REV_LIST: 'rev-list',
+  PARENTS: '--parents',
   DIFF_TREE: 'diff-tree',
   ROOT_COMMIT: '--root',
   NO_COMMIT_ID: '--no-commit-id',
   RECURSIVE: '-r',
   CAT_FILE: 'cat-file',
   EXISTS: '-e',
+  SIZE: '-s',
   BLOB: 'blob',
   RANGE_DOTS: '..',
 });
@@ -122,6 +124,7 @@ const CLI_FLAG = Object.freeze({
 const REASON = Object.freeze({
   UNRESOLVABLE_RANGE: 'unresolvable-base-or-head-commit',
   NOT_ANCESTOR: 'base-is-not-ancestor-of-head',
+  MERGE_COMMIT_IN_RANGE: 'merge-commit-in-range',
   NET_DIFF_FAILED: 'failed to compute net git diff',
   EMPTY_RANGE: 'empty-range',
   COMMIT_INSPECT_FAILED: 'failed to inspect commits in range',
@@ -152,11 +155,11 @@ const MSG = Object.freeze({
   OUT_ADMITTED_D: ', productProofMinted=false)',
   OUT_REFUSED_A: 'research-archive-push: REFUSED (',
   OUT_ORDINARY_A: 'research-archive-push: ordinary gate required (',
-  OUT_ORDINARY_B: ' non-research path(s))',
+  OUT_ORDINARY_B: ')',
 });
 
-function runGit(root, args, {encoding = UTF8} = {}) {
-  const opts = {env: gitProcessEnvironment(), maxBuffer: GIT_MAX_BUFFER};
+function runGit(root, args, {encoding = UTF8, bound = GIT_OUTPUT_BOUND.COMMAND} = {}) {
+  const opts = {env: gitProcessEnvironment(), bound};
   if (encoding) opts.encoding = encoding;
   return spawnGit([GIT_FLAG.C_DIR, root, ...args], opts);
 }
@@ -210,25 +213,41 @@ function listDiffEntries(root, baseSha, headSha) {
 }
 
 function listCommitDiffEntries(root, baseSha, headSha) {
-  const revList = runGit(root, [GIT_FLAG.REV_LIST, `${baseSha}${GIT_FLAG.RANGE_DOTS}${headSha}`]);
-  if (revList.status !== ZERO) return {ok: false, commits: []};
-  const rawShas = stringTrim(String(revList.stdout || EMPTY));
-  const shas = arrayFilter(stringSplit(rawShas, NEWLINE), Boolean);
+  const revList = runGit(
+    root,
+    [GIT_FLAG.REV_LIST, GIT_FLAG.PARENTS, `${baseSha}${GIT_FLAG.RANGE_DOTS}${headSha}`],
+  );
+  if (revList.status !== ZERO) return {ok: false, hasMergeCommit: false, commits: []};
+  const rawLines = stringTrim(String(revList.stdout || EMPTY));
+  const lines = arrayFilter(stringSplit(rawLines, NEWLINE), Boolean);
   const commits = [];
-  for (const sha of shas) {
+  for (const line of lines) {
+    const tokens = arrayFilter(stringSplit(line, SPACE), Boolean);
+    if (tokens.length > LINEAR_PARENT_TOKENS_MAX) {
+      return {ok: true, hasMergeCommit: true, commits: []};
+    }
+    const sha = tokens[ZERO];
     const args = [
       GIT_FLAG.DIFF_TREE, GIT_FLAG.ROOT_COMMIT, GIT_FLAG.NO_COMMIT_ID, GIT_FLAG.RECURSIVE,
       GIT_FLAG.RAW, GIT_FLAG.NO_RENAMES, GIT_FLAG.Z_SEP, sha,
     ];
     const diff = runGit(root, args);
-    if (diff.status !== ZERO) return {ok: false, commits: []};
+    if (diff.status !== ZERO) return {ok: false, hasMergeCommit: false, commits: []};
     commits.push({sha, entries: parseRawDiffZ(String(diff.stdout || EMPTY))});
   }
-  return {ok: true, commits};
+  return {ok: true, hasMergeCommit: false, commits};
 }
 
 function blobExistsAtRef(root, ref, filePath) {
-  return runGit(root, [GIT_FLAG.CAT_FILE, GIT_FLAG.EXISTS, `${ref}${COLON}${filePath}`]).status === ZERO;
+  const args = [GIT_FLAG.CAT_FILE, GIT_FLAG.EXISTS, `${ref}${COLON}${filePath}`];
+  return runGit(root, args).status === ZERO;
+}
+
+function readBlobSize(root, ref, filePath) {
+  const result = runGit(root, [GIT_FLAG.CAT_FILE, GIT_FLAG.SIZE, `${ref}${COLON}${filePath}`]);
+  if (result.status !== ZERO) return null;
+  const size = Number(stringTrim(String(result.stdout || EMPTY)));
+  return isFiniteNumber(size) && size >= ZERO ? size : null;
 }
 
 function readBlobBytes(root, ref, filePath) {
@@ -254,11 +273,14 @@ function collectNonResearchEntries(entries, nonResearchPaths) {
 
 function inspectRangeShape(root, baseSha, headSha) {
   const net = listDiffEntries(root, baseSha, headSha);
-  if (!net.ok) return {ok: false, error: REASON.NET_DIFF_FAILED};
+  if (!net.ok) return {ok: false, hasMergeCommit: false, error: REASON.NET_DIFF_FAILED};
   const perCommit = listCommitDiffEntries(root, baseSha, headSha);
-  if (!perCommit.ok) return {ok: false, error: REASON.COMMIT_INSPECT_FAILED};
+  if (!perCommit.ok) return {ok: false, hasMergeCommit: false, error: REASON.COMMIT_INSPECT_FAILED};
+  if (perCommit.hasMergeCommit) {
+    return {ok: false, hasMergeCommit: true, error: REASON.MERGE_COMMIT_IN_RANGE};
+  }
   if (net.entries.length === ZERO && perCommit.commits.length === ZERO) {
-    return {ok: false, error: REASON.EMPTY_RANGE};
+    return {ok: false, hasMergeCommit: false, error: REASON.EMPTY_RANGE};
   }
   const nonResearchPaths = new Set();
   collectNonResearchEntries(net.entries, nonResearchPaths);
@@ -267,6 +289,7 @@ function inspectRangeShape(root, baseSha, headSha) {
   }
   return {
     ok: true,
+    hasMergeCommit: false,
     netEntries: net.entries,
     commits: perCommit.commits,
     nonResearchPaths: [...nonResearchPaths].sort(),
@@ -276,12 +299,14 @@ function inspectRangeShape(root, baseSha, headSha) {
 function validateDiffEntry(label, entry, violations) {
   if (entry.status !== REQUIRED_DIFF_STATUS) {
     violations.push(
-      `${label}${SPACE}${entry.path}${MSG.FORBIDDEN_STATUS_A}${entry.statusToken}${MSG.FORBIDDEN_STATUS_B}`,
+      `${label}${SPACE}${entry.path}${MSG.FORBIDDEN_STATUS_A}` +
+      `${entry.statusToken}${MSG.FORBIDDEN_STATUS_B}`,
     );
   }
   if (entry.newMode !== REQUIRED_FILE_MODE) {
     violations.push(
-      `${label}${SPACE}${entry.path}${MSG.FORBIDDEN_MODE_A}${entry.newMode}${MSG.FORBIDDEN_MODE_B}`,
+      `${label}${SPACE}${entry.path}${MSG.FORBIDDEN_MODE_A}` +
+      `${entry.newMode}${MSG.FORBIDDEN_MODE_B}`,
     );
   }
   if (!classifyResearchPath(entry.path).matched) {
@@ -291,35 +316,44 @@ function validateDiffEntry(label, entry, violations) {
 
 function validateDiffImmutability(root, baseSha, netEntries, commits, violations) {
   const shortBase = baseSha.slice(ZERO, SHORT_SHA_LEN);
+  const checkNotAtBase = (filePath) => {
+    if (blobExistsAtRef(root, baseSha, filePath)) {
+      violations.push(`${filePath}${MSG.EXISTS_AT_BASE_A}${shortBase}${MSG.EXISTS_AT_BASE_B}`);
+    }
+  };
   for (const entry of netEntries) {
     validateDiffEntry(NET_DIFF_LABEL, entry, violations);
-    if (blobExistsAtRef(root, baseSha, entry.path)) {
-      violations.push(`${entry.path}${MSG.EXISTS_AT_BASE_A}${shortBase}${MSG.EXISTS_AT_BASE_B}`);
-    }
+    checkNotAtBase(entry.path);
   }
   for (const commit of commits) {
     const label = `${COMMIT_LABEL_PREFIX}${commit.sha.slice(ZERO, SHORT_SHA_LEN)}`;
     for (const entry of commit.entries) {
       validateDiffEntry(label, entry, violations);
+      checkNotAtBase(entry.path);
     }
   }
 }
 
 function readCheckedBlob(root, headSha, filePath, maxFileBytes, violations) {
-  const bytes = readBlobBytes(root, headSha, filePath);
-  if (bytes === null) {
+  const size = readBlobSize(root, headSha, filePath);
+  if (size === null) {
     violations.push(`${filePath}${MSG.UNREADABLE_BLOB}${headSha.slice(ZERO, SHORT_SHA_LEN)}`);
     return {ok: false, bytes: null};
   }
-  if (bytes.length === ZERO) {
+  if (size === ZERO) {
     violations.push(`${filePath}${MSG.EMPTY_FILE}`);
     return {ok: false, bytes: null};
   }
-  if (bytes.length > maxFileBytes) {
+  if (size > maxFileBytes) {
     violations.push(
-      `${filePath}${MSG.EXCEEDS_MAX_FILE_A}${bytes.length}${MSG.EXCEEDS_MAX_FILE_B}` +
+      `${filePath}${MSG.EXCEEDS_MAX_FILE_A}${size}${MSG.EXCEEDS_MAX_FILE_B}` +
       `${maxFileBytes}${MSG.CLOSE_PAREN}`,
     );
+    return {ok: false, bytes: null};
+  }
+  const bytes = readBlobBytes(root, headSha, filePath);
+  if (bytes === null) {
+    violations.push(`${filePath}${MSG.UNREADABLE_BLOB}${headSha.slice(ZERO, SHORT_SHA_LEN)}`);
     return {ok: false, bytes: null};
   }
   if (bufferIncludes(bytes, NUL_BYTE)) {
@@ -383,7 +417,8 @@ function validatePureResearchRange(root, baseSha, headSha, shape, maxFileBytes, 
   }
   if (totalBytes > maxTotalBytes) {
     violations.push(
-      `${MSG.EXCEEDS_TOTAL_A}${totalBytes}${MSG.EXCEEDS_MAX_FILE_B}${maxTotalBytes}${MSG.CLOSE_PAREN}`,
+      `${MSG.EXCEEDS_TOTAL_A}${totalBytes}${MSG.EXCEEDS_MAX_FILE_B}` +
+      `${maxTotalBytes}${MSG.CLOSE_PAREN}`,
     );
   }
   for (const [prefix, group] of groups.entries()) {
@@ -406,8 +441,8 @@ function validatePureResearchRange(root, baseSha, headSha, shape, maxFileBytes, 
 }
 
 /**
- * Classify and validate whether `base..head` is a pure, valid append-only
- * research archive push.
+ * Classify and validate whether `base..head` is a pure, valid linear
+ * append-only research archive push.
  * @param {Object} options
  * @param {string} [options.root]
  * @param {string} options.base
@@ -430,12 +465,23 @@ export function classifyAndValidateResearchArchivePush({
       reasons: [REASON.UNRESOLVABLE_RANGE],
     });
   }
+  // Non-fast-forward PRs (e.g. un-rebased PR branches on CI) are never
+  // eligible for the narrow archive shortcut and fall through to the ordinary gate.
   if (!isAncestorCommit(root, baseSha, headSha)) {
-    return buildResult(RESEARCH_ARCHIVE_VERDICT.REFUSED, RESEARCH_ARCHIVE_EXIT.REFUSED, {
-      base: baseSha, head: headSha, reasons: [REASON.NOT_ANCESTOR],
-    });
+    return buildResult(
+      RESEARCH_ARCHIVE_VERDICT.NOT_RESEARCH_ARCHIVE,
+      RESEARCH_ARCHIVE_EXIT.NOT_RESEARCH_ARCHIVE,
+      {base: baseSha, head: headSha, otherPaths: [], reasons: [REASON.NOT_ANCESTOR]},
+    );
   }
   const shape = inspectRangeShape(root, baseSha, headSha);
+  if (shape.hasMergeCommit) {
+    return buildResult(
+      RESEARCH_ARCHIVE_VERDICT.NOT_RESEARCH_ARCHIVE,
+      RESEARCH_ARCHIVE_EXIT.NOT_RESEARCH_ARCHIVE,
+      {base: baseSha, head: headSha, otherPaths: [], reasons: [REASON.MERGE_COMMIT_IN_RANGE]},
+    );
+  }
   if (!shape.ok) {
     return buildResult(RESEARCH_ARCHIVE_VERDICT.REFUSED, RESEARCH_ARCHIVE_EXIT.REFUSED, {
       base: baseSha, head: headSha, reasons: [shape.error],
@@ -506,9 +552,10 @@ function formatSummaryLine(result) {
       line: `${MSG.OUT_REFUSED_A}${result.reasons.join(SEMI_SEP)}${MSG.CLOSE_PAREN}${NEWLINE}`,
     };
   }
+  const detail = result.reasons.join(SEMI_SEP);
   return {
     stream: process.stdout,
-    line: `${MSG.OUT_ORDINARY_A}${result.otherPaths.length}${MSG.OUT_ORDINARY_B}${NEWLINE}`,
+    line: `${MSG.OUT_ORDINARY_A}${detail}${MSG.OUT_ORDINARY_B}${NEWLINE}`,
   };
 }
 

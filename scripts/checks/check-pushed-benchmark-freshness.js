@@ -18,7 +18,7 @@ import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 
 import {CHECK_BASE_ENV} from './change-selection-constants.js';
-import {execGit, spawnGit} from './git-invocation.js';
+import {GIT_OUTPUT_BOUND, execGit, spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -26,7 +26,6 @@ const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
 const bufferIndexOf = Function.call.bind(Buffer.prototype.indexOf);
-const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const stringMatchAll = Function.call.bind(String.prototype.matchAll);
 const stringSplit = Function.call.bind(String.prototype.split);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
@@ -337,11 +336,13 @@ const GIT_DIFF_NAME_ONLY_ARGUMENTS = Object.freeze(['diff', '--name-only']);
 const GIT_LOG_NAME_ONLY_ARGUMENTS = Object.freeze(['log', '--format=', '--name-only']);
 const GIT_LS_TREE_ARGUMENTS = Object.freeze(['ls-tree', '-r', '--name-only']);
 const GIT_CAT_FILE_BATCH_ARGUMENTS = Object.freeze(['cat-file', '--batch']);
-const GIT_CAT_FILE_MAX_BUFFER = 64 * 1024 * 1024;
 const LF_BYTE = 0x0a;
-const BATCH_MISSING_SUFFIX = ' missing';
+const BATCH_HEADER_FIELDS = 3;
+const BATCH_TYPE_FIELD_INDEX = 1;
 const BATCH_SIZE_FIELD_INDEX = 2;
+const BATCH_EXPECTED_TYPE = 'blob';
 const BATCH_CAT_FILE_FAILED_PREFIX = 'git cat-file --batch failed while reading ';
+const BATCH_TRUNCATED_PREFIX = 'git cat-file --batch truncated/malformed for ';
 const TYPE_STRING = 'string';
 const GIT_HEAD_REF = 'HEAD';
 const GIT_WORKTREE_ADD_ARGUMENTS = Object.freeze(['worktree', 'add', '--detach', '--quiet']);
@@ -451,25 +452,26 @@ function nonEmptyLines(output) {
 
 function readGitTreeBlobsBatch(rootDir, gitRef, relPaths) {
   if (relPaths.length === 0) return new Map();
-  const lines = arrayMap(relPaths, (relPath) => `${gitRef}:${relPath}`);
-  const input = Buffer.from(`${arrayJoin(lines, NEWLINE)}${NEWLINE}`, UTF8);
+  const input = Buffer.from(`${arrayJoin(arrayMap(relPaths, (p) => `${gitRef}:${p}`), NEWLINE)}${NEWLINE}`, UTF8);
   const result = spawnGit(
     [GIT_C_FLAG, rootDir, ...GIT_CAT_FILE_BATCH_ARGUMENTS],
-    {input, env: gitEnv(), maxBuffer: GIT_CAT_FILE_MAX_BUFFER},
+    {input, env: gitEnv(), bound: GIT_OUTPUT_BOUND.HISTORY_BLOB_BATCH},
   );
   if (result.status !== 0 || !Buffer.isBuffer(result.stdout)) {
     throw new Error(`${BATCH_CAT_FILE_FAILED_PREFIX}${gitRef}`);
   }
   const buffer = result.stdout;
   const blobs = new Map();
-  for (let i = 0, offset = 0; i < relPaths.length && offset < buffer.length; i += 1) {
+  for (let i = 0, offset = 0; i < relPaths.length; i += 1) {
     const end = bufferIndexOf(buffer, LF_BYTE, offset);
-    if (end < 0) break;
-    const header = buffer.subarray(offset, end).toString(UTF8);
+    if (end < 0) throw new Error(`${BATCH_TRUNCATED_PREFIX}${gitRef}:${relPaths[i]}`);
+    const parts = stringSplit(buffer.subarray(offset, end).toString(UTF8), WHITESPACE_PATTERN);
+    const size = Number(parts[BATCH_SIZE_FIELD_INDEX]);
     offset = end + 1;
-    if (stringEndsWith(header, BATCH_MISSING_SUFFIX)) continue;
-    const size = Number(stringSplit(header, WHITESPACE_PATTERN)[BATCH_SIZE_FIELD_INDEX]);
-    if (!Number.isFinite(size) || size < 0 || offset + size > buffer.length) break;
+    const valid = parts.length === BATCH_HEADER_FIELDS &&
+      parts[BATCH_TYPE_FIELD_INDEX] === BATCH_EXPECTED_TYPE && Number.isInteger(size) &&
+      size >= 0 && offset + size < buffer.length && buffer[offset + size] === LF_BYTE;
+    if (!valid) throw new Error(`${BATCH_TRUNCATED_PREFIX}${gitRef}:${relPaths[i]}`);
     blobs.set(relPaths[i], buffer.subarray(offset, offset + size).toString(UTF8));
     offset += size + 1;
   }
@@ -493,7 +495,7 @@ function collectGitTreeProducerPathsForRef(rootDir, gitRef) {
     const nextWave = [];
     for (const currentRel of wave) {
       const source = blobs.get(currentRel);
-      if (typeof source !== TYPE_STRING) continue;
+      if (typeof source !== TYPE_STRING) throw new Error(`${BATCH_TRUNCATED_PREFIX}${gitRef}:${currentRel}`);
       const currentDir = path.posix.dirname(currentRel);
       for (const specifier of collectRelativeImportSpecifiers(source)) {
         const nextRel = path.posix.normalize(path.posix.join(currentDir, specifier));

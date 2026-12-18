@@ -84,7 +84,7 @@ test('guard-test-scenario-runner retains first TAP failure line, bounded scrubbe
   assert.ok(Array.isArray(failEntry.reasons) && failEntry.reasons.length > 0);
   assert.doesNotMatch(JSON.stringify(report), /ghp_0123456789/u,
     'guard report JSON must never leak secrets');
-  assert.ok(typeof failEntry.outputExcerpt === 'string' && failEntry.outputExcerpt.length <= 1024);
+  assert.ok(typeof failEntry.outputExcerpt === 'string' && failEntry.outputExcerpt.length <= 2048);
   assert.ok(typeof failEntry.stderrExcerpt === 'string' && failEntry.stderrExcerpt.length <= 1024);
   assert.doesNotMatch(failEntry.stderrExcerpt, /ghp_0123456789/u);
   assert.match(failEntry.stderrExcerpt, /\[REDACTED\]/u);

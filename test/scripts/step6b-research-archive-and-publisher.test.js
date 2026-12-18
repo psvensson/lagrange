@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import {digest as canonicalJsonDigest} from '../../src/utils/canonical-json-data.js';
 import {computeBenchmarkProducerPathsForGitRefs} from '../../scripts/checks/check-pushed-benchmark-freshness.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
@@ -50,41 +51,51 @@ function initResearchRepo(t) {
   return {dir, base};
 }
 
-function validResearchArchiveFiles({
-  prefix = RESEARCH_PREFIX,
-  campaignId = 'lg-b-579cd83a7-261218010101',
-  runStatus = 'completed',
-  finalStatus = 'reconciled',
-  summaryState = 'completed',
-  summaryExitCode = 0,
-  admissionStatus = 'not-admissible',
-  manifestDigest = SAMPLE_DIGEST,
-  summaryDigest = SAMPLE_DIGEST,
-  comparable = false,
-} = {}) {
-  const runId = `${campaignId}-r001`;
-  const manifest = {
+const DEFAULT_ARCHIVE_OPTS = Object.freeze({
+  prefix: RESEARCH_PREFIX,
+  campaignId: 'lg-b-579cd83a7-261218010101',
+  runStatus: 'completed',
+  finalStatus: 'reconciled',
+  summaryState: 'completed',
+  summaryExitCode: 0,
+  admissionStatus: 'not-admissible',
+  comparable: false,
+});
+
+function buildSealedManifest(cfg, runId) {
+  const body = {
     schema: 'lagrange-comparative-campaign-manifest/v1',
-    campaignId,
-    comparable,
+    campaignId: cfg.campaignId,
+    comparable: cfg.comparable,
     plan: {
       profileClass: 'research',
       product: {declaredCommit: SAMPLE_COMMIT, sourceFingerprintExpected: 'ea357105ad073897'},
     },
     runs: [{runId, scenario: 'scenarioB'}],
   };
+  const computedDigest = canonicalJsonDigest(body);
+  return {
+    manifest: {...body, manifestDigest: cfg.manifestDigest ?? computedDigest},
+    digest: cfg.manifestDigest ?? computedDigest,
+  };
+}
+
+function validResearchArchiveFiles(overrides = {}) {
+  const cfg = {...DEFAULT_ARCHIVE_OPTS, ...overrides};
+  const runId = `${cfg.campaignId}-r001`;
+  const {manifest, digest} = buildSealedManifest(cfg, runId);
   const header = {
     recordType: 'campaign-header',
     schemaVersion: 'lagrange-raw-observation-v2',
-    campaignId,
-    manifestDigest,
-    comparable,
+    campaignId: cfg.campaignId,
+    manifestDigest: cfg.rawDigest ?? digest,
+    comparable: cfg.comparable,
     manifest,
   };
   const run = {
     recordType: 'run',
     schemaVersion: 'lagrange-raw-observation-v2',
-    campaignId,
+    campaignId: cfg.campaignId,
     runId,
     scenario: 'scenarioB',
     product: {
@@ -92,30 +103,32 @@ function validResearchArchiveFiles({
       harnessCommit: SAMPLE_COMMIT,
       sourceFingerprintBooted: 'ea357105ad073897',
     },
-    observations: {runStatus, requests: [{id: 'req-1'}]},
+    observations: {runStatus: cfg.runStatus, requests: [{id: 'req-1'}]},
     correctness: {
-      finalState: {status: finalStatus},
-      scenarioBVerification: {oracleVerifiedCount: runStatus === 'completed' ? 1 : 0},
+      finalState: {status: cfg.finalStatus},
+      scenarioBVerification: {oracleVerifiedCount: cfg.runStatus === 'completed' ? 1 : 0},
     },
   };
   const summary = {
     schema: 'lagrange-comparative-campaign-summary/v1',
-    campaignId,
-    manifestDigest: summaryDigest,
-    attempted: [{
-      runId, state: summaryState, failureCode: summaryState === 'completed' ? null : 'EXEC_FAIL',
+    campaignId: cfg.campaignId,
+    manifestDigest: cfg.summaryDigest ?? digest,
+    attempted: cfg.summaryAttempted ?? [{
+      runId,
+      state: cfg.summaryState,
+      failureCode: cfg.summaryState === 'completed' ? null : 'EXEC_FAIL',
     }],
-    exitCode: summaryExitCode,
-    admission: {status: admissionStatus},
+    exitCode: cfg.summaryExitCode,
+    admission: {status: cfg.admissionStatus},
   };
-  const sessionSummary = {campaignId, substrate: {kind: 'gcp-same-zone'}};
+  const sessionSummary = {campaignId: cfg.campaignId, substrate: {kind: 'gcp-same-zone'}};
   const storageBreakdown = {runId, status: 'collected', nodes: []};
   return {
-    [`${prefix}-manifest.json`]: `${JSON.stringify(manifest, null, 2)}\n`,
-    [`${prefix}-raw-observations.ndjson`]: `${JSON.stringify(header)}\n${JSON.stringify(run)}\n`,
-    [`${prefix}-summary.json`]: `${JSON.stringify(summary, null, 2)}\n`,
-    [`${prefix}-research-session-summary.json`]: `${JSON.stringify(sessionSummary, null, 2)}\n`,
-    [`${prefix}-storage-breakdown.json`]: `${JSON.stringify(storageBreakdown, null, 2)}\n`,
+    [`${cfg.prefix}-manifest.json`]: `${JSON.stringify(manifest, null, 2)}\n`,
+    [`${cfg.prefix}-raw-observations.ndjson`]: `${JSON.stringify(header)}\n${JSON.stringify(run)}\n`,
+    [`${cfg.prefix}-summary.json`]: `${JSON.stringify(summary, null, 2)}\n`,
+    [`${cfg.prefix}-research-session-summary.json`]: `${JSON.stringify(sessionSummary, null, 2)}\n`,
+    [`${cfg.prefix}-storage-breakdown.json`]: `${JSON.stringify(storageBreakdown, null, 2)}\n`,
   };
 }
 
@@ -197,7 +210,7 @@ test('research archive validator refuses overwritten history, deletions, renames
       const head = commitFiles(dir, validResearchArchiveFiles({
         summaryDigest: `sha256:${'b'.repeat(64)}`,
       }), 'digest mismatch');
-      return {base, head, pattern: /manifestDigest does not match/u};
+      return {base, head, pattern: /conflicting manifestDigest/u};
     }],
     ['promoted failed run disguised as completed', (dir, base) => {
       const head = commitFiles(dir, validResearchArchiveFiles({
@@ -220,6 +233,41 @@ test('research archive validator refuses overwritten history, deletions, renames
       const head = commitFiles(dir, files, 'broken json');
       return {base, head, pattern: /invalid JSON/u};
     }],
+    ['forged manifestDigest seal mismatch', (dir, base) => ({
+      base,
+      head: commitFiles(dir, validResearchArchiveFiles({manifestDigest: SAMPLE_DIGEST}), 'forged digest'),
+      pattern: /manifestDigest does not match recomputed/u,
+    })],
+    ['omitted failed raw run with summary exitCode=0', (dir, base) => ({
+      base,
+      head: commitFiles(dir, validResearchArchiveFiles({
+        runStatus: 'failed', finalStatus: 'unobserved', summaryAttempted: [], summaryExitCode: 0,
+      }), 'omitted failed run'),
+      pattern: /summary omits raw observation runId/u,
+    })],
+    ['duplicate runId masking earlier failed run', (dir, base) => {
+      const files = validResearchArchiveFiles();
+      const rawKey = `${RESEARCH_PREFIX}-raw-observations.ndjson`;
+      const [hdr, okRun] = files[rawKey].trim().split('\n');
+      const failedRun = JSON.stringify({
+        ...JSON.parse(okRun),
+        observations: {runStatus: 'failed', requests: [{id: 'req-1'}]},
+        correctness: {finalState: {status: 'unobserved'}, scenarioBVerification: {oracleVerifiedCount: 0}},
+      });
+      files[rawKey] = `${hdr}\n${failedRun}\n${okRun}\n`;
+      return {base, head: commitFiles(dir, files, 'dup runId'), pattern: /duplicate runId/u};
+    }],
+    ['orphan empty sidecar file without core campaign bundle', (dir, base) => ({
+      base,
+      head: commitFiles(dir, {[`${RESEARCH_PREFIX}-semantic-evidence.json`]: '{}\n'}, 'orphan sidecar'),
+      pattern: /requires manifest, raw-observations, and summary/u,
+    })],
+    ['oversized archive blob rejected via pre-read cat-file -s check', (dir, base) => ({
+      base,
+      head: commitFiles(dir, validResearchArchiveFiles(), 'normal archive checked with tight cap'),
+      maxFileBytes: 128,
+      pattern: /exceeds max file size/u,
+    })],
     ['multi-commit delete-then-readd smuggling', (dir) => {
       const first = commitFiles(dir, validResearchArchiveFiles(), 'initial');
       fs.unlinkSync(path.join(dir, `${RESEARCH_PREFIX}-storage-breakdown.json`));
@@ -234,11 +282,53 @@ test('research archive validator refuses overwritten history, deletions, renames
 
   for (const [label, setup] of cases) {
     const {dir, base} = initResearchRepo(t);
-    const {base: checkBase, head, pattern} = setup(dir, base);
-    const verdict = classifyAndValidateResearchArchivePush({root: dir, base: checkBase, head});
+    const {base: checkBase, head, pattern, maxFileBytes} = setup(dir, base);
+    const verdict = classifyAndValidateResearchArchivePush({
+      root: dir, base: checkBase, head, ...(maxFileBytes ? {maxFileBytes} : {}),
+    });
     assert.equal(verdict.verdict, RESEARCH_ARCHIVE_VERDICT.REFUSED, `${label} must refuse`);
     assert.equal(verdict.exitCode, RESEARCH_ARCHIVE_EXIT.REFUSED, `${label} exit code 1`);
     assert.match(verdict.reasons.join('; '), pattern, `${label} reason`);
+  }
+});
+
+test('un-rebased PR branches and merge commits fall back to ordinary gate (exit 2) rather than admitting or hard-failing CI', (t) => {
+  // Un-rebased PR: base advanced 1 commit after branch cut -> exit 2 (ordinary gate).
+  {
+    const {dir, base} = initResearchRepo(t);
+    git(dir, ['checkout', '-q', '-b', 'pr-branch']);
+    const prHead = commitFiles(dir, {'src/sample.js': 'export const x = 2;\n'}, 'pr code');
+    git(dir, ['checkout', '-q', base]);
+    git(dir, ['checkout', '-q', '-b', 'main-advanced']);
+    const mainHead = commitFiles(dir, {'README.md': 'main moved ahead\n'}, 'main moved');
+    const verdict = classifyAndValidateResearchArchivePush({
+      root: dir, base: mainHead, head: prHead,
+    });
+    assert.equal(verdict.verdict, RESEARCH_ARCHIVE_VERDICT.NOT_RESEARCH_ARCHIVE);
+    assert.equal(verdict.exitCode, RESEARCH_ARCHIVE_EXIT.NOT_RESEARCH_ARCHIVE);
+    assert.deepEqual(verdict.reasons, ['base-is-not-ancestor-of-head']);
+  }
+  // Evil merge commit smuggling secret/code in merged branch -> exit 2 (never ADMITTED).
+  {
+    const {dir, base} = initResearchRepo(t);
+    git(dir, ['checkout', '-q', '-b', 'side']);
+    commitFiles(dir, {
+      'src/smuggled.js': 'export const k = "-----BEGIN RSA PRIVATE KEY-----";\n',
+    }, 'smuggled secret');
+    git(dir, ['checkout', '-q', base]);
+    git(dir, ['checkout', '-q', '-b', 'target']);
+    git(dir, ['merge', '--no-ff', '--no-commit', 'side']);
+    git(dir, ['rm', '-f', 'src/smuggled.js']);
+    for (const [rel, content] of Object.entries(validResearchArchiveFiles())) {
+      writeFile(dir, rel, content);
+    }
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '--quiet', '-m', 'evil merge hiding smuggled parent']);
+    const mergeHead = git(dir, ['rev-parse', 'HEAD']);
+    const verdict = classifyAndValidateResearchArchivePush({root: dir, base, head: mergeHead});
+    assert.equal(verdict.verdict, RESEARCH_ARCHIVE_VERDICT.NOT_RESEARCH_ARCHIVE);
+    assert.equal(verdict.exitCode, RESEARCH_ARCHIVE_EXIT.NOT_RESEARCH_ARCHIVE);
+    assert.deepEqual(verdict.reasons, ['merge-commit-in-range']);
   }
 });
 
@@ -267,6 +357,7 @@ test('real pre-push hook admits valid research archive without running product s
   fs.mkdirSync(stubBin, {recursive: true});
   writeFile(dir, '.githooks/pre-push', fs.readFileSync(path.join(REPO_ROOT, '.githooks/pre-push'), UTF8), 0o755);
   for (const rel of [
+    'src/utils/canonical-json-data.js',
     'scripts/checks/validate-research-archive-constants.js',
     'scripts/checks/validate-research-archive-payloads.js',
     'scripts/checks/validate-research-archive-push.js',
