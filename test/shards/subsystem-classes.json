@@ -28,7 +28,7 @@
   "censusSize": 3139,
   "digest": "fnv1a32-5ac85ca0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f4e43e8d",
+  "observationDigest": "fnv1a32-b0812bcf",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -35616,6 +35616,7 @@
         "scripts/lab/harnessd.js",
         "scripts/lab/placement-batches.js",
         "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-scheduler.js",
         "scripts/lab/placement-subreaper.py",
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",

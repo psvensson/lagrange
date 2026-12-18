@@ -469,10 +469,15 @@ test('actual generated shell protects graph and runner before invoking their pro
   write(producer, 'import fs from "node:fs";fs.writeFileSync("prepared","yes");');
   assert.equal(call(preparation).status, thermal.THERMAL_REFUSAL_EXIT, 'no supervisor');
   const supervisor = new URL('../../scripts/lab/placement-worker.js', import.meta.url);
+  const subreaper = new URL('../../scripts/lab/placement-subreaper.py', import.meta.url);
   const sensors = new URL('../../scripts/checks/wait-for-thermal-headroom.js', import.meta.url);
   write('scripts/lab/placement-worker.js', 'import {supervisePlacement} from "' +
     supervisor.href + '";import {createWorkerThermalReader} from "' + sensors.href + '";' +
     'supervisePlacement(process.argv.slice(2),{read:createWorkerThermalReader({sysRoot:"."})});');
+  const noSubreaper = call(preparation);
+  assert.equal(noSubreaper.status, thermal.THERMAL_REFUSAL_EXIT, 'no subreaper');
+  assert.match(noSubreaper.stdout.trim(), /worker containment unavailable/u);
+  write('scripts/lab/placement-subreaper.py', fs.readFileSync(subreaper, 'utf8'));
   write('scripts/run-classified-test-files.js', 'import fs from "node:fs";' +
     'console.log(fs.readFileSync(0,"utf8"),process.env.LAGRANGE_DISPATCH_GATE_THERMAL);' +
     'process.exitCode=7;');
@@ -480,6 +485,7 @@ test('actual generated shell protects graph and runner before invoking their pro
   const hot = call(preparation);
   assert.equal(hot.status, thermal.THERMAL_REFUSAL_EXIT, hot.stderr);
   assert.match(hot.stdout.trim(), thermal.THERMAL_REFUSAL_LINE);
+  assert.match(hot.stdout.trim(), /88C/u);
   assert.equal(fs.existsSync(path.join(root, 'prepared')), false);
   write(cpu, '50000');
   assert.equal(call(preparation).status, 0);
