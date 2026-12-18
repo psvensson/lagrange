@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
+import {NATIVE_MAX_BUNDLE_BYTES, preflightNativeShard} from './placement-scheduler.js';
 
 const CLIENT = '.local/share/harnessd/native-work-v1/scripts/native-lab-work.mjs';
 const HOSTS = 'hosts';
@@ -16,7 +17,7 @@ const ESRCH = 'ESRCH';
 const SECONDS = 1000;
 const PROBE_SECONDS = 60;
 const BUNDLE_CHUNK = 64 * 1024;
-const MAX_BUNDLE = 720 * 1024;
+const MAX_BUNDLE = NATIVE_MAX_BUNDLE_BYTES;
 const OUTPUT_BOUND = 256 * 1024 * 1024;
 const LAB = 'Harnessd';
 const LOCAL_HOST = 'local-workstation';
@@ -33,6 +34,7 @@ const CLIENT_PATH = '/usr/bin:/bin';
 const EVENT = Object.freeze({ABORT: 'abort', ERROR: 'error', CLOSE: 'close', DATA: 'data'});
 const PLACEMENT_LOG_PARENT = 'test-output/placement';
 const INPUT_TOO_LARGE = 'Harnessd input too large';
+const REASON_SEP = ', ';
 const BUNDLE_HASH = 'sha256';
 const DIGEST_FORMAT = 'hex';
 const NEWLINE = '\n';
@@ -186,7 +188,9 @@ function nativeShard(shard, options, {root, script, bundleFor, args, call = requ
     const file = bundleFor(machine, {root, sha, local});
     let bundle;
     try {
-      if (file && fs.statSync(file).size > MAX_BUNDLE) throw new Error(INPUT_TOO_LARGE);
+      const bundleBytes = file ? fs.statSync(file).size : 0;
+      const preflight = preflightNativeShard({bundleBytes, maxBundleBytes: MAX_BUNDLE});
+      if (!preflight.ok) throw new Error(`${INPUT_TOO_LARGE}: ${preflight.reasons.join(REASON_SEP)}`);
       bundle = file ? fs.readFileSync(file) : Buffer.alloc(0);
     } finally {
       if (file) fs.unlinkSync(file);

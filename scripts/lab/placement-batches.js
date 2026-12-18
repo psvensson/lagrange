@@ -2,8 +2,9 @@
 // Starting a remote batch also pays for checkout and graph preparation.
 import {measuredAbort} from '../test-execution-thermal.js';
 import {THERMAL_REFUSAL_EXIT} from '../checks/wait-for-thermal-headroom.js';
+import {DEFAULT_MAX_FILES_PER_BATCH, estimateShardWallMs} from './placement-scheduler.js';
 
-const MAX_FILES = 48;
+const MAX_FILES = DEFAULT_MAX_FILES_PER_BATCH;
 const STARTED = /^(?:placement-pid=|__lagrange_exec_report__:)/mu;
 const POLLED = /^thermal: thermal-headroom-exhausted - still over the hold threshold after /u;
 
@@ -36,12 +37,6 @@ function needsController(file) {
   return SENSITIVE.has(file);
 }
 
-function priceBatches(remote, setupMs) {
-  for (const shard of remote) {
-    shard.loadMs += (Math.ceil(shard.files.length / MAX_FILES) - 1) * setupMs;
-  }
-}
-
 function splitPlan(shards, costs, setupMs, jobsOn) {
   const batches = [];
   for (const {machine, files} of shards) {
@@ -51,11 +46,8 @@ function splitPlan(shards, costs, setupMs, jobsOn) {
     }
   }
   function assign(machine, files) {
-    const start = machine.controller ? 0 : setupMs + (machine.waitMs ?? 0);
-    const loadMs = files.reduce((total, file) => {
-      const cost = costs.get(file);
-      return total + cost.ms * machine.speed / jobsOn(machine, cost);
-    }, start);
+    const fileCosts = files.map((file) => costs.get(file) ?? {file, jobs: 1, unknown: true});
+    const loadMs = estimateShardWallMs(machine, fileCosts, {jobsOn, coldSetupMs: setupMs});
     return {machine, files, loadMs};
   }
   return {batches, assign};
@@ -86,4 +78,4 @@ async function runBatches({shards, costs, fits, jobsOn, setupMs, run, cancelled}
   return batches.flatMap((batch) => batch.files);
 }
 
-export {finishLocally, needsController, priceBatches, refusedForHeat, runBatches, workerStarted};
+export {finishLocally, needsController, refusedForHeat, runBatches, workerStarted};

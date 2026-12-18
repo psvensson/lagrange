@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
-    "test-infrastructure": 205,
+    "test-infrastructure": 207,
     "transactions": 19,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3137,
-  "digest": "fnv1a32-3e54de9f",
+  "censusSize": 3139,
+  "digest": "fnv1a32-5ac85ca0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-5289d40d",
+  "observationDigest": "fnv1a32-7521c21a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2839,6 +2839,8 @@
     "test/scripts/step2-verdict-and-release-acceptance.test.js": "test-infrastructure",
     "test/scripts/step3-stage1-planner-progress-deadlines.test.js": "test-infrastructure",
     "test/scripts/step3-stage2-predecessor-recovery.test.js": "test-infrastructure",
+    "test/scripts/step7a-placement-scheduler.test.js": "test-infrastructure",
+    "test/scripts/step7b-behavioral-protection.test.js": "test-infrastructure",
     "test/scripts/stop-distributed-harness-containers.test.js": "test-infrastructure",
     "test/scripts/strict-operation-outcomes-evidence.test.js": "test-infrastructure",
     "test/scripts/summarize-distributed-failure-report.test.js": "test-infrastructure",
@@ -38138,6 +38140,59 @@
         "STEP3_HOLD_MS",
         "STEP3_MARKER",
         "XDG_CONFIG_HOME"
+      ]
+    },
+    "test/scripts/step7a-placement-scheduler.test.js": {
+      "files": [
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/placement-worker.js",
+        "scripts/lab/process.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-machine-factor.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/partition/learner-promoted-pending-admission-settlement.test.js",
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/partition-cdc-owed-admission-native.test.js",
+        "test/scripts/proof-authority.test.js",
+        "test/shards/retry-dispositions.json",
+        "test/shards/safety-spine.json"
+      ],
+      "directories": [
+        "scripts"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
+        "XDG_CONFIG_HOME"
+      ]
+    },
+    "test/scripts/step7b-behavioral-protection.test.js": {
+      "files": [
+        "Dockerfile",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/integration/message-group-multi-join-formation.integration.test.js",
+        "test/integration/node-join-convergence-slo.integration.test.js",
+        "test/integration/user-table-metadata-fanout.integration.test.js",
+        "test/node/lost-joiner-write-pause-bounded.test.js",
+        "test/shards/primary-classes.json"
+      ],
+      "directories": [
+        "src"
       ]
     },
     "test/scripts/stop-distributed-harness-containers.test.js": {
