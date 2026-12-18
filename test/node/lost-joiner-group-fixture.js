@@ -21,6 +21,10 @@ import {committedStampOfAnswer} from
   '../../src/raft/raft-committed-membership-stamp.js';
 import {ReplicaOperationResponseStatus} from
   '../../src/rebalancer/replica-operation-constants.js';
+import {
+  PARTICIPANT_RELEASE_ACTION as ACTION,
+  PARTICIPANT_RELEASE_TYPE,
+} from '../../src/partition/partition-participant-transaction-cutover-constants.js';
 import {formAdmittedGroup} from '../partition/partition-admitted-group-fixture.js';
 import {attachPartitionReleaseOwners} from '../partition/partition-release-fixture.js';
 
@@ -179,6 +183,90 @@ async function seedItems(leader) {
   }
 }
 
+const BARRIER_PHASE = Object.freeze({
+  CAPTURING: 'capturing',
+  HOLDING: 'holding',
+  RELEASED: 'released',
+});
+
+/**
+ * Core-owned transport barrier for promoted-leader release transitions:
+ * captures the last valid RESUME message (and its exact route) addressed to
+ * `targetReplicaId` before leadership transfer (stale-generation evidence),
+ * then — once `armHoldAfterTerm(term)` is called — holds any fresh RESUME
+ * addressed to `targetReplicaId` for a higher term until `releaseHeld()`.
+ * Uses only the fixture's loopback transport; introduces no production hook.
+ * @param {Object} ctx - Group fixture context from createThreeVoterGroup.
+ * @param {{targetReplicaId: string}} options
+ * @return {Object} Barrier controller with capture, arm, await, release and deliverRaw.
+ */
+function installPromotedLeaderReleaseBarrier(ctx, {targetReplicaId}) {
+  const transport = ctx.leader.transport;
+  const origDeliver = transport.deliver.bind(transport);
+  let phase = BARRIER_PHASE.CAPTURING;
+  let capturedStaleResume = null;
+  let capturedStaleAddress = null;
+  let holdAfterTerm = null;
+  let heldCount = 0;
+  let restored = false;
+  const heldWaiters = [];
+
+  const releaseHeld = () => {
+    phase = BARRIER_PHASE.RELEASED;
+    holdAfterTerm = null;
+    while (heldWaiters.length > 0) {
+      heldWaiters.shift()();
+    }
+  };
+
+  transport.deliver = async (to, payload, ...rest) => {
+    const isTargetResume = payload?.type === PARTICIPANT_RELEASE_TYPE &&
+      payload?.action === ACTION.RESUME &&
+      payload.replicaId === targetReplicaId;
+    if (isTargetResume) {
+      if (phase === BARRIER_PHASE.CAPTURING) {
+        capturedStaleResume = structuredClone(payload);
+        capturedStaleAddress = to;
+      } else if (phase === BARRIER_PHASE.HOLDING &&
+          (payload.attempt?.term ?? 0) > holdAfterTerm) {
+        heldCount += 1;
+        await new Promise((resolve) => {
+          heldWaiters.push(resolve);
+        });
+      }
+    }
+    return origDeliver(to, payload, ...rest);
+  };
+
+  const restore = () => {
+    releaseHeld();
+    if (restored) return;
+    restored = true;
+    transport.deliver = origDeliver;
+  };
+  ctx.cleanup.push(restore);
+
+  return {
+    armHoldAfterTerm(term) {
+      phase = BARRIER_PHASE.HOLDING;
+      holdAfterTerm = term;
+    },
+    getCapturedStaleResume() {
+      return capturedStaleResume ? structuredClone(capturedStaleResume) : null;
+    },
+    getCapturedStaleAddress() {
+      return capturedStaleAddress;
+    },
+    getHeldCount() {
+      return heldCount;
+    },
+    deliverRaw(to, payload) {
+      return origDeliver(to, payload);
+    },
+    releaseHeld,
+  };
+}
+
 export {
   ITEMS_TABLE,
   ITEMS_PARTITION,
@@ -191,4 +279,5 @@ export {
   disposeGroup,
   admitRecoveryJoiner,
   seedItems,
+  installPromotedLeaderReleaseBarrier,
 };

@@ -99,6 +99,7 @@ import {
   disposeGroup,
   admitRecoveryJoiner,
   seedItems,
+  installPromotedLeaderReleaseBarrier,
 } from './lost-joiner-group-fixture.js';
 
 const OPS_PARTITION = 'replica_operations-p1';
@@ -686,7 +687,20 @@ test('w-promotion-fenced: behind promotion refused, post-promotion census counts
     await assertAdmissionProofFencesField(ctx, 'configurationKey', 'm19-forged-config-key');
     await assertAdmissionProofFencesField(ctx, 'membershipGenerationIndex',
       Number(ctx.leader.raft.readStatus().membershipGenerationIndex) + 99);
+    // Hold the promoted leader's fresh RESUME transition in this Core-owned
+    // fixture so a fast valid term-(T+1) release cannot race the pre-release
+    // observation, and capture the prior term's RESUME as stale evidence.
+    const releaseBarrier = installPromotedLeaderReleaseBarrier(ctx, {
+      targetReplicaId: joiner.member[0],
+    });
     await ctx.owners.release(ITEMS_PARTITION);
+    const termBeforeTransfer = ctx.leader.raft.readStatus().term;
+    const staleResumeProof = releaseBarrier.getCapturedStaleResume();
+    assert.ok(staleResumeProof, 'setup: captured prior-term RESUME proof for promoted voter');
+    assert.equal(staleResumeProof.attempt.term, termBeforeTransfer);
+    assert.equal(staleResumeProof.attempt.leaderReplicaId, ctx.leader.replicaId);
+    releaseBarrier.armHoldAfterTerm(termBeforeTransfer);
+
     const transfer = await turnChainValue(ctx.leader.requestLeadershipTransfer({
       successor: RAFT_LEADERSHIP_TRANSFER_SUCCESSOR.NAMED,
       replicaIdentity: joiner.member[0],
@@ -695,8 +709,20 @@ test('w-promotion-fenced: behind promotion refused, post-promotion census counts
     const promotedLeads = await ctx.group.waitFor(() =>
       joiner.service.raft.readStatus().role === RAFT_ROLE.LEADER);
     assert.equal(promotedLeads, true, 'promoted voter became leader');
-    assert.equal(participantReleaseAdmissionOf(joiner.service).state, ADMISSION.CLOSED,
+    const heldFreshResume = await ctx.group.waitFor(() => releaseBarrier.getHeldCount() > 0);
+    assert.equal(heldFreshResume, true,
+      'promoted leader fresh term-(T+1) RESUME reached and was held at the fixture barrier');
+    const promotedStatus = joiner.service.raft.readStatus();
+    assert.ok(promotedStatus.term > termBeforeTransfer,
+      'promoted leader advances to a new election term');
+    assert.equal(promotedStatus.leaderId, joiner.member[0]);
+    assert.notEqual(participantCutoverPauseOf(joiner.service), null,
+      'promoted leader cutover pause stays active before fresh release');
+    const pausedAdmission = participantReleaseAdmissionOf(joiner.service);
+    assert.equal(pausedAdmission.state, ADMISSION.CLOSED,
       'promoted leader starts CLOSED until its own release');
+
+    // Attempt a real write before fresh release and independently verify absence.
     const writeOnPromoted = await joiner.service.executeQuery(
       `INSERT INTO ${ITEMS_TABLE} (id, payload) VALUES (?, ?)`,
       [9901, 'closed-leader'],
@@ -704,6 +730,103 @@ test('w-promotion-fenced: behind promotion refused, post-promotion census counts
     );
     assert.equal(writeOnPromoted.success, false);
     assert.equal(writeOnPromoted.failureCode, PARTITION_WRITE_LEADERSHIP_REFUSAL.CUTOVER_PAUSED);
+    const allVoters = [...ctx.group.services, joiner.service];
+    for (const voter of allVoters) {
+      const absentCount = voter.db.prepare(
+        `SELECT COUNT(*) AS n FROM ${ITEMS_TABLE} WHERE id = ?`,
+      ).get(9901).n;
+      assert.equal(absentCount, 0,
+        `refused pre-release write must be absent on ${voter.replicaId}`);
+    }
+
+    // Present stale-generation RESUME evidence from the prior term (both the exact
+    // captured prior-term message and a variant carrying the current paused
+    // admissionGeneration so term/leader fencing is exercised independently).
+    const staleAddress = releaseBarrier.getCapturedStaleAddress();
+    assert.ok(staleAddress, 'setup: captured exact RESUME route for promoted voter');
+    const freshDeadlineAtMs = Date.now() + 12000;
+    const staleWithLiveDeadline = {
+      ...staleResumeProof,
+      deadlineAtMs: freshDeadlineAtMs,
+    };
+    const staleReply = deliveryAnswerOf(await releaseBarrier.deliverRaw(
+      staleAddress,
+      staleWithLiveDeadline,
+    ))?.releaseResult;
+    assert.equal(staleReply?.outcome, OUTCOME.STALE,
+      `stale-term RESUME proof must be rejected as STALE, got ${JSON.stringify(staleReply)}`);
+    const staleTermCurrentGen = {
+      ...staleWithLiveDeadline,
+      target: {
+        ...staleWithLiveDeadline.target,
+        admissionGeneration: pausedAdmission.generation,
+      },
+    };
+    const staleTermReply = deliveryAnswerOf(await releaseBarrier.deliverRaw(
+      staleAddress,
+      staleTermCurrentGen,
+    ))?.releaseResult;
+    assert.equal(staleTermReply?.outcome, OUTCOME.STALE,
+      'stale-term RESUME with current admissionGeneration must still be rejected as STALE, ' +
+      `got ${JSON.stringify(staleTermReply)}`);
+    assert.notEqual(participantCutoverPauseOf(joiner.service), null,
+      'stale-generation proof must never clear cutover pause');
+    assert.equal(participantReleaseAdmissionOf(joiner.service).state, ADMISSION.CLOSED,
+      'stale-generation proof must leave promoted leader CLOSED');
+    const writeAfterStaleProof = await joiner.service.executeQuery(
+      `INSERT INTO ${ITEMS_TABLE} (id, payload) VALUES (?, ?)`,
+      [9902, 'after-stale-proof'],
+      {entryId: 'closed-leader-write-after-stale-proof'},
+    );
+    assert.equal(writeAfterStaleProof.success, false);
+    assert.equal(writeAfterStaleProof.failureCode,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.CUTOVER_PAUSED);
+    for (const voter of allVoters) {
+      const absentAfterStale = voter.db.prepare(
+        `SELECT COUNT(*) AS n FROM ${ITEMS_TABLE} WHERE id IN (9901, 9902)`,
+      ).get().n;
+      assert.equal(absentAfterStale, 0,
+        `refused writes must remain absent after stale proof on ${voter.replicaId}`);
+    }
+
+    // Release the fresh term-(T+1) transition and prove exactly one committed write recovers service.
+    releaseBarrier.releaseHeld();
+    const promotedRelease = await ctx.owners.release(ITEMS_PARTITION);
+    assert.equal(promotedRelease.outcome, OUTCOME.CUT_OVER, JSON.stringify(promotedRelease));
+    assert.deepEqual(
+      promotedRelease.census.map((f) => f.generation.replicaId).sort(),
+      expectedVoters,
+      'promoted leader fresh release census covers all four voters',
+    );
+    assert.equal(participantCutoverPauseOf(joiner.service), null,
+      'fresh release clears promoted leader cutover pause');
+    const openedAdmission = participantReleaseAdmissionOf(joiner.service);
+    assert.equal(openedAdmission.state, ADMISSION.OPEN);
+    assert.equal(openedAdmission.proof.term, promotedStatus.term);
+    assert.equal(openedAdmission.proof.leaderId, joiner.member[0]);
+    assert.equal(openedAdmission.proof.configurationKey, promotedStatus.configurationKey);
+    assert.equal(openedAdmission.proof.membershipGenerationIndex,
+      promotedStatus.membershipGenerationIndex);
+
+    const recoveredWrite = await joiner.service.executeQuery(
+      `INSERT INTO ${ITEMS_TABLE} (id, payload) VALUES (?, ?)`,
+      [9903, 'fresh-release-recovered'],
+      {entryId: 'fresh-release-write-1'},
+    );
+    assert.equal(recoveredWrite.success, true, JSON.stringify(recoveredWrite));
+    const recoveredIndex = Number(joiner.service.raft.readStatus().commitIndex);
+    const replicatedAll = await ctx.group.waitFor(() =>
+      allVoters.every((voter) =>
+        readAppliedIndex(voter.dbPath, ITEMS_PARTITION) >= recoveredIndex));
+    assert.equal(replicatedAll, true, 'fresh-proof write replicated to all four voters');
+    for (const voter of allVoters) {
+      const recoveredRows = voter.db.prepare(
+        `SELECT id, payload FROM ${ITEMS_TABLE} WHERE id >= 9901 ORDER BY id`,
+      ).all();
+      assert.deepEqual(recoveredRows, [{id: 9903, payload: 'fresh-release-recovered'}],
+        'exactly one fresh-proof write committed and refused writes stayed absent on ' +
+        `${voter.replicaId}`);
+    }
   } finally {
     await disposeGroup(ctx);
   }
