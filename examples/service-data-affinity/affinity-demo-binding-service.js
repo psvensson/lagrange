@@ -365,6 +365,31 @@ async function buildMovieLensServiceArtifacts({
   return {artifactsRoot, projectDirectory};
 }
 
+async function measureBindingStep(timings, key, action) {
+  const startedAt = Date.now();
+  const value = await action();
+  if (timings) timings[key] = Date.now() - startedAt;
+  return value;
+}
+
+async function resolveBindingProjectDirectory(
+  preparedProjectDirectory, artifactsBaseDir, pipeline, timings,
+) {
+  if (preparedProjectDirectory) return preparedProjectDirectory;
+  const built = await buildMovieLensServiceArtifacts({artifactsBaseDir, pipeline, timings});
+  return built.projectDirectory;
+}
+
+async function resolveBindingSession(
+  existingSession, openSession, queryRows, target, sleep, timings,
+) {
+  if (existingSession) return {ownsSession: false, session: existingSession};
+  const session = await measureBindingStep(
+    timings, 'deployConnectMs', () => openSession({queryRows, target, sleep}),
+  );
+  return {ownsSession: true, session};
+}
+
 async function deployMovieLensCallBinding({
   target,
   queryRows,
@@ -379,35 +404,24 @@ async function deployMovieLensCallBinding({
   preparedProjectDirectory = null,
   session: existingSession = null,
 }) {
-  const measure = async (key, action) => {
-    const startedAt = Date.now();
-    const value = await action();
-    if (timings) timings[key] = Date.now() - startedAt;
-    return value;
-  };
   if (!skipScale) {
-    await measure('deployScaleMs', () => scaleListener({target, replicaCount, sleep}));
+    await measureBindingStep(
+      timings, 'deployScaleMs', () => scaleListener({target, replicaCount, sleep}),
+    );
   }
   const writeOutput = async () => {};
-  let projectDirectory = preparedProjectDirectory;
-  if (!projectDirectory) {
-    ({projectDirectory} = await buildMovieLensServiceArtifacts({
-      artifactsBaseDir, pipeline, timings,
-    }));
-  }
-  const ownsSession = !existingSession;
-  const session = existingSession || await measure(
-    'deployConnectMs',
-    () => openSession({queryRows, target, sleep}),
+  const projectDirectory = await resolveBindingProjectDirectory(
+    preparedProjectDirectory, artifactsBaseDir, pipeline, timings,
+  );
+  const {ownsSession, session} = await resolveBindingSession(
+    existingSession, openSession, queryRows, target, sleep, timings,
   );
   try {
     const publishFn = pipeline.runPublish || runPublish;
-    const published = await measure('servicePublishMs', () => publishFn({
-      createSqlClient: () => session,
-      projectDirectory,
-      writeOutput,
+    const published = await measureBindingStep(timings, 'servicePublishMs', () => publishFn({
+      createSqlClient: () => session, projectDirectory, writeOutput,
     }));
-    const deployed = await measure('serviceDeployMs', () => pipeline.runDeploy({
+    const deployed = await measureBindingStep(timings, 'serviceDeployMs', () => pipeline.runDeploy({
       createSqlClient: () => session,
       idempotencyKey: IDEMPOTENCY_KEY,
       projectDirectory,
@@ -422,7 +436,7 @@ async function deployMovieLensCallBinding({
     };
   } finally {
     if (ownsSession) {
-      await measure('deployCloseSessionMs', () => session.close());
+      await measureBindingStep(timings, 'deployCloseSessionMs', () => session.close());
     }
   }
 }

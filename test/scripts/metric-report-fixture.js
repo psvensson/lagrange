@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +108,29 @@ export function cloneMetricFixture(templateRoot, t, prefix = 'metric-provenance-
   return copyRoot;
 }
 
+function snapshotSealedArtifactDigests(root) {
+  const roots = [
+    path.join(root, 'test-output', 'analysis'),
+    path.join(root, '.git', 'lagrange-metric-reports'),
+  ];
+  const entries = [];
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) {
+        const rel = path.relative(root, full).split(path.sep).join('/');
+        const digest = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        entries.push(`${rel}=${digest}`);
+      }
+    }
+  };
+  for (const dir of roots) walk(dir);
+  entries.sort();
+  return entries.join('\n');
+}
+
 export function createSealedMetricBaseline() {
   const unsealedRoot = createMetricFixture();
   const sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
@@ -127,6 +151,7 @@ export function createSealedMetricBaseline() {
   }
   const unsealedHead = runFixtureGit(unsealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
   const sealedHead = runFixtureGit(sealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
+  const sealedArtifactSnapshot = snapshotSealedArtifactDigests(sealedRoot);
   return {
     unsealedRoot,
     sealedRoot,
@@ -144,6 +169,9 @@ export function createSealedMetricBaseline() {
         if (status !== '') {
           throw new Error(`metric baseline template (${label}) dirty after tests: ${status}`);
         }
+      }
+      if (snapshotSealedArtifactDigests(sealedRoot) !== sealedArtifactSnapshot) {
+        throw new Error('metric baseline template sealed report digests mutated across tests');
       }
     },
     cleanup() {

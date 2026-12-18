@@ -190,7 +190,7 @@ export function createMinimalPlacementTemplate(repoRoot, fixtureTests) {
     root,
     head,
     tree,
-    fileCount: toCopy.length + 1,
+    fileCount: runTemplateGit(root, 'ls-files').split('\n').filter(Boolean).length,
     assertUnchanged() {
       assert.equal(runTemplateGit(root, 'rev-parse', 'HEAD'), head,
         'immutable placement template HEAD must not change across cases');

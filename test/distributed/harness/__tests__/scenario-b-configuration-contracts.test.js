@@ -69,7 +69,7 @@ import {
 import {
   buildPureObservedScenarioBRecord,
   buildScenarioBClaim,
-} from './scenario-b-claim-fixture-helpers.js';
+} from './scenario-b-claim-fixtures.js';
 
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -339,6 +339,26 @@ describe('Workstream 7 & 8: Claim Admission Refusals, Role Engine Alignment & HT
         run.deployment.hosts[0].bootId = 'boot-1';
       }, ADMISSION_REASON.EMULATED_PRODUCT],
     ];
+
+    const baselineCell = evaluateBenchmarkClaimAdmission({
+      claim,
+      runs: [{file: 'raw.ndjson', run: structuredClone(base1)},
+        {file: 'raw.ndjson', run: structuredClone(base2)}],
+      campaignHeaders: new Map([[header.campaignId, header]]),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.equal(
+      baselineCell.status,
+      CLAIM_CELL_STATUS.VALID_OBSERVED,
+      `unmutated baseline must be valid-observed, got ${baselineCell.status}: [${arrayJoin(baselineCell.reasons, ', ')}]`,
+    );
+    for (const [, expectedReason] of cases) {
+      assert.ok(
+        !arrayIncludes(baselineCell.reasons, expectedReason),
+        `baseline must not already trigger negative-control reason ${expectedReason}`,
+      );
+    }
 
     for (const [mutate, expectedReason] of cases) {
       const mutatedCell = checkMutated(mutate);

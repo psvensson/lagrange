@@ -582,4 +582,56 @@ test('stepPgwireAndCallBinding deduplicates scale, reuses session, and closes on
       /binding deploy refused/u,
     );
     assert.equal(sessionCloses, closesBeforeFail + 1, 'deploy failure still closes session');
+
+    // Rejecting overlapped artifact build must surface its error and still close session.
+    const closesBeforeBuildFail = sessionCloses;
+    await assert.rejects(
+      () => stepPgwireAndCallBinding(cluster, oracleTopN, 4800, budgets, {
+        sleep: async () => {},
+        scaleListener: async () => {},
+        openSession: async () => makeSession(),
+        prebuiltArtifactsPromise: Promise.reject(new Error('wasi build failed')),
+      }),
+      /wasi build failed/u,
+    );
+    assert.equal(sessionCloses, closesBeforeBuildFail + 1, 'artifact build failure closes session');
+
+    // Idle unhealthy session (e.g. socket error event) is discarded and reopened before invoke.
+    let unhealthyCount = 0;
+    const opensBeforeUnhealthy = sessionOpens;
+    const closesBeforeUnhealthy = sessionCloses;
+    let firstSession = null;
+    await stepPgwireAndCallBinding(cluster, oracleTopN, 4800, budgets, {
+      sleep: async () => {},
+      scaleListener: async () => {},
+      openSession: async () => {
+        const s = makeSession();
+        let healthy = true;
+        s.isHealthy = () => healthy;
+        s.markUnhealthy = () => {
+          healthy = false;
+        };
+        if (!firstSession) firstSession = s;
+        return s;
+      },
+      deployBinding: async () => {
+        firstSession.markUnhealthy();
+        unhealthyCount += 1;
+        return {
+          bindingName: 'movielens--call--topn',
+          packageId: 'pkg-2',
+          serviceId: MOVIELENS_CALL_SERVICE_ID,
+        };
+      },
+      invokeBinding: async ({session}) => {
+        assert.notEqual(session, firstSession, 'invoke must not reuse unhealthy idle session');
+        return rawTopN;
+      },
+      queryRows: async () => [{
+        node_id: 'n1', service_id: MOVIELENS_CALL_SERVICE_ID, access_json: '{"p1":{"read":1}}',
+      }],
+    });
+    assert.equal(unhealthyCount, 1);
+    assert.equal(sessionOpens, opensBeforeUnhealthy + 2, 'reopened after idle socket error');
+    assert.equal(sessionCloses, closesBeforeUnhealthy + 2, 'closed both unhealthy and replacement');
   });

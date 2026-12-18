@@ -491,11 +491,16 @@ async function connectFirstCandidate(candidates) {
       port: candidate.port,
       user: DEMO_PGWIRE_AUTH.USER,
     });
+    let healthy = true;
+    client.on('error', () => {
+      healthy = false;
+    });
     try {
       await client.connect();
       return {
         session: {
           client, nodeId: candidate.nodeId, host: candidate.host, port: candidate.port,
+          isHealthy: () => healthy,
           execute: (sql, params) => executeLifecycleStatement(client, sql, params),
           close: () => client.end(),
         },
@@ -560,6 +565,11 @@ async function invokeCallBindingWithRetry(
     `CALL BINDING ${MOVIELENS_CALL_BINDING_NAME}`,
     budgets.callBindingMs, budgets.pollIntervalMs,
     async () => {
+      if (sessionRef.current && sessionRef.current.isHealthy?.() === false) {
+        const dropped = sessionRef.current;
+        sessionRef.current = null;
+        await dropped.close?.().catch(() => {});
+      }
       if (!sessionRef.current) {
         sessionRef.current = await openSession({target, timeoutMs: budgets.pgwireReadyMs});
       }

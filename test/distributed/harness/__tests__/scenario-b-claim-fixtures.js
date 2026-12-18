@@ -272,6 +272,7 @@ export function buildPureObservedScenarioBRecord(options = {}) {
         verification: {
           status: OLTP_DATASET_VERIFICATION_STATUS.VERIFIED,
           method: 'scenario-b-dataset-snapshot-v1',
+          checksumSource: 'observed-storage-readback',
           expectedLogicalChecksum: expectedDataset.expectedLogicalChecksum,
           observedLogicalChecksum: expectedDataset.expectedLogicalChecksum,
           expectedTableRows: {...expectedDataset.expectedTableRows},
@@ -308,16 +309,19 @@ export function buildPureObservedScenarioBRecord(options = {}) {
       finalState: {
         status: OLTP_RECONCILIATION_STATUS.RECONCILED,
         before: {
+          checksumSource: 'observed-storage-readback',
           tableRows: {...expectedDataset.expectedTableRows},
           logicalChecksum: expectedDataset.expectedLogicalChecksum,
         },
         after: {
+          checksumSource: 'observed-storage-readback',
           tableRows: {...expectedDataset.expectedTableRows},
           logicalChecksum: expectedDataset.expectedLogicalChecksum,
         },
       },
       scenarioBVerification: {
         status: 'verified',
+        preloadVerified: true,
         warmupDistinctFromMeasurement: true,
         emulatedProduct: false,
         driverProvenance: OBSERVED_DRIVER_PROVENANCE,

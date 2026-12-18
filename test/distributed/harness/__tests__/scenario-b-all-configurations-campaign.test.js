@@ -44,7 +44,7 @@ import {
 import {
   buildGenuineObservedLagrangeRecord,
   buildScenarioBClaim,
-} from './scenario-b-claim-fixture-helpers.js';
+} from './scenario-b-claim-fixtures.js';
 
 before(async () => {
   await ensureCompiledRiskService();
