@@ -1,0 +1,150 @@
+{
+  "schema": "lagrange-comparative-campaign-manifest/v1",
+  "campaignId": "lg-b-579cd83a7-261217200925",
+  "profileId": "comparative-scenario-b-v3-research-v1",
+  "comparable": false,
+  "runClass": "publishable",
+  "campaignBudgetMinutes": 180,
+  "targets": [
+    "lagrange-7node-rf3"
+  ],
+  "plan": {
+    "sweepProfileId": null,
+    "sweepPlanDigest": null,
+    "executionOrder": "recorded-not-counterbalanced",
+    "datasetDigest": "sha256:018735dfce36776f6d2988a6d67b35a4b253d6cf58457117ae0b73cb1e6aaba9",
+    "workloadPlanDigest": "sha256:7cc402400b6550f351a9c75ddc4c80e4de07690dfdb6f62d63a8629e116fd5d5",
+    "measurementPlanDigest": "sha256:7cc402400b6550f351a9c75ddc4c80e4de07690dfdb6f62d63a8629e116fd5d5",
+    "semanticProfileId": "scenario-b-risk-decision-semantic-v1",
+    "semanticProfileDigest": "sha256:9a1582857c9718625ca87425c9e138a7b292a17de803a5597c32b79f580b76a3",
+    "openLoopProfileId": "scenario-a-open-loop-v2",
+    "retryPolicyId": "scenario-a-retry-v2",
+    "workloadProfileId": "scenario-b-research-v1",
+    "systems": [
+      "lagrange"
+    ],
+    "profileClass": "research",
+    "slo": {
+      "p99Ms": 2000,
+      "maxErrorRate": 0.01
+    },
+    "workload": {
+      "profileId": "b1-primary-v3",
+      "seed": 20261130,
+      "workers": 8,
+      "warmupOperationsPerWorker": 4,
+      "measurementOperationsPerWorker": 8,
+      "targetGraphShape": "aggregate-mix"
+    },
+    "warmup": {
+      "operationsPerWorker": 4,
+      "beforeMeasurement": true
+    },
+    "formationWaitSeconds": 420,
+    "product": {
+      "declaredCommit": "579cd83a7ea8555f3ba52d208fe5ae87a4fbeb6e",
+      "sourceFingerprintExpected": "ea357105ad073897"
+    },
+    "sweepPoints": [
+      {
+        "workers": 8,
+        "offeredRatePerSec": 10,
+        "scheduledDecisions": 64,
+        "measurementOperationsPerWorker": 8,
+        "warmupOperationsPerWorker": 4
+      },
+      {
+        "workers": 16,
+        "offeredRatePerSec": 25,
+        "scheduledDecisions": 128,
+        "measurementOperationsPerWorker": 8,
+        "warmupOperationsPerWorker": 4
+      },
+      {
+        "workers": 32,
+        "offeredRatePerSec": 50,
+        "scheduledDecisions": 256,
+        "measurementOperationsPerWorker": 8,
+        "warmupOperationsPerWorker": 4
+      }
+    ]
+  },
+  "runs": [
+    {
+      "runId": "lg-b-579cd83a7-261217200925-r001",
+      "claimKey": "lagrange-7node-rf3/scenarioB/aggregate-mix/10/1",
+      "targetId": "lagrange-7node-rf3",
+      "system": "lagrange",
+      "scenario": "scenarioB",
+      "subkind": "aggregate-mix",
+      "workloadSubkind": "research",
+      "offeredRatePerSec": 10,
+      "repetition": 1,
+      "orderIndex": 0,
+      "freshDeployment": true,
+      "deploymentGroup": "lg-b-579cd83a7-261217200925-lagrange-7node-rf3-g001",
+      "trialIndex": 1,
+      "trialCount": 3,
+      "workload": {
+        "profileId": "b1-primary-v3",
+        "seed": 20261130,
+        "workers": 8,
+        "warmupOperationsPerWorker": 4,
+        "measurementOperationsPerWorker": 8,
+        "targetGraphShape": "aggregate-mix"
+      },
+      "scheduledDecisions": 64
+    },
+    {
+      "runId": "lg-b-579cd83a7-261217200925-r002",
+      "claimKey": "lagrange-7node-rf3/scenarioB/aggregate-mix/25/1",
+      "targetId": "lagrange-7node-rf3",
+      "system": "lagrange",
+      "scenario": "scenarioB",
+      "subkind": "aggregate-mix",
+      "workloadSubkind": "research",
+      "offeredRatePerSec": 25,
+      "repetition": 1,
+      "orderIndex": 1,
+      "freshDeployment": false,
+      "deploymentGroup": "lg-b-579cd83a7-261217200925-lagrange-7node-rf3-g001",
+      "trialIndex": 2,
+      "trialCount": 3,
+      "workload": {
+        "profileId": "b1-primary-v3",
+        "seed": 20261130,
+        "workers": 16,
+        "warmupOperationsPerWorker": 4,
+        "measurementOperationsPerWorker": 8,
+        "targetGraphShape": "aggregate-mix"
+      },
+      "scheduledDecisions": 128
+    },
+    {
+      "runId": "lg-b-579cd83a7-261217200925-r003",
+      "claimKey": "lagrange-7node-rf3/scenarioB/aggregate-mix/50/1",
+      "targetId": "lagrange-7node-rf3",
+      "system": "lagrange",
+      "scenario": "scenarioB",
+      "subkind": "aggregate-mix",
+      "workloadSubkind": "research",
+      "offeredRatePerSec": 50,
+      "repetition": 1,
+      "orderIndex": 2,
+      "freshDeployment": false,
+      "deploymentGroup": "lg-b-579cd83a7-261217200925-lagrange-7node-rf3-g001",
+      "trialIndex": 3,
+      "trialCount": 3,
+      "workload": {
+        "profileId": "b1-primary-v3",
+        "seed": 20261130,
+        "workers": 32,
+        "warmupOperationsPerWorker": 4,
+        "measurementOperationsPerWorker": 8,
+        "targetGraphShape": "aggregate-mix"
+      },
+      "scheduledDecisions": 256
+    }
+  ],
+  "manifestDigest": "sha256:63350a3115c3951d9118ce4ca275ae00fc8c1073d54a5189c488e610a48f5e4f"
+}
