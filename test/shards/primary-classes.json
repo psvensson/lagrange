@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2751,
+    "unit": 2752,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3139,
-  "digest": "fnv1a32-9d1948fa",
+  "censusSize": 3140,
+  "digest": "fnv1a32-e46e1dcf",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1087,6 +1087,7 @@
     "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": "unit",
+    "test/distributed/harness/__tests__/scenario-b-configuration-contracts.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-crossover-v3-research.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-lagrange-services-invoked-evidence.test.js": "unit",

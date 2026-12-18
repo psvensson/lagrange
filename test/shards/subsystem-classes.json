@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 253,
     "convergence-topology": 88,
-    "distributed-harness": 255,
+    "distributed-harness": 256,
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 338,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3139,
-  "digest": "fnv1a32-e897060b",
+  "censusSize": 3140,
+  "digest": "fnv1a32-0cf6fe5e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-804448e4",
+  "observationDigest": "fnv1a32-aa8b3bad",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1106,6 +1106,7 @@
     "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/scenario-b-configuration-contracts.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-crossover-v3-research.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-lagrange-services-invoked-evidence.test.js": "distributed-harness",
@@ -8639,33 +8640,15 @@
     "test/distributed/harness/__tests__/benchmark-cohort-preserving-dataset-reset.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/container-memory-working-set.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ],
       "env": [
@@ -9615,22 +9598,12 @@
     "test/distributed/harness/__tests__/comparative-benchmark-campaign-fail-fast.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
         "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -9657,10 +9630,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -9680,9 +9651,7 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
         "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
@@ -9897,22 +9866,12 @@
     "test/distributed/harness/__tests__/comparative-benchmark-provisioning-entrypoint.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
         "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -9944,10 +9903,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -9968,9 +9925,7 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
         "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "scripts",
         "src",
         "src/diagnostics",
@@ -10445,31 +10400,13 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-semantic-gate.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/container-memory-working-set.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ],
       "env": [
@@ -10505,22 +10442,12 @@
     "test/distributed/harness/__tests__/comparative-benchmark-scenario-b-research-profile.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
         "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -10547,10 +10474,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -10570,9 +10495,7 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
         "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src",
         "test/distributed/reference-client"
       ]
@@ -11044,7 +10967,6 @@
         "data/tidb-comparison/multi-system-matrix.json",
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
@@ -11086,7 +11008,6 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
         "test/distributed/harness/scaleout-series-experiments.js",
@@ -11434,19 +11355,6 @@
     "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "src/admin/admin-owner-operations.js",
         "src/admin/admin-transaction-telemetry-answer.js",
         "src/admin/static/playback-viewer.html",
@@ -11454,45 +11362,22 @@
         "src/query/query-executor-delivery-telemetry.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/container-memory-working-set.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
     "test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/container-memory-working-set.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
@@ -12268,21 +12153,6 @@
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
-        "docs/benchmarks/cloud/provision-gcp.sh",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -12291,7 +12161,6 @@
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/service/artifact-payload-publish-client.js",
-        "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -12300,7 +12169,6 @@
         "test/distributed/harness/benchmark-scenario-a-run.js",
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -12309,10 +12177,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -12332,9 +12198,6 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
@@ -12357,6 +12220,27 @@
       ],
       "env": [
         "PATH"
+      ]
+    },
+    "test/distributed/harness/__tests__/scenario-b-configuration-contracts.test.js": {
+      "files": [
+        "Dockerfile",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js"
+      ],
+      "directories": [
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/scenario-b-crossover-v3-research.test.js": {
@@ -12458,19 +12342,10 @@
     "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
         "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -12495,10 +12370,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -12518,9 +12391,6 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
@@ -12591,20 +12461,8 @@
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
         "data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -12629,10 +12487,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -12652,9 +12508,6 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
@@ -12685,21 +12538,11 @@
     "test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
         "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -12727,10 +12570,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -12750,9 +12591,7 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
         "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src",
         "test/distributed/reference-client"
       ],
@@ -13114,31 +12953,14 @@
     "test/distributed/harness/__tests__/semantic-gate-durability-evidence-admission.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/container-memory-working-set.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ],
       "env": [
@@ -13325,31 +13147,13 @@
     "test/distributed/harness/__tests__/tidb-canonical-semantic-case-completion.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js"
+        "test/distributed/harness/container-memory-working-set.js"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ],
       "env": [
@@ -13452,22 +13256,12 @@
     "test/distributed/harness/__tests__/warm-cluster-research-session.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
         "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -13494,10 +13288,8 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/raw-observation-transaction-telemetry.js",
         "test/distributed/harness/run-benchmark-workload.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -13517,9 +13309,7 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
-        "data/tidb-comparison",
         "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "src"
       ]
     },
@@ -34905,13 +34695,18 @@
     },
     "test/scripts/harnessd-placement.test.js": {
       "files": [
+        ".gitignore",
+        "README.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/census-pre-kill-flush.js",
         "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/checks/thermal-watchdog.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
         "scripts/lab/process.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-project-hardening-acceptance.js",
@@ -35418,19 +35213,6 @@
     "test/scripts/lab-census-benchmark-evidence-custody.test.js": {
       "files": [
         "Dockerfile",
-        "README.md",
-        "data/tidb-comparison/admitted-lab-measurements.json",
-        "data/tidb-comparison/gcp-warm-session-measurements.json",
-        "data/tidb-comparison/history.ndjson",
-        "data/tidb-comparison/invalidations.ndjson",
-        "data/tidb-comparison/multi-system-matrix.json",
-        "data/tidb-comparison/progress-summary.json",
-        "data/tidb-comparison/raw-observations.ndjson",
-        "docs/benchmarks/README.md",
-        "docs/benchmarks/tidb-comparison-progress.html",
-        "docs/benchmarks/tidb-comparison-progress.md",
-        "docs/benchmarks/tidb-comparison-progress.svg",
-        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "package-lock.json",
         "package.json",
         "scripts/checks/code-navigability-detectors.js",
@@ -35455,8 +35237,6 @@
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/container-memory-working-set.js",
-        "test/distributed/harness/raw-observation-campaign-specs.js",
-        "test/distributed/harness/scaleout-series-experiments.js",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/node/lost-joiner-write-pause-bounded.test.js",
         "test/partition/learner-promoted-pending-admission-settlement.test.js",
@@ -35467,9 +35247,6 @@
         "test/shards/safety-spine.json"
       ],
       "directories": [
-        "data/tidb-comparison",
-        "data/tidb-comparison/forensic",
-        "docs/benchmarks",
         "scripts",
         "src",
         "src/test-helpers",
@@ -35961,7 +35738,6 @@
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/changes/priority-recovery-owner-inventory/inventory.json",
         "src/index.js",
-        "test/scripts/metric-report-fixture.js",
         "test/shards/impact-graph-seal.json"
       ],
       "directories": [
@@ -38395,16 +38171,22 @@
     },
     "test/scripts/test-placement-lab-split.test.js": {
       "files": [
+        ".gitignore",
+        "README.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/census-pre-kill-flush.js",
         "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/checks/thermal-watchdog.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/placement-worker.js",
+        "scripts/lab/probe.js",
         "scripts/lab/process.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
@@ -38432,10 +38214,13 @@
     },
     "test/scripts/test-placement.test.js": {
       "files": [
+        ".gitignore",
         "README.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/census-pre-kill-flush.js",
         "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/checks/thermal-watchdog.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/placement-execution-report-relay.js",
@@ -38454,12 +38239,12 @@
         "test/partition/participant-release-protocol.test.js",
         "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/query/budget-limit-error.test.js",
-        "test/query/distributed-merge-engine.test.js",
         "test/scripts/check-operation-dispatch-completion-owner.test.js",
         "test/scripts/proof-authority.test.js",
         "test/shards/primary-classes.json",
         "test/shards/retry-dispositions.json",
-        "test/shards/safety-spine.json"
+        "test/shards/safety-spine.json",
+        "test/utils/state-field-read.test.js"
       ],
       "directories": [
         "data/storage-load",
