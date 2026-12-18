@@ -41,6 +41,7 @@ import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   predecessorExecutionClosureIdentical,
 } from './proof-machinery-execution-closure.js';
+import {canonicalizeDirectoryPath} from '../entrypoint-identity.js';
 
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const objectValues = Object.values;
@@ -107,6 +108,7 @@ const REQUIRED_EXPORTS = Object.freeze([
 ]);
 const REPORT_PRODUCER = Object.freeze({kind: 'push-gate-predecessor', idPrefix: 'pid-'});
 const REPORT_LABEL = 'predecessor';
+const DEFAULT_TEST_OBLIGATION = 'test-execution';
 const PROBLEM = Object.freeze({
   NO_BASE: 'a range that changes the proof machinery is proved under its predecessor, ' +
     'and this range has no base to take it from',
@@ -188,7 +190,7 @@ const RUNNER_STDIO = Object.freeze([STDIN_FD, STDERR_FD, STDERR_FD]);
 const PLACED_RUNNER_STDIO = Object.freeze(['pipe', STDERR_FD, STDERR_FD]);
 const writeRunner = (text) => process.stderr.write(text);
 function predecessorLeaf(directory) {
-  const leaf = path.join(directory, LEAF_RUNNER);
+  const leaf = canonicalizeDirectoryPath(path.join(directory, LEAF_RUNNER));
   return (command, args, options) => {
     if (args[0] !== LEAF_RUNNER) throw new Error(`${PROBLEM.UNEXPECTED_LEAF} ${args[0]}`);
     return spawnSync(command, [leaf, ...args.slice(1)], {...options, stdio: [...RUNNER_STDIO]});
@@ -196,8 +198,10 @@ function predecessorLeaf(directory) {
 }
 
 function runPlacedRunner(files, {root, env}) {
+  const canonicalRoot = canonicalizeDirectoryPath(root);
   const result = spawnSync(process.execPath, [MODULE.RUNNER, STDIN_FLAG], {
-    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE, stdio: [...PLACED_RUNNER_STDIO],
+    cwd: canonicalRoot, env, input: arrayJoin(files, NEWLINE) + NEWLINE,
+    stdio: [...PLACED_RUNNER_STDIO],
   });
   return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
 }
@@ -378,12 +382,17 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say
   const env = {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections};
   const status = executePredecessorTests(predecessor, tests,
     {checkoutRoot, checkout, sha, tree, env, say});
+  const runs = report.readExecutionRuns(sections);
   const execution = report.buildExecutionReport({
     candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
     producer: {kind: REPORT_PRODUCER.kind, id: `${REPORT_PRODUCER.idPrefix}${process.pid}`},
-    commands: [{label: REPORT_LABEL, argv: process.argv, exitStatus: status}],
+    commands: [{
+      label: REPORT_LABEL, argv: process.argv, exitStatus: status,
+      obligation: report.TEST_EXECUTION_OBLIGATION ?? DEFAULT_TEST_OBLIGATION,
+      runs: arrayMap(runs, (run) => run.runId),
+    }],
     planned: tests,
-    runs: report.readExecutionRuns(sections),
+    runs,
   });
   report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
   return report.executionReportProblems(execution, {sha,

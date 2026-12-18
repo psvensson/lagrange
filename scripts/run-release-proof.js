@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
 import {
   PROOF_MODE,
@@ -10,6 +12,7 @@ import {
   SELECTION_REFUSED,
 } from './checks/change-selection-constants.js';
 import {spawnGit} from './checks/git-invocation.js';
+import {isDirectExecution} from './entrypoint-identity.js';
 import {
   findNearestProvenCorpusAncestor,
   planIncrementalReleaseProof,
@@ -17,11 +20,15 @@ import {
 import {
   OUTCOME, PROOF, RESOLUTION, defaultProducer, describeCandidate, proofRef, resolveProof,
 } from './proof-authority.js';
+import {
+  RELEASE_COMMAND_LABEL, RELEASE_TAIL_MANIFEST_PATH,
+} from './release-proof-obligations.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
   buildExecutionReport, openExecutionSections, readExecutionRuns, writeExecutionReport,
 } from './test-execution-report.js';
+import {RETRY_LEDGER_ENV} from './test-retry-policy.js';
 
 const GIT_FAILED_FALLBACK = 'git failed';
 const FALLBACK_TO_RUNNING = 'running proof rather than claiming reuse';
@@ -30,8 +37,12 @@ const PERSIST_HINT_PREFIX =
 const REPORT_HINT_FLAG = ' --report ';
 const DEFAULT_REMOTE = 'origin';
 const CLASSIFIED_RUNNER_SCRIPT = 'scripts/run-classified-test-files.js';
+const HARDENING_RUNNER_SCRIPT = 'scripts/run-project-hardening-acceptance.js';
+const ACCEPTANCE_RECEIPT_DIR = 'test-output/acceptance';
+const TAIL_RECEIPT_PREFIX = 'release-hardening-tail-';
+const TAIL_RECEIPT_SUFFIX = '.report.json';
 const STDIN_FLAG = '--stdin';
-const INCREMENTAL_STEP_LABEL = 'incremental-affected-tests';
+const MANIFEST_FLAG = '--manifest';
 const RETRY_FAILED_ONCE_ENV = 'LAGRANGE_RETRY_FAILED_ONCE';
 const RETRY_ENABLED = '1';
 const NEWLINE = '\n';
@@ -39,7 +50,18 @@ const REASON_SEPARATOR = '; ';
 const GIT_HEAD_ARGS = Object.freeze(['rev-parse', 'HEAD']);
 const NO_REASONS = Object.freeze([]);
 const STDIO_INPUT_INHERIT = Object.freeze(['pipe', 'inherit', 'inherit']);
+const STDIO_CAPTURE = Object.freeze(['ignore', 'pipe', 'pipe']);
 const STDIO_INHERIT = 'inherit';
+const SHA256_ALGORITHM = 'sha256';
+const HEX_ENCODING = 'hex';
+const UTF8 = 'utf8';
+const RECEIPT_MTIME_TOLERANCE_MS = 1000;
+const VERDICT_LABEL = Object.freeze({
+  REUSE: '[release-proof] verdict:',
+  CITED_CORPUS: '[release-proof] cited corpus verdict:',
+  ANCESTOR_CORPUS: '[release-proof] ancestor corpus verdict:',
+  HISTORICAL_INCOMPLETE_SUFFIX: ' historicalDetailIncomplete=true',
+});
 const RELEASE_PROOF_MODE = Object.freeze({
   REUSE_RELEASE: 'reuse-release',
   REUSE_EXACT_CORPUS: 'reuse-exact-corpus',
@@ -47,50 +69,37 @@ const RELEASE_PROOF_MODE = Object.freeze({
   FULL_CORPUS: 'full-corpus',
 });
 
-const STEPS = Object.freeze([
-  Object.freeze({
-    label: 'complete-ci-proof',
-    command: 'npm',
-    args: ['run', 'test:ci'],
-  }),
-  Object.freeze({
-    label: 'release-hardening-tail',
-    command: process.execPath,
-    args: [
-      'scripts/run-project-hardening-acceptance.js',
-      '--manifest',
-      'test/manifests/project-hardening-proof-release-tail-manifest.json',
-    ],
-  }),
-]);
+const STATIC_STEP = Object.freeze({
+  label: RELEASE_COMMAND_LABEL.STATIC,
+  command: 'npm',
+  args: ['run', 'test:static'],
+});
+const MODEL_STEP = Object.freeze({
+  label: RELEASE_COMMAND_LABEL.MODELS,
+  command: 'npm',
+  args: ['run', 'model:contracts'],
+});
+const CORPUS_STEP = Object.freeze({
+  label: RELEASE_COMMAND_LABEL.CORPUS,
+  command: 'npm',
+  args: ['run', 'test:all'],
+});
+const CHART_STEP = Object.freeze({
+  label: RELEASE_COMMAND_LABEL.CHART_SYNC,
+  command: 'npm',
+  args: ['run', 'test:chart:endpoint-sync'],
+});
+const TAIL_STEP = Object.freeze({
+  label: RELEASE_COMMAND_LABEL.HARDENING_TAIL,
+  command: process.execPath,
+  args: [HARDENING_RUNNER_SCRIPT, MANIFEST_FLAG, RELEASE_TAIL_MANIFEST_PATH],
+});
 
-const STEPS_WITH_PROVEN_CORPUS = Object.freeze([
-  Object.freeze({
-    label: 'complete-ci-static-proof',
-    command: 'npm',
-    args: ['run', 'test:static'],
-  }),
-  Object.freeze({
-    label: 'complete-ci-model-contracts',
-    command: 'npm',
-    args: ['run', 'model:contracts'],
-  }),
-  Object.freeze({
-    label: 'complete-ci-chart-endpoint-sync',
-    command: 'npm',
-    args: ['run', 'test:chart:endpoint-sync'],
-  }),
-  STEPS[1],
-]);
-
-const [STATIC_STEP, MODEL_STEP, CHART_STEP, TAIL_STEP] = STEPS_WITH_PROVEN_CORPUS;
+const STEPS = Object.freeze([STATIC_STEP, MODEL_STEP, CORPUS_STEP, CHART_STEP, TAIL_STEP]);
+const STEPS_WITH_PROVEN_CORPUS = Object.freeze([STATIC_STEP, MODEL_STEP, CHART_STEP, TAIL_STEP]);
 
 function gitOutput(args, cwd = process.cwd()) {
-  const result = spawnGit(args, {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const result = spawnGit(args, {cwd, encoding: UTF8, stdio: [...STDIO_CAPTURE]});
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error((result.stderr || result.stdout || GIT_FAILED_FALLBACK).trim());
@@ -100,18 +109,19 @@ function gitOutput(args, cwd = process.cwd()) {
 
 function buildIncrementalStep(files) {
   return Object.freeze({
-    label: INCREMENTAL_STEP_LABEL,
+    label: RELEASE_COMMAND_LABEL.INCREMENTAL,
     command: process.execPath,
     args: [CLASSIFIED_RUNNER_SCRIPT, STDIN_FLAG],
     input: `${files.join(NEWLINE)}${NEWLINE}`,
   });
 }
 
-function buildStepEnv(env, sectionsFile) {
+function buildStepEnv(env, sectionsFile, retryLedgerFile = null) {
   return {
     ...env,
     [EXECUTION_SECTIONS_ENV]: sectionsFile,
     [RETRY_FAILED_ONCE_ENV]: RETRY_ENABLED,
+    ...(retryLedgerFile ? {[RETRY_LEDGER_ENV]: retryLedgerFile} : {}),
   };
 }
 
@@ -122,14 +132,16 @@ function isIncrementalPlanAdmitted(incremental) {
     incremental.files.length > 0;
 }
 
-function fullCorpusPlan({existing, corpusFiles, cwd, baseSha = null, reasons = NO_REASONS}) {
+function fullCorpusPlan({
+  existing, corpusFiles, cwd, baseSha = null, reasons = NO_REASONS,
+}) {
   return {
     mode: RELEASE_PROOF_MODE.FULL_CORPUS,
     existing,
     ...(baseSha ? {baseSha} : {}),
     incrementalReasons: reasons,
     steps: STEPS,
-    planned: corpusFiles(cwd),
+    planned: [...corpusFiles(cwd)],
     reusedProofs: [],
   };
 }
@@ -158,7 +170,7 @@ function resolveIncrementalReleasePlan({
         CHART_STEP,
         TAIL_STEP,
       ],
-      planned: incremental.files,
+      planned: [...incremental.files],
       reusedProofs: [{
         proofId: PROOF.CORPUS_FULL,
         objectSha: ancestor.proof.objectSha,
@@ -173,10 +185,11 @@ function resolveIncrementalReleasePlan({
 }
 
 function normalizePlanOptions(options) {
+  const cwd = options.cwd || process.cwd();
   return {
     headSha: options.headSha,
     remote: options.remote || DEFAULT_REMOTE,
-    cwd: options.cwd || process.cwd(),
+    cwd,
     env: options.env || process.env,
     resolve: options.resolve || resolveProof,
     findAncestor: options.findAncestor || findNearestProvenCorpusAncestor,
@@ -218,6 +231,69 @@ function resolveReleaseProofPlan(options = {}) {
   return resolveIncrementalReleasePlan({...opts, existing});
 }
 
+function sha256File(filePath) {
+  try {
+    return createHash(SHA256_ALGORITHM).update(fs.readFileSync(filePath)).digest(HEX_ENCODING);
+  } catch {
+    return null;
+  }
+}
+
+function latestTailReceiptPath(cwd, startedAtMs) {
+  const dir = path.join(cwd, ACCEPTANCE_RECEIPT_DIR);
+  if (!fs.existsSync(dir)) return null;
+  const candidates = fs.readdirSync(dir)
+    .filter((name) => name.startsWith(TAIL_RECEIPT_PREFIX) && name.endsWith(TAIL_RECEIPT_SUFFIX))
+    .map((name) => {
+      const fullPath = path.join(dir, name);
+      return {fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs};
+    })
+    .filter((entry) => entry.mtimeMs >= startedAtMs - RECEIPT_MTIME_TOLERANCE_MS)
+    .sort((left, right) => right.mtimeMs - left.mtimeMs);
+  return candidates[0]?.fullPath ?? null;
+}
+
+function parseTailChildEntry(cmd, cwd) {
+  const artifactPath = cmd.artifactIdentity?.path ?? cmd.requiredArtifact?.path ?? null;
+  const diskDigest = artifactPath ? sha256File(path.resolve(cwd, artifactPath)) : null;
+  const reportedDigest = cmd.artifactIdentity?.sha256 ?? null;
+  const digestMatches = diskDigest !== null &&
+    (reportedDigest === null || reportedDigest === diskDigest);
+  const ok = cmd.exitCode === 0 && (artifactPath === null || digestMatches);
+  const child = {
+    id: cmd.id,
+    argv: [cmd.executable, ...(Array.isArray(cmd.argv) ? cmd.argv : [])].filter(Boolean),
+    exitStatus: cmd.exitCode ?? 1,
+    status: cmd.status ?? null,
+    artifactPath,
+    artifactDigest: digestMatches ? diskDigest : null,
+  };
+  return {ok, child};
+}
+
+function collectHardeningTailChildren(cwd, startedAtMs) {
+  const receiptPath = latestTailReceiptPath(cwd, startedAtMs);
+  if (!receiptPath) return {ok: false, children: []};
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(receiptPath, UTF8));
+  } catch {
+    return {ok: false, children: []};
+  }
+  const commands = Array.isArray(parsed?.commands) ? parsed.commands : [];
+  if (commands.length === 0) return {ok: false, children: []};
+  const evaluated = commands.map((cmd) => parseTailChildEntry(cmd, cwd));
+  const ok = parsed.passed === true && evaluated.every((item) => item.ok);
+  return {ok, children: evaluated.map((item) => item.child)};
+}
+
+function formatVerdictLine(prefix, verdict) {
+  if (!verdict) return '';
+  return `${prefix} own=${verdict.ownResult} (retried=${verdict.ownPassedOnRetry}) ` +
+    `inherited=${verdict.inheritedPassedOnRetry} effective=${verdict.effectiveVerdict}` +
+    `${verdict.historicalDetailIncomplete ? VERDICT_LABEL.HISTORICAL_INCOMPLETE_SUFFIX : ''}`;
+}
+
 function logPlanDecision(headSha, plan) {
   if (plan.existing?.outcome === OUTCOME.UNAVAILABLE) {
     console.log(
@@ -232,18 +308,49 @@ function logPlanDecision(headSha, plan) {
       `[release-proof] reuse ${PROOF.CORPUS_FULL} for ${headSha} ` +
       `(${plan.corpusProof.objectSha})`,
     );
+    const line = formatVerdictLine(VERDICT_LABEL.CITED_CORPUS, plan.corpusProof.verdict);
+    if (line) console.log(line);
   } else if (plan.mode === RELEASE_PROOF_MODE.INCREMENTAL_CORPUS) {
     console.log(
       `[release-proof] incremental reuse ${PROOF.CORPUS_FULL} from ancestor ` +
       `${plan.baseSha} (${plan.baseProof.objectSha}); ` +
-      `running ${plan.planned.length} affected test(s)`,
+      `running ${plan.planned.length} affected/tail test(s)`,
     );
+    const line = formatVerdictLine(VERDICT_LABEL.ANCESTOR_CORPUS, plan.baseProof.verdict);
+    if (line) console.log(line);
   } else if (plan.baseSha && plan.incrementalReasons?.length > 0) {
     console.log(
       `[release-proof] ancestor ${plan.baseSha} incremental plan not admitted ` +
       `(${plan.incrementalReasons.join(REASON_SEPARATOR)}); running full corpus`,
     );
   }
+}
+
+function executeReleaseStep(step, {cwd, sectionsFile, retryLedgerFile}) {
+  console.log(`[release-proof] ${step.label}`);
+  const startedAtMs = Date.now();
+  const spawnOptions = {
+    cwd,
+    env: buildStepEnv(process.env, sectionsFile, retryLedgerFile),
+    stdio: step.input === undefined ? STDIO_INHERIT : [...STDIO_INPUT_INHERIT],
+    ...(step.input === undefined ? {} : {input: step.input}),
+  };
+  const result = spawnSync(step.command, step.args, spawnOptions);
+  let exitStatus = result.error ? null : result.status;
+  let children;
+  if (step.label === RELEASE_COMMAND_LABEL.HARDENING_TAIL) {
+    const tail = collectHardeningTailChildren(cwd, startedAtMs);
+    children = tail.children;
+    if (exitStatus === 0 && !tail.ok) exitStatus = 1;
+  }
+  return {
+    error: result.error ?? null,
+    exitStatus,
+    record: {
+      label: step.label, argv: [step.command, ...step.args], exitStatus,
+      ...(children ? {children} : {}),
+    },
+  };
 }
 
 function main() {
@@ -257,18 +364,16 @@ function main() {
       `[release-proof] reuse ${PROOF.RELEASE_FULL} for ${headSha} ` +
       `(${plan.existing.objectSha})`,
     );
+    const line = formatVerdictLine(VERDICT_LABEL.REUSE, plan.existing.verdict);
+    if (line) console.log(line);
     process.exit(0);
   }
 
   logPlanDecision(headSha, plan);
-
-  // The execution report the receipt is recorded from: the candidate taken
-  // before anything runs, every step's exit status, the corpus manifest the run
-  // owes (or the corpus receipt it lawfully reused), and the runner sections
-  // every test process appends (scripts/test-execution-report.js).
   const candidate = describeCandidate({cwd});
   const sectionsFile = openExecutionSections(path.resolve(cwd, EXECUTION_SECTIONS_PATH));
   const reportFile = path.resolve(cwd, EXECUTION_REPORT_PATH);
+  const retryLedgerFile = path.join(os.tmpdir(), `lagrange-release-retry-${headSha}-${process.pid}.json`);
   const commands = [];
 
   function writeReport() {
@@ -283,42 +388,35 @@ function main() {
     console.log(`[release-proof] execution report ${reportFile}`);
   }
 
-  for (const step of plan.steps) {
-    console.log(`[release-proof] ${step.label}`);
-    const spawnOptions = {
-      cwd,
-      env: buildStepEnv(process.env, sectionsFile),
-      stdio: step.input === undefined ? STDIO_INHERIT : [...STDIO_INPUT_INHERIT],
-      ...(step.input === undefined ? {} : {input: step.input}),
-    };
-    const result = spawnSync(step.command, step.args, spawnOptions);
-    commands.push({
-      label: step.label,
-      argv: [step.command, ...step.args],
-      exitStatus: result.error ? null : result.status,
-    });
-    if (result.error) {
-      writeReport();
-      throw result.error;
+  try {
+    for (const step of plan.steps) {
+      const outcome = executeReleaseStep(step, {cwd, sectionsFile, retryLedgerFile});
+      commands.push(outcome.record);
+      if (outcome.error) {
+        writeReport();
+        throw outcome.error;
+      }
+      if (outcome.exitStatus !== 0) {
+        writeReport();
+        process.exit(outcome.exitStatus ?? 1);
+      }
     }
-    if (result.status !== 0) {
-      writeReport();
-      process.exit(result.status ?? 1);
-    }
+    writeReport();
+    console.log(`[release-proof] complete ${PROOF.RELEASE_FULL} for ${headSha}`);
+    console.log(`${PERSIST_HINT_PREFIX}${PROOF.RELEASE_FULL} ${headSha}` +
+      `${REPORT_HINT_FLAG}${EXECUTION_REPORT_PATH}`);
+  } finally {
+    fs.rmSync(retryLedgerFile, {force: true});
   }
-
-  writeReport();
-  console.log(`[release-proof] complete ${PROOF.RELEASE_FULL} for ${headSha}`);
-  console.log(`${PERSIST_HINT_PREFIX}${PROOF.RELEASE_FULL} ${headSha}` +
-    `${REPORT_HINT_FLAG}${EXECUTION_REPORT_PATH}`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isDirectExecution(import.meta.url, process.argv[1])) {
   main();
 }
 
 export {
   RELEASE_PROOF_MODE,
   buildStepEnv,
+  collectHardeningTailChildren,
   resolveReleaseProofPlan,
 };

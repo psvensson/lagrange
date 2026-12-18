@@ -27,11 +27,11 @@ import {fileURLToPath} from 'node:url';
 
 import {
   clearProofScope,
-  planChangeProof,
   planTestPaths,
   releaseProofSatisfiesRefusal,
   writeProofScope,
 } from '../select-change-tests.js';
+import {canonicalizeDirectoryPath, isDirectExecution} from '../entrypoint-identity.js';
 import {
   appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
@@ -67,10 +67,9 @@ import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
   TEST_EXECUTION_OBLIGATION, buildExecutionReport, describeCheckout, openExecutionSections,
-  RETRY_POLICY, executionReportProblems, readExecutionRuns, readGateSections, writeExecutionReport,
+  RETRY_POLICY, executionReportProblems, readExecutionRuns, writeExecutionReport,
 } from '../test-execution-report.js';
 
-const arraySome = Function.call.bind(Array.prototype.some);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
@@ -106,6 +105,10 @@ const PROOF_REPORT_FLAG = '--report';
 const REPORT_PRODUCER_KIND = 'push-gate';
 const REPORT_PRODUCER_ID_PREFIX = 'pid-';
 const REPORT_LABEL = Object.freeze({FULL: 'full-corpus', CONE: 'cone'});
+const CANDIDATE_FULL_CORPUS_REPORT_PATH =
+  'test-output/reports/candidate-full-corpus-execution-report.json';
+const CANDIDATE_FULL_CORPUS_SECTIONS_PATH =
+  'test-output/reports/candidate-full-corpus-execution-sections.ndjson';
 const LABEL_REPORT_UNWRITTEN = 'execution report unavailable for qualification:';
 const EMPTY_REASON = 'the authority gave no reason';
 const RECORD_TIMEOUT_MS = 60000;
@@ -196,7 +199,7 @@ export function renderDecision(range, plan, decision) {
   }
   appendArrayValues(lines, machineryLines(plan));
   appendArrayValue(lines, `${LOG_PREFIX} ${LABEL_MODE} ${decision.mode}`);
-  if (typeof plan.runLiveE2e === 'boolean' && decision.mode === PROOF_MODE.CHANGE_PROOF) {
+  if (typeof plan.runLiveE2e === 'boolean') {
     appendArrayValue(lines,
       `${LOG_PREFIX} ${LABEL_LIVE_E2E} ${plan.runLiveE2e ? LIVE_E2E_LABEL : LIVE_E2E_NONE}`);
   }
@@ -372,26 +375,35 @@ function resolveDecisionRunners(runners) {
   };
 }
 
-function liveE2eRuns(fullCorpus, plan) {
-  return !fullCorpus && plan.runLiveE2e === true;
+function liveE2eRuns(plan) {
+  return plan.runLiveE2e === true;
 }
 
-function runDecisionLiveE2e(fullCorpus, plan, runLiveE2e) {
-  if (!liveE2eRuns(fullCorpus, plan)) return EXIT_SUCCESS;
+function runDecisionLiveE2e(plan, runLiveE2e) {
+  if (!liveE2eRuns(plan)) return EXIT_SUCCESS;
   return runLiveE2e({env: process.env});
+}
+
+function selectedPlanTestPaths(plan) {
+  return Array.isArray(plan?.tests) ? planTestPaths(plan) : [];
 }
 
 function predecessorForRange(plan, ops) {
   if (proofMachineryChanges(plan.changedPaths ?? []).length === 0) return null;
   return selectPredecessorProof({
     predecessor: ops.predecessor,
-    candidateTests: planTestPaths(plan),
+    candidateTests: selectedPlanTestPaths(plan),
   });
 }
 
-function needsLivePreparation(fullCorpus, plan, selected) {
-  if (fullCorpus) return false;
+function needsLivePreparation(plan, selected) {
   return plan.runLiveE2e === true || selected?.runLiveE2e === true;
+}
+
+function additiveFullPlanned(checkoutRoot, plan) {
+  const corpus = wholeCorpusFiles(checkoutRoot);
+  const daily = selectedPlanTestPaths(plan);
+  return [...new Set([...corpus, ...daily])].sort();
 }
 
 // ONE preparation of the gate's union before the first test of any stage:
@@ -399,12 +411,12 @@ function needsLivePreparation(fullCorpus, plan, selected) {
 // locally (bypassing the classified runner's placement entry). Refusals keep
 // every union file sharing a refused capability; a cone-only host capability
 // stays the classified runner's to place or refuse.
-function prepareDecision({fullCorpus, plan, ops, selected}) {
+function prepareDecision({plan, ops, selected}) {
   const machinery = selected !== null;
   if (machinery && !selected.ready) return EXIT_SUCCESS;
-  const includeLive = needsLivePreparation(fullCorpus, plan, selected);
+  const includeLive = needsLivePreparation(plan, selected);
   if (!includeLive && !machinery) return EXIT_SUCCESS;
-  const tests = machinery ? selected.tests : planTestPaths(plan);
+  const tests = machinery ? selected.tests : selectedPlanTestPaths(plan);
   const union = includeLive ? [...new Set([...tests, MOVIELENS_3NODE_E2E_SCRIPT])] : tests;
   const here = machinery ? union : [MOVIELENS_3NODE_E2E_SCRIPT];
   const refused = refusalsHere(ops.prepare(union).refusals, here);
@@ -413,17 +425,33 @@ function prepareDecision({fullCorpus, plan, ops, selected}) {
   return reportRefusals(write, refused);
 }
 
+function executeAdditiveFullCorpus(ops, env) {
+  const fullStatus = ops.runFull({env});
+  if (fullStatus !== EXIT_SUCCESS) return fullStatus;
+  const corpus = wholeCorpusFiles(ops.checkoutRoot);
+  const corpusSet = new Set(corpus);
+  const daily = selectedPlanTestPaths(ops.plan);
+  const extraDaily = [];
+  for (let index = 0; index < daily.length; index += 1) {
+    if (!corpusSet.has(daily[index])) appendArrayValue(extraDaily, daily[index]);
+  }
+  if (extraDaily.length === 0) return fullStatus;
+  return ops.runCone(extraDaily, {env});
+}
+
 function executeDecisionTests(ops) {
   const {checkoutRoot, fullCorpus, plan, runCone} = ops;
-  if (!fullCorpus && plan.inert === true && planTestPaths(plan).length === 0) {
+  const dailyTests = selectedPlanTestPaths(plan);
+  if (!fullCorpus && plan.inert === true && dailyTests.length === 0) {
     return EXIT_SUCCESS;
   }
   const unit = fullCorpus ?
     {fullCorpus, allowDelta: false, label: REPORT_LABEL.FULL,
-      planned: wholeCorpusFiles(checkoutRoot), run: (env) => ops.runFull({env}),
+      planned: additiveFullPlanned(checkoutRoot, plan),
+      run: (env) => executeAdditiveFullCorpus(ops, env),
       outputs: checkoutRoot} :
     {fullCorpus, allowDelta: true, label: REPORT_LABEL.CONE,
-      planned: planTestPaths(plan), run: (env) => runCone(planTestPaths(plan), {env}),
+      planned: dailyTests, run: (env) => runCone(dailyTests, {env}),
       outputs: checkoutRoot};
   return executeWithContinuation(ops, reportedGateRun, unit);
 }
@@ -431,19 +459,22 @@ function executeDecisionTests(ops) {
 // A proof-machinery range is proved under its predecessor: the union of its
 // plan and this one, executed once and admitted by the base's machinery, and
 // the live run owed when either plan owes it. The operator's whole corpus then
-// runs as an addition that records nothing.
+// runs as an addition into its own report file so predecessor admission stays
+// distinct and unoverwritten.
 function executeProof(ops) {
   const {fullCorpus, plan, sha, selected} = ops;
   if (selected === null) {
     return {status: executeDecisionTests(ops), scope: {fullCorpus, plan}, records: fullCorpus};
   }
   const proved = provePredecessor({predecessor: ops.predecessor,
-    candidateTests: planTestPaths(plan), checkoutRoot: ops.checkoutRoot,
+    candidateTests: selectedPlanTestPaths(plan), checkoutRoot: ops.checkoutRoot,
     reportRoot: ops.reportRoot, sha, write: ops.write, selected});
   return {
     status: proved.status === EXIT_SUCCESS && fullCorpus ?
       reportedGateRun({checkoutRoot: ops.checkoutRoot, reportRoot: ops.reportRoot,
-        fullCorpus: true, plan, sha}, (env) => ops.runFull({env})) :
+        reportFile: path.join(ops.reportRoot, CANDIDATE_FULL_CORPUS_REPORT_PATH),
+        sectionsFile: path.join(ops.reportRoot, CANDIDATE_FULL_CORPUS_SECTIONS_PATH),
+        fullCorpus: true, plan, sha}, (env) => executeAdditiveFullCorpus(ops, env)) :
       proved.status,
     scope: {fullCorpus: false, plan: {...plan, runLiveE2e: plan.runLiveE2e === true ||
       proved.runLiveE2e === true, tests: arrayMap(proved.tests, (file) => ({path: file}))}},
@@ -476,7 +507,7 @@ export function runDecision(plan, decision, runners = {}) {
     return EXIT_FAILURE;
   }
   const selected = predecessorForRange(plan, ops);
-  const preparedStatus = prepareDecision({fullCorpus, plan, ops, selected});
+  const preparedStatus = prepareDecision({plan, ops, selected});
   if (preparedStatus !== EXIT_SUCCESS) return preparedStatus;
   const duplicationStatus = runRequiredDuplicationCheck(
     fullCorpus, plan.changedPaths, ops.runDuplication);
@@ -485,7 +516,7 @@ export function runDecision(plan, decision, runners = {}) {
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
   if (executed.status !== EXIT_SUCCESS) return executed.status;
-  const liveE2eStatus = runDecisionLiveE2e(fullCorpus, executed.scope.plan, ops.runLiveE2e);
+  const liveE2eStatus = runDecisionLiveE2e(executed.scope.plan, ops.runLiveE2e);
   if (liveE2eStatus !== EXIT_SUCCESS) return liveE2eStatus;
   ops.writeScope({head: sha, ...executed.scope});
   if (executed.records) ops.record(sha, {reportRoot: ops.reportRoot});
@@ -504,27 +535,41 @@ export function runDecision(plan, decision, runners = {}) {
  * @return {number} the run's status
  */
 export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, plan, sha,
+  reportFile = path.join(reportRoot, EXECUTION_REPORT_PATH),
   sectionsFile = path.join(reportRoot, EXECUTION_SECTIONS_PATH), continued = null,
   deltaContinued = null}, run) {
   const checkout = describeCheckout(checkoutRoot);
+  const frozenConeFiles = [...selectedPlanTestPaths(plan)];
   const sections = openExecutionSections(sectionsFile);
   const status = run({...process.env, [EXECUTION_SECTIONS_ENV]: sections});
   try {
-    const input = gateReportInput({checkout, checkoutRoot, fullCorpus, plan, status,
+    const expectedFiles = fullCorpus ?
+      additiveFullPlanned(checkoutRoot, plan) : frozenConeFiles;
+    const input = gateReportInput({checkout, fullCorpus, expectedFiles, status,
       runs: readExecutionRuns(sections)});
     let composed = input;
     if (deltaContinued) composed = deltaContinuedReportInput(input, deltaContinued, sha);
     else if (continued) composed = continuedReportInput(input, continued, sha);
     const report = buildExecutionReport(composed);
-    writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), report);
+    writeExecutionReport(reportFile, report);
+    const ownCheckout = canonicalizeDirectoryPath(checkoutRoot) === canonicalizeDirectoryPath(root);
+    const requireClean = Boolean(
+      checkout.clean ||
+      (ownCheckout && (process.env[WORKSPACE_INJECTION_ENV] || process.env.CI)),
+    );
     if (fullCorpus && status === EXIT_SUCCESS) {
-      validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
-    } else if (status === EXIT_SUCCESS && !continued && !deltaContinued &&
-        (arraySome(report.runs, (run) => !run.complete) ||
-        arraySome(readGateSections(sections), (entry) => entry.placed === true))) {
+      if (requireClean) {
+        validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
+      }
+      const additive = executionReportProblems(report, {sha, tree: checkout.tree,
+        requiredFiles: expectedFiles, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+        allowPlacement: !requireClean, requireClean, root: checkoutRoot});
+      if (additive.problems.length > 0) throw new Error(JSON.stringify(additive.problems[0]));
+    } else if (status === EXIT_SUCCESS && (expectedFiles.length > 0 || plan?.inert !== true)) {
       const checked = executionReportProblems(report, {sha, tree: checkout.tree,
-        requiredFiles: planTestPaths(plan), retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
-        allowPlacement: true});
+        requiredFiles: expectedFiles, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+        allowDelta: Boolean(deltaContinued), allowPlacement: true, requireClean,
+        root: checkoutRoot});
       if (checked.problems.length > 0) throw new Error(JSON.stringify(checked.problems[0]));
     }
   } catch (error) {
@@ -536,14 +581,14 @@ export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, pl
 
 // The report input one gate run writes: its one command is a test execution,
 // its status the runner's, and it names the runs that account for it.
-function gateReportInput({checkout, checkoutRoot, fullCorpus, plan, status, runs}) {
+function gateReportInput({checkout, fullCorpus, expectedFiles, status, runs}) {
   return {
     candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
     producer: {kind: REPORT_PRODUCER_KIND, id: `${REPORT_PRODUCER_ID_PREFIX}${process.pid}`},
     commands: [{label: fullCorpus ? REPORT_LABEL.FULL : REPORT_LABEL.CONE, argv: process.argv,
       exitStatus: status, obligation: TEST_EXECUTION_OBLIGATION,
       runs: Array.from(runs, (run) => run.runId)}],
-    planned: fullCorpus ? wholeCorpusFiles(checkoutRoot) : planTestPaths(plan),
+    planned: [...expectedFiles],
     runs,
   };
 }
@@ -552,10 +597,7 @@ function headRevision() {
   return resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
 }
 
-function buildPushProofPlan(range, records, env = process.env) {
-  if (env[PUSH_FULL_CORPUS_ENV]) {
-    return planChangeProof({base: range.base});
-  }
+function buildPushProofPlan(records) {
   return selectDailyProofPlan({
     root,
     changedPaths: semanticPaths(records),
@@ -567,7 +609,7 @@ async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
   const records = changedRecords({root, base: range.base});
-  const plan = buildPushProofPlan(range, records, process.env);
+  const plan = buildPushProofPlan(records);
   const decision = decidePushProof({plan, env: process.env});
   process.stdout.write(renderDecision(range, plan, decision));
   // Explanation inspects the decision without running its obligations.
@@ -599,4 +641,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (isDirectExecution(import.meta.url, process.argv[1])) await main();

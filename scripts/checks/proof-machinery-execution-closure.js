@@ -70,6 +70,7 @@ const EXECUTION_CLOSURE_ROOTS = Object.freeze([
   'scripts/run-classified-test-files.js',
   'scripts/run-test-files.js',
   'scripts/lab/probe.js',
+  'scripts/lab/placement-worker.js',
   'scripts/lab/placement-execution-report-relay.js',
   'scripts/test-execution-report.js',
   CHECKOUT_PREPARATION,

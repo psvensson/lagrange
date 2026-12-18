@@ -32,7 +32,11 @@ import {gitProcessEnvironment} from '../../scripts/checks/git-process-environmen
 import {
   FIRST_FAILURE, REPORT_FILE_A, REPORT_FILE_B, REPORT_FILE_C, continuedExecutionReport,
   failedResult, passingResult, redExecutionReport, validExecutionReport,
+  validReleaseExecutionReport, writeTinyReleaseTailManifest,
 } from './execution-report-fixture.js';
+import {
+  RELEASE_MODE_EXACT_CORPUS, RELEASE_OBLIGATION_PROBLEM,
+} from '../../scripts/release-proof-obligations.js';
 
 const RECORDED_AT = '2026-11-02T12:00:00.000Z';
 const NOW = Date.parse(RECORDED_AT);
@@ -53,7 +57,8 @@ function fixture() {
   git(source, 'config', 'user.name', 'Report Fixture');
   git(source, 'config', 'user.email', 'report@example.invalid');
   fs.writeFileSync(path.join(source, 'subject.txt'), 'subject\n');
-  git(source, 'add', 'subject.txt');
+  writeTinyReleaseTailManifest(source);
+  git(source, 'add', '.');
   git(source, 'commit', '--quiet', '-m', 'subject');
   const sha = git(source, 'rev-parse', 'HEAD');
   const tree = git(source, 'rev-parse', 'HEAD^{tree}');
@@ -272,11 +277,17 @@ test('truncated: a run that started and never ended mints no receipt', () => {
   }), 'execution-report-run-truncated');
 });
 
-test('passed-on-retry: a file green on its retry mints a qualified receipt, never a clean pass', () => {
+test('passed-on-retry: an interrupted file green on retry mints a qualified receipt, while a failed assertion stays blocking', () => {
   const context = fixture();
-  const recorded = record(context, mutated(context, (report) => {
+  assertRefused(context, mutated(context, (report) => {
     report.runs[0].results[0] = {file: REPORT_FILE_A, ok: true, assertions: 3, attempts: [
       {attempt: 1, ok: false, assertions: 3, reasons: ['TAP assertions failed']},
+      {attempt: 2, ok: true, assertions: 3, reasons: []}]};
+  }), 'execution-report-retry-not-admissible');
+  const recorded = record(context, mutated(context, (report) => {
+    report.runs[0].results[0] = {file: REPORT_FILE_A, ok: true, assertions: 3, attempts: [
+      {attempt: 1, ok: false, assertions: 0, failureClass: 'infrastructure_interruption',
+        reasons: ['ended by SIGTERM']},
       {attempt: 2, ok: true, assertions: 3, reasons: []}]};
   }));
   assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
@@ -307,7 +318,8 @@ test('qualified: strict REFUSE policy still rejects passed-on-retry and tampered
   const context = fixture();
   const report = mutated(context, (draft) => {
     draft.runs[0].results[0] = {file: REPORT_FILE_A, ok: true, assertions: 3, attempts: [
-      {attempt: 1, ok: false, assertions: 3, reasons: ['TAP assertions failed']},
+      {attempt: 1, ok: false, assertions: 0, failureClass: 'infrastructure_interruption',
+        reasons: ['ended by SIGTERM']},
       {attempt: 2, ok: true, assertions: 3, reasons: []}]};
   });
   const refused = executionReportProblems(report, {sha: context.sha, tree: context.tree,
@@ -343,14 +355,14 @@ test('qualified: strict REFUSE policy still rejects passed-on-retry and tampered
 test('positive: a complete report of the exact candidate mints a receipt bound to it', () => {
   const context = fixture();
   const identity = computeReleaseProofIdentity(context.source);
-  const report = validExecutionReport({...context,
+  const report = validReleaseExecutionReport({...context,
     identity: {algorithm: identity.algorithm, digest: identity.digest}});
   const recorded = record(context, report, PROOF.RELEASE_FULL);
   assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
   assert.equal(recorded.receipt.outcome, 'passed');
   assert.equal(recorded.receipt.execution.summary.executed, 2);
   assert.equal(recorded.receipt.execution.summary.assertions, 6);
-  assert.equal(recorded.receipt.execution.producer.id, 'report-run');
+  assert.equal(recorded.receipt.execution.producer.id, 'release-report-run');
   assert.match(recorded.receipt.execution.reportDigest, /^[0-9a-f]{64}$/u);
   assert.notEqual(remoteRef(context.source, PROOF.RELEASE_FULL, context.sha), '');
 });
@@ -515,15 +527,23 @@ test('not-citable: a contract cites only the proofs its seal names', () => {
   }), 'execution-report-reused-proof-not-citable');
 });
 
-test('cited: a release report citing this commit\'s own corpus receipt mints', () => {
+test('cited: a release report citing corpus still requires static, model, chart, and hardening proof', () => {
   const context = fixture();
   const corpus = record(context, validExecutionReport(context));
   const identity = computeReleaseProofIdentity(context.source);
-  const recorded = record(context, mutated(context, (report) => {
+  // Overly permissive legacy report omitting release commands must be refused.
+  assertRefused(context, mutated(context, (report) => {
     report.candidate.identity = {algorithm: identity.algorithm, digest: identity.digest};
     report.planned = [];
     report.runs = [];
     report.reusedProofs = [{proofId: PROOF.CORPUS_FULL, objectSha: corpus.objectSha}];
+  }), RELEASE_OBLIGATION_PROBLEM.REQUIRED_COMMAND_MISSING, PROOF.RELEASE_FULL);
+  // Valid cited-corpus report with empty local corpus plan AND all non-corpus commands mints.
+  const recorded = record(context, validReleaseExecutionReport({
+    ...context,
+    identity: {algorithm: identity.algorithm, digest: identity.digest},
+    mode: RELEASE_MODE_EXACT_CORPUS,
+    reusedProofs: [{proofId: PROOF.CORPUS_FULL, objectSha: corpus.objectSha}],
   }), PROOF.RELEASE_FULL);
   assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
   assert.deepEqual(recorded.receipt.execution.summary.reusedProofs,
@@ -535,7 +555,8 @@ test('cited: a release report citing this commit\'s own corpus receipt mints', (
 // whichever order the runs appear. A last-wins or first-wins merge lets the
 // clean run erase the other's evidence.
 const RETRIED_PASS = {file: REPORT_FILE_A, ok: true, assertions: 3, attempts: [
-  {attempt: 1, ok: false, assertions: 3, reasons: ['TAP assertions failed']},
+  {attempt: 1, ok: false, assertions: 0, failureClass: 'infrastructure_interruption',
+    reasons: ['ended by SIGTERM']},
   {attempt: 2, ok: true, assertions: 3, reasons: []}]};
 const FAILED = {file: REPORT_FILE_A, ok: false, assertions: 3,
   attempts: [{attempt: 1, ok: false, assertions: 3, reasons: ['TAP assertions failed']}]};
@@ -599,7 +620,8 @@ test('runner: sections carry the checkout, assertion counts and the retry record
     'import fs from \'node:fs\';\n' +
     `const marker = ${JSON.stringify(marker)};\n` +
     'test(\'b\', () => { const first = !fs.existsSync(marker); ' +
-    'fs.writeFileSync(marker, \'x\'); assert.ok(!first); });\n');
+    'fs.writeFileSync(marker, \'x\'); if (first) process.kill(process.pid, \'SIGTERM\'); ' +
+    'assert.ok(!first); });\n');
   git(context.source, 'add', 'test');
   git(context.source, 'commit', '--quiet', '-m', 'tests');
   const head = git(context.source, 'rev-parse', 'HEAD');
@@ -698,7 +720,8 @@ test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncate
   const retryContext = fixture();
   const qualified = record(retryContext, mutated(retryContext, (report) => {
     report.runs[0].results[0].attempts = [
-      {attempt: 1, ok: false, assertions: 0, reasons: ['failed']},
+      {attempt: 1, ok: false, assertions: 0, failureClass: 'infrastructure_interruption',
+        reasons: ['ended by SIGTERM']},
       {attempt: 2, ok: true, assertions: 2, reasons: []},
     ];
   }));
@@ -1207,7 +1230,7 @@ test('continuationPlan: the report names what it leaves outstanding, whatever su
   outstanding(red((report) => {
     report.runs[0].results[0].assertions = 0;
   }), {files: [REPORT_FILE_A, REPORT_FILE_B], failed: [REPORT_FILE_A, REPORT_FILE_B],
-    interrupted: [], unexecuted: []});
+    interrupted: [], unexecuted: []}, 'investigate');
   refused(red((report) => {
     report.runs[0].results[1] = passingResult(REPORT_FILE_B);
     report.runs[0].exitStatus = 0;

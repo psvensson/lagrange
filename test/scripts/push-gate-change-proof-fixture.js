@@ -8,6 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {
+  EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
+} from '../../scripts/test-execution-report.js';
 
 const UTF8 = 'utf8';
 const PASSING_TEST = 'test/fx/passes.test.js';
@@ -86,12 +89,30 @@ function candidateCheckout(t, files = {}, base = null) {
   return {root, sha: commitAll(root, 'candidate'), baseSha};
 }
 
+function emitPassingSections(files, options = {}, checkoutRoot = process.cwd()) {
+  const sectionsFile = options?.env?.[EXECUTION_SECTIONS_ENV];
+  if (!sectionsFile) return 0;
+  const checkout = describeCheckout(checkoutRoot);
+  appendExecutionSection(sectionsFile, {
+    kind: SECTION_KIND.START, runId: 'fixture-run-1', checkout, argv: files, planned: files,
+  });
+  appendExecutionSection(sectionsFile, {
+    kind: SECTION_KIND.END, runId: 'fixture-run-1', exitStatus: 0,
+    results: files.map((file) => ({
+      file, ok: true, assertions: 2,
+      attempts: [{attempt: 1, ok: true, assertions: 2, reasons: []}],
+    })),
+  });
+  return 0;
+}
+
 export {
   FAILING_TEST,
   FIXTURE_FILES,
   PASSING_TEST,
   candidateCheckout,
   commitAll,
+  emitPassingSections,
   testOf,
   writeFiles,
 };

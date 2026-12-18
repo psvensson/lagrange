@@ -28,6 +28,8 @@ const CONTINUATION_REFUSAL = Object.freeze({
   DELTA_RECEIPT_REQUIRED: 'delta-receipt-required', UNREADABLE: 'unreadable', COMPLETE: 'complete',
 });
 const CONTINUATION_SIDE = Object.freeze({EARLIER: 'earlier', LATER: 'later'});
+import {nonRetryableFailedFiles} from './test-retry-policy.js';
+
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 const HEX_DIGEST = /^[0-9a-f]{64}$/u;
 const CONTINUATION_DETAIL = Object.freeze({
@@ -144,7 +146,9 @@ function automaticRunIds(declared) {
     .flatMap((round) => round.runs) : []);
 }
 
-// Automatic re-runs per file: every attempt after first plus every automatic round.
+// Automatic re-runs per file: every attempt after first plus every automatic
+// round. An unsettled killed/timed-out automatic round (not a thermal stop)
+// still spends its planned files' automatic budget so crashes cannot reset it.
 function automaticReruns(runs, {inSubject, automatic}) {
   const spent = new Map();
   for (const run of runs.filter(inSubject)) {
@@ -747,7 +751,7 @@ function deltaMergedEntries(runs, continuation, inSubject, merge) {
   return byFile;
 }
 
-function deltaContinuationPlan(report, {sha, inSubject, allowDelta, outstanding}) {
+function deltaContinuationPlan(report, {sha, inSubject, allowDelta, root, outstanding}) {
   const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
   if (allowDelta !== true) return refuse(CONTINUATION_REFUSAL.DELTA_RECEIPT_REQUIRED);
   const allowedCommits = allowedDeltaCommits(report.deltaContinuation);
@@ -758,10 +762,12 @@ function deltaContinuationPlan(report, {sha, inSubject, allowDelta, outstanding}
   const files = outstanding(report, {sha});
   if (files.files.length === 0) return refuse(CONTINUATION_REFUSAL.COMPLETE);
   const spent = deltaSpentBudget(report, files.failed, inSubject);
+  const blocked = nonRetryableFailedFiles(report.runs, files.failed, {root, runFilter: inAnyValid});
   return {
-    outcome: files.failed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ?
+    outcome: files.failed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ||
+        blocked.length > 0 ?
       CONTINUATION_OUTCOME.INVESTIGATE : CONTINUATION_OUTCOME.CONTINUE,
-    delta: true, ...files, spent,
+    delta: true, ...files, spent, blocked,
   };
 }
 

@@ -42,6 +42,9 @@ import {
   runPlacedTestFiles,
 } from '../../scripts/lab/probe.js';
 import {runPlacedClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
+import {
+  EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout, fileResultRecord,
+} from '../../scripts/test-execution-report.js';
 
 // The prerequisite step of the classified runner entry (sealed fix quest
 // selected-obligation-prerequisites): before any test of a selection starts,
@@ -286,20 +289,29 @@ test('the dataset is provisioned by one owner: the gate holds no provisioning of
 function gateRun(t, {prepare, runLiveE2e = true, tests = [NEEDS_DOCKER],
   changedPaths = ['src/x.js'], predecessor = undefined}) {
   const scratch = temporary(t, 'gate-prerequisites-');
+  const checkout = describeCheckout(process.cwd());
   const events = [];
   const lines = [];
   const plan = {kind: 'SELECTED', inert: false, changedPaths,
     tests: tests.map((file) => ({path: file, reasons: ['direct-importer']})), runLiveE2e};
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => 'a'.repeat(40),
+    head: () => checkout.head,
     reportRoot: scratch,
     predecessor,
     runDuplication: () => {
       events.push('duplication');
       return 0;
     },
-    runCone: () => {
+    runCone: (planned, {env} = {}) => {
       events.push('cone');
+      const sections = env?.[EXECUTION_SECTIONS_ENV];
+      if (sections) {
+        const runId = 'gate-prereq-cone';
+        appendExecutionSection(sections, {kind: SECTION_KIND.START, runId,
+          planned, argv: planned, checkout});
+        appendExecutionSection(sections, {kind: SECTION_KIND.END, runId, exitStatus: 0,
+          results: planned.map((file) => fileResultRecord({file, ok: true, assertions: 2}))});
+      }
       return 0;
     },
     runLiveE2e: () => {
@@ -658,6 +670,8 @@ test('B1: classified runner reads >128 KB --stdin without EAGAIN and run-quest-p
   }
   for (const link of [
     'node_modules', 'package.json', 'package-lock.json', 'scripts/checks', 'scripts/lab',
+    'scripts/entrypoint-identity.js', 'scripts/test-retry-policy.js',
+    'scripts/release-proof-obligations.js',
     'scripts/plan-test-lane.js', 'scripts/run-test-files.js', 'scripts/test-dispatch-gate.js',
     'scripts/test-machine-factor.js', 'scripts/test-execution-report.js',
     'scripts/proof-authority.js',

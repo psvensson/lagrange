@@ -89,6 +89,9 @@ function createRelayFixture(t) {
     'scripts/checks/wait-for-load-headroom.js',
     'scripts/checks/wait-for-thermal-headroom.js',
     'scripts/test-dispatch-gate.js',
+    'scripts/entrypoint-identity.js',
+    'scripts/test-retry-policy.js',
+    'scripts/release-proof-obligations.js',
     'scripts/run-test-files.js',
     'scripts/run-classified-test-files.js',
   ];

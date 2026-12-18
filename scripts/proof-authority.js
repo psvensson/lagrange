@@ -8,12 +8,18 @@
  */
 
 import {createHash} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
 
 import {spawnGit} from './checks/git-invocation.js';
 import {CONVERGENCE_PROBES_SHARD_PATH} from './checks/test-primary-classification-constants.js';
 import {isTestCensusPath} from './checks/test-primary-classification.js';
+import {isDirectExecution} from './entrypoint-identity.js';
 import {computeReleaseProofIdentity} from './release-proof-identity.js';
+import {
+  RELEASE_EXECUTION_SEMANTICS_VERSION, buildTagBody, collectInheritedQualifications,
+  defaultProducer, deriveReleaseTailObligations, parseAnnotatedTag,
+  releaseCommandObligationProblems, releaseModeOfCitations, releaseReceiptV2Problems,
+  summarizeEffectiveReceiptVerdict,
+} from './release-proof-obligations.js';
 import {
   INCREMENTAL_VALIDATION_MODE, evaluateIncrementalCitations, isIncrementalCitation,
 } from './incremental-release-proof.js';
@@ -48,7 +54,6 @@ const STDIO_MODE_IGNORE = 'ignore';
 const STDIO_MODE_PIPE = 'pipe';
 const OBJECT_TYPE_TAG = 'tag';
 const OBJECT_TYPE_COMMIT = 'commit';
-const TAG_HEADER_TYPE_LINE = 'type commit';
 const RECEIPT_OUTCOME_PASSED = 'passed';
 // A pass a contract's sealed retry policy admitted with a qualification: the
 // receipt names it and is never a clean pass (proof-receipt-bound-to-
@@ -67,7 +72,6 @@ const PARSE_KIND_INVALID = 'invalid';
 const PARSE_KIND_PRESENT = 'present';
 const MALFORMED_PROOF_REF = 'remote returned a malformed proof ref';
 
-const TAG_HAS_NO_MESSAGE = 'annotated tag has no message';
 const PROOF_REF_NOT_TAG = 'proof ref does not point to an annotated tag object';
 const TAG_TARGET_MISMATCH = 'tag target does not equal subject SHA';
 const TAG_TARGET_NOT_COMMIT = 'tag target is not a commit';
@@ -265,26 +269,6 @@ function parseLsRemote(stdout, expectedRef) {
   return {kind: PARSE_KIND_PRESENT, objectSha: fields[0]};
 }
 
-function parseAnnotatedTag(body) {
-  const separator = body.indexOf('\n\n');
-  if (separator < 0) return {ok: false, because: TAG_HAS_NO_MESSAGE};
-  const headerLines = body.slice(0, separator).split('\n');
-  const headers = {};
-  for (const line of headerLines) {
-    const space = line.indexOf(' ');
-    if (space <= 0) continue;
-    const key = line.slice(0, space);
-    if (!Object.hasOwn(headers, key)) headers[key] = line.slice(space + 1);
-  }
-  let receipt;
-  try {
-    receipt = JSON.parse(body.slice(separator + 2).trim());
-  } catch (error) {
-    return {ok: false, because: `receipt message is not JSON: ${error.message}`};
-  }
-  return {ok: true, headers, receipt};
-}
-
 // A clean pass always; a qualified pass only under a contract whose sealed
 // retry policy admits qualified results.
 function passOutcome(proofId, outcome) {
@@ -293,28 +277,37 @@ function passOutcome(proofId, outcome) {
     contractFor(proofId)?.retryPolicy === RETRY_POLICY.ADMIT_QUALIFIED;
 }
 
-function receiptCitationProblems({summary, subject, contract, remote, cwd, git}) {
-  const entries = hasIncrementalReusedProof(summary) ?
+function receiptCitationCheck({summary, subject, contract, remote, cwd, git}) {
+  const checked = hasIncrementalReusedProof(summary) ?
     evaluateIncremental({
       report: summary, sha: subject, contract, remote, cwd, git,
       mode: INCREMENTAL_VALIDATION_MODE.CHECK, summary,
-    }).problems :
-    reusedProofProblems({report: summary, sha: subject, contract, remote, cwd, git});
-  return entries.map((entry) => `${entry.code} (${entry.detail})`);
+    }) :
+    checkReusedProofs({report: summary, sha: subject, contract, remote, cwd, git});
+  return {
+    problems: checked.problems.map((entry) => `${entry.code} (${entry.detail})`),
+    resolvedCitations: checked.resolvedCitations ?? [],
+  };
 }
 
-function receiptExecutionProblems({receipt, contract, subject, remote, cwd, git}) {
+function receiptExecutionCheck({receipt, contract, subject, remote, cwd, git}) {
   if (contract?.evidenceKind === EVIDENCE_KIND.ARTIFACT_MANIFEST) {
-    return receiptArtifactStructureProblems({
-      execution: receipt?.execution, outcome: receipt?.outcome, subjectSha: subject,
-    });
+    return {
+      problems: receiptArtifactStructureProblems({
+        execution: receipt?.execution, outcome: receipt?.outcome, subjectSha: subject,
+      }),
+      resolvedCitations: [],
+    };
   }
   const structure = receiptExecutionStructureProblems({
     execution: receipt?.execution, outcome: receipt?.outcome, contract,
   });
-  if (structure.length > 0 || !contract || !validSha(subject)) return structure;
+  if (structure.length > 0 || !contract || !validSha(subject)) {
+    return {problems: structure, resolvedCitations: []};
+  }
   const summary = receipt.execution.summary;
-  const problems = receiptCitationProblems({summary, subject, contract, remote, cwd, git});
+  const cited = receiptCitationCheck({summary, subject, contract, remote, cwd, git});
+  const problems = [...cited.problems];
   if (!citesContractProof(summary, contract) && cwd) {
     const corpus = subjectCorpusFiles({sha: subject, cwd, git});
     if (!corpus.ok) problems.push(corpus.reason || SUBJECT_CORPUS_UNREADABLE);
@@ -323,15 +316,26 @@ function receiptExecutionProblems({receipt, contract, subject, remote, cwd, git}
       problems.push(RECEIPT_CORPUS_INCOMPLETE);
     }
   }
-  return problems;
+  const isReleaseContract = contract === CONTRACTS[PROOF.RELEASE_FULL];
+  if (receipt.execution.semanticsVersion >= RELEASE_EXECUTION_SEMANTICS_VERSION) {
+    const mode = isReleaseContract ?
+      releaseModeOfCitations(summary.reusedProofs, isIncrementalCitation) : null;
+    const tailObligations = isReleaseContract && cwd ?
+      deriveReleaseTailObligations({sha: subject, cwd, git}) : null;
+    problems.push(...releaseReceiptV2Problems({
+      receipt, isReleaseContract, mode, resolvedCitations: cited.resolvedCitations,
+      tailObligations,
+    }));
+  }
+  return {problems, resolvedCitations: cited.resolvedCitations};
 }
 
-function receiptProblems({
+function receiptValidation({
   proofId, sha, objectType, parsed, identity = null,
   remote = DEFAULT_REMOTE, cwd = undefined, git = runGit,
 }) {
-  if (objectType !== OBJECT_TYPE_TAG) return [PROOF_REF_NOT_TAG];
-  if (!parsed.ok) return [parsed.because];
+  if (objectType !== OBJECT_TYPE_TAG) return {problems: [PROOF_REF_NOT_TAG], resolvedCitations: []};
+  if (!parsed.ok) return {problems: [parsed.because], resolvedCitations: []};
   const {headers, receipt} = parsed;
   const contract = contractFor(proofId);
   const subject = identity ? text(receipt?.subjectSha) : sha;
@@ -352,8 +356,9 @@ function receiptProblems({
   problems.push(...receiptIdentityProblems({
     contract, receipt, identity, mismatchMessage: RECEIPT_IDENTITY_MISMATCH,
   }));
-  problems.push(...receiptExecutionProblems({receipt, contract, subject, remote, cwd, git}));
-  return problems;
+  const exec = receiptExecutionCheck({receipt, contract, subject, remote, cwd, git});
+  problems.push(...exec.problems);
+  return {problems, resolvedCitations: exec.resolvedCitations};
 }
 
 function evaluateReceipt({
@@ -361,7 +366,7 @@ function evaluateReceipt({
   remote = DEFAULT_REMOTE, cwd = undefined, git = runGit,
 }) {
   const parsed = parseAnnotatedTag(objectBody);
-  const problems = receiptProblems({
+  const {problems, resolvedCitations} = receiptValidation({
     proofId, sha, objectType, parsed, identity, remote, cwd, git,
   });
   if (problems.length === 0) {
@@ -374,6 +379,7 @@ function evaluateReceipt({
         RESOLUTION.RELEASE_CONTENT_IDENTITY : RESOLUTION.EXACT_SHA,
       provenBy: parsed.receipt.subjectSha,
       receipt: parsed.receipt,
+      verdict: summarizeEffectiveReceiptVerdict(parsed.receipt, resolvedCitations),
     };
   }
   return {outcome: OUTCOME.UNAVAILABLE,
@@ -465,41 +471,13 @@ function materializedProofObject({proofId, sha, remote, cwd, git, objectSha, ide
   });
 }
 
-const PRODUCER_KIND_GITHUB_ACTIONS = 'github-actions';
-const PRODUCER_KIND_LOCAL_CLI = 'local-cli';
-
-function defaultProducer(producer = {}, env = process.env) {
-  const isCi = env?.GITHUB_ACTIONS === 'true';
-  let defaults;
-  if (isCi) {
-    const workflow = env?.GITHUB_WORKFLOW || 'workflow';
-    const runId = env?.GITHUB_RUN_ID || 'run';
-    const attempt = env?.GITHUB_RUN_ATTEMPT || '1';
-    defaults = {kind: PRODUCER_KIND_GITHUB_ACTIONS, id: `${workflow}:${runId}:${attempt}`};
-    if (env?.GITHUB_SERVER_URL && env?.GITHUB_REPOSITORY && env?.GITHUB_RUN_ID) {
-      defaults.url =
-        `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
-    }
-  } else {
-    defaults = {kind: PRODUCER_KIND_LOCAL_CLI, id: `pid-${process.pid}`};
-  }
-  const attributable = {...defaults};
-  if (producer && typeof producer === 'object') {
-    for (const [key, value] of Object.entries(producer)) {
-      if (value !== undefined && value !== null && String(value).trim() !== '') {
-        attributable[key] = value;
-      }
-    }
-  }
-  return attributable;
-}
-
 function buildReceipt({
   proofId, sha, completedAt = new Date().toISOString(), producer = {},
   identity = null, execution = null, env = process.env,
 }) {
   const attributableProducer = defaultProducer(producer, env);
-  const qualified = execution?.qualification?.length > 0;
+  const qualified = (execution?.qualification?.length > 0) ||
+    (execution?.inheritedQualification?.length > 0);
   return Object.freeze({
     schema: RECEIPT_SCHEMA,
     proofId,
@@ -588,11 +566,9 @@ function requiredCorpusFiles({sha, contract, report, cwd, git}) {
   return subjectCorpusFiles({sha, cwd, git});
 }
 
-// A proof the report says it reused must be one the contract's seal lets it
-// cite, and must resolve now, for this very commit (never through a sibling's
-// release identity), to the very receipt object it cited.
-function reusedProofProblems({report, sha, contract, remote, cwd, git}) {
+function checkReusedProofs({report, sha, contract, remote, cwd, git}) {
   const problems = [];
+  const resolvedCitations = [];
   for (const cited of report.reusedProofs) {
     if (!contract.citableProofs.includes(cited?.proofId)) {
       problems.push({code: EXECUTION_PROBLEM.REUSED_PROOF_NOT_CITABLE,
@@ -604,17 +580,25 @@ function reusedProofProblems({report, sha, contract, remote, cwd, git}) {
       resolved.objectSha !== cited?.objectSha) {
       problems.push({code: EXECUTION_PROBLEM.REUSED_PROOF_UNPROVEN,
         detail: `${cited?.proofId} ${cited?.objectSha}: ${resolved.outcome}`});
+    } else {
+      resolvedCitations.push({
+        proofId: cited.proofId, objectSha: resolved.objectSha,
+        subjectSha: resolved.provenBy ?? sha, receipt: resolved.receipt,
+      });
     }
   }
-  return problems;
+  return {problems, resolvedCitations};
 }
 
 function executionCorpusPlan({sha, contract, report, remote, cwd, git}) {
   if (hasIncrementalReusedProof(report)) {
-    const incremental = evaluateIncremental({
+    const inc = evaluateIncremental({
       report, sha, contract, remote, cwd, git, mode: INCREMENTAL_VALIDATION_MODE.RECORD,
     });
-    return {files: incremental.requiredFiles, corpusProblems: [], reused: incremental.problems};
+    return {
+      files: inc.requiredFiles, corpusProblems: [],
+      reused: {problems: inc.problems, resolvedCitations: inc.resolvedCitations ?? []},
+    };
   }
   const corpus = requiredCorpusFiles({sha, contract, report, cwd, git});
   const corpusProblems = corpus.ok ? [] :
@@ -655,22 +639,34 @@ function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
   const unverifiable = contract.identityReuse === true && identity === null ?
     [{code: EXECUTION_PROBLEM.IDENTITY_MISMATCH, detail: IDENTITY_UNVERIFIABLE}] : [];
   const plan = executionCorpusPlan({sha, contract, report, remote, cwd, git});
+  const isRelease = proofId === PROOF.RELEASE_FULL;
+  const tail = isRelease ? deriveReleaseTailObligations({sha, cwd, git}) : null;
   const checked = executionReportProblems(report, {sha, tree: subjectTree({sha, cwd, git}),
-    identity, retryPolicy: contract.retryPolicy, requiredFiles: plan.files});
-  const reusedProblems = plan.reused ||
-    (checked.summary ? reusedProofProblems({report, sha, contract, remote, cwd, git}) : []);
-  const problems = checked.summary ?
-    [...unverifiable, ...plan.corpusProblems, ...checked.problems, ...reusedProblems] :
-    checked.problems;
+    identity, retryPolicy: contract.retryPolicy, requiredFiles: plan.files, root: cwd});
+  const reused = plan.reused || (checked.summary ?
+    checkReusedProofs({report, sha, contract, remote, cwd, git}) :
+    {problems: [], resolvedCitations: []});
+  const releaseProblems = isRelease && checked.summary ? releaseCommandObligationProblems({
+    commands: report.commands,
+    mode: releaseModeOfCitations(report.reusedProofs, isIncrementalCitation),
+    tailObligations: tail,
+  }) : [];
+  const problems = checked.summary ? [
+    ...unverifiable, ...plan.corpusProblems, ...checked.problems,
+    ...reused.problems, ...releaseProblems,
+  ] : checked.problems;
   if (problems.length > 0) throw new ProofRecordRefused(proofId, sha, problems);
+  const inheritedQualification = collectInheritedQualifications(reused.resolvedCitations);
   const execution = {
+    semanticsVersion: RELEASE_EXECUTION_SEMANTICS_VERSION,
     reportDigest: createHash(REPORT_DIGEST.ALGORITHM).update(JSON.stringify(report))
       .digest(REPORT_DIGEST.ENCODING),
     producer: {...report.producer},
-    summary: checked.summary,
+    summary: {...checked.summary, inheritedPassedOnRetry: inheritedQualification.length},
     ...(checked.qualification.length > 0 ? {qualification: checked.qualification} : {}),
+    ...(inheritedQualification.length > 0 ? {inheritedQualification} : {}),
   };
-  const outcome = checked.qualification.length > 0 ?
+  const outcome = checked.qualification.length > 0 || inheritedQualification.length > 0 ?
     RECEIPT_OUTCOME_QUALIFIED : RECEIPT_OUTCOME_PASSED;
   const structure = receiptExecutionStructureProblems({execution, outcome, contract});
   if (structure.length > 0) {
@@ -692,19 +688,6 @@ function publishIdentityRef({proofId, identity, objectSha, remote, cwd, git, now
   } finally {
     git([GIT_COMMAND_UPDATE_REF, GIT_FLAG_DELETE, tempRef], {cwd});
   }
-}
-
-function buildTagBody({proofId, sha, receipt, now = Date.now()}) {
-  const seconds = Math.floor(now / 1000);
-  return [
-    `object ${sha}`,
-    TAG_HEADER_TYPE_LINE,
-    `tag ${receiptTagName(proofId, sha)}`,
-    `tagger Lagrange Proof Authority <proof-authority@lagrange.invalid> ${seconds} +0000`,
-    '',
-    JSON.stringify(receipt),
-    '',
-  ].join(RECEIPT_MESSAGE_NEWLINE);
 }
 
 // Persist a permanent proof idempotently; existing malformed receipts fail closed.
@@ -843,7 +826,11 @@ function render(result, json) {
   if (result.outcome === OUTCOME.PROVEN) {
     const via = result.resolution === RESOLUTION.RELEASE_CONTENT_IDENTITY ?
       ` (release content identity of ${result.provenBy})` : '';
-    return `PROVEN ${result.proofId} ${result.subjectSha} ${result.objectSha}${via}\n`;
+    const v = result.verdict;
+    const qual = v && (v.ownPassedOnRetry > 0 || v.inheritedPassedOnRetry > 0) ?
+      ` [${v.effectiveVerdict}: own=${v.ownPassedOnRetry} inherited=${v.inheritedPassedOnRetry}]` :
+      '';
+    return `PROVEN ${result.proofId} ${result.subjectSha} ${result.objectSha}${via}${qual}\n`;
   }
   return `${result.outcome.toUpperCase()} ${result.because || ''}\n`;
 }
@@ -892,7 +879,7 @@ function runCli(argv = process.argv.slice(2), write = (value) => process.stdout.
   return 2;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectExecution(import.meta.url, process.argv[1])) {
   process.exitCode = runCli();
 }
 

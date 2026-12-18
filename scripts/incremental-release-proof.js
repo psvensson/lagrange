@@ -213,7 +213,7 @@ function validateCitationShape({
 }
 
 function refusedCitation(code, detail) {
-  return {problems: [{code, detail}], requiredFiles: NO_FILES};
+  return {problems: [{code, detail}], requiredFiles: NO_FILES, resolvedCitations: NO_FILES};
 }
 
 function resolveAncestorCorpusProof({
@@ -224,7 +224,15 @@ function resolveAncestorCorpusProof({
   if (resolved?.outcome === provenOutcome &&
       resolved.resolution === exactResolution &&
       resolved.objectSha === cited.objectSha) {
-    return CITATION_VALID;
+    return {
+      valid: true,
+      citation: {
+        proofId: corpusProofId,
+        objectSha: resolved.objectSha,
+        subjectSha: cited.baseSha,
+        receipt: resolved.receipt,
+      },
+    };
   }
   const outcome = resolved?.outcome ? resolved.outcome : UNKNOWN_OUTCOME;
   return invalidCitation(
@@ -233,7 +241,7 @@ function resolveAncestorCorpusProof({
   );
 }
 
-function verifyIncrementalPlan({cited, subjectSha, cwd, git, problemCodes}) {
+function verifyIncrementalPlan({cited, subjectSha, cwd, git, problemCodes, citation}) {
   const plan = planIncrementalReleaseProof({baseSha: cited.baseSha, subjectSha, cwd, git});
   if (!plan.admitted || plan.mode !== PROOF_MODE.CHANGE_PROOF) {
     return refusedCitation(
@@ -248,7 +256,7 @@ function verifyIncrementalPlan({cited, subjectSha, cwd, git, problemCodes}) {
       `incremental affectedCount ${cited.affectedCount} != planned ${plan.files.length}`,
     );
   }
-  return {problems: NO_REASONS, requiredFiles: plan.files};
+  return {problems: NO_REASONS, requiredFiles: plan.files, resolvedCitations: [citation]};
 }
 
 /**
@@ -282,7 +290,9 @@ function evaluateIncrementalCitations({
   const shape = validateCitationShape({
     cited, subjectSha, contract, releaseContract, corpusProofId, summary, mode, problemCodes,
   });
-  if (!shape.valid) return {problems: [shape.problem], requiredFiles: NO_FILES};
+  if (!shape.valid) {
+    return {problems: [shape.problem], requiredFiles: NO_FILES, resolvedCitations: NO_FILES};
+  }
   if (!cwd || !isGitAncestor({ancestorSha: cited.baseSha, descendantSha: subjectSha, cwd, git})) {
     return refusedCitation(
       problemCodes.REUSED_PROOF_UNPROVEN,
@@ -293,8 +303,14 @@ function evaluateIncrementalCitations({
     cited, corpusProofId, remote, cwd, git, resolveProof, provenOutcome, exactResolution,
     problemCodes,
   });
-  if (!ancestorProof.valid) return {problems: [ancestorProof.problem], requiredFiles: NO_FILES};
-  return verifyIncrementalPlan({cited, subjectSha, cwd, git, problemCodes});
+  if (!ancestorProof.valid) {
+    return {
+      problems: [ancestorProof.problem], requiredFiles: NO_FILES, resolvedCitations: NO_FILES,
+    };
+  }
+  return verifyIncrementalPlan({
+    cited, subjectSha, cwd, git, problemCodes, citation: ancestorProof.citation,
+  });
 }
 
 function listFirstParentAncestors({headSha, cwd, git}) {

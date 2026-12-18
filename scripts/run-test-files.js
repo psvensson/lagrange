@@ -9,8 +9,13 @@ import {spawn, spawnSync} from 'node:child_process';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {Parser} from 'tap-parser';
+
+import {isDirectExecution} from './entrypoint-identity.js';
+import {
+  RETRY_LEDGER_ENV, partitionRetryCandidates, readRetryLedger, recordRetryLedger,
+  retainFirstAttemptArtifacts,
+} from './test-retry-policy.js';
 
 import {extractTimeoutDeclarations} from './checks/test-timeout-declarations.js';
 import {
@@ -36,10 +41,8 @@ const RETRY_FAILED_ONCE_OUTCOME = Object.freeze({
   FAIL: 'fail',
   PASS: 'pass',
 });
-const FIRST_ATTEMPT = 1;
 const RETRY_ATTEMPT = 2;
-// A retry keeps the first attempt's output beside its own, never over it.
-const FIRST_ATTEMPT_RESULT_SUFFIX = `.attempt-${FIRST_ATTEMPT}`;
+const FIRST_ATTEMPT = 1;
 const PASSED_ON_RETRY_FINDING_PREFIX = '# finding passed-on-retry ';
 const FINDING_SEPARATOR = ': ';
 const PROCESS_KILL_SIGNAL = 'SIGKILL';
@@ -623,11 +626,13 @@ function finalizeTestRun(run, processResult, elapsedMs) {
     outputFile: run.outputFile,
     outputTruncated: read.truncated,
     reasons,
+    signal: processResult.signal ?? null,
     status: processResult.status,
     stderr,
     stderrBytes: stderrRead.bytes,
     stderrFile: run.stderrFile,
     timeout,
+    timestamp: new Date().toISOString(),
   };
 }
 
@@ -692,15 +697,9 @@ function settleResult(result, options) {
 
 function preparationFailure(file, error) {
   return {
-    assertions: 0,
-    elapsedMs: 0,
-    file,
-    firstFailureLine: error.message,
-    ok: false,
-    output: '',
-    reasons: [error.message],
-    status: TEST_PROCESS_NOT_STARTED,
-    stderr: '',
+    assertions: 0, elapsedMs: 0, file, firstFailureLine: error.message, ok: false,
+    output: '', reasons: [error.message], signal: null, status: TEST_PROCESS_NOT_STARTED,
+    stderr: '', timeout: null, timestamp: new Date().toISOString(),
   };
 }
 
@@ -810,15 +809,17 @@ async function main() {
     return FAILURE_EXIT_CODE;
   }
   const report = executionSections(files);
+  const retryEnabled = process.env[RETRY_FAILED_ONCE_ENV] === RETRY_FAILED_ONCE_ENABLED;
   const runOptions = {
     ...options, dispatchGate,
     ledgerFile: path.resolve(process.cwd(), TEST_RESULTS_LEDGER_FILE),
-    onSettled: report.settled,
+    onSettled: (result) => {
+      if (!result.ok && retryEnabled) retainFirstAttemptArtifacts(result);
+      report.settled(result);
+    },
   };
   const summary = await runTestFiles(files, runOptions);
-  if (summary.reasons.length > 0) {
-    process.stderr.write(`${summary.reasons.join(REASON_SEPARATOR)}\n`);
-  }
+  if (summary.reasons.length > 0) process.stderr.write(`${summary.reasons.join(REASON_SEPARATOR)}\n`);
   if (summary.refusal) writeDispatchRefusal(summary.refusal);
   if (summary.refusal && summary.notRun.length > 0) {
     process.stdout.write(formatNotRunLine(summary.refusal.refusal, summary.notRun));
@@ -830,23 +831,13 @@ async function main() {
     summary.ok ? SUCCESS_EXIT_CODE : await retryFailedOnce(summary, runOptions,
       {runFile: async (file, fileOptions) => {
         const result = await runTestFile(file, fileOptions);
+        if (fileOptions?.retryReason) result.retryReason = fileOptions.retryReason;
         retried.set(file, result);
-        const first = firstByFile.get(file);
-        if (first) report.settled(first, result);
+        if (firstByFile.has(file)) report.settled(firstByFile.get(file), result);
         return result;
       }});
   report.end(summary, retried, status);
   return status;
-}
-
-// The first attempt's output moves aside before the retry reopens its path,
-// so both attempts stay on disk. A file that never started left none.
-function retainFirstAttempt(result) {
-  if (!result.outputFile) return;
-  const retained = `${result.outputFile.slice(0, -TAP_RESULT_SUFFIX.length)}` +
-    `${FIRST_ATTEMPT_RESULT_SUFFIX}${TAP_RESULT_SUFFIX}`;
-  renameSync(result.outputFile, retained);
-  renameSync(result.stderrFile, `${retained}${STDERR_RESULT_SUFFIX}`);
 }
 
 /**
@@ -921,46 +912,51 @@ function shouldRetryFailedOnce(summary, env) {
     summary.results.length > 0;
 }
 
-// Recheck before touching the first failure's evidence or launching a retry.
 async function retryFailedOnce(summary, options = {}, {
   env = process.env,
   runFile = runTestFile,
   write = (line) => process.stdout.write(line),
+  dispositions = null,
 } = {}) {
   if (summary.refusal) return summary.refusal.status;
   if (!shouldRetryFailedOnce(summary, env)) return FAILURE_EXIT_CODE;
   const failedResults = summary.results.filter((result) => !result.ok);
-  write(`# retry-failed-once: rerunning ${failedResults.length}` + RETRY_FAILED_ONCE_BANNER_SUFFIX);
-  let retriedAllGreen = true;
+  const ledgerPath = env[RETRY_LEDGER_ENV];
+  const priorRetried = readRetryLedger(ledgerPath);
+  const {eligible, blocked} = partitionRetryCandidates(failedResults, {
+    root: process.cwd(), alreadyRetried: priorRetried, dispositions,
+    maxBudget: Math.max(0, AUTOMATIC_RERUN_MAX_FILES - priorRetried.size),
+  });
+  for (const item of blocked) write(`# retry-refused ${item.failed.file}: ${item.reason}\n`);
+  if (eligible.length === 0) return FAILURE_EXIT_CODE;
+  recordRetryLedger(ledgerPath, null, eligible.map((entry) => entry.failed.file));
+  write(`# retry-failed-once: rerunning ${eligible.length}` + RETRY_FAILED_ONCE_BANNER_SUFFIX);
+  let retriedAllGreen = blocked.length === 0;
   const findings = [];
-  for (const failed of failedResults) {
+  for (const {failed, retryReason} of eligible) {
     const {file} = failed;
     const admission = await options.dispatchGate?.admitFile?.();
     if (admission?.refusal) {
       writeDispatchRefusal(admission, env);
       return admission.status;
     }
-    retainFirstAttempt(failed);
-    const retried = await runFile(file, {...options, attempt: RETRY_ATTEMPT});
-    const retriedOutcome = retried.ok ?
-      RETRY_FAILED_ONCE_OUTCOME.PASS :
-      RETRY_FAILED_ONCE_OUTCOME.FAIL;
-    // This line's shape is read by the placement controller (lab/probe.js).
-    write(`# retried-once ${retriedOutcome} ${file}\n`);
-    if (!retried.ok) retriedAllGreen = false;
-    if (retried.ok) {
+    retainFirstAttemptArtifacts(failed);
+    const retried = await runFile(file, {...options, attempt: RETRY_ATTEMPT, retryReason});
+    retried.retryReason ??= retryReason;
+    write(`# retried-once ${retried.ok ? RETRY_FAILED_ONCE_OUTCOME.PASS :
+      RETRY_FAILED_ONCE_OUTCOME.FAIL} ${file}\n`);
+    if (!retried.ok) {
+      retriedAllGreen = false;
+    } else {
       findings.push(`${PASSED_ON_RETRY_FINDING_PREFIX}${file}` +
         `${FINDING_SEPARATOR}${failed.firstFailureLine}\n`);
     }
   }
-  // A pass on retry is green and still a finding: the run ends by naming
-  // each one with the line its first attempt failed on.
   for (const finding of findings) write(finding);
   return retriedAllGreen ? SUCCESS_EXIT_CODE : FAILURE_EXIT_CODE;
 }
 
-const IS_MAIN = path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url);
-if (IS_MAIN) process.exitCode = await main();
+if (isDirectExecution(import.meta.url)) process.exitCode = await main();
 
 export {
   RETRY_FAILED_ONCE_ENABLED,

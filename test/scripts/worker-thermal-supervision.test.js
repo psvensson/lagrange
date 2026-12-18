@@ -607,9 +607,9 @@ test('each retry requires fresh admission before it moves the retained failure',
   const lines = [];
   const dispatchGate = dispatchGateFromEnv(env, {thermalSources: sources,
     write: (line) => lines.push(line)});
-  const first = {file: 'a', ok: false};
-  const second = {file: 'b', ok: false, outputFile: path.join(root, 'red.tap'),
-    stderrFile: path.join(root, 'red.tap.stderr')};
+  const first = {file: 'a', ok: false, signal: 'SIGTERM', reasons: ['ended by SIGTERM']};
+  const second = {file: 'b', ok: false, signal: 'SIGTERM', reasons: ['ended by SIGTERM'],
+    outputFile: path.join(root, 'red.tap'), stderrFile: path.join(root, 'red.tap.stderr')};
   write('red.tap', 'original failure');
   write('red.tap.stderr', 'original stderr');
   const called = [];

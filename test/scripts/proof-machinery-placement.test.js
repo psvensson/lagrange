@@ -56,6 +56,7 @@ const FIXTURE_ROOTS = Object.freeze([
   'scripts/run-classified-test-files.js',
   LEAF_RUNNER,
   LAB_PROBE,
+  'scripts/lab/placement-worker.js',
   'scripts/lab/placement-execution-report-relay.js',
   'scripts/test-execution-report.js',
   CHECKOUT_PREP,

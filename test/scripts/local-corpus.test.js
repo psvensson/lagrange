@@ -25,7 +25,8 @@ import {planTestPaths, writeProofScope} from '../../scripts/select-change-tests.
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {
-  SECTION_KIND, appendExecutionSection, executionReportProblems, fileResultRecord,
+  EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
+  executionReportProblems, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
 
 const HEAD = 'a'.repeat(40);
@@ -79,13 +80,22 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   // The scope the real gate writes, from a real decision over a real plan:
   // what the cone proved is not run again, and together they are the corpus.
   const dir = scratch(t, 'local-corpus-plan-');
+  const checkout = describeCheckout(process.cwd());
   const plan = {kind: 'SELECTED', changedPaths: ['docs/change.md'],
     tests: corpus.slice(0, 3).map((file) => ({path: file}))};
   let ranCone = null;
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF, reasons: []}, {
-    head: () => HEAD,
-    runCone: (tests) => {
+    head: () => checkout.head,
+    runCone: (tests, {env} = {}) => {
       ranCone = tests;
+      const sections = env?.[EXECUTION_SECTIONS_ENV];
+      if (sections) {
+        const runId = 'local-corpus-cone';
+        appendExecutionSection(sections, {kind: SECTION_KIND.START, runId,
+          planned: tests, argv: tests, checkout});
+        appendExecutionSection(sections, {kind: SECTION_KIND.END, runId, exitStatus: 0,
+          results: tests.map((file) => fileResultRecord({file, ok: true, assertions: 2}))});
+      }
       return 0;
     },
     writeScope: (scope) => writeProofScope({...scope, scopeRoot: dir}),
@@ -96,7 +106,7 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   const written = JSON.parse(fs.readFileSync(scopeFile, 'utf8'));
   assert.deepEqual(written.testPaths, planTestPaths(plan), 'the gate names the files it proved');
   assert.deepEqual(written.testPaths, ranCone, 'which are the files it ran');
-  const {owed, files} = localCorpusPlan(process.cwd(), HEAD, {scopeFile});
+  const {owed, files} = localCorpusPlan(process.cwd(), checkout.head, {scopeFile});
   assert.equal(owed, LOCAL_CORPUS_OWED.REST);
   assert.equal(files.length, corpus.length - 3);
   assert.ok(ranCone.every((file) => !files.includes(file)), 'the cone is not run twice');
@@ -583,7 +593,10 @@ test('a failed file and an interrupted retry retain their own execution evidence
   const malformed = 'malformed.test.mjs';
   fs.writeFileSync(path.join(repo, malformed),
     'process.stdout.write("TAP version 13\\nok 1 - first\\n1..2\\n");');
-  git('add', file, malformed);
+  const interruptedFile = 'interrupted.test.mjs';
+  fs.writeFileSync(path.join(repo, interruptedFile),
+    'process.kill(process.pid, "SIGKILL");\n');
+  git('add', file, malformed, interruptedFile);
   git('-c', 'user.name=Corpus Fixture', '-c', 'user.email=fixture@example.invalid',
     'commit', '--quiet', '-m', 'negative witness');
   const head = git('rev-parse', 'HEAD');
@@ -625,6 +638,23 @@ test('a failed file and an interrupted retry retain their own execution evidence
   assert.match(fs.readFileSync(base + '.log', 'utf8'), /first attempt output/u,
     'a retry appends to the head\'s log, never truncates it');
 
+  // An assertion failure stays blocking and is NOT automatically retried.
+  const assertionRetryLists = [];
+  assert.equal(runLocalCorpus(repo, head, {stateDir, waitForLoad: () => QUIET_HOST,
+    run: (command, args) => {
+      assertionRetryLists.push(fs.readFileSync(args.at(-2), 'utf8'));
+      return {status: 0};
+    }}), 1);
+  assert.deepEqual(assertionRetryLists, [],
+    'blocking assertion failure refuses automatic continuation');
+
+  // An infrastructure interruption (SIGKILL before verdict) IS eligible for
+  // bounded automatic continuation, and a killed retry preserves its prior run.
+  fs.rmSync(path.join(repo, '.git', RETENTION), {recursive: true, force: true});
+  start(interruptedFile);
+  assert.equal(runFile(interruptedFile), 1);
+  const firstInterruptedReport = fs.readFileSync(stateOf(stateDir, head).report, 'utf8');
+  start(interruptedFile);
   const lists = [];
   const statusAfterSignal = runLocalCorpus(repo, head, {stateDir,
     waitForLoad: () => QUIET_HOST, run: (command, args) => {
@@ -633,12 +663,12 @@ test('a failed file and an interrupted retry retain their own execution evidence
       return spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")']);
     }});
   assert.equal(statusAfterSignal, 1);
-  assert.deepEqual(lists, [`${file}\n`], 'only the outstanding file is re-run');
+  assert.deepEqual(lists, [`${interruptedFile}\n`], 'only the outstanding file is re-run');
   const interrupted = stateOf(stateDir, head);
   assert.deepEqual([interrupted.state, interrupted.reason, interrupted.signal],
     ['lost', 'execution-interrupted', 'SIGTERM']);
   const continued = JSON.parse(fs.readFileSync(interrupted.report));
-  assert.deepEqual(continued.runs, JSON.parse(firstReport).runs,
+  assert.deepEqual(continued.runs, JSON.parse(firstInterruptedReport).runs,
     'the interrupted round added no run to the retained one');
   assert.deepEqual(continued.continuation.rounds, [{runs: [], trigger: 'automatic'}]);
   assert.ok(executionReportProblems(continued, {sha: head,
@@ -758,8 +788,8 @@ test('the local corpus carries a continued cone and refuses continuation on non-
   const checkout = {head, tree, clean: true};
   const cone = ['test/cone-a.test.js', 'test/cone-b.test.js'];
   const rest = ['test/rest-a.test.js', 'test/rest-b.test.js'];
-  const result = (file, ok) => fileResultRecord({file, ok, assertions: ok ? 2 : 1,
-    ...(ok ? {} : {reasons: ['TAP assertions failed (observed test point)']})});
+  const result = (file, ok, reason = 'test process received SIGKILL') =>
+    fileResultRecord({file, ok, assertions: ok ? 2 : 0, ...(ok ? {} : {reasons: [reason]})});
   const coneReportFile = path.join(dir, 'gate', 'execution-report.json');
   fs.mkdirSync(path.dirname(coneReportFile), {recursive: true});
   const continuedCone = {schema: 'lagrange-test-execution-report/v1',
@@ -778,6 +808,21 @@ test('the local corpus carries a continued cone and refuses continuation on non-
   fs.writeFileSync(coneReportFile, JSON.stringify(continuedCone));
   assert.deepEqual(executionReportProblems(continuedCone, {sha: head, tree,
     retryPolicy: 'admit-qualified'}).problems, [], 'control: the continued cone is admitted');
+  const assertionContinued = {
+    ...continuedCone,
+    runs: [
+      {...continuedCone.runs[0],
+        results: [result(cone[0], true),
+          result(cone[1], false, 'TAP assertions failed (observed test point)')]},
+      continuedCone.runs[1],
+    ],
+  };
+  assert.ok(
+    executionReportProblems(assertionContinued, {sha: head, tree,
+      retryPolicy: 'admit-qualified'}).problems.some((entry) =>
+      entry.code === 'execution-report-retry-not-admissible'),
+    'assertion failure cleared by continuation is refused',
+  );
   const stateDir = path.join(dir, 'state');
   const runRest = (red, lists, failingChecksByCall = []) => {
     startLocalCorpus({root: repo, stateDir, head, files: rest, env: {},

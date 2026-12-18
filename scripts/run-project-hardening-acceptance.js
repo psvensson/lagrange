@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import {fileURLToPath} from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -11,6 +10,7 @@ import {
   writeAcceptanceReport,
 } from './checks/acceptance-proof-manifest-runner.js';
 import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
+import {isDirectExecution} from './entrypoint-identity.js';
 import {readBoundedOutput, testFileVerdictReader} from './run-test-files.js';
 
 const NEWLINE = '\n';
@@ -158,8 +158,7 @@ function parseArgs(argv) {
   return options;
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
-if (invokedPath === fileURLToPath(import.meta.url)) {
+if (isDirectExecution(import.meta.url)) {
   try {
     const result = runProjectHardeningAcceptance(parseArgs(process.argv.slice(2)));
     process.exitCode = result.run.passed ? 0 : 1;

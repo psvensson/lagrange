@@ -15,6 +15,7 @@ import {
   EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
   fileResultRecord,
 } from './test-execution-report.js';
+import {buildInvocationIdentity} from './test-retry-policy.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const INSTALLED_LOCK = 'node_modules/.package-lock.json';
@@ -37,6 +38,8 @@ const ENVELOPE_INPUTS = Object.freeze([IMPORT_GRAPH_PATH, MOVIELENS_DATA_RELATIV
 // controller's own copy says nothing about them.
 const GENERATED_INPUTS = Object.freeze([IMPORT_GRAPH_PATH]);
 const PREPARED_FROM_COMMIT = 'prepared-from-commit';
+const DEFAULT_STAGE = 'test';
+const DEFAULT_PURPOSE = 'verification';
 
 function fileDigest(file) {
   return fs.existsSync(file) ?
@@ -108,17 +111,24 @@ export function envelopeForDeltaComparison(envelope) {
 // and what it was given before running anything, every file's verdict as it
 // settles (including after each in-run retry so a kill mid-retry keeps the
 // spent retry budget), and the end section after its last attempt.
-export function executionSections(files, env = process.env) {
+export function executionSections(files, env = process.env, {stage = DEFAULT_STAGE,
+  purpose = DEFAULT_PURPOSE, repetition = 1, seed = null} = {}) {
   const file = env[EXECUTION_SECTIONS_ENV];
   if (!file) return {end: () => {}, settled: () => {}};
   const runId = randomUUID();
+  const checkout = describeCheckout(process.cwd());
+  const argv = process.argv.slice(2);
   appendExecutionSection(file, {
     kind: SECTION_KIND.START,
     runId,
-    argv: process.argv.slice(2),
-    checkout: describeCheckout(process.cwd()),
+    argv,
+    checkout,
     envelope: describeEnvelope(process.cwd(), env),
     planned: [...files],
+  });
+  const identityFor = (testFile) => buildInvocationIdentity({
+    candidateSha: checkout.head, stage, file: testFile, parameters: argv,
+    seed: seed ?? env.LAGRANGE_TEST_SEED ?? null, repetition, purpose,
   });
   return {
     // Each file's verdict is on disk as it settles (first attempt, and again
@@ -127,7 +137,7 @@ export function executionSections(files, env = process.env) {
       appendExecutionSection(file, {
         kind: SECTION_KIND.FILE,
         runId,
-        result: fileResultRecord(result, retry),
+        result: fileResultRecord(result, retry, identityFor(result.file)),
       });
     },
     end(summary, retried, exitStatus) {
@@ -136,7 +146,7 @@ export function executionSections(files, env = process.env) {
         runId,
         exitStatus,
         results: summary.results.map((result) =>
-          fileResultRecord(result, retried.get(result.file) || null)),
+          fileResultRecord(result, retried.get(result.file) || null, identityFor(result.file))),
       });
     },
   };

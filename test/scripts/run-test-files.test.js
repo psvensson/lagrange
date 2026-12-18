@@ -248,7 +248,9 @@ describe('retry-failed-once policy', () => {
     ok: false,
     results: [
       {file: GREEN, ok: true},
-      ...failedFiles.map((file) => ({file, ok: false})),
+      ...failedFiles.map((file) => ({
+        file, ok: false, signal: 'SIGTERM', reasons: ['ended by SIGTERM'],
+      })),
     ],
   });
   const harness = (rerunOk) => {
@@ -629,9 +631,27 @@ describe('per-file result ledger', () => {
     const summary = await runTestFiles([FAILS_ONCE_FIXTURE], options);
     assert.equal(summary.failed, 1, 'the first attempt is red');
 
+    const blockedLines = [];
+    const blockedExit = await retryFailedOnce(summary, options,
+      {env: RETRY_ENV, write: (line) => blockedLines.push(line)});
+    assert.equal(blockedExit, 1, 'assertion failure without disposition must stay blocking');
+    assert.ok(blockedLines.some((line) => line.includes('# retry-refused')),
+      'blocked assertion retry must report its refusal');
+
     const lines = [];
-    const exitCode = await retryFailedOnce(summary, options,
-      {env: RETRY_ENV, write: (line) => lines.push(line)});
+    const exitCode = await retryFailedOnce(summary, options, {
+      env: RETRY_ENV,
+      write: (line) => lines.push(line),
+      dispositions: [{
+        id: 'disp-fails-once-fixture',
+        file: FAILS_ONCE_FIXTURE,
+        scope: 'assertion_failure',
+        owner: 'test-infra',
+        reason: 'deliberate fails-once retry witness fixture',
+        reviewedBy: 'step2-test',
+        expiresAt: '2099-01-01T00:00:00.000Z',
+      }],
+    });
     assert.equal(exitCode, 0, 'a pass on retry is green');
     assert.ok(lines.includes(`# retried-once pass ${FAILS_ONCE_FIXTURE}\n`),
       'the line the placement controller reads is unchanged');

@@ -3,7 +3,7 @@
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import {pathToFileURL} from 'node:url';
+import {isDirectExecution} from '../entrypoint-identity.js';
 import {
   CONTROLLER_RESERVATION_OUTCOME, CONTROLLER_RESERVATION_REFUSAL_EXIT,
   waitForControllerReservationClear, workerReservationEnvironment,
@@ -30,6 +30,8 @@ const COOLED_LINE = 'thermal: watchdog cooled - resuming';
 const MAX_HOLD_PREFIX = 'max thermal hold exceeded (';
 const MAX_HOLD_SUFFIX = ')';
 const UNCONTAINED = 'worker PID namespace unavailable';
+const MISSING_CHILD_COMMAND = 'placement worker requires a child script argument';
+const WATCHDOG_NOT_READY = 'thermal watchdog ended before worker became ready';
 const CHILD_ERROR = 'error';
 const CHILD_CLOSE = 'close';
 const QUIET = '--metadata';
@@ -135,11 +137,17 @@ export function supervisePlacement(args, {
     onAbort: (reading, code) => refuse({reason: formatAbortReason(reading, code)}),
   });
   const launchChild = () => {
+    const prepare = args[0] === QUIET;
+    const childArgs = prepare ? arraySlice(args, 1) : args;
+    if (childArgs.length === 0) {
+      watchdog.stop();
+      process.stderr.write(MISSING_CHILD_COMMAND + NEWLINE);
+      process.exit(1);
+    }
     env[DISPATCH_GATE_THERMAL_ENV] = DISPATCH_GATE_WORKER;
     env[WORKER_STOP_PIPE_ENV] = String(WORKER_STOP_PIPE);
     delete env[THERMAL_SKIP_ENV];
-    const prepare = args[0] === QUIET;
-    child = spawn(process.execPath, prepare ? arraySlice(args, 1) : args, {
+    child = spawn(process.execPath, childArgs, {
       env, stdio: prepare ? PREPARE_STDIO : WORKER_STDIO,
     });
     // A lane or retry can encounter heat between ticks. Consume the pipe
@@ -159,13 +167,21 @@ export function supervisePlacement(args, {
   watchdog.pollOnce();
   if (watchdog.state() === WATCHDOG_STATE.HOLD) {
     watchdog.waitUntilReady().then((state) => {
-      if (state === WATCHDOG_STATE.READY) launchChild();
+      if (state === WATCHDOG_STATE.READY) {
+        launchChild();
+      } else {
+        refuse({reason: WATCHDOG_NOT_READY});
+      }
     });
     return;
   }
-  if (watchdog.state() === WATCHDOG_STATE.READY) launchChild();
+  if (watchdog.state() === WATCHDOG_STATE.READY) {
+    launchChild();
+    return;
+  }
+  refuse({reason: WATCHDOG_NOT_READY});
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isDirectExecution(import.meta.url)) {
   supervisePlacement(arraySlice(process.argv, ARGV_START));
 }

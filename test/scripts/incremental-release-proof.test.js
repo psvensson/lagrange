@@ -47,7 +47,12 @@ import {
 } from '../../scripts/checks/change-selection-constants.js';
 import {decidePushProof} from '../../scripts/checks/push-gate-change-proof.js';
 import {planChangeProof, planTestPaths} from '../../scripts/select-change-tests.js';
-import {passingResult} from './execution-report-fixture.js';
+import {
+  passingResult, validReleaseCommands, writeTinyReleaseTailManifest,
+} from './execution-report-fixture.js';
+import {
+  RELEASE_MODE_FULL, RELEASE_MODE_INCREMENTAL,
+} from '../../scripts/release-proof-obligations.js';
 
 const RECORDED_AT = '2026-12-03T18:00:00.000Z';
 const NOW = Date.parse(RECORDED_AT);
@@ -189,10 +194,9 @@ function reportForFiles(source, sha, files, {
   return buildExecutionReport({
     candidate: {sha, tree, clean: true, identity},
     producer: {kind: 'test-fixture', id: 'incremental-run'},
-    commands: [
-      {label: 'incremental-affected-tests', argv: ['node', 'runner'], exitStatus: 0},
-      {label: 'release-hardening-tail', argv: ['node', 'tail'], exitStatus: 0},
-    ],
+    commands: validReleaseCommands({
+      mode: reusedProofs.length > 0 ? RELEASE_MODE_INCREMENTAL : RELEASE_MODE_FULL,
+    }),
     planned,
     reusedProofs,
     runs,
@@ -219,6 +223,7 @@ function createIncrementalFixture() {
     writeFile(source, testFile, '// fixture test\n');
   }
   writeFixtureMetadata(source);
+  writeTinyReleaseTailManifest(source);
   const baseSha = commitAll(source, 'base');
   git(root, 'init', '--bare', '--quiet', remote);
   git(source, 'remote', 'add', 'origin', remote);
@@ -505,7 +510,8 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
             ok: true,
             assertions: 2,
             attempts: [
-              {attempt: 1, ok: false, assertions: 0, reasons: ['failed']},
+              {attempt: 1, ok: false, assertions: 0, failureClass: 'infrastructure_interruption',
+                reasons: ['ended by SIGTERM']},
               {attempt: 2, ok: true, assertions: 2, reasons: []},
             ],
           },

@@ -102,17 +102,19 @@ function localCorpusReportInput({root, base, head, runs, commands, coneOwed}) {
 }
 
 // A failed file process may never have started, or may have timed out.
-// Attribute only the canonical runner's decisive, observed TAP assertion.
+// Attribute decisive observed TAP assertions across every recorded attempt,
+// never letting a retry erase an attempt-1 assertion failure, while keeping
+// unstarted or malformed executions distinct as no-verdict losses.
 function failedAssertionFile(runs, head) {
   for (const run of runs) {
     const matches = run?.checkout?.head === head && run.checkout.clean === true;
     if (!matches || run.complete !== true) continue;
     const planned = listOf(run.planned);
     const failed = arrayFind(listOf(run.results), (result) => {
-      const decisive = listOf(result?.attempts).at(-1);
-      return result?.ok === false && arrayIncludes(planned, result.file) &&
-        decisive?.ok === false && decisive.assertions > 0 &&
-        arrayIncludes(listOf(decisive.reasons), TAP_ASSERTIONS_FAILED);
+      if (!arrayIncludes(planned, result?.file)) return false;
+      const attempts = listOf(result?.attempts);
+      return arraySome(attempts, (attempt) => attempt?.ok === false &&
+        attempt.assertions > 0 && arrayIncludes(listOf(attempt.reasons), TAP_ASSERTIONS_FAILED));
     });
     if (failed) return failed.file;
   }

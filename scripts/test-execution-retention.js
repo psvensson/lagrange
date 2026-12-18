@@ -21,6 +21,7 @@ import {
   readGateSections,
 } from './test-execution-report.js';
 import {describeEnvelope} from './test-execution-sections.js';
+import {RETRY_LEDGER_ENV} from './test-retry-policy.js';
 
 export {describeEnvelope};
 
@@ -36,15 +37,13 @@ const EXIT_FAILURE = 1;
 const EXIT_SUCCESS = 0;
 const LOG_PREFIX = '[test-execution-retention]';
 const FILE_SEPARATOR = ', ';
-const PROC_STAT = Object.freeze({
-  DIR: '/proc', FILE: 'stat', CLOSE: ')', STARTTIME_OFFSET: 19, DELIM: /\s+/u,
-});
+const PROC_STAT = Object.freeze({DIR: '/proc', FILE: 'stat', CLOSE: ')',
+  STARTTIME_OFFSET: 19, DELIM: /\s+/u});
 const RETENTION_DIRECTORY = 'lagrange-corpus-continuation';
 const GREEN_CONE_DIRECTORY = 'lagrange-cone-evidence';
-const RETENTION_FILE = Object.freeze({
-  STATE: 'state.json', REPORT: 'execution-report.json', SECTIONS: 'sections.ndjson',
-  OUTPUTS: 'outputs', RERUN_OUTPUTS: 'rerun-outputs',
-});
+const RETENTION_FILE = Object.freeze({STATE: 'state.json', REPORT: 'execution-report.json',
+  SECTIONS: 'sections.ndjson', OUTPUTS: 'outputs', RERUN_OUTPUTS: 'rerun-outputs',
+  RETRY_LEDGER: 'retry-ledger'});
 const RETENTION_KEEP = 20;
 const REPLACED_PREFIX = 'replaced-';
 const PARENT_DIR_SEGMENT = '..';
@@ -65,14 +64,15 @@ const SIGNAL_EXIT_BASE = 128;
 // Files that decide and carry out a continuation; ranges changing one cannot use it.
 const CONTINUATION_OWNERS = Object.freeze([
   'scripts/test-execution-thermal.js', 'scripts/lab/placement-batches.js',
-  'scripts/checks/wait-for-thermal-headroom.js',
-  'scripts/lab/harnessd.js', 'scripts/lab/probe.js', 'scripts/run-classified-test-files.js',
-  'scripts/test-execution-report.js', 'scripts/test-execution-continuation.js',
-  'scripts/test-execution-retention.js', 'scripts/test-execution-sections.js',
-  'scripts/test-execution-delta.js', 'scripts/test-dispatch-gate.js',
-  'scripts/run-test-files.js', 'scripts/checks/push-gate-change-proof.js',
-  'scripts/checks/push-gate-corpus-worktree.js', 'scripts/checks/proof-machinery.js',
-  'scripts/lab/placement-execution-report-relay.js', 'scripts/publish-head.js',
+  'scripts/checks/wait-for-thermal-headroom.js', 'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
+  'scripts/run-classified-test-files.js', 'scripts/test-execution-report.js',
+  'scripts/test-execution-continuation.js', 'scripts/test-execution-retention.js',
+  'scripts/test-execution-sections.js', 'scripts/test-execution-delta.js',
+  'scripts/test-dispatch-gate.js', 'scripts/run-test-files.js', 'scripts/entrypoint-identity.js',
+  'scripts/test-retry-policy.js', 'scripts/release-proof-obligations.js',
+  'scripts/checks/push-gate-change-proof.js', 'scripts/checks/push-gate-corpus-worktree.js',
+  'scripts/checks/proof-machinery.js', 'scripts/lab/placement-execution-report-relay.js',
+  'scripts/lab/placement-worker.js', 'scripts/publish-head.js',
   'scripts/checks/local-corpus-observation.js', 'scripts/checks/local-corpus-execution.js',
 ]);
 const AUTOMATIC_ROUND = Object.freeze({trigger: CONTINUATION_TRIGGER.AUTOMATIC});
@@ -191,20 +191,19 @@ export function coneEvidenceDirectory(checkoutRoot, sha, planned, options) {
 
 function isInsideDirectory(candidatePath, directory) {
   if (typeof candidatePath !== 'string' || candidatePath.length === 0) return false;
-  const relative = path.relative(path.resolve(directory), path.resolve(candidatePath));
-  return relative === '' || (relative !== PARENT_DIR_SEGMENT &&
-    !stringStartsWith(relative, `${PARENT_DIR_SEGMENT}${path.sep}`) && !path.isAbsolute(relative));
+  const rel = path.relative(path.resolve(directory), path.resolve(candidatePath));
+  return rel === '' || (rel !== PARENT_DIR_SEGMENT &&
+    !stringStartsWith(rel, `${PARENT_DIR_SEGMENT}${path.sep}`) && !path.isAbsolute(rel));
 }
 
 function nextReplacedPath(parent, entry, now) {
-  let destination = path.join(parent, `${REPLACED_PREFIX}${entry}${KEY_SEPARATOR}${now}`);
+  let dest = path.join(parent, `${REPLACED_PREFIX}${entry}${KEY_SEPARATOR}${now}`);
   let suffix = 1;
-  while (fs.existsSync(destination)) {
-    destination = path.join(parent,
-      `${REPLACED_PREFIX}${entry}${KEY_SEPARATOR}${now}${KEY_SEPARATOR}${suffix}`);
+  while (fs.existsSync(dest)) {
+    dest = path.join(parent, `${REPLACED_PREFIX}${entry}${KEY_SEPARATOR}${now}-${suffix}`);
     suffix += 1;
   }
-  return destination;
+  return dest;
 }
 
 function invalidateUnitsInParent(parent, prefix, now, excludePath) {
@@ -223,18 +222,15 @@ function invalidateUnitsInParent(parent, prefix, now, excludePath) {
 }
 
 // Move aside every retained unit and green cone evidence directory for `sha`.
-export function invalidateRetainedUnits(checkoutRoot, sha, {
-  now = Date.now(), git = spawnGit, excludePath = '',
-} = {}) {
+export function invalidateRetainedUnits(checkoutRoot, sha,
+  {now = Date.now(), git = spawnGit, excludePath = ''} = {}) {
   if (typeof sha !== 'string' || sha.length === 0) return [];
   const common = gitCommonDir(checkoutRoot, git);
   if (common === null) return [];
   const prefix = `${sha}${KEY_SEPARATOR}`;
   return [
-    ...invalidateUnitsInParent(
-      path.join(common, RETENTION_DIRECTORY), prefix, now, excludePath),
-    ...invalidateUnitsInParent(
-      path.join(common, GREEN_CONE_DIRECTORY), prefix, now, excludePath),
+    ...invalidateUnitsInParent(path.join(common, RETENTION_DIRECTORY), prefix, now, excludePath),
+    ...invalidateUnitsInParent(path.join(common, GREEN_CONE_DIRECTORY), prefix, now, excludePath),
   ];
 }
 
@@ -330,10 +326,9 @@ function readRetained(directory) {
   const reportFile = path.join(directory, RETENTION_FILE.REPORT);
   const sectionsFile = path.join(directory, RETENTION_FILE.SECTIONS);
   const text = fs.existsSync(reportFile) ? fs.readFileSync(reportFile, UTF8) : EMPTY_TEXT;
-  const partial = readExecutionRuns(sectionsFile);
-  const gateSections = readGateSections(sectionsFile);
   return {
-    state, text, partial, gateSections,
+    state, text, partial: readExecutionRuns(sectionsFile),
+    gateSections: readGateSections(sectionsFile),
     report: text === EMPTY_TEXT ? null : readExecutionReport(reportFile),
   };
 }
@@ -455,7 +450,7 @@ function classifyRetained(retained, {
   const report = recoveredReport(retained);
   if (report === null) return refusedContinuation(CONTINUATION_REFUSAL.UNREADABLE);
   const verdict = continuationPlan(report, {
-    sha, tree: subjectTree(checkoutRoot, sha), planned, allowDelta,
+    sha, tree: subjectTree(checkoutRoot, sha), planned, allowDelta, root: checkoutRoot,
   });
   if (verdict.outcome === CONTINUATION_OUTCOME.REFUSED) return verdict;
   if (JSON.stringify(state.envelope) !==
@@ -504,7 +499,8 @@ function firstFailureLine(report, file) {
   for (const run of report.runs) {
     for (const result of run.results ?? run.settled ?? []) {
       if (result?.file === file) {
-        return result.attempts?.[0]?.reasons?.[0] ?? RETENTION_TEXT.NO_FAILURE_LINE;
+        return result.attempts?.[0]?.firstFailureLine ??
+          result.attempts?.[0]?.reasons?.[0] ?? RETENTION_TEXT.NO_FAILURE_LINE;
       }
     }
   }
@@ -529,12 +525,7 @@ function beginRetention({directory, sha, tree, unit, checkoutRoot, env, now, pre
     fs.renameSync(directory, moved);
   }
   const state = {
-    ...(previous ?? {}),
-    sha,
-    tree,
-    label: unit.label,
-    planned: [...unit.planned],
-    retainedAt: now,
+    ...(previous ?? {}), sha, tree, label: unit.label, planned: [...unit.planned], retainedAt: now,
     envelope: describeEnvelope(checkoutRoot, env, {prepared}),
     reportDigest: previous?.reportDigest ?? null,
   };
@@ -615,10 +606,15 @@ function sayFindings(log, files, status, {report, reportFile, sha}, directory) {
   }
 }
 
-function roundEnvironment(env) {
-  const round = {...env};
+function roundEnvironment(env, ledgerPath) {
+  const round = {...env, ...(ledgerPath ? {[RETRY_LEDGER_ENV]: ledgerPath} : {})};
   delete round[RETRY_FAILED_ONCE_ENV];
   return round;
+}
+
+function retryLedgerPath(directory, sha) {
+  return directory === null ? null :
+    path.join(path.dirname(directory), `${RETENTION_FILE.RETRY_LEDGER}-${sha}.json`);
 }
 
 function admittedStatus(status, {reportFile, sha, tree, log, allowDelta = false}) {
@@ -667,7 +663,7 @@ function continueRetained(ops, reportedRun, unit, directory, verdict, retained) 
   const continued = isDeltaFollowUp ? null : {report: verdict.report, files, round, of: ofDigest};
   const status = admittedStatus(reportedRun({checkoutRoot, reportRoot: ops.reportRoot,
     fullCorpus: unit.fullCorpus, plan, sha, sectionsFile, continued, deltaContinued},
-  (runEnv) => runCone(files, {env: roundEnvironment(runEnv)})),
+  (runEnv) => runCone(files, {env: roundEnvironment(runEnv, retryLedgerPath(directory, sha))})),
   {reportFile: ops.reportFile, sha, tree: retained.state.tree, log, allowDelta: isDeltaFollowUp});
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
   settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
@@ -709,7 +705,9 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
   const status = admittedStatus(reportedRun({
     checkoutRoot, reportRoot: ops.reportRoot, fullCorpus: unit.fullCorpus, plan, sha,
     sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS), deltaContinued,
-  }, (runEnv) => runCone(files, {env: roundEnvironment(runEnv)})), {
+  }, (runEnv) => runCone(files, {
+    env: roundEnvironment(runEnv, retryLedgerPath(directory, sha)),
+  })), {
     reportFile: ops.reportFile, sha, tree: toTree, log, allowDelta: true,
   });
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
@@ -728,10 +726,11 @@ function runUnitWhole(ops, reportedRun, unit, directory, env) {
     directory, sha, tree: subjectTree(checkoutRoot, sha), unit, checkoutRoot, env,
     now: ops.now(), prepared: ops.prepared,
   });
+  const ledger = retryLedgerPath(directory, sha);
   const status = reportedRun({
     ...input,
     sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS),
-  }, unit.run);
+  }, (runEnv) => unit.run(ledger ? {...runEnv, [RETRY_LEDGER_ENV]: ledger} : runEnv));
   settleOrSay({
     directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
     reportFile: ops.reportFile, state, status, continued: null, log, now: ops.now(),

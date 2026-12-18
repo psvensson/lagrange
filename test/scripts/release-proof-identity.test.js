@@ -19,7 +19,9 @@ import {
   RELEASE_PROOF_IDENTITY_ALGORITHM, VERSION_AUTHORITIES, computeReleaseProofIdentity,
 } from '../../scripts/release-proof-identity.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
-import {checkoutExecutionReport} from './execution-report-fixture.js';
+import {
+  checkoutExecutionReport, writeTinyReleaseTailManifest,
+} from './execution-report-fixture.js';
 
 const RC_VERSION = '0.9.0-rc.2';
 const RELEASE_VERSION = '0.9.0';
@@ -50,6 +52,7 @@ function writeCandidate(root, version, logic = 'export const answer = 42;\n') {
   write(root, 'CHANGELOG.md', `## [${version}]\n\nnotes for ${version}\n`);
   write(root, 'solve/quests/q/log.ndjson', `{"version":"${version}"}\n`);
   write(root, 'data/releases/v0.9.0-rc.1.json', '{"tag":"v0.9.0-rc.1"}\n');
+  writeTinyReleaseTailManifest(root);
 }
 
 function commitAll(root, message) {
@@ -300,6 +303,7 @@ function writeCollidingCandidate(root, version, depVersion = COLLIDING_FROM_VERS
     `const ENTRYPOINT_VERSION = '${version}';\nexport {ENTRYPOINT_VERSION};\n`);
   write(root, LOGIC_FILE, 'export const answer = 42;\n');
   write(root, 'CHANGELOG.md', `## [${version}]\n\nnotes for ${version}\n`);
+  writeTinyReleaseTailManifest(root);
 }
 
 test('version masking targets only own version fields and preserves third-party dependency versions', () => {

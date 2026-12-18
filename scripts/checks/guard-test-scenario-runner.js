@@ -24,25 +24,77 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {runTestFileSync} from '../run-test-files.js';
+import {executionSections} from '../test-execution-sections.js';
+import {scrubDiagnosticExcerpt} from '../test-retry-policy.js';
 
 const REPORT_DIR = 'test-output/reports';
 const GUARD_FILE_TIMEOUT_MS = 300000;
+const PRODUCER_NAME = 'guard-test-scenario-runner';
+const DEFAULT_FIDELITY = 'deterministic-guard';
+const PASS_VERDICT = 'PASS';
+const FAIL_VERDICT = 'FAIL';
+const MAX_OUTPUT_EXCERPT_CHARS = 1024;
+const MAX_STDERR_EXCERPT_CHARS = 1024;
+const EMPTY_MAP = new Map();
+const UNKNOWN_COUNT = '?';
+const SPACE = ' ';
+const NEWLINE = '\n';
+const FAILURE_EXIT_CODE = 1;
+const SUCCESS_EXIT_CODE = 0;
+const UNKNOWN_SCENARIO_EXIT_CODE = 2;
+const STAMP_PATTERN = /[:.]/gu;
+const STAMP_REPLACEMENT = '-';
+const REPORT_EXTENSION = '.report.json';
+const REASON_SEPARATOR = '; ';
+const LABEL_NONE = 'none';
+const LABEL_YES = 'yes';
+const LABEL_NO = 'no';
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayMap = Function.call.bind(Array.prototype.map);
+const arrayJoin = Function.call.bind(Array.prototype.join);
+const stringReplace = Function.call.bind(String.prototype.replace);
 
-function runGuardFile(file) {
-  const result = runTestFileSync(file, {
-    print: false,
-    timeoutMs: GUARD_FILE_TIMEOUT_MS,
-  });
-  return {
+function buildGuardResult(file, result) {
+  const reasons = Array.isArray(result.reasons) ?
+    arrayMap(result.reasons, (entry) => scrubDiagnosticExcerpt(String(entry ?? '')) ?? '') : [];
+  const firstFailureLine = typeof result.firstFailureLine === 'string' ?
+    scrubDiagnosticExcerpt(result.firstFailureLine) : null;
+  const base = {
     file,
     passed: result.ok,
     assertions: result.assertions,
     assertionsPassed: result.ok ? result.assertions : 0,
+    elapsedMs: result.elapsedMs ?? 0,
+    status: result.status ?? null,
+    signal: result.signal ?? null,
+    timeout: result.timeout ?? null,
+    firstFailureLine,
+    reasons,
+    outputFile: result.outputFile ?? null,
+    stderrFile: result.stderrFile ?? null,
+    outputTruncated: Boolean(result.outputTruncated),
+  };
+  if (result.ok) return base;
+  const outputExcerpt = scrubDiagnosticExcerpt(result.output, MAX_OUTPUT_EXCERPT_CHARS);
+  const stderrExcerpt = scrubDiagnosticExcerpt(result.stderr, MAX_STDERR_EXCERPT_CHARS);
+  return {
+    ...base,
+    ...(outputExcerpt === null ? {} : {outputExcerpt}),
+    ...(stderrExcerpt === null ? {} : {stderrExcerpt}),
   };
 }
 
+function runGuardFile(file, sections) {
+  const result = runTestFileSync(file, {
+    print: false,
+    timeoutMs: GUARD_FILE_TIMEOUT_MS,
+  });
+  sections.settled(result, null);
+  return {guardResult: buildGuardResult(file, result), rawResult: result};
+}
+
 function buildReport(scenario, results, timestamp, metadata = {}) {
-  const failing = results.filter((r) => !r.passed);
+  const failing = arrayFilter(results, (entry) => !entry.passed);
   const passed = failing.length === 0;
   return {
     timestamp,
@@ -50,8 +102,8 @@ function buildReport(scenario, results, timestamp, metadata = {}) {
     // Closure-fidelity stamp: the Solver audit distinguishes deterministic
     // guard evidence from live-run evidence when weighing a MEASURED
     // closure (a green DT proves test-code binding, not live binding).
-    producer: 'guard-test-scenario-runner',
-    fidelity: metadata.fidelity || 'deterministic-guard',
+    producer: PRODUCER_NAME,
+    fidelity: metadata.fidelity || DEFAULT_FIDELITY,
     summary: {
       total: results.length,
       passed: results.length - failing.length,
@@ -67,7 +119,7 @@ function buildReport(scenario, results, timestamp, metadata = {}) {
           passed,
           current: {
             passed,
-            verdict: passed ? 'PASS' : 'FAIL',
+            verdict: passed ? PASS_VERDICT : FAIL_VERDICT,
           },
           detail: {
             guardTests: results,
@@ -78,28 +130,66 @@ function buildReport(scenario, results, timestamp, metadata = {}) {
   };
 }
 
+function formatFailureDiagnostics(failing) {
+  const lines = [];
+  for (let index = 0; index < failing.length; index += 1) {
+    const entry = failing[index];
+    const reasonsText = entry.reasons.length > 0 ?
+      arrayJoin(entry.reasons, REASON_SEPARATOR) : LABEL_NONE;
+    lines.push(
+      `  FAIL ${entry.file} (status=${entry.status} signal=${entry.signal}` +
+      ` timeout=${entry.timeout ? LABEL_YES : LABEL_NO} elapsedMs=${entry.elapsedMs})`,
+    );
+    if (entry.firstFailureLine) {
+      lines.push(`    firstFailure: ${entry.firstFailureLine}`);
+    }
+    lines.push(`    reasons: ${reasonsText}`);
+    if (entry.outputFile || entry.stderrFile) {
+      lines.push(
+        `    evidence: tap=${entry.outputFile ?? LABEL_NONE} stderr=${entry.stderrFile ?? LABEL_NONE}`,
+      );
+    }
+    if (entry.outputExcerpt) {
+      lines.push(`    outputExcerpt: ${entry.outputExcerpt}`);
+    }
+    if (entry.stderrExcerpt) {
+      lines.push(`    stderrExcerpt: ${entry.stderrExcerpt}`);
+    }
+  }
+  return lines.length > 0 ? `${arrayJoin(lines, NEWLINE)}${NEWLINE}` : '';
+}
+
 function runScenario(scenarios, scenario, reportDir, metadata) {
   const files = scenarios[scenario];
-  const results = files.map(runGuardFile);
+  const sections = executionSections(files, process.env);
+  const executed = arrayMap(files, (file) => runGuardFile(file, sections));
+  const results = arrayMap(executed, (item) => item.guardResult);
+  const rawResults = arrayMap(executed, (item) => item.rawResult);
   const timestamp = new Date().toISOString();
   const report = buildReport(scenario, results, timestamp, metadata);
+  const passed = report.summary.failed === 0;
+  sections.end({results: rawResults}, EMPTY_MAP, passed ? SUCCESS_EXIT_CODE : FAILURE_EXIT_CODE);
 
   fs.mkdirSync(reportDir, {recursive: true});
-  const fileStamp = timestamp.replace(/[:.]/g, '-');
+  const fileStamp = stringReplace(timestamp, STAMP_PATTERN, STAMP_REPLACEMENT);
   const reportPath = path.join(
     reportDir,
-    `${scenario}-${fileStamp}.report.json`,
+    `${scenario}-${fileStamp}${REPORT_EXTENSION}`,
   );
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
 
-  const passed = report.summary.failed === 0;
+  const summaryItems = arrayMap(results, (entry) =>
+    `${path.basename(entry.file)}=` +
+    `${entry.assertionsPassed ?? UNKNOWN_COUNT}/${entry.assertions ?? UNKNOWN_COUNT}`);
   process.stdout.write(
-    `${scenario}: ${passed ? 'PASS' : 'FAIL'} — ` +
+    `${scenario}: ${passed ? PASS_VERDICT : FAIL_VERDICT} — ` +
     `${report.summary.passed}/${report.summary.total} guard files green ` +
-    `(${results.map((r) => `${path.basename(r.file)}=` +
-      `${r.assertionsPassed ?? '?'}/${r.assertions ?? '?'}`).join(' ')})\n` +
-    `report: ${reportPath}\n`,
+    `(${arrayJoin(summaryItems, SPACE)})${NEWLINE}`,
   );
+  if (!passed) {
+    process.stdout.write(formatFailureDiagnostics(arrayFilter(results, (entry) => !entry.passed)));
+  }
+  process.stdout.write(`report: ${reportPath}${NEWLINE}`);
   return passed;
 }
 
@@ -113,18 +203,19 @@ function runGuardTestScenarios(scenarios, options = {}) {
   const reportDir = options.reportDir || REPORT_DIR;
   const only = process.argv[2];
   const names = only ? [only] : Object.keys(scenarios);
-  for (const name of names) {
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
     if (!scenarios[name]) {
-      process.stderr.write(`unknown scenario: ${name}\n`);
-      process.exitCode = 2;
+      process.stderr.write(`unknown scenario: ${name}${NEWLINE}`);
+      process.exitCode = UNKNOWN_SCENARIO_EXIT_CODE;
       return;
     }
   }
   let allPassed = true;
-  for (const name of names) {
-    if (!runScenario(scenarios, name, reportDir, options)) allPassed = false;
+  for (let index = 0; index < names.length; index += 1) {
+    if (!runScenario(scenarios, names[index], reportDir, options)) allPassed = false;
   }
-  process.exitCode = allPassed ? 0 : 1;
+  process.exitCode = allPassed ? SUCCESS_EXIT_CODE : FAILURE_EXIT_CODE;
 }
 
 export {runGuardTestScenarios};

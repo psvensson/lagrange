@@ -17,7 +17,9 @@ import {
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {fetchNightlySource} from '../../scripts/nightly-lab-admission.js';
 import {writeNightlyReceipt} from '../../scripts/solve/nightly-corpus-proof.js';
-import {checkoutExecutionReport} from './execution-report-fixture.js';
+import {
+  checkoutExecutionReport, writeTinyReleaseTailManifest,
+} from './execution-report-fixture.js';
 
 function git(cwd, ...args) {
   return execGit(args, {cwd, encoding: 'utf8'}).trim();
@@ -38,7 +40,8 @@ function fixture() {
   git(source, 'config', 'user.name', 'Proof Fixture');
   git(source, 'config', 'user.email', 'proof@example.invalid');
   fs.writeFileSync(path.join(source, 'subject.txt'), 'subject\n');
-  git(source, 'add', 'subject.txt');
+  writeTinyReleaseTailManifest(source);
+  git(source, 'add', '.');
   git(source, 'commit', '--quiet', '-m', 'subject');
   const sha = git(source, 'rev-parse', 'HEAD');
   git(root, 'init', '--bare', '--quiet', remote);

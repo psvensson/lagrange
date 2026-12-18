@@ -167,9 +167,14 @@ function wholeCorpusFixture(t) {
             section.results[0] = fileResultRecord(
               {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed assertion']},
               {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed again']});
-          } else if (control === 'retry-pass') {
+          } else if (control === 'assertion-retry') {
             section.results[0] = fileResultRecord(
               {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed assertion']},
+              {file: REPORT_FILE_A, ok: true, assertions: 2});
+          } else if (control === 'retry-pass') {
+            section.results[0] = fileResultRecord(
+              {file: REPORT_FILE_A, ok: false, assertions: 0,
+                reasons: ['test process received SIGKILL']},
               {file: REPORT_FILE_A, ok: true, assertions: 2});
           }
           appendExecutionSection(sections, {kind: SECTION_KIND.END, runId: section.runId,
@@ -184,7 +189,7 @@ function wholeCorpusFixture(t) {
 
 tap.test('a whole-corpus push validates its report before the remote main ref changes', (t) => {
   const {root, remote, sha, before, run} = wholeCorpusFixture(t);
-  for (const control of ['truncated', 'failed-retry']) {
+  for (const control of ['truncated', 'failed-retry', 'assertion-retry']) {
     t.throws(() => publishExactHead(root, {}, {run: run(control), queryCi: false}),
       /pre-push failed/u, control);
     t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before, 'main retains its predecessor');

@@ -71,6 +71,7 @@ import {
   workerAdmission, workerLaneStdio,
 } from './test-dispatch-gate.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
+import {isDirectExecution} from './entrypoint-identity.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
@@ -706,7 +707,7 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isDirectExecution(import.meta.url, process.argv[1])) {
   const argv = arraySlice(process.argv, 2);
   const failFast = stringCollectionHas(argv, FAIL_FAST_FLAG);
   const laneArgv = [];

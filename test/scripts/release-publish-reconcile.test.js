@@ -59,7 +59,9 @@ import {
   runPrepareCommand,
   runPublishCommand,
 } from '../../scripts/release-preflight.js';
-import {checkoutExecutionReport} from './execution-report-fixture.js';
+import {
+  checkoutExecutionReport, writeTinyReleaseTailManifest,
+} from './execution-report-fixture.js';
 
 const VERSION = '0.4.5';
 const TAG = `v${VERSION}`;
@@ -778,6 +780,7 @@ describe('release-artifact-v1 proof contract & exact-SHA non-reuse', () => {
     git(source, 'config', 'user.email', 'test@example.invalid');
     fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({name: 'lagrange-server', version: '0.4.5-rc.1'}));
     fs.writeFileSync(path.join(source, 'CHANGELOG.md'), '# Changelog\n');
+    writeTinyReleaseTailManifest(source);
     git(source, 'add', '.');
     git(source, 'commit', '--quiet', '-m', 'rc.1');
     const sha1 = git(source, 'rev-parse', 'HEAD');

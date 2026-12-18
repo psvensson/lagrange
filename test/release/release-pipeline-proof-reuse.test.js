@@ -86,8 +86,10 @@ test('full gate reuses durable proof and only wakes GCP for an unproven SHA', (t
 test('release proof is single-pass and hardening tail contains only unique work', (t) => {
   const proof = read(RELEASE_PROOF);
   const manifest = JSON.parse(read(TAIL_MANIFEST));
-  t.match(proof, /'run', 'test:ci'/u,
-    'complete CI corpus is executed exactly once');
+  t.match(proof, /'run', 'test:static'/u, 'static proof runs explicitly');
+  t.match(proof, /'run', 'model:contracts'/u, 'model contracts run explicitly');
+  t.match(proof, /'run', 'test:all'/u, 'complete CI corpus is executed explicitly once');
+  t.match(proof, /'run', 'test:chart:endpoint-sync'/u, 'chart endpoint sync runs explicitly');
   t.match(proof, /PROOF\.CORPUS_FULL/u,
     'an exact-SHA whole-corpus receipt is reused instead of rerunning test:all');
   const ids = manifest.commands.map((command) => command.id);

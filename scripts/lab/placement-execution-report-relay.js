@@ -63,11 +63,19 @@ function relayShardLines(shard, outcome, write) {
   }
 }
 
+function isValidRelayedAttempt(attempt) {
+  return Boolean(attempt && typeof attempt === 'object' && !Array.isArray(attempt) &&
+    typeof attempt.ok === 'boolean' &&
+    Number.isInteger(attempt.assertions) && attempt.assertions >= 0 &&
+    Array.isArray(attempt.reasons));
+}
+
 function isValidRelayedFileResult(result) {
   return Boolean(result && typeof result === 'object' && !Array.isArray(result) &&
     typeof result.file === 'string' && result.file.length > 0 &&
     typeof result.ok === 'boolean' &&
-    Array.isArray(result.attempts) && result.attempts.length > 0);
+    Array.isArray(result.attempts) && result.attempts.length > 0 &&
+    result.attempts.every(isValidRelayedAttempt));
 }
 
 function isValidRelayedExecutionSection(section) {
@@ -130,7 +138,31 @@ function sectionIdentityKey(section) {
  */
 function createLiveExecutionReportRelay(destinationFile) {
   const seen = new Map();
+  const seenAttemptsByFile = new Map();
   let appended = 0;
+  const checkAttemptPrefix = (section) => {
+    if (section.kind !== SECTION_KIND.FILE) return;
+    const fileKey = [section.runId, section.result.file].join(KEY_SEP);
+    const currentAttempts = section.result.attempts.map((attempt) =>
+      JSON.stringify(canonicalValue(attempt)));
+    const priorAttempts = seenAttemptsByFile.get(fileKey);
+    if (priorAttempts) {
+      const overlap = Math.min(priorAttempts.length, currentAttempts.length);
+      for (let index = 0; index < overlap; index += 1) {
+        if (priorAttempts[index] !== currentAttempts[index]) {
+          throw new Error(
+            `${EXECUTION_REPORT_CONFLICT_ERROR}: attempt-${index + 1} mutated for ` +
+            `${section.result.file} (${section.runId})`,
+          );
+        }
+      }
+      if (currentAttempts.length > priorAttempts.length) {
+        seenAttemptsByFile.set(fileKey, currentAttempts);
+      }
+      return;
+    }
+    seenAttemptsByFile.set(fileKey, currentAttempts);
+  };
   const acceptLine = (line) => {
     if (!destinationFile) return false;
     const section = parseRelayedExecutionSection(String(line || EMPTY));
@@ -141,6 +173,7 @@ function createLiveExecutionReportRelay(destinationFile) {
       if (seen.get(key) === canonical) return false;
       throw new Error(`${EXECUTION_REPORT_CONFLICT_ERROR}: ${section.kind} (${section.runId})`);
     }
+    checkAttemptPrefix(section);
     seen.set(key, canonical);
     appendExecutionSection(destinationFile, section);
     appended += 1;
@@ -175,6 +208,15 @@ function relayExecutionReportLines(lines, destinationFile, relay = null) {
   return target.flushLines(lines);
 }
 
+function upsertSettledResult(settled, result) {
+  const index = settled.findIndex((entry) => entry.file === result.file);
+  if (index === -1) {
+    settled.push(result);
+  } else {
+    settled[index] = result;
+  }
+}
+
 // The worker cannot send an interruption section. Only the controller,
 // after the wrapper exits with the thermal status, can record it. A bad
 // frame, duplicate or unaccounted verdict leaves the run truncated.
@@ -194,7 +236,7 @@ function recordThermalStop(lines, destination, assigned) {
       open.delete(frame.runId);
     } else {
       if (!open.has(frame.runId)) return;
-      open.get(frame.runId).settled.push(frame.result);
+      upsertSettledResult(open.get(frame.runId).settled, frame.result);
     }
   }
   if (open.size !== 1) return;

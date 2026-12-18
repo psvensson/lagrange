@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "description": "Reviewed non-safety fixture retry dispositions. Empty by default; entries never apply to safety, durability, oracle, or proof-integrity tests and require explicit scope, owner, reviewer, and expiry.",
+  "dispositions": []
+}

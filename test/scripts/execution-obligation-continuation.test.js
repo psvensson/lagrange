@@ -267,10 +267,9 @@ test('C (Finding 3): a kill mid-retry preserves completed retry attempts and blo
     'import assert from \'node:assert/strict\';\nimport {test} from \'node:test\';\n' +
     'test(\'a\', () => assert.ok(true));\n');
   fs.writeFileSync(path.join(fixture.root, REPORT_FILE_B),
-    'import assert from \'node:assert/strict\';\nimport {test} from \'node:test\';\n' +
-    'test(\'b\', () => assert.fail(\'persistent failure in b\'));\n');
+    'import {test} from \'node:test\';\n' +
+    'test(\'b\', () => process.kill(process.pid, \'SIGTERM\'));\n');
   fs.writeFileSync(path.join(fixture.root, REPORT_FILE_C), [
-    'import assert from \'node:assert/strict\';',
     'import fs from \'node:fs\';',
     'import {test} from \'node:test\';',
     `const marker = ${JSON.stringify(markerC)};`,
@@ -280,7 +279,7 @@ test('C (Finding 3): a kill mid-retry preserves completed retry attempts and blo
     '    process.kill(Number(fs.readFileSync(pidFile, \'utf8\')), \'SIGKILL\');',
     '  }',
     '  fs.writeFileSync(marker, \'1\');',
-    '  assert.fail(\'first attempt of c fails\');',
+    '  process.kill(process.pid, \'SIGTERM\');',
     '});',
     '',
   ].join('\n'));

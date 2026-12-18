@@ -185,6 +185,8 @@ jobs:
       # (2026-09-13: three canary runs in a row stopped at a unit red and
       # never reached a red integration test). Never pass --fail-fast here.
       - name: Whole behavioural corpus
+        env:
+          LAGRANGE_EXECUTION_REPORT: test-output/reports/execution-sections.ndjson
         run: npm run test:all
 
       # The convergence-probe class (test/shards/convergence-probes.txt) is
@@ -195,6 +197,20 @@ jobs:
         if: always()
         continue-on-error: true
         run: npm run test:convergence-probes
+
+      - name: Emit corpus execution summary and attempt failure details
+        id: exec_summary
+        if: always()
+        run: node scripts/checks/emit-ci-execution-summary.js
+
+      - name: Upload corpus execution summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-corpus-canary-summary
+          path: test-output/reports/ci-execution-summary.json
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Upload corpus evidence
         if: always()

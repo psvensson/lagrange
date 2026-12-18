@@ -41,10 +41,11 @@ import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {loadSealedImporters} from '../../scripts/checks/helper-import-closure.js';
 import {CORPUS_FULL_PROOF} from '../../scripts/proof-authority.js';
 import {
-  buildExecutionReport, executionReportProblems,
+  buildExecutionReport, describeCheckout, executionReportProblems,
 } from '../../scripts/test-execution-report.js';
 import {
-  FAILING_TEST, FIXTURE_FILES, PASSING_TEST, candidateCheckout, commitAll, testOf, writeFiles,
+  FAILING_TEST, FIXTURE_FILES, PASSING_TEST, candidateCheckout, commitAll,
+  emitPassingSections, testOf, writeFiles,
 } from './push-gate-change-proof-fixture.js';
 
 const UTF8 = 'utf8';
@@ -256,9 +257,9 @@ test('a complete known plan runs in full even when it covers most of the corpus'
       reportRoot,
       runDuplication: () => assert.fail('known source changes defer duplication'),
       runFull: () => assert.fail('known breadth alone must never start the full corpus'),
-      runCone: (files) => {
+      runCone: (files, opts) => {
         assert.deepEqual(files, tests.map((entry) => entry.path));
-        return 0;
+        return emitPassingSections(files, opts);
       },
       record: () => assert.fail('integration does not record corpus qualification'),
       writeScope: (scope) => assert.equal(scope.fullCorpus, false),
@@ -921,10 +922,11 @@ test('an empty full-corpus run cannot publish a scope or ask for a receipt', () 
   const scopeBefore = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-report-'));
+  const currentHead = describeCheckout(process.cwd()).head;
   const runners = (mode, status) => ({
-    head: () => PROVED_SHA,
+    head: () => currentHead,
     record: (sha) => recordedFor.push([mode, sha]),
-    runCone: () => status,
+    runCone: (files, opts) => (status === 0 ? emitPassingSections(files, opts) : status),
     runFull: () => status,
     runDuplication: () => 0,
     writeScope: (scope) => scopes.push(scope),
@@ -948,7 +950,7 @@ test('an empty full-corpus run cannot publish a scope or ask for a receipt', () 
   // a failed full-corpus run must never claim fullCorpus: true in proof-scope.json.
   assert.deepEqual(scopes.map((scope) => scope.fullCorpus),
     [false]);
-  assert.deepEqual(scopes.map((scope) => scope.head), [PROVED_SHA]);
+  assert.deepEqual(scopes.map((scope) => scope.head), [currentHead]);
   const scopeAfter = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   assert.equal(scopeAfter, scopeBefore,
@@ -1060,29 +1062,34 @@ test('push-gate never skips owed tests from common-dir land-proof and writes pro
   assert.equal(fs.existsSync(scopeFile), false,
     'failing push-gate decision must clear stale scope and write no proof-scope.json');
 
-  // Passing runDecision writes proof-scope.json, and unexecuted planned tests fail report validation.
+  // Unexecuted planned tests (zero sections) fail closed; executed passing cone writes scope.
+  const currentHead = describeCheckout(process.cwd()).head;
+  const unexecutedStatus = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => currentHead, runCone: () => 0, record: () => {}, reportRoot: scratch,
+  });
+  assert.equal(unexecutedStatus, 1);
+  assert.equal(fs.existsSync(scopeFile), false);
+  const report = JSON.parse(fs.readFileSync(
+    path.join(scratch, 'test-output/reports/execution-report.json'), UTF8));
+  const emptyProblems = executionReportProblems(report, {
+    sha: report.candidate.sha, tree: report.candidate.tree,
+  }).problems.map((entry) => entry.code);
+  assert.ok(emptyProblems.includes('execution-report-planned-file-not-executed'),
+    String(emptyProblems));
   const passedStatus = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => PROVED_SHA,
-    runCone: () => 0,
+    head: () => currentHead,
+    runCone: (files, opts) => emitPassingSections(files, opts),
     record: () => {},
     reportRoot: scratch,
   });
   assert.equal(passedStatus, 0);
   const scope = JSON.parse(fs.readFileSync(scopeFile, UTF8));
-  assert.equal(scope.sha, PROVED_SHA);
+  assert.equal(scope.sha, currentHead);
   assert.equal(scope.fullCorpus, false);
   const realScopeAfter = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   assert.equal(realScopeAfter, realScopeBefore,
     'reportRoot-scoped default clear/write must never touch repo-root proof-scope.json');
-  const report = JSON.parse(fs.readFileSync(
-    path.join(scratch, 'test-output/reports/execution-report.json'), UTF8));
-  const emptyProblems = executionReportProblems(report, {
-    sha: report.candidate.sha,
-    tree: report.candidate.tree,
-  }).problems.map((entry) => entry.code);
-  assert.ok(emptyProblems.includes('execution-report-planned-file-not-executed'),
-    String(emptyProblems));
   const validReport = buildExecutionReport({
     candidate: {sha: PROVED_SHA, tree: '1'.repeat(40), clean: true, identity: null},
     producer: {kind: 'push-gate', id: 'witness'},
@@ -1116,12 +1123,13 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
     tests: [{path: 'test/a.test.js', reasons: ['direct-importer']}],
     runLiveE2e: true,
   };
+  const currentHead = describeCheckout(process.cwd()).head;
   const passStatus = runDecision(nonInertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => PROVED_SHA,
+    head: () => currentHead,
     reportRoot: scratch,
-    runCone: () => {
+    runCone: (files, opts) => {
       events.push('cone');
-      return 0;
+      return emitPassingSections(files, opts);
     },
     runLiveE2e: () => {
       events.push('live-e2e');
@@ -1138,9 +1146,9 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
   // Fail closed when live 3-node E2E fails: never write proof scope.
   const failScopes = [];
   const failStatus = runDecision(nonInertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
-    head: () => PROVED_SHA,
+    head: () => currentHead,
     reportRoot: scratch,
-    runCone: () => 0,
+    runCone: (files, opts) => emitPassingSections(files, opts),
     runLiveE2e: () => 42,
     prepare: () => ({refusals: []}), writeScope: (scope) => failScopes.push(scope),
   });

@@ -299,6 +299,33 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Emit CI execution summary and attempt failure details
+        id: exec_summary
+        if: always()
+        run: node scripts/checks/emit-ci-execution-summary.js
+
+      - name: Upload execution summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-execution-summary
+          path: test-output/reports/ci-execution-summary.json
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload scrubbed attempt failure details (including retry recovery)
+        if: always() && steps.exec_summary.outputs.any_attempt_failed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-attempt-failure-details
+          path: |
+            test-output/reports/ci-attempt-failure-details.json
+            test-output/reports/execution-report.json
+            .tap/test-results/**/*.attempt-*.tap
+            .tap/test-results/**/*.attempt-*.stderr
+          retention-days: 14
+          if-no-files-found: warn
+
       # `npm run check` prints its failures directly, so there is no receipt to
       # decode here. The artifacts still carry per-test detail that a bounded
       # console log cannot.
