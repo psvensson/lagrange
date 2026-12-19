@@ -337,12 +337,15 @@ function entityRefused(result) {
 function isConcurrentIndependentRuntimeAdd(statement, entityRows) {
   if (statement.transitionKind !== KIND.RUNTIME_SERVICE ||
       statement.moves.length !== 1 ||
-      statement.moves[0].type !== OperationType.ADD ||
-      statement.positions?.[RUNTIME_CONCURRENT_ADD_POLICY] !==
-        RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST) {
+      statement.moves[0].type !== OperationType.ADD) {
     return false;
   }
-  const targetNodeId = statement.moves[0].targetNodeId;
+  const [move] = statement.moves;
+  if (!Object.hasOwn(move, RUNTIME_CONCURRENT_ADD_POLICY) ||
+      move[RUNTIME_CONCURRENT_ADD_POLICY] !== RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST) {
+    return false;
+  }
+  const targetNodeId = move.targetNodeId;
   if (!targetNodeId) return false;
   return entityRows.every((row) =>
     row.type === OperationType.ADD &&

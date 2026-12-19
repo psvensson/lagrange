@@ -1,8 +1,6 @@
 import {PLACEMENT_ADMISSION_ERROR} from '../partition/partition-placement-admission-constants.js';
-import {
-  RUNTIME_CONCURRENT_ADD_POLICY, RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-  RUNTIME_TARGET_CLAIMS, isCanonicalRuntimeTarget, runtimeTargetClaimsDigest,
-} from '../partition/partition-placement-admission-identity.js';
+import {RUNTIME_TARGET_CLAIMS, isCanonicalRuntimeTarget, runtimeTargetClaimsDigest} from
+  '../partition/partition-placement-admission-identity.js';
 import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
 import {
   readPolicyForPartition,
@@ -117,11 +115,7 @@ class RebalanceCoordinatorTopologyGuardMethods {
       });
     };
     const buildFreshStatement = () => Object.freeze({...statement,
-      positions: Object.freeze({
-        ...statement.positions,
-        [RUNTIME_TARGET_CLAIMS]: claims,
-        [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-      })});
+      positions: Object.freeze({...statement.positions, [RUNTIME_TARGET_CLAIMS]: claims})});
     return {prepareFreshPlacement, buildFreshStatement};
   }
 

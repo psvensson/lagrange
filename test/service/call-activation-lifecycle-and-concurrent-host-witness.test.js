@@ -552,10 +552,7 @@ test('4A-2: PLACEMENT_ADMIT admits concurrent independent-host RUNTIME_SERVICE A
           sourceNodeId: NODE.A,
           formationLatchEpoch: 1,
           membershipPublicationEpoch: null,
-          positions: {
-            ledgerAppliedIndex: 1,
-            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-          },
+          positions: {ledgerAppliedIndex: 1},
           move: {
             type: OperationType.ADD,
             targetNodeId: NODE.A,
@@ -564,6 +561,7 @@ test('4A-2: PLACEMENT_ADMIT admits concurrent independent-host RUNTIME_SERVICE A
             copySourceNodeId: null,
             targetNodeBootIncarnation: null,
             targetNodeStorageIncarnation: null,
+            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
           },
         }),
       });
@@ -1299,9 +1297,6 @@ async () => {
         positions: {
           ledgerAppliedIndex: 1,
           [RUNTIME_TARGET_CLAIMS]: runtimeTargetClaimsDigest(SERVICE_ID, targetNodeId, []),
-          ...(includePolicy ? {
-            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-          } : {}),
         },
         move: {
           type: OperationType.ADD,
@@ -1311,6 +1306,9 @@ async () => {
           copySourceNodeId: null,
           targetNodeBootIncarnation: null,
           targetNodeStorageIncarnation: null,
+          ...(includePolicy ? {
+            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+          } : {}),
         },
       });
 
@@ -1350,8 +1348,10 @@ async () => {
     assert.equal(replayLegacyB.reason, PLACEMENT_REFUSAL.PARTITION_BUSY);
     assert.equal(ledgerRows(leader).length, 1, 'legacy refusal inserts zero rows');
 
-    // 2. Discriminated committed bytes (runtimeConcurrentAddPolicy = disjoint-host-v1):
+    // 2. Discriminated committed bytes (move.runtimeConcurrentAddPolicy = 'disjoint-host'):
     //    ADD(B) admits concurrently on disjoint host; same-host ADD(A) still refuses.
+    //    Because the discriminator lives on strict-schema moves[0], Revision 1's
+    //    hasExactFields(move, MOVE_FIELDS) rejects it closed with ERROR.BYTES.
     const discriminatedAddB = buildPlacementCommand(leader, {
       type: PLACEMENT_ADMIT_TYPE,
       entryId: 'discriminated-add-b',
@@ -1390,9 +1390,14 @@ async () => {
       assert.equal(freshC.targetNodeId, NODE.C);
       const stamped = proposed.at(-1);
       assert.equal(
-        stamped.body.positions[RUNTIME_CONCURRENT_ADD_POLICY],
+        stamped.body.moves[0][RUNTIME_CONCURRENT_ADD_POLICY],
         RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-        'fresh production runtime-service ADD stamps committed concurrent policy discriminator',
+        'fresh production runtime-service ADD stamps committed concurrent policy on moves[0]',
+      );
+      assert.equal(
+        Object.hasOwn(stamped.body.positions, RUNTIME_CONCURRENT_ADD_POLICY),
+        false,
+        'policy discriminator is carried on strict-schema moves[0], not open-map positions',
       );
     } finally {
       stopAutoCommit();
@@ -1405,18 +1410,18 @@ async () => {
     for (const badPolicy of ['disjoint-host-v2', 'legacy', null, 1, '']) {
       const check = canonicalPlacementStatement({
         ...baseValid,
-        positions: {...baseValid.positions, [RUNTIME_CONCURRENT_ADD_POLICY]: badPolicy},
+        moves: [{...baseValid.moves[0], [RUNTIME_CONCURRENT_ADD_POLICY]: badPolicy}],
       });
       assert.equal(check.validity, PLACEMENT_STATEMENT_VALIDITY.INVALID,
         `unknown policy ${String(badPolicy)} must be rejected`);
     }
     const misplacedRemove = canonicalPlacementStatement({
       ...baseValid,
-      positions: {
-        ...baseValid.positions,
+      moves: [{
+        ...baseValid.moves[0],
+        type: OperationType.REMOVE,
         [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-      },
-      moves: [{...baseValid.moves[0], type: OperationType.REMOVE}],
+      }],
     });
     assert.equal(misplacedRemove.validity, PLACEMENT_STATEMENT_VALIDITY.INVALID,
       'policy discriminator on RUNTIME_SERVICE REMOVE must be rejected');
@@ -1426,17 +1431,19 @@ async () => {
           partitionId: 'orders-p1',
           placementClass: PLACEMENT_CLASS.USER,
           repair: false,
-          move: {type: OperationType.ADD, targetNodeId: NODE.B, copySourceNodeId: NODE.A},
+          move: {
+            type: OperationType.ADD,
+            targetNodeId: NODE.B,
+            copySourceNodeId: NODE.A,
+            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+          },
         },
         {
           sourceNodeId: NODE.A,
           repairWaitingSourceNodeIds: new Set(),
           formationLatchEpoch: 1,
           membershipPublicationEpoch: null,
-          positions: {
-            ledgerAppliedIndex: 1,
-            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
-          },
+          positions: {ledgerAppliedIndex: 1},
           kSrc: 1,
           kTgt: 1,
         },

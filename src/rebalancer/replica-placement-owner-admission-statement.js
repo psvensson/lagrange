@@ -73,6 +73,10 @@ const GROWTH_PROMOTE_BASE_CONFIG_MOVE_FIELDS = Object.freeze([
   ...MOVE_FIELDS,
   EXPECTED_BASE_CONFIG,
 ]);
+const RUNTIME_CONCURRENT_ADD_MOVE_FIELDS = Object.freeze([
+  ...MOVE_FIELDS,
+  RUNTIME_CONCURRENT_ADD_POLICY,
+]);
 const KINDS = Object.freeze(new Set(Object.values(KIND)));
 const MOVE_TYPES = Object.freeze(new Set([
   ...Object.values(OperationType),
@@ -248,11 +252,22 @@ function canonicalLearnerRetirementMove(kind, move) {
     LEARNER_RETIREMENT_MOVE_FIELDS);
 }
 
+function canonicalRuntimeConcurrentAddMove(kind, move) {
+  return kind === KIND.RUNTIME_SERVICE &&
+    move.type === OperationType.ADD &&
+    hasExactFields(move, RUNTIME_CONCURRENT_ADD_MOVE_FIELDS) &&
+    move[RUNTIME_CONCURRENT_ADD_POLICY] === RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST ?
+    ordered(move, RUNTIME_CONCURRENT_ADD_MOVE_FIELDS) : null;
+}
+
 function canonicalMove(kind, value) {
   const move = copyStrictOwnDataRecord(value);
   if (move === null || !MOVE_TYPES.has(move.type) || !isMoveShapeValid(kind, move)) return null;
   if (Object.hasOwn(move, EXPECTED_BASE_CONFIG)) {
     return canonicalGrowthPromoteMove(kind, move);
+  }
+  if (Object.hasOwn(move, RUNTIME_CONCURRENT_ADD_POLICY)) {
+    return canonicalRuntimeConcurrentAddMove(kind, move);
   }
   if (Object.hasOwn(move, VOTER_RETIREMENT)) {
     const scope = canonicalVoterRetirement(move[VOTER_RETIREMENT]);
@@ -334,14 +349,6 @@ function isStatementScalarsValid(statement) {
  * @param {*} input - A candidate statement (plain own data).
  * @return {Object} Frozen {validity: VALID, statement} or {validity: INVALID}.
  */
-function arePositionsValidForStatement(statement, positions, moves) {
-  if (!Object.hasOwn(positions, RUNTIME_CONCURRENT_ADD_POLICY)) return true;
-  return statement.transitionKind === KIND.RUNTIME_SERVICE &&
-    moves[0]?.type === OperationType.ADD &&
-    positions[RUNTIME_CONCURRENT_ADD_POLICY] ===
-      RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST;
-}
-
 function canonicalPlacementStatement(input) {
   const statement = copyStrictOwnDataRecord(input);
   if (!hasExactFields(statement, STATEMENT_FIELDS) ||
@@ -350,10 +357,7 @@ function canonicalPlacementStatement(input) {
   }
   const positions = canonicalPositions(statement.positions);
   const moves = canonicalMoves(statement.transitionKind, statement.moves, statement.partitionId);
-  if (positions === null || moves === null ||
-      !arePositionsValidForStatement(statement, positions, moves)) {
-    return INVALID_STATEMENT;
-  }
+  if (positions === null || moves === null) return INVALID_STATEMENT;
   return Object.freeze({validity: PLACEMENT_STATEMENT_VALIDITY.VALID,
     statement: ordered({...statement, positions, moves}, STATEMENT_FIELDS)});
 }
@@ -383,6 +387,7 @@ const MOVE_ALLOWED_KEYS = Object.freeze(new Set([
   VOTER_RETIREMENT,
   REMOVE_PRECONDITION,
   EXPECTED_BASE_CONFIG,
+  RUNTIME_CONCURRENT_ADD_POLICY,
   'promoteReplicaIds',
 ]));
 const CANDIDATE_REQUIRED_FIELDS = Object.freeze([
@@ -437,6 +442,8 @@ function optionalMoveExtensionFields(move) {
     ...removePreconditionMoveField(move),
     ...(Object.hasOwn(move, EXPECTED_BASE_CONFIG) ?
       {[EXPECTED_BASE_CONFIG]: move[EXPECTED_BASE_CONFIG]} : {}),
+    ...(Object.hasOwn(move, RUNTIME_CONCURRENT_ADD_POLICY) ?
+      {[RUNTIME_CONCURRENT_ADD_POLICY]: move[RUNTIME_CONCURRENT_ADD_POLICY]} : {}),
     ...(Object.hasOwn(move, LEARNER_RETIREMENT) ?
       {learnerRetirement: move.learnerRetirement} : {}),
   };

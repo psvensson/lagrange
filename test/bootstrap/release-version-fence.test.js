@@ -426,6 +426,8 @@ for (const [label, claimFields, expectedPattern] of [
   ['without the claim', {}, /revision absent is outside/],
   ['with another revision', {[CLUSTER_FORMAT_REVISION_FIELD]: OTHER_REVISION},
     new RegExp(`revision ${OTHER_REVISION} is outside`)],
+  ['with prior format revision', {[CLUSTER_FORMAT_REVISION_FIELD]: CLUSTER_FORMAT_REVISION - 1},
+    new RegExp(`revision ${CLUSTER_FORMAT_REVISION - 1} is outside`)],
   ['with a string claim', {[CLUSTER_FORMAT_REVISION_FIELD]: String(CLUSTER_FORMAT_REVISION)},
     new RegExp(`revision "${CLUSTER_FORMAT_REVISION}" is outside`)],
   ['with a non-coercible object claim',
