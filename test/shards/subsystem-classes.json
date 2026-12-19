@@ -28,7 +28,7 @@
   "censusSize": 3146,
   "digest": "fnv1a32-e2802cf1",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f1667cfa",
+  "observationDigest": "fnv1a32-360eafb4",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -35594,6 +35594,9 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-delta-invocations.js",
+        "scripts/test-execution-invocation-dispatch.js",
+        "scripts/test-execution-invocation-plan.js",
         "scripts/test-execution-report.js",
         "scripts/test-execution-sections.js",
         "scripts/test-execution-thermal.js",

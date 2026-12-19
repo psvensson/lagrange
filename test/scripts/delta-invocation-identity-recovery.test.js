@@ -2,6 +2,7 @@
 // preservation across planning, reuse, composite merge, validation, retry
 // budgets, and continuation resumption (Finding 2 + G1-G4).
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -564,6 +565,9 @@ test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes 
     return exitStatus;
   };
   const now = () => 1_750_000_000_000;
+  // Pipe child runner stdout/stderr so nested run-test-files.js lines never
+  // corrupt the outer TAP stream while still exercising real child execution.
+  const pipedSpawn = (command, args, opts) => spawnSync(command, args, {...opts, stdio: 'pipe'});
   // Round 1 on c1: seed=1 runs and passes via real runner; seed=2 is interrupted (omitted).
   const initialStatus = executeWithContinuation({
     checkoutRoot: tempRoot, reportRoot: tempRoot, reportFile, sha: c1Sha,
@@ -574,7 +578,7 @@ test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes 
     fullCorpus: false, allowDelta: false, label: 'cone', planned: [testRel], outputs: null,
     run: (runEnv) => {
       const s1 = runClassifiedTestFiles([testRel], {
-        root: tempRoot, env: runEnv, write: () => {},
+        root: tempRoot, env: runEnv, write: () => {}, spawn: pipedSpawn,
         invocations: [{file: testRel, seed: '1'}],
       });
       assert.equal(s1, 0);
@@ -602,7 +606,7 @@ test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes 
     runCone: (files, opts) => {
       capturedRunArgs.push({files, invocations: opts?.invocations});
       return runClassifiedTestFiles(files, {
-        root: tempRoot, env: opts.env, write: () => {},
+        root: tempRoot, env: opts.env, write: () => {}, spawn: pipedSpawn,
         invocations: opts?.invocations,
       });
     },
@@ -629,6 +633,7 @@ test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes 
     root: tempRoot,
     env: {...baseEnv, LAGRANGE_TEST_SEED: 'stale-99'},
     write: () => {},
+    spawn: pipedSpawn,
     invocations: [{file: testRel, stage: 'canary', seed: null}],
   });
   assert.equal(canaryStatus, 0);
