@@ -31,9 +31,11 @@ import {buildRuntimeServiceTargetClaimKey} from
 import {PLACEMENT_DISPATCH_HOLD, PLACEMENT_MOVE_TYPE, PLACEMENT_OUTCOME,
   PLACEMENT_REFUSAL as REFUSAL, PLACEMENT_TRANSITION_KIND as KIND} from
   '../rebalancer/replica-placement-owner-constants.js';
-import {placementOperationIdOf, placementReplicaIdOf,
-  RUNTIME_TARGET_CLAIMS, runtimeTargetClaimsDigest} from
-  './partition-placement-admission-identity.js';
+import {
+  RUNTIME_CONCURRENT_ADD_POLICY, RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+  RUNTIME_TARGET_CLAIMS, placementOperationIdOf, placementReplicaIdOf,
+  runtimeTargetClaimsDigest,
+} from './partition-placement-admission-identity.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 
 const ENTITY_ADMISSION_STATE = Object.freeze({CLEAR: 'clear', REFUSED: 'refused'});
@@ -335,7 +337,9 @@ function entityRefused(result) {
 function isConcurrentIndependentRuntimeAdd(statement, entityRows) {
   if (statement.transitionKind !== KIND.RUNTIME_SERVICE ||
       statement.moves.length !== 1 ||
-      statement.moves[0].type !== OperationType.ADD) {
+      statement.moves[0].type !== OperationType.ADD ||
+      statement.positions?.[RUNTIME_CONCURRENT_ADD_POLICY] !==
+        RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST) {
     return false;
   }
   const targetNodeId = statement.moves[0].targetNodeId;

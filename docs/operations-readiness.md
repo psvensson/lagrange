@@ -222,7 +222,9 @@ owner (`src/bootstrap/owners/support-envelope-owner.js`). The seed writes its
 build's revision into the original allocation it founds, so a cluster is
 founded at exactly one revision. Revision 1 is the release that ships the
 formation latch, the placement owner, single-voter founding, the coordinator
-SQLite merge and row-level participant concurrency together; every earlier
+SQLite merge and row-level participant concurrency together; Revision 2 adds
+concurrent disjoint-host runtime-service placement admission carrying its
+committed `runtimeConcurrentAddPolicy` discriminator; every earlier
 build has no revision.
 
 The revision is a fence, and it fails closed:

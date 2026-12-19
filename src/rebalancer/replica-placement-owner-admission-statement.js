@@ -10,7 +10,11 @@ import {buildGrowthPromotionCohort, matchGrowthPromotionCohort} from './growth-p
 // the planned input positions and the moves.
 import {isDeepStrictEqual} from 'node:util';
 import {matchesExplicitCreationBindings} from './replica-operation-creation-request.js';
-import {placementReplicaIdOf} from '../partition/partition-placement-admission-identity.js';
+import {
+  RUNTIME_CONCURRENT_ADD_POLICY,
+  RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+  placementReplicaIdOf,
+} from '../partition/partition-placement-admission-identity.js';
 import {buildRuntimeServiceTargetClaimKey} from './runtime-service-replica-identity.js';
 import {ALLOWED_UNIFIED_SERVICE_TYPES, UNIFIED_SERVICE_TYPE} from
   '../constants/unified-service-lifecycle.js';
@@ -330,6 +334,14 @@ function isStatementScalarsValid(statement) {
  * @param {*} input - A candidate statement (plain own data).
  * @return {Object} Frozen {validity: VALID, statement} or {validity: INVALID}.
  */
+function arePositionsValidForStatement(statement, positions, moves) {
+  if (!Object.hasOwn(positions, RUNTIME_CONCURRENT_ADD_POLICY)) return true;
+  return statement.transitionKind === KIND.RUNTIME_SERVICE &&
+    moves[0]?.type === OperationType.ADD &&
+    positions[RUNTIME_CONCURRENT_ADD_POLICY] ===
+      RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST;
+}
+
 function canonicalPlacementStatement(input) {
   const statement = copyStrictOwnDataRecord(input);
   if (!hasExactFields(statement, STATEMENT_FIELDS) ||
@@ -338,7 +350,10 @@ function canonicalPlacementStatement(input) {
   }
   const positions = canonicalPositions(statement.positions);
   const moves = canonicalMoves(statement.transitionKind, statement.moves, statement.partitionId);
-  if (positions === null || moves === null) return INVALID_STATEMENT;
+  if (positions === null || moves === null ||
+      !arePositionsValidForStatement(statement, positions, moves)) {
+    return INVALID_STATEMENT;
+  }
   return Object.freeze({validity: PLACEMENT_STATEMENT_VALIDITY.VALID,
     statement: ordered({...statement, positions, moves}, STATEMENT_FIELDS)});
 }

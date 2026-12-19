@@ -21,7 +21,7 @@ const objectHasOwn = Object.hasOwn; const objectIs = Object.is; const objectKeys
 // admitted: an absent or different revision is refused, never inferred.
 // There is no in-place upgrade and no downgrade across a revision; a cluster
 // of another revision is re-founded.
-const CLUSTER_FORMAT_REVISION = 1; const CLUSTER_FORMAT_REVISION_FIELD = 'clusterFormatRevision';
+const CLUSTER_FORMAT_REVISION = 2; const CLUSTER_FORMAT_REVISION_FIELD = 'clusterFormatRevision';
 const SUPPORT_ENVELOPE_SCHEMA_VERSION = 1; const ZERO = 0;
 const HASH_ALGORITHM_SHA256 = 'sha256'; const DIGEST_ENCODING_HEX = 'hex';
 const JSON_ENCODING_UTF8 = 'utf8'; const MAX_DIAGNOSTIC_REVISION_STRING_LENGTH = 64;
