@@ -1402,16 +1402,18 @@ test('preload launch wrappers preserve promisify(exec/execFile) and sync error s
     '  (err) => err.status === 7 && String(err.stderr) === \'E7\' && err.message.endsWith(\'\\nE7\'));',
     'assert.throws(() => execSync(`${process.execPath} -e \'${fail}\'`, {stdio: \'pipe\'}),',
     '  (err) => err.status === 7 && String(err.stderr) === \'E7\' && err.message.endsWith(\'\\nE7\'));',
-    'const hang = \'process.stdout.write("PRE");setTimeout(()=>{},1000)\';',
-    'assert.throws(() => execFileSync(process.execPath, [\'-e\', hang],',
-    '  {timeout: 80, stdio: \'pipe\'}),',
-    '  (err) => err.code === \'ETIMEDOUT\' && err.signal === \'SIGTERM\' &&',
-    '    String(err.stdout) === \'PRE\' && Array.isArray(err.output) && Number.isInteger(err.pid));',
+    'const overflow = \'process.stdout.write("PRE" + "X".repeat(64));setInterval(()=>{},1000)\';',
+    'const checkErr = (e, code) => e.code === code && e.signal === \'SIGTERM\' && e.error === e &&',
+    '  Buffer.isBuffer(e.stdout) && Array.isArray(e.output) && Number.isInteger(e.pid);',
+    'assert.throws(() => execFileSync(process.execPath, [\'-e\', overflow], {maxBuffer: 10,',
+    '  stdio: \'pipe\'}), (e) => checkErr(e, \'ENOBUFS\') && String(e.stdout).startsWith(\'PRE\'));',
+    'assert.throws(() => execFileSync(process.execPath, [\'-e\', \'setInterval(()=>{},1000)\'],',
+    '  {timeout: 80, stdio: \'pipe\'}), (e) => checkErr(e, \'ETIMEDOUT\'));',
   ].join('\n'));
-  const record = collectRun({
-    lane: 'unit', out, root, command: [process.execPath, probe], host: 'hostSem', commit: COMMIT,
-  });
-  assert.deepEqual([record.exitCode, record.witnesses.lost.length], [0, 1]);
+  const record = collectRun({lane: 'unit', out, root, command: [process.execPath, probe],
+    host: 'hostSem', commit: COMMIT});
+  const {started, complete, lost} = record.witnesses;
+  assert.deepEqual([record.exitCode, started, complete, lost.length], [0, 7, 5, 2]);
 });
 
 test('R9: missing/empty coverage dir, malformed V8/marker JSON, and stale preload fail closed',
