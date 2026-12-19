@@ -10,16 +10,21 @@ import {test} from 'node:test';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {IMPORT_GRAPH_PATH} from '../../scripts/checks/impact-proof-cone-constants.js';
+import {runClassifiedCone} from '../../scripts/checks/push-gate-change-proof.js';
 import {buildManifest as buildPrimaryManifest}
   from '../../scripts/checks/test-primary-classification.js';
+import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
 import {
   deltaContinuedReportInput, evaluateCandidateDelta, evaluateCompositeMergeDelta,
 } from '../../scripts/test-execution-delta.js';
 import {buildInvocationIdentity} from '../../scripts/test-execution-invocation-plan.js';
 import {
-  RETRY_POLICY, buildExecutionReport, continuationPlan, executionReportProblems,
-  outstandingObligations,
+  EXECUTION_SECTIONS_ENV, RETRY_POLICY, buildExecutionReport, continuationPlan,
+  executionReportProblems, outstandingObligations, readExecutionReport, readExecutionRuns,
 } from '../../scripts/test-execution-report.js';
+import {
+  continuedReportInput, executeWithContinuation,
+} from '../../scripts/test-execution-retention.js';
 import {failedResult, passingResult} from './execution-report-fixture.js';
 import {SENTINEL_REGISTRY, SENTINEL_TEST} from './sentinel-impact-registry-fixture.js';
 
@@ -419,4 +424,175 @@ test('G4: outstandingObligations aligns with authority when a later complete run
   assert.deepEqual(out.files, [FILE_B]);
   assert.deepEqual(out.unexecuted, [FILE_B]);
   assert.ok(out.invocations.some((id) => id.file === FILE_B && id.seed === '1'));
+});
+
+test('P0-A dispatch: runClassifiedCone produces distinct runner args and env for ' +
+  'seed 1 vs seed 2 and spawns both when both are requested', () => {
+  const calls = [];
+  const spawn = (cmd, args, opts) => {
+    calls.push({args, cmd, env: opts?.env, input: opts?.input});
+    return {status: 0};
+  };
+  const status1 = runClassifiedCone([FILE_A], {
+    env: {}, invocations: [{file: FILE_A, seed: '1'}], spawn,
+  });
+  const status2 = runClassifiedCone([FILE_A], {
+    env: {}, invocations: [{file: FILE_A, seed: '2'}], spawn,
+  });
+  assert.equal(status1, 0);
+  assert.equal(status2, 0);
+  assert.equal(calls.length, 2);
+  assert.notDeepEqual(calls[0].args, calls[1].args,
+    'seed 1 and seed 2 must produce distinct runner argv');
+  assert.ok(calls[0].args.includes('--seed=1'));
+  assert.ok(calls[1].args.includes('--seed=2'));
+  assert.equal(calls[0].env.LAGRANGE_TEST_SEED, '1');
+  assert.equal(calls[1].env.LAGRANGE_TEST_SEED, '2');
+
+  calls.length = 0;
+  const bothStatus = runClassifiedCone([FILE_A], {
+    env: {},
+    invocations: [{file: FILE_A, seed: '1'}, {file: FILE_A, seed: '2'}],
+    spawn,
+  });
+  assert.equal(bothStatus, 0);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].args.includes('--seed=1'));
+  assert.ok(calls[1].args.includes('--seed=2'));
+
+  calls.length = 0;
+  const plainStatus = runClassifiedCone([FILE_A], {env: {}, spawn});
+  assert.equal(plainStatus, 0);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, ['scripts/run-classified-test-files.js', '--stdin']);
+});
+
+test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes only ' +
+  'interrupted seed 2 through real runClassifiedTestFiles + run-test-files.js', (t) => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-interrupted-seed-'));
+  t.after(() => fs.rmSync(tempRoot, {recursive: true, force: true}));
+  const git = (...args) => execGit(args, {
+    cwd: tempRoot, encoding: UTF8, env: gitProcessEnvironment(),
+  }).trim();
+  const seedLogPath = path.join(tempRoot, 'observed-seeds.log');
+  const testRel = 'test/unit/interrupted-seed-witness.test.js';
+  const write = (rel, body) => {
+    const abs = path.join(tempRoot, rel);
+    fs.mkdirSync(path.dirname(abs), {recursive: true});
+    fs.writeFileSync(abs, body, UTF8);
+  };
+  write(testRel, [
+    'import fs from "node:fs";',
+    'const seedVal = String(process.env.LAGRANGE_TEST_SEED ?? "none") + "\\n";',
+    `fs.appendFileSync(${JSON.stringify(seedLogPath)}, seedVal);`,
+    'process.stdout.write("TAP version 13\\nok 1 - observed seed\\n1..1\\n");',
+  ].join('\n'));
+  write('scripts/run-test-files.js', '');
+  fs.rmSync(path.join(tempRoot, 'scripts'), {recursive: true, force: true});
+  fs.symlinkSync(path.join(repoRoot, 'scripts'), path.join(tempRoot, 'scripts'));
+  fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(tempRoot, 'node_modules'));
+  write('test/shards/primary-classes.json', JSON.stringify({
+    classes: {[testRel]: 'unit'},
+  }));
+  write('test/shards/resource-classes.json', JSON.stringify({
+    classes: {[testRel]: 'ordinary'},
+  }));
+  write('notes.md', 'v1\n');
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  git('add', testRel, 'test/shards/primary-classes.json', 'test/shards/resource-classes.json', 'notes.md');
+  git('commit', '-m', 'c1');
+  const c1Sha = git('rev-parse', 'HEAD');
+  const c1Tree = git('rev-parse', 'HEAD^{tree}');
+  const reportFile = path.join(tempRoot, 'test-output', 'proof-gate', 'execution-report.json');
+  const capturedRunArgs = [];
+  const baseEnv = {...process.env, LAGRANGE_SKIP_THERMAL_GATE: '1', LAGRANGE_PLACEMENT: 'local'};
+  const reportedRun = ({checkoutRoot, reportRoot, fullCorpus, plan, sha, sectionsFile,
+    continued, deltaContinued}, runFn) => {
+    const runEnv = {...baseEnv, ...(sectionsFile ? {[EXECUTION_SECTIONS_ENV]: sectionsFile} : {})};
+    const exitStatus = runFn(runEnv);
+    const runs = sectionsFile ? readExecutionRuns(sectionsFile) : [];
+    const baseInput = {
+      candidate: {sha, tree: git('rev-parse', `${sha}^{tree}`), clean: true, identity: null},
+      producer: {kind: 'push-gate', id: 'e2e-seed'},
+      commands: [{
+        label: 'cone', argv: ['node'], exitStatus, obligation: 'test-execution',
+        runs: runs.map((run) => run.runId),
+      }],
+      planned: [testRel],
+      runs,
+    };
+    let reportInput = baseInput;
+    if (continued) reportInput = continuedReportInput(baseInput, continued, sha);
+    else if (deltaContinued) {
+      reportInput = deltaContinuedReportInput(baseInput, deltaContinued, sha);
+    }
+    const report = buildExecutionReport(reportInput);
+    fs.mkdirSync(path.dirname(reportFile), {recursive: true});
+    fs.writeFileSync(reportFile, JSON.stringify(report), UTF8);
+    void checkoutRoot; void reportRoot; void fullCorpus; void plan;
+    return exitStatus;
+  };
+  const now = () => 1_750_000_000_000;
+  // Round 1 on c1: seed=1 runs and passes via real runner; seed=2 is interrupted (omitted).
+  const initialStatus = executeWithContinuation({
+    checkoutRoot: tempRoot, reportRoot: tempRoot, reportFile, sha: c1Sha,
+    plan: {changedPaths: ['notes.md']}, env: baseEnv, prepared: false,
+    now, waitForLoad: () => ({skipped: true}), log: () => {},
+    runCone: () => assert.fail('initial round runs unit.run'),
+  }, reportedRun, {
+    fullCorpus: false, allowDelta: false, label: 'cone', planned: [testRel], outputs: null,
+    run: (runEnv) => {
+      const s1 = runClassifiedTestFiles([testRel], {
+        root: tempRoot, env: runEnv, write: () => {},
+        invocations: [{file: testRel, seed: '1'}],
+      });
+      assert.equal(s1, 0);
+      // Append an incomplete/interrupted START section for seed=2 (no END, no result).
+      const sectionsPath = runEnv[EXECUTION_SECTIONS_ENV];
+      fs.appendFileSync(sectionsPath, JSON.stringify({
+        kind: 'start', runId: 'interrupted-seed-2',
+        argv: ['scripts/run-test-files.js', '--jobs=1', '--seed=2', testRel],
+        invocationContext: {stage: 'test', purpose: 'verification', seed: '2', repetition: 1, parameters: []},
+        checkout: {head: c1Sha, tree: c1Tree, clean: true},
+        planned: [testRel],
+      }) + '\n', UTF8);
+      return 1;
+    },
+  });
+  assert.equal(initialStatus, 1);
+  assert.deepEqual(fs.readFileSync(seedLogPath, UTF8).trim().split('\n'), ['1']);
+
+  // Round 2 on same commit c1: automatic continuation must launch ONLY seed=2 through
+  // real runClassifiedTestFiles -> scripts/run-test-files.js --seed=2.
+  const resumedStatus = executeWithContinuation({
+    checkoutRoot: tempRoot, reportRoot: tempRoot, reportFile, sha: c1Sha,
+    plan: {changedPaths: ['notes.md']}, env: baseEnv, prepared: false,
+    now, waitForLoad: () => ({skipped: true}), log: () => {},
+    runCone: (files, opts) => {
+      capturedRunArgs.push({files, invocations: opts?.invocations});
+      return runClassifiedTestFiles(files, {
+        root: tempRoot, env: opts.env, write: () => {},
+        invocations: opts?.invocations,
+      });
+    },
+  }, reportedRun, {
+    fullCorpus: false, allowDelta: false, label: 'cone', planned: [testRel], outputs: null,
+    run: () => assert.fail('must continue retained state, not restart whole unit'),
+  });
+  assert.equal(resumedStatus, 0);
+  assert.equal(capturedRunArgs.length, 1);
+  assert.equal(capturedRunArgs[0].invocations.length, 1);
+  assert.equal(capturedRunArgs[0].invocations[0].seed, '2');
+  // Real test file observed seed 1 in Round 1 and ONLY seed 2 in Round 2 (never re-ran seed 1).
+  assert.deepEqual(fs.readFileSync(seedLogPath, UTF8).trim().split('\n'), ['1', '2']);
+  const finalReport = readExecutionReport(reportFile);
+  const check = executionReportProblems(finalReport, {
+    sha: c1Sha, tree: c1Tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  });
+  assert.deepEqual(check.problems, []);
+  assert.equal(check.summary.planned, 2);
+  assert.equal(check.summary.executed, 2);
 });

@@ -147,6 +147,15 @@ function liveActivationPinNodeIds({systemTableCache, serviceId, nowMs}) {
  * @param {object} options {systemTableCache, serviceId, nowMs}
  * @return {string[]} sorted expired-lease node ids
  */
+function classifyActivationLeaseRow(row, serviceId, nowMs) {
+  if (row?.service_id !== serviceId || !isNonEmptyString(row?.node_id)) {
+    return null;
+  }
+  const expiresAt = Number(row?.lease_expires_at);
+  if (!Number.isFinite(expiresAt)) return null;
+  return {expired: expiresAt <= nowMs, nodeId: row.node_id};
+}
+
 function expiredActivationLeaseNodeIds({systemTableCache, serviceId, nowMs}) {
   const rows =
     systemTableCache?.getAll?.(SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES) ||
@@ -154,16 +163,9 @@ function expiredActivationLeaseNodeIds({systemTableCache, serviceId, nowMs}) {
   const live = new Set();
   const expired = new Set();
   for (const row of rows) {
-    if (row?.service_id !== serviceId || !isNonEmptyString(row?.node_id)) {
-      continue;
-    }
-    const expiresAt = Number(row?.lease_expires_at);
-    if (!Number.isFinite(expiresAt)) continue;
-    if (expiresAt > nowMs) {
-      live.add(row.node_id);
-    } else {
-      expired.add(row.node_id);
-    }
+    const entry = classifyActivationLeaseRow(row, serviceId, nowMs);
+    if (!entry) continue;
+    (entry.expired ? expired : live).add(entry.nodeId);
   }
   for (const nodeId of live) expired.delete(nodeId);
   return [...expired].sort();

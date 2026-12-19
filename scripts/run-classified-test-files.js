@@ -82,6 +82,12 @@ import {isDirectExecution} from './entrypoint-identity.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
+  invocationContextEnv,
+  parseInvocationCliFlags,
+  requiresSemanticLocalDispatch,
+  resolveSemanticGroups,
+} from './test-execution-invocation-dispatch.js';
+import {
   appendArrayValue,
   appendArrayValues,
   copyOwnDataRecord,
@@ -551,8 +557,9 @@ function refuseLane(write, plan, laneIndex, gateResult) {
   return {outcome: BATCH_OUTCOME.REFUSED, status: gateResult.status};
 }
 
-function batchArgs(jobs, files) {
+function batchArgs(jobs, files, contextArgs = []) {
   const args = [RUNNER, `--jobs=${jobs}`];
+  appendArrayValues(args, contextArgs);
   appendArrayValues(args, files);
   return args;
 }
@@ -631,7 +638,7 @@ function parentDeadlineExhausted(env, now) {
   return now() + reserveMs >= deadlineAtMs;
 }
 
-export function runClassifiedTestFiles(inputFiles, options = {}) {
+function runClassifiedGroup(inputFiles, options, contextArgs) {
   const run = runnerOptions(options);
   const now = typeof options.now === 'function' ? options.now : Date.now;
   const plan = planClassifiedTestFiles(run.root, inputFiles);
@@ -663,7 +670,7 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
       admission.thermalOutcome === HEADROOM.OK;
     const outcome = admission.decision === GATE_DECISION.PROCEED ?
       laneResult(withDispatchRefusalFile((refusalFile) =>
-        run.spawn(process.execPath, batchArgs(jobs, lane.files), {
+        run.spawn(process.execPath, batchArgs(jobs, lane.files, contextArgs), {
           cwd: run.root,
           env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
           stdio: workerLaneStdio(run.env),
@@ -672,6 +679,21 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
     const settled = settleBatch(firstFailure, outcome, run.failFast);
     if (settled.step === RUN_STEP.STOP) return settled.status;
     firstFailure = settled.status;
+  }
+  return firstFailure;
+}
+
+export function runClassifiedTestFiles(inputFiles, options = {}) {
+  const groups = resolveSemanticGroups(inputFiles, options);
+  if (groups === null) return runClassifiedGroup(inputFiles, options, []);
+  let firstFailure = 0;
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    const status = runClassifiedGroup(group.files, {
+      ...options, env: invocationContextEnv(options.env, group.context),
+    }, group.cliArgs);
+    if (firstFailure === 0 && status !== 0) firstFailure = status;
+    if (options.failFast && status !== 0) return firstFailure;
   }
   return firstFailure;
 }
@@ -729,6 +751,11 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
   const prepared = prepareSelectedObligations(files, host);
   const wide = prepared.refusals.filter(isMachineWideRefusal);
   if (wide.length > 0) return reportRefusals(write, wide);
+  if (requiresSemanticLocalDispatch(resolveSemanticGroups(files, options))) {
+    const refused = refusalsFor(prepared.refusals, files);
+    return refused.length > 0 ? reportRefusals(write, refused) :
+      runClassifiedTestFiles(files, options);
+  }
   const runLocal = (planned, localOptions) => {
     const refused = refusalsFor(prepared.refusals, planned);
     return refused.length > 0 ? reportRefusals(write, refused) :
@@ -758,16 +785,15 @@ if (isDirectExecution(import.meta.url, process.argv[1])) {
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] !== FAIL_FAST_FLAG) appendArrayValue(laneArgv, argv[index]);
   }
-  const files = await readInputFiles(laneArgv);
+  const {context: invocationContext, hasExplicitContext, restArgv} =
+    parseInvocationCliFlags(laneArgv);
+  const files = await readInputFiles(restArgv);
   if (files.length === 0) {
     process.stderr.write(NO_FILES_PROBLEM + NEWLINE);
     process.exitCode = 1;
   } else {
-    // Placement decides whether lab machines can shorten this run; when they
-    // cannot, or may not, it is exactly the local run it always was.
     process.exitCode = await runPlacedClassifiedTestFiles(files, {
-      root: ROOT,
-      failFast,
+      root: ROOT, failFast, ...(hasExplicitContext ? {invocationContext} : {}),
     });
   }
 }

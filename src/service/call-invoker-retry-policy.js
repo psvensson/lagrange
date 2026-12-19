@@ -417,21 +417,31 @@ const PARTITION_FENCE_REPLAN_POLICY = Object.freeze({
   sleepAbortable,
 });
 
-function tryExcludeStaleReplicaShard(error, request, loopState, executionEvidence, deps) {
+function extractExcludableStaleReplicaId(error, excludedReplicaIds) {
+  const isReplicaStale = error?.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+    error?.staleKind === CALL_CELL_STALE_KIND.REPLICA;
   const staleId = error?.staleReplicaId;
-  const pageIndex = request.pageRequest?.pageIndex;
-  if (
-    error?.code !== CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
-    error?.staleKind !== CALL_CELL_STALE_KIND.REPLICA ||
-    typeof staleId !== 'string' || staleId.length === 0 ||
-    loopState.excludedReplicaIds.has(staleId) ||
-    (Number.isInteger(pageIndex) && pageIndex > 0) ||
-    !request.shard.hostTopology?.hostNodeId ||
-    !isShardFailurePreExecutionRetryable(error, executionEvidence, request.signal) ||
-    deps.now() >= loopState.activationDeadline
-  ) {
-    return false;
+  if (!isReplicaStale || typeof staleId !== 'string' || staleId.length === 0 ||
+      excludedReplicaIds.has(staleId)) {
+    return null;
   }
+  return staleId;
+}
+
+function canExcludeStaleReplicaOnShard(error, request, loopState, executionEvidence, deps) {
+  const pageIndex = request.pageRequest?.pageIndex;
+  const isMidPage = Number.isInteger(pageIndex) && pageIndex > 0;
+  return !isMidPage &&
+    Boolean(request.shard.hostTopology?.hostNodeId) &&
+    isShardFailurePreExecutionRetryable(error, executionEvidence, request.signal) &&
+    deps.now() < loopState.activationDeadline;
+}
+
+function tryExcludeStaleReplicaShard(error, request, loopState, executionEvidence, deps) {
+  const staleId = extractExcludableStaleReplicaId(error, loopState.excludedReplicaIds);
+  const canExclude = staleId !== null &&
+    canExcludeStaleReplicaOnShard(error, request, loopState, executionEvidence, deps);
+  if (!canExclude) return false;
   loopState.excludedReplicaIds.add(staleId);
   assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
   return true;

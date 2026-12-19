@@ -63,6 +63,10 @@ import {
 import {LIVE_PHASE_STATUS} from '../predecessor-progress-retention.js';
 import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
 import {continuedReportInput, executeWithContinuation} from '../test-execution-retention.js';
+import {
+  groupInvocationsBySemanticContext,
+  invocationContextEnv,
+} from '../test-execution-invocation-dispatch.js';
 import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
 import {CORPUS_FULL_PROOF, validatedExecution} from '../proof-authority.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
@@ -216,13 +220,22 @@ export function renderDecision(range, plan, decision) {
 
 function executeClassifiedRunner(testList, options = {}) {
   const {spawn = spawnSync} = options;
-  const result = spawn(process.execPath, [CLASSIFIED_RUNNER, STDIN_FLAG], {
-    cwd: root,
-    env: options.env,
-    input: arrayJoin(testList, NEWLINE) + NEWLINE,
-    stdio: [...STDIO_INPUT_THEN_INHERIT],
-  });
-  return result?.status ?? EXIT_FAILURE;
+  const groups = groupInvocationsBySemanticContext(options.invocations, testList);
+  let firstFailure = EXIT_SUCCESS;
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    const groupEnv = group.cliArgs.length > 0 ?
+      invocationContextEnv(options.env, group.context) : options.env;
+    const result = spawn(process.execPath, [CLASSIFIED_RUNNER, STDIN_FLAG, ...group.cliArgs], {
+      cwd: root,
+      env: groupEnv,
+      input: arrayJoin(group.files, NEWLINE) + NEWLINE,
+      stdio: [...STDIO_INPUT_THEN_INHERIT],
+    });
+    const status = result?.status ?? EXIT_FAILURE;
+    if (firstFailure === EXIT_SUCCESS && status !== EXIT_SUCCESS) firstFailure = status;
+  }
+  return firstFailure;
 }
 
 export function runClassifiedCone(tests, options = {}) {
