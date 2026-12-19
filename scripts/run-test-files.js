@@ -23,6 +23,7 @@ import {
   RETRY_FAILED_ONCE_ENV, TAP_ASSERTIONS_FAILED,
 } from './test-execution-report.js';
 import {executionSections} from './test-execution-sections.js';
+import {applyInvocationSeedEnv, parseInvocationCliFlags} from './test-execution-invocation-dispatch.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 import {
   DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV,
@@ -194,39 +195,32 @@ function requireOptionValue(value, option) {
 }
 
 function parseOptions(argv) {
+  const {context, hasExplicitContext, restArgv} = parseInvocationCliFlags(argv);
   const options = {
-    files: [],
-    filter: null,
-    jobs: DEFAULT_JOBS,
-    timeoutMs: DEFAULT_TIMEOUT_MS,
+    files: [], filter: null,
+    ...(hasExplicitContext ? {invocationContext: context} : {}),
+    jobs: DEFAULT_JOBS, timeoutMs: DEFAULT_TIMEOUT_MS,
   };
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
-    if (argument.startsWith(CLI_OPTION.FILTER_PREFIX)) {
-      options.filter = requireOptionValue(
-        argument.slice(CLI_OPTION.FILTER_PREFIX.length),
-        CLI_OPTION.FILTER,
-      );
-    } else if (argument === CLI_OPTION.FILTER) {
-      options.filter = requireOptionValue(argv[++index], CLI_OPTION.FILTER);
-    } else if (argument.startsWith(CLI_OPTION.JOBS_PREFIX)) {
-      options.jobs = parsePositiveInteger(
-        argument.slice(CLI_OPTION.JOBS_PREFIX.length),
-        CLI_OPTION.JOBS,
-      );
-    } else if (argument === CLI_OPTION.JOBS) {
-      options.jobs = parsePositiveInteger(argv[++index], CLI_OPTION.JOBS);
-    } else if (argument.startsWith(CLI_OPTION.TIMEOUT_MS_PREFIX)) {
-      options.timeoutMs = parsePositiveInteger(
-        argument.slice(CLI_OPTION.TIMEOUT_MS_PREFIX.length),
-        CLI_OPTION.TIMEOUT_MS,
-      );
-    } else if (argument === CLI_OPTION.TIMEOUT_MS) {
-      options.timeoutMs = parsePositiveInteger(argv[++index], CLI_OPTION.TIMEOUT_MS);
-    } else if (argument.startsWith(CLI_OPTION.PREFIX)) {
-      throw new Error(`unknown option: ${argument}`);
+  const {FILTER, FILTER_PREFIX, JOBS, JOBS_PREFIX, PREFIX, TIMEOUT_MS, TIMEOUT_MS_PREFIX} =
+    CLI_OPTION;
+  for (let index = 0; index < restArgv.length; index += 1) {
+    const arg = restArgv[index];
+    if (arg.startsWith(FILTER_PREFIX)) {
+      options.filter = requireOptionValue(arg.slice(FILTER_PREFIX.length), FILTER);
+    } else if (arg === FILTER) {
+      options.filter = requireOptionValue(restArgv[++index], FILTER);
+    } else if (arg.startsWith(JOBS_PREFIX)) {
+      options.jobs = parsePositiveInteger(arg.slice(JOBS_PREFIX.length), JOBS);
+    } else if (arg === JOBS) {
+      options.jobs = parsePositiveInteger(restArgv[++index], JOBS);
+    } else if (arg.startsWith(TIMEOUT_MS_PREFIX)) {
+      options.timeoutMs = parsePositiveInteger(arg.slice(TIMEOUT_MS_PREFIX.length), TIMEOUT_MS);
+    } else if (arg === TIMEOUT_MS) {
+      options.timeoutMs = parsePositiveInteger(restArgv[++index], TIMEOUT_MS);
+    } else if (arg.startsWith(PREFIX)) {
+      throw new Error(`unknown option: ${arg}`);
     } else {
-      options.files.push(argument);
+      options.files.push(arg);
     }
   }
   return options;
@@ -323,6 +317,7 @@ function prepareTestRun(file, options) {
     TAP_FAIL_TODO: '1',
     _TAPJS_PROCESSINFO_COVERAGE_: '0',
   };
+  applyInvocationSeedEnv(env, options.invocationContext);
   // Strip NODE_TEST_CONTEXT so separately spawned files emit TAP rather than
   // inheriting a parent node:test runner's binary event stream.
   delete env.NODE_TEST_CONTEXT;
@@ -807,7 +802,8 @@ async function main() {
     process.stderr.write(`${FAILURE_REASON.NO_FILTER_MATCHES}\n`);
     return FAILURE_EXIT_CODE;
   }
-  const report = executionSections(files);
+  const report = executionSections(files, process.env,
+    {argv: process.argv.slice(2), ...(options.invocationContext ?? {})});
   const retryEnabled = process.env[RETRY_FAILED_ONCE_ENV] === RETRY_FAILED_ONCE_ENABLED;
   const runOptions = {
     ...options, dispatchGate,

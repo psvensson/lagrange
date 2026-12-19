@@ -36,6 +36,12 @@ import {
   deltaAutomaticRunIds, isCleanPriorCheckout, priorAttemptCounts, priorAutomaticReruns,
   settledResultsOf,
 } from './test-execution-continuation.js';
+import {
+  applySemanticRunOutcomes, collectParentDeltaOrigins, collectPlannedSemanticObligations,
+  excludeInvalidatedReused, isDefaultSingleInvocation, isExecutedDeltaFileInvalidated,
+  reconcileDeclaredPriorObligations, resultSemanticIdentity, seedReusedPriorOutcomes,
+  serializeSemanticInvocation, sortedObligations,
+} from './test-execution-delta-invocations.js';
 import {loadSafetySpine} from './select-change-tests.js';
 import {describeCheckout} from './test-execution-report.js';
 import {describeEnvelope, envelopeForDeltaComparison} from './test-execution-sections.js';
@@ -272,26 +278,6 @@ function activePriorRuns(runs, priorDelta, priorSha, priorTree) {
   return runs.filter((run) => deltaIds.has(run?.runId) && isCleanRunOf(run, priorSha, priorTree));
 }
 
-function applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed}) {
-  if (run.complete !== true) {
-    for (const file of listOf(run.planned)) {
-      passed.delete(file);
-      failed.add(file);
-    }
-  }
-  for (const result of settledResultsOf(run)) {
-    const credited = priorCreditedResult(result, automatic.has(run.runId));
-    if (credited?.ok === true && Number(credited.assertions) > 0) {
-      passed.set(result.file,
-        {file: result.file, fromSha: priorSha, fromTree: priorTree, runId: run.runId});
-      failed.delete(result.file);
-    } else if (result?.file) {
-      passed.delete(result.file);
-      failed.add(result.file);
-    }
-  }
-}
-
 function extractPriorOutcomes(priorReport, priorSha, priorTree) {
   const runs = listOf(priorReport.runs);
   const priorDelta = priorReport.deltaContinuation ?? null;
@@ -303,18 +289,22 @@ function extractPriorOutcomes(priorReport, priorSha, priorTree) {
   if (owed.untyped.length > 0) return {refusal: REFUSAL.UNTYPED_OUTCOME};
   if (owed.obligations.length > 0) return {refusal: REFUSAL.OBLIGATION_OUTSTANDING};
   const passed = new Map();
-  const failed = new Set();
+  const failed = new Map();
+  const seenByFile = new Map();
   const automatic = priorDelta ?
     deltaAutomaticRunIds(priorDelta.rounds ?? [], {countFirstRound: true}) :
     automaticRunIds(priorReport.continuation);
-  for (const entry of priorDelta?.reusedFiles ?? []) {
-    passed.set(entry.file,
-      {file: entry.file, fromSha: entry.fromSha, fromTree: entry.fromTree, runId: entry.runId});
-  }
+  seedReusedPriorOutcomes(priorDelta?.reusedFiles, passed, seenByFile);
   for (const run of activePriorRuns(runs, priorDelta, priorSha, priorTree)) {
-    applyRunOutcomes(run, {priorSha, priorTree, automatic, passed, failed});
+    applySemanticRunOutcomes(run, {
+      priorSha, priorTree, automatic, passed, failed, seenByFile,
+      settledResultsOf, creditResult: priorCreditedResult,
+    });
   }
-  return {refusal: null, passed, failed, allowedCommits};
+  reconcileDeclaredPriorObligations({
+    priorReport, priorDelta, passed, failed, seenByFile, settledResultsOf,
+  });
+  return {refusal: null, passed, failed, seenByFile, allowedCommits};
 }
 
 function collectReportRoundIds(report, target) {
@@ -323,17 +313,19 @@ function collectReportRoundIds(report, target) {
   }
 }
 
-function priorSpentFiles(runs, priorRoundIds, unchangedFailed, allowedCommits) {
-  if (unchangedFailed.length === 0) return [];
+function priorSpentFiles(runs, priorRoundIds, unchangedFailedInvocations, allowedCommits) {
+  if (unchangedFailedInvocations.length === 0) return [];
   const inAllowed = (run) => isCleanPriorCheckout(run, allowedCommits);
   const counts = priorAttemptCounts(runs, inAllowed);
   const failedInRound = new Set(runs
     .filter((run) => priorRoundIds.has(run?.runId) && inAllowed(run))
     .flatMap((run) => settledResultsOf(run)
       .filter((result) => result?.ok !== true)
-      .map((result) => result?.file)));
-  return unchangedFailed.filter((file) => failedInRound.has(file) ||
-    priorAutomaticReruns(counts, file) >= AUTOMATIC_RERUNS_PER_FILE);
+      .map((result) => resultSemanticIdentity(result, run).invocationId)));
+  return [...new Set(unchangedFailedInvocations
+    .filter((identity) => failedInRound.has(identity.invocationId) ||
+      priorAutomaticReruns(counts, identity.invocationId) >= AUTOMATIC_RERUNS_PER_FILE)
+    .map((identity) => identity.file))].sort();
 }
 
 function evaluateOriginDelta({root, originSha, toSha, manifest, importers, continuationOwners,
@@ -412,98 +404,102 @@ function reusedEntryIfDigestHolds({file, pass, originResults, imports, observati
     dependencyDigest: digestTo}, digestMismatch: false};
 }
 
-function findReusablePass(file, parentEntries, context) {
+function findReusablePass(identity, parentEntries, context) {
   let sawMismatch = false;
   for (const entry of parentEntries) {
-    const pass = entry.prior.passed.get(file);
+    const pass = entry.prior.passed.get(identity.invocationId);
     if (!pass) continue;
-    const checked = reusedEntryIfDigestHolds({...context, file, pass});
+    const checked = reusedEntryIfDigestHolds({...context, file: identity.file, pass});
     if (checked.reused !== null) return checked;
     if (checked.digestMismatch) sawMismatch = true;
   }
   return {reused: null, digestMismatch: sawMismatch};
 }
 
-function selectReusedFiles({planned, parentEntries, anyFailed, safetySpine, ...context}) {
+function selectReusedInvocations({
+  obligationsByKey, keysByFile, parentEntries, anyFailed, safetySpine, ...context
+}) {
   const reusedFiles = [];
+  const executedInvocations = [];
   const digestInvalidated = new Set();
-  for (const file of [...planned].sort()) {
-    if (safetySpine.has(file) || anyFailed.has(file)) continue;
-    const checked = findReusablePass(file, parentEntries, context);
-    if (checked.reused !== null) reusedFiles.push(checked.reused);
-    else if (checked.digestMismatch) digestInvalidated.add(file);
-  }
-  return {reusedFiles, digestInvalidated};
-}
-
-function isExecutedFileInvalidated({file, parentEntries, anyFailed, safetySpine,
-  digestInvalidated, originResults}) {
-  if (safetySpine.has(file) || digestInvalidated.has(file)) return true;
-  if (anyFailed.has(file)) {
-    return parentEntries.filter((entry) => entry.prior.failed.has(file))
-      .every((entry) => originResults.get(entry.priorSha).invalidated.has(file));
-  }
-  const passes = parentEntries.map((entry) => entry.prior.passed.get(file)).filter(Boolean);
-  return passes.length > 0 ?
-    passes.every((pass) => originResults.get(pass.fromSha).invalidated.has(file)) :
-    parentEntries.some((entry) => originResults.get(entry.priorSha).invalidated.has(file));
-}
-
-function collectDeltaOrigins(parentEntries, plannedSet) {
-  const origins = new Set();
-  const anyFailed = new Set();
-  for (const entry of parentEntries) {
-    origins.add(entry.priorSha);
-    for (const file of entry.prior.failed) anyFailed.add(file);
-    for (const pass of entry.prior.passed.values()) {
-      if (plannedSet.has(pass.file)) origins.add(pass.fromSha);
+  for (const identity of sortedObligations(obligationsByKey)) {
+    const {file, invocationId: key} = identity;
+    if (safetySpine.has(file) || anyFailed.has(key)) {
+      executedInvocations.push(identity); continue;
+    }
+    const checked = findReusablePass(identity, parentEntries, context);
+    if (checked.reused !== null) {
+      const explicit = !isDefaultSingleInvocation(identity) ||
+        (keysByFile.get(file)?.size ?? 0) > 1;
+      reusedFiles.push(explicit ?
+        {...checked.reused, invocation: serializeSemanticInvocation(identity)} : checked.reused);
+    } else {
+      if (checked.digestMismatch) digestInvalidated.add(file);
+      executedInvocations.push(identity);
     }
   }
-  return {origins, anyFailed};
+  return {reusedFiles, executedInvocations, digestInvalidated};
 }
 
 function evaluateParentsDelta({root, parentEntries, runs, priorRoundIds, allowedCommits, toSha,
-  planned, continuationOwners, requireSpine, git}) {
-  const plannedSet = new Set(planned);
+  planned, plannedInvocations = [], continuationOwners, requireSpine, git}) {
+  const {plannedFiles} = collectPlannedSemanticObligations({planned, plannedInvocations});
   const auth = loadDeltaAuthorities(root, requireSpine);
   if (!auth.ok) return refuseDelta(REFUSAL.DELTA_IMPACT_UNKNOWN);
-  const {origins, anyFailed} = collectDeltaOrigins(parentEntries, plannedSet);
+  const {origins, anyFailed, observedByFile} = collectParentDeltaOrigins(
+    parentEntries, plannedFiles,
+  );
+  const {obligationsByKey, keysByFile} = collectPlannedSemanticObligations({
+    planned, plannedInvocations, observedByFile,
+  });
   const evaluated = evaluateOriginsAndBlobs({root, origins, toSha, manifest: auth.manifest,
     importers: auth.importers, continuationOwners, git});
   if (evaluated.refusal !== null) return refuseDelta(evaluated.refusal);
   const {originResults, allChangedPaths, blobsByCommit} = evaluated;
-  const {reusedFiles, digestInvalidated} = selectReusedFiles({
-    planned, parentEntries, anyFailed, safetySpine: auth.safetySpine, originResults,
-    imports: auth.imports, observations: auth.manifest.observations, blobsByCommit, toSha,
+  const initial = selectReusedInvocations({
+    obligationsByKey, keysByFile, parentEntries, anyFailed, safetySpine: auth.safetySpine,
+    originResults, imports: auth.imports, observations: auth.manifest.observations,
+    blobsByCommit, toSha,
   });
-  const reusedSet = new Set(reusedFiles.map((entry) => entry.file));
-  const executedFiles = [...plannedSet].filter((file) => !reusedSet.has(file)).sort();
+  const initialExecutedFiles = [...new Set(initial.executedInvocations.map((id) => id.file))];
+  const invalidatedFiles = initialExecutedFiles.sort().filter((file) =>
+    isExecutedDeltaFileInvalidated({
+      file, parentEntries, anyFailed, safetySpine: auth.safetySpine,
+      digestInvalidated: initial.digestInvalidated, originResults,
+    }));
+  const invalidatedSet = new Set(invalidatedFiles);
+  const {reusedFiles, executedInvocations} = excludeInvalidatedReused(
+    initial.reusedFiles, initial.executedInvocations, invalidatedSet,
+  );
+  const executedFiles = [...new Set(executedInvocations.map((id) => id.file))].sort();
   if (reusedFiles.length === 0 || executedFiles.length === 0) {
     return refuseDelta(REFUSAL.TREE_CHANGED);
   }
-  const invalidatedFiles = executedFiles.filter((file) => isExecutedFileInvalidated({
-    file, parentEntries, anyFailed, safetySpine: auth.safetySpine,
-    digestInvalidated, originResults,
-  }));
-  const invalidatedSet = new Set(invalidatedFiles);
-  const unchangedFailed = [...anyFailed]
-    .filter((file) => plannedSet.has(file) && !invalidatedSet.has(file)).sort();
-  const spent = priorSpentFiles(runs, priorRoundIds, unchangedFailed, allowedCommits);
-  const outcome = unchangedFailed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ?
-    CONTINUATION_OUTCOME.INVESTIGATE : CONTINUATION_OUTCOME.CONTINUE;
+  const unchangedFailedInvocations = [...anyFailed.values()]
+    .filter((id) => plannedFiles.has(id.file) && !invalidatedSet.has(id.file));
+  const unchangedFailed = [...new Set(unchangedFailedInvocations.map((id) => id.file))].sort();
+  const spent = priorSpentFiles(runs, priorRoundIds, unchangedFailedInvocations, allowedCommits);
+  const outcome = unchangedFailedInvocations.length > AUTOMATIC_RERUN_MAX_FILES ||
+      spent.length > 0 ? CONTINUATION_OUTCOME.INVESTIGATE : CONTINUATION_OUTCOME.CONTINUE;
+  const needsExplicitExec = executedInvocations.some(
+    (id) => !isDefaultSingleInvocation(id) || (keysByFile.get(id.file)?.size ?? 0) > 1,
+  );
   return {
     outcome, delta: true, fromSha: parentEntries[0].priorSha, fromTree: parentEntries[0].priorTree,
     changedPaths: [...allChangedPaths].sort(), invalidatedFiles, reusedFiles,
     files: executedFiles, failed: unchangedFailed, spent,
+    ...(needsExplicitExec ? {
+      executedInvocations: executedInvocations.map(serializeSemanticInvocation),
+    } : {}),
   };
 }
 
 export function evaluateCandidateDelta({root, priorReport, priorSha, priorTree, toSha, planned,
-  continuationOwners, requireSpine = false, git = spawnGit}) {
+  plannedInvocations = [], continuationOwners, requireSpine = false, git = spawnGit}) {
   const prior = extractPriorOutcomes(priorReport, priorSha, priorTree);
   if (prior.refusal !== null) return refuseDelta(prior.refusal);
-  const plannedSet = new Set(planned);
-  if ([...prior.failed].some((file) => !plannedSet.has(file))) {
+  const {plannedFiles} = collectPlannedSemanticObligations({planned, plannedInvocations});
+  if ([...prior.failed.values()].some((id) => !plannedFiles.has(id.file))) {
     return refuseDelta(REFUSAL.TREE_CHANGED);
   }
   const priorRoundIds = new Set();
@@ -511,7 +507,7 @@ export function evaluateCandidateDelta({root, priorReport, priorSha, priorTree, 
   return evaluateParentsDelta({
     root, parentEntries: [{priorSha, priorTree, priorReport, prior}],
     runs: listOf(priorReport.runs), priorRoundIds, allowedCommits: prior.allowedCommits,
-    toSha, planned, continuationOwners, requireSpine, git,
+    toSha, planned, plannedInvocations, continuationOwners, requireSpine, git,
   });
 }
 
@@ -586,21 +582,21 @@ function validateParentReportEntry(entry, toSha, plannedSet) {
   }
   const prior = extractPriorOutcomes(priorReport, priorSha, priorTree);
   if (prior.refusal !== null) return {refusal: prior.refusal};
-  return [...prior.failed].some((file) => !plannedSet.has(file)) ?
+  return [...prior.failed.values()].some((id) => !plannedSet.has(id.file)) ?
     {refusal: REFUSAL.TREE_CHANGED} :
     {refusal: null, entry: {priorSha, priorTree, priorReport, prior}};
 }
 
 export function evaluateCompositeMergeDelta({root, parentReports, toSha, planned,
-  continuationOwners, git = spawnGit}) {
+  plannedInvocations = [], continuationOwners, git = spawnGit}) {
   if (!Array.isArray(parentReports) || parentReports.length < 2) {
     return refuseDelta(REFUSAL.TREE_CHANGED);
   }
-  const plannedSet = new Set(planned);
+  const {plannedFiles} = collectPlannedSemanticObligations({planned, plannedInvocations});
   const seenShas = new Set();
   const parentEntries = [];
   for (const raw of parentReports) {
-    const validated = validateParentReportEntry(raw, toSha, plannedSet);
+    const validated = validateParentReportEntry(raw, toSha, plannedFiles);
     if (validated.refusal !== null) return refuseDelta(validated.refusal);
     if (seenShas.has(validated.entry.priorSha)) return refuseDelta(REFUSAL.TREE_CHANGED);
     seenShas.add(validated.entry.priorSha);
@@ -610,8 +606,8 @@ export function evaluateCompositeMergeDelta({root, parentReports, toSha, planned
   if (combined.refusal !== null) return refuseDelta(combined.refusal);
   const verdict = evaluateParentsDelta({
     root, parentEntries, runs: combined.runs, priorRoundIds: combined.priorRoundIds,
-    allowedCommits: combined.allowedCommits, toSha, planned, continuationOwners,
-    requireSpine: true, git,
+    allowedCommits: combined.allowedCommits, toSha, planned, plannedInvocations,
+    continuationOwners, requireSpine: true, git,
   });
   return verdict.outcome === CONTINUATION_OUTCOME.REFUSED ? verdict : {
     ...verdict, priorCommits: combined.priorCommits,
@@ -653,7 +649,11 @@ export function deltaContinuedReportInput(input, deltaContinued, sha) {
       of: deltaContinued.of, changedPaths: [...deltaContinued.changedPaths],
       invalidatedFiles: [...deltaContinued.invalidatedFiles],
       reusedFiles: deltaContinued.reusedFiles.map((entry) => ({...entry})),
-      executedFiles: [...deltaContinued.executedFiles], rounds: [newRound],
+      executedFiles: [...deltaContinued.executedFiles],
+      ...(Array.isArray(deltaContinued.executedInvocations) ? {
+        executedInvocations: deltaContinued.executedInvocations.map((entry) => ({...entry})),
+      } : {}),
+      rounds: [newRound],
     };
   return {
     ...input, commands: [...listOf(prior.commands), ...commands],
@@ -688,7 +688,7 @@ function unsettledStatusOf(retained, recoveredReport) {
 }
 
 const hasUnsharedFailure = (kept, other) => kept.failed === null || other.failed === null ||
-  [...other.failed].some((file) => !kept.failed.has(file));
+  [...other.failed.keys()].some((key) => !kept.failed.has(key));
 
 function mergeShaCandidate(prev, next) {
   if (!prev) return {...next, extraUnsettled: false};

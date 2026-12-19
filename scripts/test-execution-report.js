@@ -52,9 +52,12 @@ import {
   retriedPassAdmissionProblems,
 } from './test-retry-policy.js';
 import {
-  canonicalPlanSignature, collectDeltaInvocationResults, collectInvocationResults,
-  deltaPlanRuns, deriveIndependentInvocationPlan, formatInvocationLabel,
+  canonicalPlanSignature, collectInvocationResults, deriveIndependentInvocationPlan,
+  formatInvocationLabel,
 } from './test-execution-invocation-plan.js';
+import {
+  collectDeltaInvocationResults, deltaPlanRuns,
+} from './test-execution-delta-invocations.js';
 import {qualificationStructureProblems} from './release-proof-obligations.js';
 
 const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
@@ -493,11 +496,15 @@ function outstandingObligations(report, {sha}) {
   if (report?.deltaContinuation && Array.isArray(report.deltaContinuation.executedFiles)) {
     const rounds = Array.isArray(report.deltaContinuation.rounds) ?
       report.deltaContinuation.rounds : [];
+    const deltaPlanned = Array.isArray(report.deltaContinuation.executedInvocations) &&
+      report.deltaContinuation.executedInvocations.length > 0 ?
+      report.deltaContinuation.executedInvocations :
+      report.deltaContinuation.executedFiles;
     return outstandingOfRuns({
-      planned: report.deltaContinuation.executedFiles, runs: report.runs, sha,
+      planned: deltaPlanned, runs: report.runs, sha,
       inSubject: inSubjectCheckout(sha),
       automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true}),
-      includeStartedRuns: false,
+      includeStartedRuns: true,
     });
   }
   return outstandingOfRuns({
@@ -578,7 +585,8 @@ function corpusProblems(report, {
 }) {
   const resolved = resolvedInvocationResults(report.runs, sha, continuation, inSubject);
   const planReport = continuation.active && continuation.delta ?
-    {...report, runs: deltaPlanRuns(report.runs, continuation, settledResultsOf)} : report;
+    {...report, runs: deltaPlanRuns(report.runs, continuation, settledResultsOf, report.planned)} :
+    report;
   const plan = deriveIndependentInvocationPlan({
     report: planReport, sha, requiredFiles, requiredInvocations,
     includeStartedRuns: true,

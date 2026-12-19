@@ -82,6 +82,10 @@ import {isDirectExecution} from './entrypoint-identity.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
+  invocationContextEnv, parseInvocationCliFlags,
+  requiresSemanticLocalDispatch, resolveSemanticGroups,
+} from './test-execution-invocation-dispatch.js';
+import {
   appendArrayValue,
   appendArrayValues,
   copyOwnDataRecord,
@@ -551,8 +555,9 @@ function refuseLane(write, plan, laneIndex, gateResult) {
   return {outcome: BATCH_OUTCOME.REFUSED, status: gateResult.status};
 }
 
-function batchArgs(jobs, files) {
+function batchArgs(jobs, files, contextArgs = []) {
   const args = [RUNNER, `--jobs=${jobs}`];
+  appendArrayValues(args, contextArgs);
   appendArrayValues(args, files);
   return args;
 }
@@ -631,42 +636,59 @@ function parentDeadlineExhausted(env, now) {
   return now() + reserveMs >= deadlineAtMs;
 }
 
+function runSemanticGroups(groups, options) {
+  let firstFailure = 0;
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    const status = runClassifiedTestFiles(group.files, {
+      ...options, env: invocationContextEnv(options.env, group.context),
+      invocationContext: null, invocations: null, semanticContextArgs: group.cliArgs,
+    });
+    if (firstFailure === 0 && status !== 0) firstFailure = status;
+    if (options.failFast && status !== 0) return firstFailure;
+  }
+  return firstFailure;
+}
+
+function deadlineExceededExit(run, plan, laneIndex, now, firstFailure) {
+  if (!parentDeadlineExhausted(run.env, now)) return null;
+  reportNotRun(plan, laneIndex, 0, run.write, DEADLINE_BUDGET_EXHAUSTED);
+  return firstFailure === 0 ? DEADLINE_EXIT_CODE : firstFailure;
+}
+
+const laneContextArgs = (opts) => (Array.isArray(opts.semanticContextArgs) ?
+  opts.semanticContextArgs : []);
+
 export function runClassifiedTestFiles(inputFiles, options = {}) {
+  const groups = resolveSemanticGroups(inputFiles, options);
+  if (groups !== null) return runSemanticGroups(groups, options);
+  const contextArgs = laneContextArgs(options);
   const run = runnerOptions(options);
   const now = typeof options.now === 'function' ? options.now : Date.now;
   const plan = planClassifiedTestFiles(run.root, inputFiles);
   const cap = laneJobsCap(run.env);
-  const gateIntervalMs = parseDispatchGateIntervalMs(run.env) ??
-    DEFAULT_DISPATCH_GATE_INTERVAL_MS;
+  const gateIntervalMs = parseDispatchGateIntervalMs(run.env) ?? DEFAULT_DISPATCH_GATE_INTERVAL_MS;
   const gate = createBatchGate(run);
-  // Every file planned, before any runs: the reader of this stream calls the
-  // run complete only when summaries cover it.
   run.write(`${formatPlannedLine(inputFiles.length)}${NEWLINE}`);
   let firstFailure = 0;
   for (let laneIndex = 0; laneIndex < plan.length; laneIndex += 1) {
-    if (parentDeadlineExhausted(run.env, now)) {
-      reportNotRun(plan, laneIndex, 0, run.write, DEADLINE_BUDGET_EXHAUSTED);
-      return firstFailure === 0 ? DEADLINE_EXIT_CODE : firstFailure;
-    }
+    const preExit = deadlineExceededExit(run, plan, laneIndex, now, firstFailure);
+    if (preExit !== null) return preExit;
     const lane = plan[laneIndex];
     const jobs = laneJobs(lane, cap);
-    run.write(
-      `classified lane ${lane.resourceClass}: ${lane.files.length} file(s), ` +
-      `jobs=${jobs}${NEWLINE}`,
-    );
+    run.write(`classified lane ${lane.resourceClass}: ${lane.files.length} file(s), ` +
+      `jobs=${jobs}${NEWLINE}`);
     const admission = gate();
-    if (admission.decision === GATE_DECISION.PROCEED && parentDeadlineExhausted(run.env, now)) {
-      reportNotRun(plan, laneIndex, 0, run.write, DEADLINE_BUDGET_EXHAUSTED);
-      return firstFailure === 0 ? DEADLINE_EXIT_CODE : firstFailure;
+    if (admission.decision === GATE_DECISION.PROCEED) {
+      const postExit = deadlineExceededExit(run, plan, laneIndex, now, firstFailure);
+      if (postExit !== null) return postExit;
     }
-    const checkThermal = !run.env[THERMAL_SKIP_ENV] &&
-      admission.thermalOutcome === HEADROOM.OK;
+    const checkThermal = !run.env[THERMAL_SKIP_ENV] && admission.thermalOutcome === HEADROOM.OK;
     const outcome = admission.decision === GATE_DECISION.PROCEED ?
       laneResult(withDispatchRefusalFile((refusalFile) =>
-        run.spawn(process.execPath, batchArgs(jobs, lane.files), {
-          cwd: run.root,
+        run.spawn(process.execPath, batchArgs(jobs, lane.files, contextArgs), {
+          cwd: run.root, stdio: workerLaneStdio(run.env),
           env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
-          stdio: workerLaneStdio(run.env),
         })), plan, laneIndex, run) :
       refuseLane(run.write, plan, laneIndex, admission);
     const settled = settleBatch(firstFailure, outcome, run.failFast);
@@ -729,6 +751,11 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
   const prepared = prepareSelectedObligations(files, host);
   const wide = prepared.refusals.filter(isMachineWideRefusal);
   if (wide.length > 0) return reportRefusals(write, wide);
+  if (requiresSemanticLocalDispatch(resolveSemanticGroups(files, options))) {
+    const refused = refusalsFor(prepared.refusals, files);
+    return refused.length > 0 ? reportRefusals(write, refused) :
+      runClassifiedTestFiles(files, options);
+  }
   const runLocal = (planned, localOptions) => {
     const refused = refusalsFor(prepared.refusals, planned);
     return refused.length > 0 ? reportRefusals(write, refused) :
@@ -758,16 +785,15 @@ if (isDirectExecution(import.meta.url, process.argv[1])) {
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] !== FAIL_FAST_FLAG) appendArrayValue(laneArgv, argv[index]);
   }
-  const files = await readInputFiles(laneArgv);
+  const {context: invocationContext, hasExplicitContext, restArgv} =
+    parseInvocationCliFlags(laneArgv);
+  const files = await readInputFiles(restArgv);
   if (files.length === 0) {
     process.stderr.write(NO_FILES_PROBLEM + NEWLINE);
     process.exitCode = 1;
   } else {
-    // Placement decides whether lab machines can shorten this run; when they
-    // cannot, or may not, it is exactly the local run it always was.
     process.exitCode = await runPlacedClassifiedTestFiles(files, {
-      root: ROOT,
-      failFast,
+      root: ROOT, failFast, ...(hasExplicitContext ? {invocationContext} : {}),
     });
   }
 }

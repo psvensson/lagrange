@@ -69,7 +69,7 @@ const CONTINUATION_OWNERS = Object.freeze([
   'scripts/test-execution-continuation.js', 'scripts/test-execution-retention.js',
   'scripts/test-execution-sections.js', 'scripts/test-execution-delta.js',
   'scripts/test-dispatch-gate.js', 'scripts/run-test-files.js', 'scripts/entrypoint-identity.js',
-  'scripts/test-retry-policy.js', 'scripts/test-execution-invocation-plan.js', 'scripts/predecessor-progress-retention.js', 'scripts/predecessor-progress-binding.js', 'scripts/predecessor-progress-constants.js', 'scripts/release-proof-obligations.js', 'scripts/release-tail-evidence.js',
+  'scripts/test-retry-policy.js', 'scripts/test-execution-invocation-plan.js', 'scripts/test-execution-invocation-dispatch.js', 'scripts/test-execution-delta-invocations.js', 'scripts/predecessor-progress-retention.js', 'scripts/predecessor-progress-binding.js', 'scripts/predecessor-progress-constants.js', 'scripts/release-proof-obligations.js', 'scripts/release-tail-evidence.js',
   'scripts/checks/push-gate-change-proof.js', 'scripts/checks/push-gate-effective-plan.js', 'scripts/checks/push-gate-corpus-worktree.js',
   'scripts/checks/proof-machinery.js', 'scripts/checks/proof-machinery-recovery.js', 'scripts/lab/placement-execution-report-relay.js',
   'scripts/lab/placement-worker.js', 'scripts/lab/placement-scheduler.js',
@@ -638,6 +638,11 @@ function foldRetainedPartial(directory, retained, verdict, kept) {
   return {folded, text};
 }
 
+function roundConeOptions(runEnv, directory, sha, invocations) {
+  return {env: roundEnvironment(runEnv, retryLedgerPath(directory, sha)),
+    ...(invocations ? {invocations} : {})};
+}
+
 function continueRetained(ops, reportedRun, unit, directory, verdict, retained) {
   const {checkoutRoot, plan, sha, runCone, log, now, env} = ops;
   if (controllerIsLoaded(ops.waitForLoad)) {
@@ -664,7 +669,8 @@ function continueRetained(ops, reportedRun, unit, directory, verdict, retained) 
   const continued = isDeltaFollowUp ? null : {report: verdict.report, files, round, of: ofDigest};
   const status = admittedStatus(reportedRun({checkoutRoot, reportRoot: ops.reportRoot,
     fullCorpus: unit.fullCorpus, plan, sha, sectionsFile, continued, deltaContinued},
-  (runEnv) => runCone(files, {env: roundEnvironment(runEnv, retryLedgerPath(directory, sha))})),
+  (runEnv) => runCone(files, roundConeOptions(
+    runEnv, directory, sha, verdict.invocations ?? verdict.executedInvocations ?? null))),
   {reportFile: ops.reportFile, sha, tree: retained.state.tree, log, allowDelta: isDeltaFollowUp});
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
   settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
@@ -684,38 +690,28 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
   const files = verdict.files;
   const toTree = subjectTree(checkoutRoot, sha);
   const round = AUTOMATIC_ROUND;
-  const state = beginRetention({
-    directory, sha, tree: toTree, unit, checkoutRoot, env, now: now(), prepared: ops.prepared,
-  });
+  const state = beginRetention({directory, sha, tree: toTree, unit, checkoutRoot, env,
+    now: now(), prepared: ops.prepared});
   log(`${LOG_PREFIX} delta continuing ${arrayJoin(files, FILE_SEPARATOR)} of ${sha} ` +
     `(reusing ${verdict.reusedFiles.length} unaffected test(s) from ${verdict.fromSha})${NEWLINE}`);
   const deltaContinued = {
-    report: verdict.report,
-    round,
-    fromSha: verdict.fromSha,
-    fromTree: verdict.fromTree,
+    report: verdict.report, round, fromSha: verdict.fromSha, fromTree: verdict.fromTree,
     ...(verdict.priorCommits ? {priorCommits: verdict.priorCommits} : {}),
     ...(verdict.mergeParents ? {mergeParents: verdict.mergeParents} : {}),
     of: verdict.of ?? prior.retained.state.reportDigest ?? digestOf(prior.retained.text),
-    changedPaths: verdict.changedPaths,
-    invalidatedFiles: verdict.invalidatedFiles,
-    reusedFiles: verdict.reusedFiles,
-    executedFiles: files,
-    planned: unit.planned,
+    changedPaths: verdict.changedPaths, invalidatedFiles: verdict.invalidatedFiles,
+    reusedFiles: verdict.reusedFiles, executedFiles: files, planned: unit.planned,
+    ...(verdict.executedInvocations ? {executedInvocations: verdict.executedInvocations} : {}),
   };
   const status = admittedStatus(reportedRun({
     checkoutRoot, reportRoot: ops.reportRoot, fullCorpus: unit.fullCorpus, plan, sha,
     sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS), deltaContinued,
-  }, (runEnv) => runCone(files, {
-    env: roundEnvironment(runEnv, retryLedgerPath(directory, sha)),
-  })), {
-    reportFile: ops.reportFile, sha, tree: toTree, log, allowDelta: true,
-  });
+  }, (runEnv) => runCone(files, roundConeOptions(
+    runEnv, directory, sha, verdict.executedInvocations ?? null))),
+  {reportFile: ops.reportFile, sha, tree: toTree, log, allowDelta: true});
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
-  settleOrSay({
-    directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
-    reportFile: ops.reportFile, state, status, continued: deltaContinued, log, now: now(),
-  });
+  settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
+    reportFile: ops.reportFile, state, status, continued: deltaContinued, log, now: now()});
   return status;
 }
 
