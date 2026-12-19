@@ -32,6 +32,13 @@ import {
   automaticRerunsByInvocation, computeOutstandingObligations, formatInvocationLabel,
   invocationIdentityOfResult,
 } from './test-execution-invocation-plan.js';
+import {
+  defaultSemanticInvocation, deltaCoverageSemanticProblems, deltaRunSemanticProblems,
+  latestSemanticResultsWithIndex, mergeObservedSemanticMaps, observedSemanticKeysByFile,
+  parseDeltaExecutedInvocations, priorSemanticAttemptCounts, priorSemanticAutomaticReruns,
+  redSemanticInvocationsOfRun, resultSemanticIdentity, reusedEntrySemanticIdentity,
+  semanticInvocationIdentity,
+} from './test-execution-delta-invocations.js';
 import {nonRetryableFailedFiles} from './test-retry-policy.js';
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
@@ -55,7 +62,7 @@ const CONTINUATION_DETAIL = Object.freeze({
 });
 const NO_CONTINUATION = Object.freeze({
   problems: [], active: false, delta: false, runIds: new Set(), forgivenRuns: new Set(),
-  forgivenCommands: new Set(), allowedPriorRuns: new Set(), reusedByFile: new Map(),
+  forgivenCommands: new Set(), allowedPriorRuns: new Set(), reusedByKey: new Map(),
   invalidatedFiles: new Set(),
 });
 
@@ -221,7 +228,8 @@ function redFilesOf(run) {
 }
 
 const runFailed = (run) => run?.complete !== true || run.exitStatus !== 0;
-const explainedFailure = (run) => run?.complete !== true || redFilesOf(run).length > 0;
+const explainedFailure = (run) => run?.complete !== true ||
+  redSemanticInvocationsOfRun(run, settledResultsOf).size > 0;
 
 function forgivenRunIds(runs, rounds, files, inSubject) {
   const deciding = new Set(listOf(rounds.at(-1)?.runs));
@@ -283,7 +291,8 @@ function isReusedEntry(entry) {
     typeof entry.file === 'string' && entry.file !== '' &&
     FULL_SHA.test(String(entry.fromSha)) && FULL_SHA.test(String(entry.fromTree)) &&
     typeof entry.runId === 'string' && entry.runId !== '' &&
-    HEX_DIGEST.test(String(entry.dependencyDigest));
+    HEX_DIGEST.test(String(entry.dependencyDigest)) &&
+    reusedEntrySemanticIdentity(entry) !== null;
 }
 
 function isPriorCommit(entry, sha) {
@@ -350,54 +359,23 @@ function parseDeltaDeclaration(delta, sha) {
   if (commits === null) return null;
   const mergeParents = new Set(listOf(delta.mergeParents));
   if ([...mergeParents].some((parentSha) => !commits.has(parentSha))) return null;
-  const reusedMap = new Map(delta.reusedFiles.map((entry) => [entry.file, entry]));
+  const reusedMap = new Map();
+  for (const entry of delta.reusedFiles) {
+    const resolved = reusedEntrySemanticIdentity(entry);
+    if (resolved === null || reusedMap.has(resolved.identity.invocationId)) return null;
+    reusedMap.set(resolved.identity.invocationId, {...entry, ...resolved});
+  }
   const executedFiles = new Set(delta.executedFiles);
+  const parsedExec = parseDeltaExecutedInvocations(delta.executedInvocations, executedFiles);
   const ids = delta.rounds.flatMap((round) => round.runs);
   const runIds = new Set(ids);
-  if (reusedMap.size !== delta.reusedFiles.length ||
-      executedFiles.size !== delta.executedFiles.length ||
+  if (!parsedExec.valid || executedFiles.size !== delta.executedFiles.length ||
       runIds.size !== ids.length || runIds.size === 0) return null;
   return {
     fromSha: delta.fromSha, fromTree: delta.fromTree, commits, mergeParents, reusedMap,
-    executedFiles, invalidatedFiles: new Set(delta.invalidatedFiles), rounds: delta.rounds, runIds,
+    executedFiles, executedKeys: parsedExec.executedKeys,
+    invalidatedFiles: new Set(delta.invalidatedFiles), rounds: delta.rounds, runIds,
   };
-}
-
-function plannedFileOf(entry) {
-  return typeof entry === 'string' ? entry : (typeof entry?.file === 'string' ? entry.file : null);
-}
-
-function deltaCoverageProblems(parsed, planned, plannedInvocations = []) {
-  const problems = [];
-  const plannedCounts = new Map();
-  const entries = listOf(plannedInvocations).length > 0 ?
-    listOf(plannedInvocations) : listOf(planned);
-  for (const entry of entries) {
-    const file = plannedFileOf(entry);
-    if (file) plannedCounts.set(file, (plannedCounts.get(file) ?? 0) + 1);
-  }
-  for (const file of parsed.reusedMap.keys()) {
-    if (parsed.executedFiles.has(file)) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_OVERLAP + file));
-    }
-    if (parsed.invalidatedFiles.has(file)) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_INVALIDATED_REUSED + file));
-    }
-    if ((plannedCounts.get(file) ?? 0) > 1) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_AMBIGUOUS_REUSE + file));
-    }
-  }
-  const plannedSet = new Set(plannedCounts.keys());
-  const covered = new Set([...parsed.reusedMap.keys(), ...parsed.executedFiles]);
-  for (const file of plannedSet) {
-    if (!covered.has(file)) problems.push(refusal(CONTINUATION_DETAIL.DELTA_PLAN_MISMATCH + file));
-  }
-  for (const file of covered) {
-    if (!plannedSet.has(file)) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_PLAN_MISMATCH + file));
-    }
-  }
-  return problems;
 }
 
 function isCleanPriorCheckout(run, allowedCommits) {
@@ -412,13 +390,13 @@ function matchesPriorCheckout(run, sha, tree) {
   return checkout?.head === sha && checkout?.tree === tree && checkout?.clean === true;
 }
 
-function priorResultsBefore(priorRuns, entry, targetIndex, file) {
+function priorResultsBefore(priorRuns, entry, targetIndex, key) {
   const earlier = [];
   for (let index = 0; index < targetIndex; index += 1) {
     const run = priorRuns[index];
     if (!matchesPriorCheckout(run, entry.fromSha, entry.fromTree)) continue;
     for (const result of settledResultsOf(run)) {
-      if (result?.file === file) earlier.push(result);
+      if (resultSemanticIdentity(result, run).invocationId === key) earlier.push(result);
     }
   }
   return earlier;
@@ -448,19 +426,6 @@ function priorDeltaCommandRunIds(commands, currentRunIds) {
     .filter((id) => !currentRunIds.has(id)));
 }
 
-function latestResultsWithIndex(runs, predicate) {
-  const latest = new Map();
-  for (let index = 0; index < runs.length; index += 1) {
-    const run = runs[index];
-    if (!predicate(run)) continue;
-    if (run?.complete !== true) {
-      listOf(run?.planned).forEach((file) => latest.set(file, {result: CUT_SHORT, index}));
-    }
-    for (const result of settledResultsOf(run)) latest.set(result?.file, {result, index});
-  }
-  return latest;
-}
-
 // Cross-commit failure clearance is forbidden on merge compositions and only valid on a
 // linear delta-continuation run that strictly follows a non-fromSha ancestor's failure.
 function canCrossCommitClear({parsed, reusedEntry, reusedIndex, failingSha, failingIndex,
@@ -469,9 +434,9 @@ function canCrossCommitClear({parsed, reusedEntry, reusedIndex, failingSha, fail
   return failingSha !== parsed.fromSha && failingIndex < reusedIndex;
 }
 
-function otherCommitsBlockReuse({parsed, file, entry, runIndex, latestByCommit, priorDeltaRunIds}) {
+function otherCommitsBlockReuse({parsed, key, entry, runIndex, latestByCommit, priorDeltaRunIds}) {
   for (const [commit, commitLatest] of latestByCommit) {
-    const other = commit === entry.fromSha ? null : commitLatest.get(file);
+    const other = commit === entry.fromSha ? null : commitLatest.get(key);
     if (!other || isPassingResult(other.result)) continue;
     if (!canCrossCommitClear({
       parsed, reusedEntry: entry, reusedIndex: runIndex,
@@ -483,33 +448,43 @@ function otherCommitsBlockReuse({parsed, file, entry, runIndex, latestByCommit, 
 
 function verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits, priorDeltaRunIds) {
   const {problems, priorById, priorIndexById} = indexPriorRuns(priorRuns, allowedCommits);
-  const reusedByFile = new Map();
+  const reusedByKey = new Map();
   const latestByCommit = new Map([...allowedCommits.keys()].map((commit) => [commit,
-    latestResultsWithIndex(priorRuns,
-      (run) => run?.checkout?.head === commit && run?.checkout?.clean === true)]));
-  for (const [file, entry] of parsed.reusedMap) {
+    latestSemanticResultsWithIndex(priorRuns,
+      (run) => run?.checkout?.head === commit && run?.checkout?.clean === true,
+      settledResultsOf, CUT_SHORT)]));
+  const observedByFile = observedSemanticKeysByFile(
+    priorRuns, (run) => isCleanPriorCheckout(run, allowedCommits), settledResultsOf,
+  );
+  for (const [key, entry] of parsed.reusedMap) {
+    const label = formatInvocationLabel(entry.identity);
+    if (!entry.hasExplicitInvocation && (observedByFile.get(entry.file)?.size ?? 0) > 1) {
+      problems.push(refusal(CONTINUATION_DETAIL.DELTA_AMBIGUOUS_REUSE + entry.file));
+      continue;
+    }
     const run = priorById.get(entry.runId);
     const runIndex = priorIndexById.get(entry.runId);
     const matchesInRun = matchesPriorCheckout(run, entry.fromSha, entry.fromTree) ?
-      settledResultsOf(run).filter((result) => result?.file === file) : [];
+      settledResultsOf(run).filter((result) =>
+        resultSemanticIdentity(result, run).invocationId === key) : [];
     if (matchesInRun.length > 1) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_AMBIGUOUS_REUSE + file));
+      problems.push(refusal(CONTINUATION_DETAIL.DELTA_AMBIGUOUS_REUSE + label));
       continue;
     }
     const inRun = matchesInRun[0] ?? null;
-    const latest = latestByCommit.get(entry.fromSha)?.get(file)?.result;
+    const latest = latestByCommit.get(entry.fromSha)?.get(key)?.result;
     if (!isPassingResult(inRun) || !isPassingResult(latest) || otherCommitsBlockReuse({
-      parsed, file, entry, runIndex, latestByCommit, priorDeltaRunIds,
+      parsed, key, entry, runIndex, latestByCommit, priorDeltaRunIds,
     })) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_REUSE_UNPROVEN + file));
+      problems.push(refusal(CONTINUATION_DETAIL.DELTA_REUSE_UNPROVEN + label));
       continue;
     }
-    reusedByFile.set(file, {
-      entry, run, earlier: priorResultsBefore(priorRuns, entry, runIndex, file),
-      result: inRun, runIndex,
+    reusedByKey.set(key, {
+      key, identity: entry.identity, entry, run,
+      earlier: priorResultsBefore(priorRuns, entry, runIndex, key), result: inRun, runIndex,
     });
   }
-  return {problems, reusedByFile};
+  return {problems, reusedByKey};
 }
 
 function deltaAutomaticRunIds(rounds, {countFirstRound}) {
@@ -519,59 +494,21 @@ function deltaAutomaticRunIds(rounds, {countFirstRound}) {
     .flatMap((round) => round.runs));
 }
 
-function failedAttemptCount(result) {
-  const attempts = listOf(result?.attempts);
-  return attempts.length > 0 ? attempts.filter((attempt) => attempt?.ok !== true).length :
-    (result?.ok === true ? 0 : 1);
-}
-
-function recordFileCounts(state, {file, commit, count, failed, isPriorDelta}) {
-  state.totalAttempts.set(file, (state.totalAttempts.get(file) ?? 0) + count);
-  state.inRunRetries.set(file, (state.inRunRetries.get(file) ?? 0) + (count - 1));
-  const prevFailed = state.failedAttempts.get(file) ?? 0;
-  if (isPriorDelta && prevFailed > 0) {
-    state.crossCommitRetries.set(file, (state.crossCommitRetries.get(file) ?? 0) + 1);
-  }
-  state.failedAttempts.set(file, prevFailed + failed);
-  const byCommit = state.attemptsByCommit.get(file) ?? new Map();
-  byCommit.set(commit, (byCommit.get(commit) ?? 0) + count);
-  state.attemptsByCommit.set(file, byCommit);
-}
-
 function priorAttemptCounts(runs, inSubject, {priorDeltaRunIds = new Set()} = {}) {
-  const state = {
-    totalAttempts: new Map(), inRunRetries: new Map(), failedAttempts: new Map(),
-    crossCommitRetries: new Map(), attemptsByCommit: new Map(),
-  };
-  for (const run of runs.filter(inSubject)) {
-    const commit = run?.checkout?.head ?? '';
-    const isPriorDelta = priorDeltaRunIds.has(run?.runId);
-    for (const result of settledResultsOf(run)) {
-      recordFileCounts(state, {
-        file: result?.file, commit, count: Math.max(listOf(result?.attempts).length, 1),
-        failed: failedAttemptCount(result), isPriorDelta,
-      });
-    }
-  }
-  return state;
+  return priorSemanticAttemptCounts(runs, inSubject, {priorDeltaRunIds, settledResultsOf});
 }
 
-function sameCommitReruns(attemptsByCommit, file) {
-  let reruns = 0;
-  for (const attempts of (attemptsByCommit?.get(file) ?? new Map()).values()) {
-    reruns += Math.max(0, attempts - 1);
-  }
-  return reruns;
+function priorAutomaticReruns(counts, key) {
+  return priorSemanticAutomaticReruns(counts, key);
 }
 
-// Automatic re-runs already spent before current candidate: in-run retries, same-commit
-// retries (including [F]->[P]), repeated failures, and prior cross-commit delta retries.
-function priorAutomaticReruns(counts, file) {
-  return Math.max(
-    counts.inRunRetries.get(file) ?? 0, sameCommitReruns(counts.attemptsByCommit, file),
-    Math.max(0, (counts.failedAttempts.get(file) ?? 0) - 1),
-    counts.crossCommitRetries?.get(file) ?? 0,
-  );
+function semCountsOf(byId) {
+  const out = new Map();
+  for (const {identity, count} of byId.values()) {
+    const key = semanticInvocationIdentity(identity).invocationId;
+    out.set(key, (out.get(key) ?? 0) + count);
+  }
+  return out;
 }
 
 function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject,
@@ -586,25 +523,30 @@ function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSu
     runs: deltaRuns, inSubject, settledResultsOf, sha,
     automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: false}),
   });
-  const checkedFiles = new Set();
+  const checkedKeys = new Set();
   for (const [id, {identity, count: deltaAuto}] of deltaSpentUnchanged) {
+    const semKey = semanticInvocationIdentity(identity).invocationId;
     const {file} = identity;
     if (!parsed.executedFiles.has(file)) continue;
-    checkedFiles.add(file);
+    checkedKeys.add(semKey);
     const effective = parsed.invalidatedFiles.has(file) ?
       (deltaSpentChanged.get(id)?.count ?? 0) :
-      (deltaAuto > 0 ? priorAutomaticReruns(counts, file) + deltaAuto :
-        (counts.inRunRetries.get(file) ?? 0));
+      (deltaAuto > 0 ? priorAutomaticReruns(counts, semKey) + deltaAuto :
+        (counts.inRunRetries.get(semKey) ?? 0));
     if (effective > AUTOMATIC_RERUNS_PER_FILE) {
       problems.push(
         refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + formatInvocationLabel(identity)),
       );
     }
   }
-  for (const file of parsed.executedFiles) {
-    const priorInRun = counts.inRunRetries.get(file) ?? 0;
-    if (!checkedFiles.has(file) && priorInRun > AUTOMATIC_RERUNS_PER_FILE) {
-      problems.push(refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + file));
+  for (const [semKey, priorInRun] of counts.inRunRetries) {
+    const identity = counts.identities.get(semKey);
+    const isExecuted = parsed.executedKeys !== null ?
+      parsed.executedKeys.has(semKey) : parsed.executedFiles.has(identity?.file);
+    if (isExecuted && !checkedKeys.has(semKey) && priorInRun > AUTOMATIC_RERUNS_PER_FILE) {
+      problems.push(
+        refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + formatInvocationLabel(identity)),
+      );
     }
   }
   return problems;
@@ -612,7 +554,7 @@ function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSu
 
 const allowedDeltaCommits = (delta) => consistentDeltaCommits(delta) ?? new Map();
 
-function deltaSpentBudget(report, failed, inSubject) {
+function deltaSpentBudget(report, failed, inSubject, {sha = null, failedInvocations = null} = {}) {
   const delta = report?.deltaContinuation;
   if (!delta || typeof delta !== 'object') return [];
   const invalidated = new Set(listOf(delta.invalidatedFiles));
@@ -624,23 +566,45 @@ function deltaSpentBudget(report, failed, inSubject) {
   const allowedCommits = allowedDeltaCommits(delta);
   const counts = priorAttemptCounts(priorRuns, (run) => isCleanPriorCheckout(run, allowedCommits),
     {priorDeltaRunIds: priorDeltaCommandRunIds(report.commands, deltaIds)});
-  const deltaSpentUnchanged = automaticReruns(deltaRuns,
-    {inSubject, automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true})});
-  const deltaSpentChanged = automaticReruns(deltaRuns,
-    {inSubject, automatic: deltaAutomaticRunIds(rounds, {countFirstRound: false})});
+  const deltaSpentUnchanged = automaticRerunsByInvocation({
+    runs: deltaRuns, inSubject, settledResultsOf, sha,
+    automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true}),
+  });
+  const deltaSpentChanged = automaticRerunsByInvocation({
+    runs: deltaRuns, inSubject, settledResultsOf, sha,
+    automatic: deltaAutomaticRunIds(rounds, {countFirstRound: false}),
+  });
   const followUpIds = new Set(rounds.slice(1).flatMap((round) => listOf(round?.runs)));
   const failedInFollowUp = new Set(deltaRuns
     .filter((run) => followUpIds.has(run?.runId) && inSubject(run))
-    .flatMap((run) => settledResultsOf(run).map((result) => result?.file)));
-  return failed.filter((file) => failedInFollowUp.has(file) ||
-    (invalidated.has(file) ? (deltaSpentChanged.get(file) ?? 0) :
-      priorAutomaticReruns(counts, file) + (deltaSpentUnchanged.get(file) ?? 0)) >=
-    AUTOMATIC_RERUNS_PER_FILE);
+    .flatMap((run) => settledResultsOf(run)
+      .map((result) => resultSemanticIdentity(result, run).invocationId)));
+  const unchangedBySem = semCountsOf(deltaSpentUnchanged);
+  const changedBySem = semCountsOf(deltaSpentChanged);
+  const targets = Array.isArray(failedInvocations) && failedInvocations.length > 0 ?
+    failedInvocations.map(semanticInvocationIdentity) :
+    failed.map(defaultSemanticInvocation);
+  return [...new Set(targets
+    .filter((id) => {
+      const key = id.invocationId;
+      const spent = invalidated.has(id.file) ?
+        (changedBySem.get(key) ?? 0) :
+        priorAutomaticReruns(counts, key) + (unchangedBySem.get(key) ?? 0);
+      return failedInFollowUp.has(key) || spent >= AUTOMATIC_RERUNS_PER_FILE;
+    })
+    .map((id) => id.file))].sort();
 }
 
-function isFileClearedForPriorRun(file, run, index, parsed, reusedByFile, priorDeltaRunIds) {
-  if (parsed.executedFiles.has(file)) return true;
-  const reused = reusedByFile.get(file);
+function isInvocationClearedForPriorRun({
+  key, identity, run, index, parsed, reusedByKey, settledDeltaKeys, priorDeltaRunIds,
+}) {
+  if (parsed.invalidatedFiles.has(identity.file) && parsed.executedFiles.has(identity.file)) {
+    return true;
+  }
+  const executedMatch = parsed.executedKeys !== null ?
+    parsed.executedKeys.has(key) : parsed.executedFiles.has(identity.file);
+  if (settledDeltaKeys.has(key) && executedMatch) return true;
+  const reused = reusedByKey.get(key);
   if (!reused) return false;
   if (matchesPriorCheckout(run, reused.entry.fromSha, reused.entry.fromTree)) {
     return reused.runIndex > index;
@@ -651,26 +615,48 @@ function isFileClearedForPriorRun(file, run, index, parsed, reusedByFile, priorD
   });
 }
 
-function isClearedPriorRun(run, index, parsed, reusedByFile, priorDeltaRunIds) {
-  return runFailed(run) && explainedFailure(run) && redFilesOf(run).every((file) =>
-    isFileClearedForPriorRun(file, run, index, parsed, reusedByFile, priorDeltaRunIds));
+function isClearedPriorRun({
+  run, index, parsed, reusedByKey, settledDeltaKeys, priorDeltaRunIds,
+}) {
+  const red = redSemanticInvocationsOfRun(run, settledResultsOf);
+  if (!runFailed(run) || (run?.complete === true && red.size === 0)) return false;
+  return [...red.entries()].every(([key, identity]) => isInvocationClearedForPriorRun({
+    key, identity, run, index, parsed, reusedByKey, settledDeltaKeys, priorDeltaRunIds,
+  }));
+}
+
+function settledKeysIn(runs, predicate) {
+  const keys = new Set();
+  for (const run of runs) {
+    if (!predicate(run)) continue;
+    for (const result of settledResultsOf(run)) {
+      keys.add(resultSemanticIdentity(result, run).invocationId);
+    }
+  }
+  return keys;
 }
 
 function deltaForgivenRunIds({
-  priorRuns, deltaRuns, parsed, reusedByFile, inSubject, isAllowedPrior, priorDeltaRunIds,
+  priorRuns, deltaRuns, parsed, reusedByKey, inSubject, isAllowedPrior, priorDeltaRunIds,
 }) {
   const deciding = new Set(listOf(parsed.rounds.at(-1)?.runs));
+  const settledDeltaKeys = settledKeysIn(deltaRuns, inSubject);
+  const decidingDeltaKeys = settledKeysIn(
+    deltaRuns, (run) => inSubject(run) && deciding.has(run?.runId),
+  );
   const forgiven = new Set();
   for (let index = 0; index < priorRuns.length; index += 1) {
     const run = priorRuns[index];
-    if (isAllowedPrior(run) &&
-        isClearedPriorRun(run, index, parsed, reusedByFile, priorDeltaRunIds)) {
-      forgiven.add(run.runId);
-    }
+    if (isAllowedPrior(run) && isClearedPriorRun({
+      run, index, parsed, reusedByKey, settledDeltaKeys, priorDeltaRunIds,
+    })) forgiven.add(run.runId);
   }
   for (const run of deltaRuns) {
-    if (inSubject(run) && !deciding.has(run?.runId) && runFailed(run) && explainedFailure(run) &&
-        redFilesOf(run).every((file) => parsed.executedFiles.has(file))) {
+    if (!inSubject(run) || deciding.has(run?.runId) || !runFailed(run)) continue;
+    const red = redSemanticInvocationsOfRun(run, settledResultsOf);
+    if (run?.complete === true && red.size === 0) continue;
+    if ([...red.keys()].every((key) => decidingDeltaKeys.has(key) &&
+        (parsed.executedKeys === null || parsed.executedKeys.has(key)))) {
       forgiven.add(run.runId);
     }
   }
@@ -691,19 +677,31 @@ function deltaContinuationOf(report, {sha, inSubject, allowDelta}) {
   const deltaRuns = listOf(report.runs).filter((run) => parsed.runIds.has(run?.runId));
   const priorDeltaRunIds = priorDeltaCommandRunIds(report.commands, parsed.runIds);
   const verifiedReuse = verifyDeltaReusedFiles(parsed, priorRuns, parsed.commits, priorDeltaRunIds);
+  const observedByFile = mergeObservedSemanticMaps(
+    observedSemanticKeysByFile(
+      priorRuns, isAllowedPrior, settledResultsOf, {excludeFiles: parsed.invalidatedFiles},
+    ),
+    observedSemanticKeysByFile(deltaRuns, inSubject, settledResultsOf),
+  );
   const problems = [
-    ...deltaCoverageProblems(parsed, report.planned, report.plannedInvocations),
+    ...deltaCoverageSemanticProblems({
+      parsed, planned: report.planned, plannedInvocations: report.plannedInvocations,
+      observedByFile, refusal, detail: CONTINUATION_DETAIL,
+    }),
     ...verifiedReuse.problems,
     ...deltaRuns.filter((run) => !inSubject(run))
       .map((run) => refusal(CONTINUATION_DETAIL.DELTA_EXEC_CHECKOUT + String(run?.runId))),
-    ...runProblems(deltaRuns, parsed.executedFiles, inSubject),
+    ...deltaRunSemanticProblems({
+      deltaRuns, parsed, inSubject, settledResultsOf, cutShortMarker: CUT_SHORT,
+      refusal, detail: CONTINUATION_DETAIL,
+    }),
     ...deltaBudgetProblems({
       priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject, priorDeltaRunIds, sha,
     }),
   ];
   if (problems.length > 0) return {...NO_CONTINUATION, problems, runIds: parsed.runIds};
   const forgivenRuns = deltaForgivenRunIds({
-    priorRuns, deltaRuns, parsed, reusedByFile: verifiedReuse.reusedByFile,
+    priorRuns, deltaRuns, parsed, reusedByKey: verifiedReuse.reusedByKey,
     inSubject, isAllowedPrior, priorDeltaRunIds,
   });
   return {
@@ -711,7 +709,7 @@ function deltaContinuationOf(report, {sha, inSubject, allowDelta}) {
     forgivenCommands: settledCommandSet(report.commands,
       {runs: report.runs, forgivenRuns, inSubject: (run) => inSubject(run) || isAllowedPrior(run)}),
     allowedPriorRuns: new Set(priorRuns.filter(isAllowedPrior).map((run) => run.runId)),
-    reusedByFile: verifiedReuse.reusedByFile, invalidatedFiles: parsed.invalidatedFiles,
+    reusedByKey: verifiedReuse.reusedByKey, invalidatedFiles: parsed.invalidatedFiles,
   };
 }
 
@@ -774,7 +772,8 @@ function deltaContinuationPlan(report, {sha, inSubject, allowDelta, root, outsta
   if (owed.obligations.length > 0) return refuse(CONTINUATION_REFUSAL.OBLIGATION_OUTSTANDING);
   const files = outstanding(report, {sha});
   if (files.files.length === 0) return refuse(CONTINUATION_REFUSAL.COMPLETE);
-  const spent = deltaSpentBudget(report, files.failed, inSubject);
+  const spent = deltaSpentBudget(report, files.failed, inSubject,
+    {sha, failedInvocations: files.failedInvocations});
   const blocked = nonRetryableFailedFiles(report.runs, files.failed, {root, runFilter: inAnyValid});
   return {
     outcome: files.failed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ||

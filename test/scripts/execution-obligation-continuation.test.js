@@ -22,13 +22,20 @@ import {gitProcessEnvironment} from '../../scripts/checks/git-process-environmen
 import {CORPUS_FULL_PROOF, validatedExecution} from '../../scripts/proof-authority.js';
 import {
   EXECUTION_SECTIONS_ENV, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, SECTION_KIND,
-  appendExecutionSection, buildExecutionReport, executionReportProblems, readExecutionRuns,
-  RETRY_POLICY,
+  appendExecutionSection, buildExecutionReport, continuationPlan, executionReportProblems,
+  readExecutionRuns, RETRY_POLICY,
 } from '../../scripts/test-execution-report.js';
+import {buildInvocationIdentity} from '../../scripts/test-execution-invocation-plan.js';
+import {
+  deltaContinuedReportInput, evaluateCandidateDelta,
+} from '../../scripts/test-execution-delta.js';
 import {
   coneEvidenceDirectory, describeEnvelope, invalidateRetainedUnits, retentionDirectory,
   validateRerunRequest, withRerunRequest,
 } from '../../scripts/test-execution-retention.js';
+import {buildManifest as buildPrimaryManifest}
+  from '../../scripts/checks/test-primary-classification.js';
+import {SENTINEL_REGISTRY, SENTINEL_TEST} from './sentinel-impact-registry-fixture.js';
 import {
   FIRST_FAILURE, REPORT_FILE_A, REPORT_FILE_B, REPORT_FILE_C, failedResult, passingResult,
   redExecutionReport,
@@ -1293,4 +1300,200 @@ test('D3: same-commit [F]->[P] retry on C1 consumes automatic budget and blocks 
       sha: sha2, tree: tree2, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowDelta: true,
     });
   assert.deepEqual(explicit.problems, []);
+});
+
+test('Finding 2: interrupted seed never disappears across delta planning, reuse, validation, ' +
+  'continuationPlan, and independent per-seed retry budgets', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'delta-seed-preservation-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const git = (...args) => execGit(args, {
+    cwd: root, encoding: UTF8, env: gitProcessEnvironment(),
+  }).trim();
+  const write = (rel, body) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), {recursive: true});
+    fs.writeFileSync(abs, body, UTF8);
+  };
+  const fileA = 'test/query/a.test.js';
+  const fileB = 'test/raft/b.test.js';
+  const seal = {
+    schemaVersion: 1, importGraphSchemaVersion: 1,
+    sourceDigest: '1'.repeat(64), producerInputDigest: '2'.repeat(64),
+    resolverStateDigest: '3'.repeat(64), snapshotDigest: '4'.repeat(64),
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  write('.gitignore', 'test-output/\n.tap/\n');
+  write('package.json', JSON.stringify({type: 'module', scripts: {'test:all': 'true'}}));
+  write('src/query/a.js', 'export const a = 1;\n');
+  write('src/raft/b.js', 'export const b = 1;\n');
+  write('src/sentinel/a.js', 'export const sa = 1;\n');
+  write('src/sentinel/b.js', 'export const sb = 1;\n');
+  write(SENTINEL_TEST, '// sentinel\n');
+  const spineTest = 'test/utils/spine.test.js';
+  write(spineTest, '// spine\n');
+  write(fileA, 'import "../../src/query/a.js";\n');
+  write(fileB, 'import "../../src/raft/b.js";\n');
+  write('test/shards/subsystem-classes.json', JSON.stringify({
+    schemaVersion: 1, observations: {},
+    classes: {
+      [fileA]: 'query-sql', [fileB]: 'storage-raft',
+      [spineTest]: 'runtime-primitives', [SENTINEL_TEST]: 'test-infrastructure',
+    },
+  }));
+  write('test/shards/convergence-probes.txt', '\n');
+  write('test/shards/primary-classes.json', `${JSON.stringify(buildPrimaryManifest(root))}\n`);
+  write('test/shards/safety-spine.json', JSON.stringify({tests: [spineTest]}));
+  write('test/shards/impact-contracts.json', `${JSON.stringify(SENTINEL_REGISTRY)}\n`);
+  write('test/manifests/developer-smoke-proof-manifest.json', JSON.stringify({
+    commands: [{id: 'smoke', executable: 'npx', argv: ['tap', fileA]}],
+  }));
+  write('test/shards/impact-graph-seal.json', JSON.stringify(seal));
+  write(IMPORT_GRAPH_PATH, JSON.stringify({
+    ...seal, importers: {'src/query/a.js': [fileA], 'src/raft/b.js': [fileB]},
+  }));
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const sha1 = git('rev-parse', 'HEAD');
+  const tree1 = git('rev-parse', 'HEAD^{tree}');
+  write('src/raft/b.js', 'export const b = 2;\n');
+  git('add', '-A');
+  git('commit', '-qm', 'change b');
+  const sha2 = git('rev-parse', 'HEAD');
+  const tree2 = git('rev-parse', 'HEAD^{tree}');
+
+  const seedRun = (runId, head, tree, seed, complete, passed, attempts) => ({
+    runId, checkout: {head, tree, clean: true}, complete,
+    exitStatus: complete ? (passed ? 0 : 1) : null,
+    argv: [`--seed=${seed}`, fileA], planned: [fileA],
+    ...(complete ? {
+      results: passed === null ? [] : [{
+        ...(passed ? passingResult(fileA) : failedResult(fileA)),
+        ...(attempts ? {attempts} : {}),
+        invocation: buildInvocationIdentity({candidateSha: head, file: fileA, seed}),
+      }],
+    } : {settled: []}),
+  });
+  const bRun = (runId, head, tree) => ({
+    runId, checkout: {head, tree, clean: true}, complete: true, exitStatus: 0,
+    argv: [fileB], planned: [fileB],
+    results: [{
+      ...passingResult(fileB),
+      invocation: buildInvocationIdentity({candidateSha: head, file: fileB}),
+    }],
+  });
+  const makePriorReport = (r1Complete, seed2Attempts) => buildExecutionReport({
+    candidate: {sha: sha1, tree: tree1, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'seed-preserve'},
+    commands: [
+      {label: 'cone', argv: ['node'], exitStatus: 1, obligation: 'test-execution',
+        runs: ['r1', 'r2', 'r3']},
+    ],
+    planned: [fileA, fileA, fileB],
+    runs: [
+      seedRun('r1', sha1, tree1, 1, r1Complete, null),
+      seedRun('r2', sha1, tree1, 2, true, true, seed2Attempts),
+      bRun('r3', sha1, tree1),
+    ],
+  });
+
+  // 1. Planning: interrupted seed=1 (AND omitted-in-completed-run seed=1) stays required
+  //    even when seed=2 passes on the same unchanged file.
+  for (const r1Complete of [false, true]) {
+    const prior = makePriorReport(r1Complete);
+    const verdict = evaluateCandidateDelta({
+      root, priorReport: prior, priorSha: sha1, priorTree: tree1, toSha: sha2,
+      planned: [fileA, fileB], continuationOwners: [],
+    });
+    assert.equal(verdict.outcome, 'continue',
+      `expected continue for r1Complete=${r1Complete}: ${JSON.stringify(verdict)}`);
+    assert.deepEqual(verdict.files, [fileA, fileB]);
+    assert.deepEqual(verdict.failed, [fileA]);
+    assert.equal(verdict.reusedFiles.length, 1);
+    assert.equal(verdict.reusedFiles[0].file, fileA);
+    assert.equal(verdict.reusedFiles[0].invocation?.seed, '2');
+    assert.deepEqual(
+      verdict.executedInvocations.map((i) => ({file: i.file, seed: i.seed})),
+      [{file: fileA, seed: '1'}, {file: fileB, seed: null}],
+    );
+  }
+
+  // 2. Admission: valid recovery executes seed=1 + B and reuses seed=2 (planned=3, executed=3).
+  const priorInterrupted = makePriorReport(false, [
+    {attempt: 1, ok: false, assertions: 0, status: null, signal: 'SIGTERM',
+      failureClass: 'infra_interruption', reasons: ['worker interrupted before verdict']},
+    {attempt: 2, ok: true, assertions: 4, status: 0, reasons: []},
+  ]);
+  const plannedDelta = evaluateCandidateDelta({
+    root, priorReport: priorInterrupted, priorSha: sha1, priorTree: tree1, toSha: sha2,
+    planned: [fileA, fileA, fileB], continuationOwners: [],
+  });
+  // Seed 2 spent an in-run retry, but seed 1 has independent retry budget -> still 'continue'.
+  assert.equal(plannedDelta.outcome, 'continue');
+  assert.deepEqual(plannedDelta.spent, []);
+
+  const deltaContinued = {
+    report: priorInterrupted, round: {trigger: 'automatic'},
+    fromSha: sha1, fromTree: tree1, of: 'd'.repeat(64),
+    changedPaths: plannedDelta.changedPaths, invalidatedFiles: plannedDelta.invalidatedFiles,
+    reusedFiles: plannedDelta.reusedFiles, executedFiles: plannedDelta.files,
+    executedInvocations: plannedDelta.executedInvocations,
+    planned: [fileA, fileA, fileB],
+  };
+  const composedInput = deltaContinuedReportInput({
+    candidate: {sha: sha2, tree: tree2, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'seed-preserve'},
+    commands: [{label: 'cone', argv: ['node'], exitStatus: 0, obligation: 'test-execution',
+      runs: ['d1', 'd2']}],
+    planned: [fileA, fileB],
+    runs: [seedRun('d1', sha2, tree2, 1, true, true), bRun('d2', sha2, tree2)],
+  }, deltaContinued, sha2);
+  const validReport = buildExecutionReport(composedInput);
+  const opts = {
+    sha: sha2, tree: tree2, allowDelta: true, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  };
+  const okCheck = executionReportProblems(validReport, opts);
+  assert.deepEqual(okCheck.problems, []);
+  assert.equal(okCheck.summary.planned, 3);
+  assert.equal(okCheck.summary.executed, 3);
+
+  // 3. Adversarial: dropping interrupted seed=1, executing wrong seed=2, or untyped reuse fail.
+  const droppedSeed1 = structuredClone(validReport);
+  droppedSeed1.runs = droppedSeed1.runs.filter((r) => r.runId !== 'd1');
+  droppedSeed1.deltaContinuation.executedFiles = [fileB];
+  droppedSeed1.deltaContinuation.executedInvocations = [
+    {file: fileB, stage: 'test', purpose: 'verification', seed: null, repetition: 1,
+      parameters: []},
+  ];
+  droppedSeed1.deltaContinuation.rounds = [{trigger: 'automatic', runs: ['d2']}];
+  const droppedCheck = executionReportProblems(droppedSeed1, opts);
+  assert.ok(droppedCheck.problems.some((p) => p.detail.includes('seed=1')),
+    `dropped interrupted seed=1 must be rejected: ${JSON.stringify(droppedCheck.problems)}`);
+
+  const wrongSeed = structuredClone(validReport);
+  wrongSeed.runs = wrongSeed.runs.map((r) =>
+    (r.runId === 'd1' ? seedRun('d1', sha2, tree2, 2, true, true) : r));
+  const wrongSeedCheck = executionReportProblems(wrongSeed, opts);
+  assert.ok(wrongSeedCheck.problems.length > 0,
+    'executing seed=2 instead of interrupted seed=1 must be refused');
+
+  const untypedReuse = structuredClone(validReport);
+  delete untypedReuse.deltaContinuation.reusedFiles[0].invocation;
+  const untypedCheck = executionReportProblems(untypedReuse, opts);
+  assert.ok(untypedCheck.problems.some((p) => p.detail.includes('multi-invocation')),
+    `untyped reuse on multi-seed file must be refused: ${JSON.stringify(untypedCheck.problems)}`);
+
+  // 4. In-progress delta continuationPlan: interrupted seed=1 in deltaRuns stays outstanding.
+  const inProgressDelta = structuredClone(validReport);
+  inProgressDelta.commands[1].exitStatus = 1;
+  inProgressDelta.runs = inProgressDelta.runs.map((r) =>
+    (r.runId === 'd1' ? seedRun('d1', sha2, tree2, 1, false, null) : r));
+  const resume = continuationPlan(inProgressDelta, {
+    sha: sha2, tree: tree2, planned: inProgressDelta.planned, allowDelta: true,
+  });
+  assert.equal(resume.outcome, 'continue',
+    `interrupted seed=1 in deltaRuns must stay outstanding: ${JSON.stringify(resume)}`);
+  assert.deepEqual(resume.interrupted, [fileA]);
+  assert.ok(resume.invocations.some((id) => id.file === fileA && id.seed === '1'));
 });

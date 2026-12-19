@@ -69,7 +69,7 @@ const CONTINUATION_OWNERS = Object.freeze([
   'scripts/test-execution-continuation.js', 'scripts/test-execution-retention.js',
   'scripts/test-execution-sections.js', 'scripts/test-execution-delta.js',
   'scripts/test-dispatch-gate.js', 'scripts/run-test-files.js', 'scripts/entrypoint-identity.js',
-  'scripts/test-retry-policy.js', 'scripts/test-execution-invocation-plan.js', 'scripts/predecessor-progress-retention.js', 'scripts/predecessor-progress-binding.js', 'scripts/predecessor-progress-constants.js', 'scripts/release-proof-obligations.js', 'scripts/release-tail-evidence.js',
+  'scripts/test-retry-policy.js', 'scripts/test-execution-invocation-plan.js', 'scripts/test-execution-delta-invocations.js', 'scripts/predecessor-progress-retention.js', 'scripts/predecessor-progress-binding.js', 'scripts/predecessor-progress-constants.js', 'scripts/release-proof-obligations.js', 'scripts/release-tail-evidence.js',
   'scripts/checks/push-gate-change-proof.js', 'scripts/checks/push-gate-effective-plan.js', 'scripts/checks/push-gate-corpus-worktree.js',
   'scripts/checks/proof-machinery.js', 'scripts/checks/proof-machinery-recovery.js', 'scripts/lab/placement-execution-report-relay.js',
   'scripts/lab/placement-worker.js', 'scripts/lab/placement-scheduler.js',
@@ -699,8 +699,8 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
     of: verdict.of ?? prior.retained.state.reportDigest ?? digestOf(prior.retained.text),
     changedPaths: verdict.changedPaths,
     invalidatedFiles: verdict.invalidatedFiles,
-    reusedFiles: verdict.reusedFiles,
-    executedFiles: files,
+    reusedFiles: verdict.reusedFiles, executedFiles: files,
+    ...(verdict.executedInvocations ? {executedInvocations: verdict.executedInvocations} : {}),
     planned: unit.planned,
   };
   const status = admittedStatus(reportedRun({

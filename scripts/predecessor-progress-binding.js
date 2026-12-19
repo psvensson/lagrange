@@ -99,6 +99,7 @@ const VALIDATOR_CLOSURE_PATHS = Object.freeze([
   'scripts/test-execution-retention.js',
   'scripts/test-execution-sections.js',
   'scripts/test-execution-delta.js',
+  'scripts/test-execution-delta-invocations.js',
   'scripts/test-execution-invocation-plan.js',
   'scripts/test-retry-policy.js',
   'scripts/predecessor-progress-constants.js',
