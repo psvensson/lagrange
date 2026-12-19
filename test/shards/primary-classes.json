@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2756,
+    "unit": 2757,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3144,
-  "digest": "fnv1a32-4ca1eb7c",
+  "censusSize": 3145,
+  "digest": "fnv1a32-8e005835",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2707,6 +2707,7 @@
     "test/scripts/controller-temperature.test.js": "unit",
     "test/scripts/daily-change-selection.test.js": "unit",
     "test/scripts/delta-continuation-acceptance.test.js": "unit",
+    "test/scripts/delta-invocation-identity-recovery.test.js": "unit",
     "test/scripts/dependency-policy-authority.test.js": "unit",
     "test/scripts/dependency-policy-classification.test.js": "unit",
     "test/scripts/dependency-policy-producer-binding.test.js": "unit",

@@ -666,6 +666,33 @@ export function automaticRerunsByInvocation({
   return spent;
 }
 
+function applyRunToLatestMap(run, {
+  resolvedSha, settledResultsOf, creditResult, automatic, latestById,
+}) {
+  const runSha = resolvedSha ?? run?.checkout?.head ?? null;
+  const context = extractRunInvocationContext(run);
+  const runPlanned = listOf(run?.planned)
+    .map((entry) => normalizePlannedInvocation(entry, {sha: runSha, context}))
+    .filter(Boolean);
+  if (run?.complete !== true) {
+    for (const identity of runPlanned) latestById.set(identity.invocationId, CUT_SHORT_MARKER);
+  }
+  const settledKeys = new Set();
+  for (const result of settledResultsOf(run)) {
+    const credited = creditResult(result, automatic.has(run?.runId));
+    const id = invocationIdentityOfResult(result, run, runSha).invocationId;
+    settledKeys.add(id);
+    latestById.set(id, credited);
+  }
+  if (run?.complete === true) {
+    for (const identity of runPlanned) {
+      if (!settledKeys.has(identity.invocationId)) {
+        latestById.delete(identity.invocationId);
+      }
+    }
+  }
+}
+
 export function computeOutstandingObligations({
   planned, runs, inSubject, settledResultsOf, creditResult, automatic = new Set(), sha = null,
   includeStartedRuns = true,
@@ -679,18 +706,7 @@ export function computeOutstandingObligations({
   });
   const latestById = new Map();
   for (const run of subjectRuns) {
-    const runSha = resolvedSha ?? run?.checkout?.head ?? null;
-    const context = extractRunInvocationContext(run);
-    if (run?.complete !== true) {
-      for (const entry of listOf(run?.planned)) {
-        const identity = normalizePlannedInvocation(entry, {sha: runSha, context});
-        if (identity) latestById.set(identity.invocationId, CUT_SHORT_MARKER);
-      }
-    }
-    for (const result of settledResultsOf(run)) {
-      const credited = creditResult(result, automatic.has(run?.runId));
-      latestById.set(invocationIdentityOfResult(result, run, runSha).invocationId, credited);
-    }
+    applyRunToLatestMap(run, {resolvedSha, settledResultsOf, creditResult, automatic, latestById});
   }
   const outstanding = {
     failed: [], interrupted: [], unexecuted: [], invocations: [], failedInvocations: [],

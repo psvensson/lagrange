@@ -167,11 +167,7 @@ export function reusedEntrySemanticIdentity(entry) {
   };
 }
 
-/**
- * Unique commit-independent semantic identities planned by one recorded run.
- * @param {Object} run
- * @return {Array<Object>}
- */
+/** Unique commit-independent semantic identities planned by one recorded run. */
 export function plannedSemanticInvocationsOfRun(run) {
   const context = extractRunInvocationContext(run);
   const seen = new Map();
@@ -184,12 +180,7 @@ export function plannedSemanticInvocationsOfRun(run) {
   return [...seen.values()];
 }
 
-/**
- * Commit-independent semantic identity for one settled result inside `run`.
- * @param {Object} result
- * @param {Object} run
- * @return {Object}
- */
+/** Commit-independent semantic identity for one settled result inside `run`. */
 export function resultSemanticIdentity(result, run) {
   return semanticInvocationIdentity(invocationIdentityOfResult(result, run, null));
 }
@@ -198,14 +189,7 @@ function isPassingSettledResult(result) {
   return result?.ok === true && Number(result?.assertions) > 0;
 }
 
-/**
- * All unsettled or failed semantic invocations of `run`, covering failed
- * settled results, interrupted planned entries, and planned entries omitted
- * from a completed run's results.
- * @param {Object} run
- * @param {Function} settledResultsOf
- * @return {Map<string, Object>}
- */
+/** Unsettled or failed semantic invocations of `run` (failed, interrupted, or omitted). */
 export function redSemanticInvocationsOfRun(run, settledResultsOf) {
   const settledByKey = new Map();
   for (const result of settledResultsOf(run)) {
@@ -222,16 +206,7 @@ export function redSemanticInvocationsOfRun(run, settledResultsOf) {
   return red;
 }
 
-/**
- * Latest settled or cut-short outcome per semantic invocation across `runs`.
- * Marks every planned invocation of an incomplete run AND every omitted
- * planned invocation of a completed run as `cutShortMarker`.
- * @param {Array<Object>} runs
- * @param {Function} predicate
- * @param {Function} settledResultsOf
- * @param {Object} cutShortMarker
- * @return {Map<string, {result: Object, index: number, identity: Object}>}
- */
+/** Latest settled or cut-short outcome per semantic invocation across `runs`. */
 export function latestSemanticResultsWithIndex(runs, predicate, settledResultsOf, cutShortMarker) {
   const latest = new Map();
   for (let index = 0; index < runs.length; index += 1) {
@@ -267,14 +242,7 @@ function recordObservedIdentity(byFile, identity) {
   byFile.set(identity.file, map);
 }
 
-/**
- * Distinct semantic invocation identities observed for each file across both
- * `planned` and settled results of runs matching `predicate`.
- * @param {Array<Object>} runs
- * @param {Function} predicate
- * @param {Function} settledResultsOf
- * @return {Map<string, Map<string, Object>>}
- */
+/** Distinct semantic invocation identities observed per file across matching runs. */
 export function observedSemanticKeysByFile(
   runs, predicate, settledResultsOf, {excludeFiles = null} = {},
 ) {
@@ -419,13 +387,7 @@ function multiSlotCountProblems({parsed, plannedCountsByFile, refusal, detail}) 
   return problems;
 }
 
-/**
- * Validate delta declaration coverage at both file and semantic-invocation
- * granularity, refusing untyped reuse on multi-invocation files and refusing
- * any omitted or dropped prior seed/purpose/parameter invocation.
- * @param {Object} input
- * @return {Array<Object>}
- */
+/** Validate delta declaration coverage at file and semantic-invocation granularity. */
 export function deltaCoverageSemanticProblems({
   parsed, planned, plannedInvocations, observedByFile, refusal, detail,
 }) {
@@ -566,12 +528,7 @@ function mergeDeltaExecuted(executed, continuation, merge, byInvocation) {
   }
 }
 
-/**
- * Collect per-invocation results for a delta continuation report, keeping
- * reused and executed invocations of the same file distinct by semantic key.
- * @param {Object} input
- * @return {Map<string, Object>}
- */
+/** Collect per-invocation results for a delta continuation report by semantic key. */
 export function collectDeltaInvocationResults({
   runs, sha, continuation, inSubject, settledResultsOf, laterSide, earlierSide, merge,
 }) {
@@ -716,13 +673,7 @@ export function applySemanticRunOutcomes(run, {
   }
 }
 
-/**
- * Seed prior `passed` and `seenByFile` maps from `priorDelta.reusedFiles`
- * preserving each reused entry's semantic invocation identity.
- * @param {Array<Object>} reusedFiles
- * @param {Map<string, Object>} passed
- * @param {Map<string, Map<string, Object>>} seenByFile
- */
+/** Seed prior `passed` and `seenByFile` maps from `priorDelta.reusedFiles`. */
 export function seedReusedPriorOutcomes(reusedFiles, passed, seenByFile) {
   for (const entry of listOf(reusedFiles)) {
     const resolved = reusedEntrySemanticIdentity(entry);
@@ -736,11 +687,71 @@ export function seedReusedPriorOutcomes(reusedFiles, passed, seenByFile) {
   }
 }
 
-/**
- * Sort semantic invocation obligations deterministically by file then key.
- * @param {Map<string, Object>} obligationsByKey
- * @return {Array<Object>}
- */
+function collectDeclaredDeltaObligations(priorReport, priorDelta, seenByFile, settledResultsOf) {
+  const declared = [];
+  if (!priorDelta) return declared;
+  const execInvocations = listOf(priorDelta.executedInvocations);
+  if (execInvocations.length > 0) {
+    for (const entry of execInvocations) {
+      const id = parseSemanticInvocationDescriptor(entry);
+      if (id) declared.push(id);
+    }
+    return declared;
+  }
+  const execFiles = new Set(listOf(priorDelta.executedFiles));
+  const invalidated = new Set(listOf(priorDelta.invalidatedFiles));
+  const deltaIds = new Set(listOf(priorDelta.rounds).flatMap((round) => listOf(round?.runs)));
+  for (const run of listOf(priorReport?.runs)) {
+    if (deltaIds.has(run?.runId)) continue;
+    for (const identity of redSemanticInvocationsOfRun(run, settledResultsOf).values()) {
+      if (execFiles.has(identity.file) && !invalidated.has(identity.file)) declared.push(identity);
+    }
+  }
+  for (const file of execFiles) {
+    if (typeof file === 'string' && file !== '' && !seenByFile.has(file)) {
+      declared.push(defaultSemanticInvocation(file));
+    }
+  }
+  return declared;
+}
+
+/** Preserve unlaunched prior delta or structured planned obligations as unsettled. */
+export function reconcileDeclaredPriorObligations({
+  priorReport, priorDelta, passed, failed, seenByFile, settledResultsOf,
+}) {
+  const declared = collectDeclaredDeltaObligations(
+    priorReport, priorDelta, seenByFile, settledResultsOf,
+  );
+  const structuredEntries = [
+    ...listOf(priorReport?.planned), ...listOf(priorReport?.plannedInvocations),
+  ];
+  for (const entry of structuredEntries) {
+    if (typeof entry === 'string') continue;
+    const id = parseSemanticInvocationDescriptor(entry);
+    if (id) declared.push(id);
+  }
+  for (const identity of declared) {
+    recordObservedIdentity(seenByFile, identity);
+    if (!passed.has(identity.invocationId)) failed.set(identity.invocationId, identity);
+  }
+}
+
+/** Move any reused obligations whose file was invalidated into executedInvocations. */
+export function excludeInvalidatedReused(reusedFiles, executedInvocations, invalidatedSet) {
+  const kept = [];
+  const execMap = new Map(executedInvocations.map((id) => [id.invocationId, id]));
+  for (const entry of reusedFiles) {
+    if (invalidatedSet.has(entry.file)) {
+      const resolved = reusedEntrySemanticIdentity(entry);
+      if (resolved) execMap.set(resolved.identity.invocationId, resolved.identity);
+    } else {
+      kept.push(entry);
+    }
+  }
+  return {reusedFiles: kept, executedInvocations: sortedObligations(execMap)};
+}
+
+/** Sort semantic invocation obligations deterministically by file then key. */
 export function sortedObligations(obligationsByKey) {
   return [...obligationsByKey.values()].sort((left, right) => {
     const fileCmp = left.file.localeCompare(right.file);
@@ -748,12 +759,7 @@ export function sortedObligations(obligationsByKey) {
   });
 }
 
-/**
- * Determine whether an executed file was invalidated across its prior parent
- * entries (by safety spine, digest mismatch, or diff invalidation).
- * @param {Object} input
- * @return {boolean}
- */
+/** Whether an executed file was invalidated across its prior parent entries. */
 export function isExecutedDeltaFileInvalidated({
   file, parentEntries, anyFailed, safetySpine, digestInvalidated, originResults,
 }) {
@@ -771,14 +777,7 @@ export function isExecutedDeltaFileInvalidated({
     parentEntries.some((entry) => originResults.get(entry.priorSha).invalidated.has(file));
 }
 
-/**
- * Collect prior origin SHAs, failed invocation map, and observed invocations
- * across all delta parent entries.
- * @param {Array<Object>} parentEntries
- * @param {Set<string>} plannedFiles
- * @return {{origins: Set<string>, anyFailed: Map<string, Object>,
- *   observedByFile: Map<string, Map<string, Object>>}}
- */
+/** Collect prior origin SHAs, failed invocation map, and observed invocations. */
 export function collectParentDeltaOrigins(parentEntries, plannedFiles) {
   const origins = new Set();
   const anyFailed = new Map();

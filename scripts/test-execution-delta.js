@@ -38,8 +38,9 @@ import {
 } from './test-execution-continuation.js';
 import {
   applySemanticRunOutcomes, collectParentDeltaOrigins, collectPlannedSemanticObligations,
-  isDefaultSingleInvocation, isExecutedDeltaFileInvalidated, resultSemanticIdentity,
-  seedReusedPriorOutcomes, serializeSemanticInvocation, sortedObligations,
+  excludeInvalidatedReused, isDefaultSingleInvocation, isExecutedDeltaFileInvalidated,
+  reconcileDeclaredPriorObligations, resultSemanticIdentity, seedReusedPriorOutcomes,
+  serializeSemanticInvocation, sortedObligations,
 } from './test-execution-delta-invocations.js';
 import {loadSafetySpine} from './select-change-tests.js';
 import {describeCheckout} from './test-execution-report.js';
@@ -300,6 +301,9 @@ function extractPriorOutcomes(priorReport, priorSha, priorTree) {
       settledResultsOf, creditResult: priorCreditedResult,
     });
   }
+  reconcileDeclaredPriorObligations({
+    priorReport, priorDelta, passed, failed, seenByFile, settledResultsOf,
+  });
   return {refusal: null, passed, failed, seenByFile, allowedCommits};
 }
 
@@ -452,20 +456,25 @@ function evaluateParentsDelta({root, parentEntries, runs, priorRoundIds, allowed
     importers: auth.importers, continuationOwners, git});
   if (evaluated.refusal !== null) return refuseDelta(evaluated.refusal);
   const {originResults, allChangedPaths, blobsByCommit} = evaluated;
-  const {reusedFiles, executedInvocations, digestInvalidated} = selectReusedInvocations({
+  const initial = selectReusedInvocations({
     obligationsByKey, keysByFile, parentEntries, anyFailed, safetySpine: auth.safetySpine,
     originResults, imports: auth.imports, observations: auth.manifest.observations,
     blobsByCommit, toSha,
   });
+  const initialExecutedFiles = [...new Set(initial.executedInvocations.map((id) => id.file))];
+  const invalidatedFiles = initialExecutedFiles.sort().filter((file) =>
+    isExecutedDeltaFileInvalidated({
+      file, parentEntries, anyFailed, safetySpine: auth.safetySpine,
+      digestInvalidated: initial.digestInvalidated, originResults,
+    }));
+  const invalidatedSet = new Set(invalidatedFiles);
+  const {reusedFiles, executedInvocations} = excludeInvalidatedReused(
+    initial.reusedFiles, initial.executedInvocations, invalidatedSet,
+  );
   const executedFiles = [...new Set(executedInvocations.map((id) => id.file))].sort();
   if (reusedFiles.length === 0 || executedFiles.length === 0) {
     return refuseDelta(REFUSAL.TREE_CHANGED);
   }
-  const invalidatedFiles = executedFiles.filter((file) => isExecutedDeltaFileInvalidated({
-    file, parentEntries, anyFailed, safetySpine: auth.safetySpine,
-    digestInvalidated, originResults,
-  }));
-  const invalidatedSet = new Set(invalidatedFiles);
   const unchangedFailedInvocations = [...anyFailed.values()]
     .filter((id) => plannedFiles.has(id.file) && !invalidatedSet.has(id.file));
   const unchangedFailed = [...new Set(unchangedFailedInvocations.map((id) => id.file))].sort();
@@ -579,15 +588,15 @@ function validateParentReportEntry(entry, toSha, plannedSet) {
 }
 
 export function evaluateCompositeMergeDelta({root, parentReports, toSha, planned,
-  continuationOwners, git = spawnGit}) {
+  plannedInvocations = [], continuationOwners, git = spawnGit}) {
   if (!Array.isArray(parentReports) || parentReports.length < 2) {
     return refuseDelta(REFUSAL.TREE_CHANGED);
   }
-  const plannedSet = new Set(planned);
+  const {plannedFiles} = collectPlannedSemanticObligations({planned, plannedInvocations});
   const seenShas = new Set();
   const parentEntries = [];
   for (const raw of parentReports) {
-    const validated = validateParentReportEntry(raw, toSha, plannedSet);
+    const validated = validateParentReportEntry(raw, toSha, plannedFiles);
     if (validated.refusal !== null) return refuseDelta(validated.refusal);
     if (seenShas.has(validated.entry.priorSha)) return refuseDelta(REFUSAL.TREE_CHANGED);
     seenShas.add(validated.entry.priorSha);
@@ -597,8 +606,8 @@ export function evaluateCompositeMergeDelta({root, parentReports, toSha, planned
   if (combined.refusal !== null) return refuseDelta(combined.refusal);
   const verdict = evaluateParentsDelta({
     root, parentEntries, runs: combined.runs, priorRoundIds: combined.priorRoundIds,
-    allowedCommits: combined.allowedCommits, toSha, planned, continuationOwners,
-    requireSpine: true, git,
+    allowedCommits: combined.allowedCommits, toSha, planned, plannedInvocations,
+    continuationOwners, requireSpine: true, git,
   });
   return verdict.outcome === CONTINUATION_OUTCOME.REFUSED ? verdict : {
     ...verdict, priorCommits: combined.priorCommits,
