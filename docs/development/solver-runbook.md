@@ -11,27 +11,64 @@ no policy and no second boot sequence: the load order is owned by
 generated CLI reference by
 [`solve-commands.md`](../steering/generated/solve-commands.md).
 
+## Check the checkout and assignment
+
+Identify the working tree, its HEAD and the current remote main before
+selecting a base or trusting an old handoff.
+
+```sh
+git status --short --branch --untracked-files=normal
+git rev-parse --show-toplevel HEAD
+git ls-remote --exit-code origin refs/heads/main
+git rev-parse --verify refs/remotes/origin/main
+```
+
+If the remote and local main SHAs differ, fetch with `git fetch origin main`
+and check the intended base again. If the remote is unavailable, record the last
+known SHA and limit your claim to that baseline. For a known base, compare
+`git log --oneline "$base"..HEAD` and `git diff --name-status "$base"..HEAD`
+with the intended stack. Read the local [rule-set revision](../steering/rule-set.json)
+and reconcile the relevant owners with the chosen base if their instructions
+changed. Use an isolated worktree for new work when a checkout contains other
+work. Preserve the inherited candidate and existing changes while reconciling.
+
+For a Quest, read its `quest.json`, latest entries in `log.ndjson` and the
+owning epic's `#current-work` when it has an epic. Verify the last assignment,
+writer, writable paths and expected base against the actual candidate. If
+work may overlap, use `git worktree list` and the relevant branch and worktree
+status to check, then confirm unresolved ownership with the integration
+owner before editing that interaction. For a direct change, use the
+[existing review record](../steering/workflow-guidelines/solver-quests.md#recording-and-review)
+for the same bounded scope and base. The board helps locate records.
+
+To inspect one named Quest directly without scanning unrelated Quests (latest
+assignment scope, recorded base, status, last recorded date, recorded attempt
+and review applicability, and any hold):
+
+```sh
+node scripts/solve.js board --id <quest>
+node scripts/solve.js board --id <quest> --json
+```
+
 ## Test a change and publish safely
 
-**Start with one coherent change.** Work from current main in an isolated
-worktree when other work is pending. A push proves the entire unpublished
-range. Keep independent work off a blocked branch. If the runner itself
-needs a fix, prove it against its predecessor in a small range before
-depending on it in a large one. Keep coupled changes and their tests together.
+Keep coupled changes and their tests together. A push proves the entire
+unpublished range. If the runner needs a repair, prove a small range against
+its predecessor before stacking dependent work.
 
 | Goal | Shortest useful check |
 | --- | --- |
-| Reproduce a failure | Run the exact failing file with its original inputs. Preserve the first failure. |
-| Check a repair | Run that file and the affected callers or controls together. Include the case that failed. |
-| See what a push would cover | Preview the committed range below. Check the base, file count, interaction witnesses and live obligations. |
-| Publish | After independent review and within destination authority, run [the publisher](#publish-and-git-exceptions) once. Use the [docs-only PR route](#documentation-only-publication) for eligible prose. |
+| Run named tests | `npm run test:file -- <file> [file ...]` runs explicit files. Reproduce the first failure with its original inputs, then add affected caller and control witnesses. |
+| Run change-selected tests | `npm test` runs the working-tree selection and safety spine. Use it when that broader feedback is needed. Passing file names leaves selection unchanged. |
+| Preview a gate | Use the effective plan below to inspect the clean candidate's exact range, execution route, refusals and obligations. |
+| Publish | After required independent review and within destination authority, `npm run publish` runs the exact-candidate gate and pushes if it passes. Use the [docs-only PR route](#documentation-only-publication) for eligible prose. |
 
 Use the [lab locks and thermal controls](home-lab.md#sharing-the-lab-between-agents-and-projects)
 for execution. For example, to check worker admission and its caller on an
 authorized controller, run the following under its lock. Scope the two
 settings to this small diagnostic command only. For broader checks, let
 the [lab scheduler](home-lab.md#split-a-run-over-authorized-lab-hosts)
-distribute the work. `npm test` selects by change and ignores file names.
+distribute the work.
 
 ```sh
 LAGRANGE_PLACEMENT=local LAGRANGE_RETRY_FAILED_ONCE=0 npm run test:file -- \
@@ -39,28 +76,38 @@ LAGRANGE_PLACEMENT=local LAGRANGE_RETRY_FAILED_ONCE=0 npm run test:file -- \
 ```
 
 From the clean committed candidate, preview without starting tests or pushing.
+The summary checks for nonignored untracked files as well as tracked changes.
+In the machine plan, `range.clean` reflects tracked changes outside `solve/`
+in the execution checkout.
 
 ```sh
-git status --short --branch &&
-  changes=$(git status --porcelain) && test -z "$changes" &&
+git status --short --branch --untracked-files=normal &&
+  changes=$(git status --porcelain --untracked-files=normal) &&
+  test -z "$changes" &&
   git fetch origin main &&
   base=$(git rev-parse FETCH_HEAD) &&
   git merge-base --is-ancestor "$base" HEAD &&
   git diff --stat "$base"..HEAD &&
-  LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --explain
+  LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --plan-summary
 ```
 
-Stop on a dirty candidate, divergence or a printed refusal. Read the output
-even on exit zero. If a fresh checkout reports a missing import graph, run
+Use `--plan-json` in place of `--plan-summary` for the same plan in automation.
+The effective plan includes the predecessor union and retained tests when
+required, as well as live and static obligations. `--plan-summary` attributes
+the effective selection to its driving paths, observers and obligations so you
+can inspect base, head, refusals, execution route and unexpectedly wide
+selections before scheduling. The summary lists the selected files' declared
+dataset and tool requirements. Host probing and preparation are execution steps.
+`--explain` is a quick look at the candidate-side decision before the
+predecessor union. It can print a refusal with exit zero. Both previews
+describe planned work. The publisher resolves the real remote base again and
+runs the complete gate once on the exact candidate.
+
+A dirty candidate or a non-ancestor base needs reconciliation before preview.
+If a fresh checkout reports a missing import graph, run
 `node scripts/generate-global-owner-debt-inventory.js --refresh-import-graph-only`
 under the controller lock. Check for tracked drift before repeating the
 preview. A changed seal requires investigation and review.
-
-The preview ends before the predecessor union. A proof
-machinery change can add tests or a live run from the base. Inspect an
-unexpectedly large range before spending lab time. A narrower comparison
-helps diagnosis only. Let the publisher resolve the real remote base and
-run the complete gate. Avoid paying for the same gate as a rehearsal.
 
 **If execution stalls or fails**, identify the last stage in the publisher
 log. A quiet test stage captures output per command. Check
@@ -79,15 +126,17 @@ Predecessor execution does not resume a partial union through
 `--rerun-outstanding`.
 
 Record the base, head, first failure or receipt, hosted gate result and
-remaining work. A focused pass, a push to main and release qualification
-are [separate claims](../../test/guidelines/release-gate.md#separate-acceptance-claims).
+remaining work. If the remote advanced before a push, reconcile in the
+candidate worktree, check affected review and proof again, and let the publisher
+resolve the updated range. Scope and seal refusals follow
+[When Landing Refuses](#when-landing-refuses). A focused pass, a push to main and
+release qualification are [separate claims](../../test/guidelines/release-gate.md#separate-acceptance-claims).
 
 ## Complete Quest Example
 
 First choose the [direct or Quest route](../steering/workflow-guidelines/solver-quests.md#choosing-the-unit).
-An eligible direct change records scope, applicable checks and required review
-in its existing PR/review record, then commits and publishes. It needs no Quest
-solely for independent review. The example below is for work requiring a Quest.
+Direct work uses its [existing review record](../steering/workflow-guidelines/solver-quests.md#recording-and-review)
+and the applicable publication route. The example below shows the Quest path.
 
 Prepare `solve/quests/<id>/quest.json` and a newline-delimited assignment file
 containing exact repository-relative paths or directory prefixes ending in `/`,
@@ -119,9 +168,8 @@ node scripts/solve.js note --id "$quest_id" --verification '<review and evidence
   --verifier 'subagent:<reviewer-id>' --verdict approve
 node scripts/solve.js land --id "$quest_id"  # rechecks and commits; records prepared
 npm run publish                             # within existing publication authority
-node scripts/solve.js land --id "$quest_id"  # after publication: records solved
-# Closure is not yet activated: after publication the Quest remains prepared, with its
-# publication receipt as the evidence of integration; closure follows in a separate reviewed change.
+# Closure is currently inactive. Keep the publication receipt as evidence that
+# the published content integrated. The Quest remains prepared.
 ```
 
 A repair after review requires a new attempt and affected re-review before
@@ -160,7 +208,7 @@ than silently widening acceptance or restarting unaffected review.
 | a verification entry is required | source landing lacks the required current independent approval; the note must identify reviewed content and evidence |
 | `the newest verification is a rejection` | repair and record a newer attempt first |
 | altitude-check budget exceeded | more than three attempts since the last altitude check need a recorded reassessment before landing; this is not a human-approval gate |
-| `closure from the publication receipt is not activated; the quest stays prepared until the closure rule is independently approved` | nothing to do: the Quest stays prepared, and its publication receipt is the evidence of integration |
+| `closure from the publication receipt is not activated; the quest stays prepared until the closure rule is independently approved` | The Quest stays prepared. If publication passed, retain its receipt as evidence of integration. |
 
 None of these is worked around. Each names the thing to fix.
 
@@ -283,17 +331,17 @@ bypass a required check, authorize a different execution substrate, or create
 or transfer a runtime/corpus receipt. Accompanying executable behavior or
 acceptance-predicate changes retain their own proof and publication requirements.
 
-The PR route writes no publication receipt, so `land` can never close a Quest
-from it: a Quest whose prepared candidate reaches main through a PR stays
-prepared (its later closure finds no receipt, and a merge commit GitHub creates
-is not in any gated range). Publish a Quest's prepared candidate with
-`npm run publish`. A document can have test observers. Check the selection
-even when the preview says no live run is due. Use the PR route for
-documentation changes made outside a Quest.
+Publish a Quest's prepared candidate with `npm run publish`. Its publication
+receipt is the integration evidence required by the inactive closure path.
+The PR route produces no such receipt, and a merge commit created by GitHub
+falls outside any locally gated publication range. Use the PR route for
+eligible documentation changes made outside a Quest. A document can have test
+observers. Check the selection even when the preview says no live run is due.
 
 ## Publish And Git Exceptions
 
-Normal publication is one command after Solver has landed every intended commit:
+Run the publisher once the complete intended candidate is committed, including
+any Quest commits prepared by Solver.
 
 ```sh
 npm run publish
@@ -333,14 +381,13 @@ continues to report that the tip advanced.
 
 The publisher publishes a fast-forward of origin/main only: when origin/main
 has moved, rebase or merge it into the work and publish again. A merge, or a
-rebase that leaves each prepared commit's content unchanged, keeps its Quest
-closable only while main has changed none of the candidate's content paths,
-generated outputs included: closure finds the commit by its recorded content
-identity. Otherwise the Quest must be withdrawn; a rebase that changes a
-prepared commit's content (a conflict resolution) or an amended commit is a
-different candidate: record a new attempt, take that unpublished
-commit back out of the stack so its content is a working-tree change again,
-renew the affected review and prepare it again. The nightly
+rebase that leaves each prepared commit's content unchanged, preserves evidence
+for future closure only while main has changed none of the candidate's content
+paths, including generated outputs. The inactive closure path finds the commit
+by recorded content identity. A rebase that changes a prepared commit's content
+or an amended commit is a different candidate. Record a new attempt, take that
+unpublished commit back out of the stack so its content is a working-tree
+change again, renew the affected review and prepare it again. The nightly
 formation trend is not on main; it lives on the branch `data/formation-health`
 (file `trend.ndjson`), pushed by the workflow, and the probes that read it use
 the local `origin/data/formation-health` ref (`npm run health:formation --
@@ -530,14 +577,14 @@ planning snapshot is an explicit measurement change. Its prior contents remain
 in Git history.
 
 `solve land` executes no tests. It records the approved candidate as `prepared`,
-with the identity of the committed content (each changed path with its mode and
-blob, the Quest log excluded, and one digest), and the push gate proves the
-composed range of all prepared candidates once. Closure is not yet activated:
-after publication the Quest remains `prepared`, with its publication receipt as
-the evidence of integration; closure follows in a separate reviewed change.
-Run `land` again on a prepared
-Quest after `npm run publish` succeeded. It records `solved` only when all of
-these hold, and otherwise refuses naming what is missing:
+including each changed path with its mode and blob and one content digest. The
+identity excludes the Quest log. The push gate proves the composed range of
+all prepared candidates once. The publisher's receipt establishes integration.
+The Quest remains `prepared` because closure is inactive, and a second invocation
+of `land` on that prepared record refuses.
+
+The inactive closure path would record `solved` only when all of the following
+hold.
 
 - a commit in this branch carries the Quest trailer and introduced both the exact
   `prepared` record line and exactly the recorded content, and at that commit
@@ -555,24 +602,25 @@ these hold, and otherwise refuses naming what is missing:
 - the probe measures green again, the Quest directory holds nothing its sealed
   claim does not require, and nothing else is staged.
 
-A path created and deleted within one published range (one Quest adds it, a
-later Quest in the same stack renames or deletes it) never closes either Quest:
-publish the creating Quest first.
+When one Quest creates a path and a later Quest in the stack renames or
+deletes it, publish the creating Quest first. A single range with both changes
+cannot satisfy either Quest's closure conditions.
 
-The closure commit holds only the Quest log and passes the staged commit-time
-checks. A red gate leaves its Quests prepared. The one sanctioned withdrawal of
-a prepared candidate is a new attempt on its Quest, which voids `prepared`; then
-take the commit out of the unpublished stack, or revert it. A revert without a
-new attempt leaves the Quest prepared and unable to close. Residual trust: the
-receipt is an unsigned local file below the Git common directory, written by the
-publisher only after its gate passed and the push was verified; closure trusts
-that file for "the gate ran on this range and passed" and checks everything else
-against Git objects and the remote's answer. Closure also trusts the Quest log
-text: a `prepared` record counts only with the Quest's `quest.json` and an
+A future closure commit would hold only the Quest log and pass the staged
+commit-time checks. A red gate leaves its Quests prepared. To withdraw a
+prepared candidate, record a new attempt on its Quest to void `prepared`, then
+take the commit out of the unpublished stack or revert it. A revert without a
+new attempt leaves the Quest prepared and ineligible for closure.
+
+The receipt is an unsigned local file below the Git common directory. The
+publisher writes it after the gate and push verification pass. The inactive
+closure path trusts the receipt for "the gate ran on this range and passed"
+and checks everything else against Git objects and the remote's answer. It
+also trusts the Quest log text: a `prepared` record counts only with the Quest's `quest.json` and an
 approving verification entry whose verifier is the record's `reviewedBy` and
 whose candidate digest is its content digest, but a forger who hand-writes both
-the record, with a self-computed identity, and that verification entry closes
-the Quest. The log is guarded only by review and the append-only check, not by
+the record, with a self-computed identity, and that verification entry would
+satisfy that part of the closure check. The log is guarded only by review and the append-only check, not by
 any signature. The landing lock is per worktree and
 is held only across the index, hook and commit work. Retain applicable earlier
 evidence through the existing proof owner without replacing exact-candidate
@@ -587,6 +635,52 @@ attempt its own identity, and keep every observed outcome. A combined receipt
 that hides an earlier required failure or missing invocation cannot establish
 acceptance. Record and repair any such enforcement gap through the existing
 proof/publication owner; a documentation revision does not repair that code.
+
+## Inspect and recover nightly coverage
+
+Read retained nightly coverage independently of systemd timer logs. The human
+output starts with a read-only action summary separating `verified`,
+`valid-reuse`, `missed-admission`, `unavailable-staff`, `failed-execution`,
+`delivery-failure`, and incomplete or unknown states; `--json` prints the
+structured `nightly-coverage-status/1` report unchanged.
+
+```sh
+node scripts/solve/nightly-coverage-status.js --lookback 7
+node scripts/solve/nightly-coverage-status.js --lookback 7 --json
+```
+
+Act only through the existing nightly owners, and never activate recurring
+timers without commissioning review and operator authority:
+
+- **Registry blocker** (`deferredWitnesses.registryProblems`): clear test-shard
+  metadata first via `npm run test:metadata:refresh` and `npm run audit:shards`
+  before admitting a catch-up run.
+- **Missed admission** (`missed-admission`): inspect controller and timer state
+  per [`nightly-controller-install.md`](nightly-controller-install.md). Only
+  when `windowOpen=true`, `catchUpEligible=true`, and registry problems are
+  empty, admit a single fresh run for today inside the `00:00-06:00`
+  Europe/Stockholm window with `node scripts/lab/nightly-catchup.js --json`
+  after confirming `/etc/lagrange-nightly/reviewed-main-sha` matches canonical
+  `main` ([`home-lab.md`](home-lab.md#approve-a-later-canonical-main-sha)).
+  Never backfill prior calendar dates or run catch-up after the window closes.
+- **Delivery failure** (`delivery-failure`): when execution closed and delivery
+  is retryable, retry delivery only without re-executing completed phases via
+  `scripts/solve/nightly-admission-status.js` (`retryNightlyDelivery`) or the
+  dated delivery units in
+  [`home-lab.md`](home-lab.md#commission-inspect-and-recover-a-dated-run). When
+  delivery or custody state is invalid (`retryable=false`), inspect and repair
+  custody before retrying.
+- **Execution failure or unavailable staffing** (`failed-execution`,
+  `unavailable-staff`): inspect the night's `firstFailures` and retained
+  observations under
+  `/var/lib/lagrange-local-corpus/nightly-observations/runs/<date>/`, or check
+  worker commissioning, locks (`node scripts/lab.js fleet`) and thermal
+  headroom before the next window.
+- **Incomplete or unknown**: wait for an active `in-progress` run to settle (or
+  settle an interrupted run after window close per
+  [`home-lab.md`](home-lab.md#commission-inspect-and-recover-a-dated-run)), and
+  re-read on the commissioned controller with canonical Git proof refs rather
+  than assuming green.
 
 ## Formation trend record (data branch)
 
@@ -639,7 +733,7 @@ not edited.
   shape-independently (the largest copy any parent of a removing commit still holds), so it holds for rebase,
   squash, merge commits, and main merged into the work then fast-forward published.
 - **Known limits of the workflow text test.** `test/scripts/formation-health.test.js` reads the workflow text;
-  six forms of a second push survive it: a line continuation (`git \` then `push ...`), an indirection
+  six forms of a second push survive it: a line continuation (`git ` then `push ...`), an indirection
   (`G=git; $G push ...`), a second push on the legitimate line, a local composite action (`uses: ./...`), a
   helper script that pushes, and a push through a shell function. The real control is the protection on main
   and on the data branch (below), not the text test.

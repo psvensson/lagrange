@@ -40,6 +40,7 @@ const IMPACT_CONTRACTS = 'test/shards/impact-contracts.json';
 const DAILY_SELECTION = 'scripts/checks/daily-change-selection.js';
 const LEAF_RUNNER = 'scripts/run-test-files.js';
 const LAB_PROBE = 'scripts/lab/probe.js';
+const PLACEMENT_TIMING = 'scripts/lab/placement-timing.js';
 const THERMAL_GATE = 'scripts/checks/wait-for-thermal-headroom.js';
 const CONTINUATION = 'scripts/test-execution-continuation.js';
 const CHECKOUT_PREP = 'scripts/checks/proof-checkout-preparation.js';
@@ -391,7 +392,12 @@ async function assertClosureMutationRefusesPlacement(
     sha,
   });
   assert.equal(proved.status, 0, `${label}: ${proved.output}`);
-  assert.match(proved.output, /predecessor execution closure changed; staying local/u, label);
+  assert.ok(
+    proved.output.includes(
+      `predecessor execution closure changed; staying local (closure-changed: ${targetPath})`,
+    ),
+    `${label}: ${proved.output}`,
+  );
   if (assertAdmitted) {
     assert.match(proved.output, /predecessor admitted the execution of 1 test\(s\)/u, label);
   }
@@ -627,10 +633,36 @@ test('negative control 7 (B2): 1-byte mutation in download-movielens.js or movie
   }
 });
 
-test('real repository HEAD vs HEAD satisfies predecessorExecutionClosureIdentical with full B1+B2+NB1 closure', () => {
+test('negative control 8: isolated 1-byte placement-timing.js mutation when imported by probe.js refuses placement', async (t) => {
+  const template = placementClosureTemplate();
+  const probeImports = collectRelativeImports(
+    fs.readFileSync(path.join(template.root, LAB_PROBE), UTF8),
+    LAB_PROBE,
+  );
+  assert.ok(
+    probeImports.includes(PLACEMENT_TIMING),
+    `${LAB_PROBE} must import ${PLACEMENT_TIMING} in the shared placement closure fixture`,
+  );
+  await assertClosureMutationRefusesPlacement(t, template, {
+    label: 'isolated 1-byte placement-timing.js mutation',
+    targetPath: PLACEMENT_TIMING,
+    changedPaths: [PLACEMENT_TIMING],
+  });
+});
+
+test('real repository HEAD vs HEAD satisfies predecessorExecutionClosureIdentical with full B1+B2+NB1 closure', async (t) => {
   const head = spawnGit(['rev-parse', 'HEAD'], {encoding: UTF8}).stdout.trim();
+  const loaded = await loadPredecessor({
+    root: process.cwd(),
+    base: head,
+    changedPaths: [],
+    vanishedPaths: {},
+    allocateDirectory: () => fs.mkdtempSync(path.join(os.tmpdir(), 'proof-machinery-head-')),
+  });
+  t.after(() => loaded.predecessor?.remove());
+  assert.equal(loaded.problem, undefined, loaded.problem);
   const result = predecessorExecutionClosureIdentical({
-    directory: process.cwd(),
+    directory: loaded.predecessor.directory,
     root: process.cwd(),
     base: head,
     sha: head,

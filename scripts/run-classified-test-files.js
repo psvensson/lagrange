@@ -328,11 +328,9 @@ function medianOf(values) {
   return sorted[mathRound((sorted.length - 1) / MEDIAN_DIVISOR)];
 }
 
-// What each planned file is expected to cost, for placement: its last green
-// duration here, else the median of its lane's timed files, else a default.
-// A red or unknown file is priced like its lane, never as free. Each names
-// its lane, which a placed shard tells other agents on the lab it runs.
-export function estimateFileCosts(plan, resultsRoots, cap = NO_LANE_JOBS_CAP) {
+// Price each file from its last green timing, its lane median, or a default.
+// A placed shard reports the lane when passing its file costs to the lab.
+export function estimateFileCosts(plan, resultsRoots, cap = NO_LANE_JOBS_CAP, noteUnmeasuredFile) {
   const costs = [];
   for (let laneIndex = 0; laneIndex < plan.length; laneIndex += 1) {
     const lane = plan[laneIndex];
@@ -342,6 +340,7 @@ export function estimateFileCosts(plan, resultsRoots, cap = NO_LANE_JOBS_CAP) {
       const milliseconds = readLastResult(resultsRoots, lane.files[index]);
       appendArrayValue(measured, milliseconds);
       if (milliseconds !== null) appendArrayValue(timed, milliseconds);
+      if (milliseconds === null) noteUnmeasuredFile?.(lane.files[index]);
     }
     const fallback = timed.length > 0 ? medianOf(timed) : UNTIMED_FILE_MS;
     for (let index = 0; index < lane.files.length; index += 1) {

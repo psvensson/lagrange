@@ -21,7 +21,7 @@
     "usage": "node scripts/solve.js evidence (add <file> --id <quest> [--text \"<why>\"] [--replace] | delete <asset> --authorize-asset <asset> | relocate --id <quest> --paths-file <list> --source-commit <sha> [--record-to <quest>] [--label <name>] [--dry-run]) [--json]"
   },
   "board": {
-    "summary": "Print the open epics and open quests computed from solve/epics and solve/quests on demand; nothing is written.",
-    "usage": "node scripts/solve.js board [--json]"
+    "summary": "Read the open epics and quests with recorded dates, blocked next owners and prepared status, or pass --id <quest> for a targeted read-only single-quest status view (latest assignment scope and recorded base, status, last recorded date, attempt and review applicability without inferring approval, active hold/next owner and resume pointers). Unknown or unsafe --id values are rejected without falling back to the whole board.",
+    "usage": "node scripts/solve.js board [--id <quest>] [--json]"
   }
 }

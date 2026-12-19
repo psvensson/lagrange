@@ -30,6 +30,7 @@ import {
 import {
   buildNightlySummary, formatNightlySummary,
 } from './nightly-coverage-summary.js';
+import {formatNightlyActionSummary} from './nightly-coverage-guidance.js';
 import {
   resolveGitHeadSha, summarizeOutstandingChanges, summarizeProofFreshness,
 } from './nightly-proof-freshness.js';
@@ -250,6 +251,25 @@ function datesMatchingDisposition(nights, disposition) {
   return nights.filter((night) => night.disposition === disposition).map((night) => night.date);
 }
 
+function statusChangeResolver({repoRoot, changedCommits, changedPaths, git}, now) {
+  const resultsByBase = new Map();
+  return (baseProofSha, head) => {
+    const headSha = head ?? null;
+    let resultsByHead = resultsByBase.get(baseProofSha);
+    if (!resultsByHead) {
+      resultsByHead = new Map();
+      resultsByBase.set(baseProofSha, resultsByHead);
+    }
+    const previous = resultsByHead.get(headSha);
+    if (previous !== undefined) return structuredClone(previous);
+    const changes = summarizeOutstandingChanges({
+      repoRoot, baseProofSha, headSha, changedCommits, changedPaths, now, git,
+    });
+    resultsByHead.set(headSha, changes);
+    return changes;
+  };
+}
+
 /**
  * Independently inspect nightly coverage across all expected Stockholm dates up
  * to `now`. Does not query or trust systemd timer logs.
@@ -268,13 +288,11 @@ export function readNightlyCoverageStatus(options = {}) {
     now: nowDate, proofReceipts: opts.proofReceipts, repoRoot: opts.repoRoot,
     readGitProofs: opts.readGitProofs, git: opts.git,
   });
-  const baseProofSha = proofFreshness.lastCleanProofSha;
-  const outstandingChanges = summarizeOutstandingChanges({
-    repoRoot: opts.repoRoot, baseProofSha, headSha: opts.headSha,
-    changedCommits: opts.changedCommits, changedPaths: opts.changedPaths,
-    now: nowDate, git: opts.git,
-  });
-  const nights = dates.map((date) => buildNightlySummary({...opts, date, now: nowDate}));
+  const resolveChanges = statusChangeResolver(opts, nowDate);
+  const outstandingChanges = resolveChanges(proofFreshness.lastCleanProofSha, opts.headSha);
+  const proofContext = {proofFreshness, resolveChanges};
+  const nights = dates.map((date) =>
+    buildNightlySummary({...opts, date, now: nowDate}, proofContext));
   const streak = trailingUnverifiedStreak(nights, stockholmToday, windowOpen);
   const investigationRequired =
     streak.consecutiveUnverifiedNights >= NIGHTLY_INVESTIGATION_MISSED_NIGHTS;
@@ -353,7 +371,7 @@ export function formatNightlyCoverageStatus(report) {
   for (const night of report.nights) {
     lines.push(formatNightlySummary(night).trimEnd());
   }
-  return lines.join(NEWLINE) + NEWLINE;
+  return formatNightlyActionSummary(report) + lines.join(NEWLINE) + NEWLINE;
 }
 
 function parseCliArgs(argv) {

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import {REQUIRES_DOCKER} from '../../scripts/checks/test-resource-classification-constants.js';
 import {nativeShard} from '../../scripts/lab/harnessd.js';
 import {runBatches} from '../../scripts/lab/placement-batches.js';
 import {
@@ -18,6 +19,12 @@ import {
   preflightNativeShard,
   simulateAssignedShards,
 } from '../../scripts/lab/placement-scheduler.js';
+import {
+  extractCleanShardObservations,
+  loadTimingStore,
+  preparePlacementTiming,
+  recordTimingObservations,
+} from '../../scripts/lab/placement-timing.js';
 import {
   PLACEMENT_EXIT, placeTestFiles, placementScript, planLabSplit, runPlacedTestFiles,
 } from '../../scripts/lab/probe.js';
@@ -236,6 +243,86 @@ test('local placement cutoff uses lane-sequential makespan rather than divided w
     assert.equal(status, 0);
     assert.equal(discovered, true, '480s lane-sequential plan must cross the 300s local cutoff');
     assert.equal(ranRemotely, true, 'crossing cutoff must place one lane onto the ready lab host');
+  });
+
+async function runCriticalLaneSample(peerTimesMs, {peer, controllerCapability, controllerHeadroom,
+  requires = [], jobs = 4, untimedFirst = 0} = {}) {
+  const localFile = 'test/scripts/proof-authority.test.js';
+  const peerFiles = peerTimesMs.map((_, index) => `test/ordinary-${index}.test.js`);
+  const files = [localFile, ...peerFiles];
+  const peerCosts = peerFiles.map((file, index) => ({
+    file, ms: peerTimesMs[index], jobs, lane: 'ordinary', requires,
+  }));
+  const costs = [
+    ...peerCosts.slice(0, untimedFirst),
+    {file: localFile, ms: 360_000, jobs, lane: 'ordinary'},
+    ...peerCosts.slice(untimedFirst),
+  ];
+  const calls = {discovery: 0, checkBase: 0, lines: [], local: [], remote: []};
+  assert.equal(await runPlacedTestFiles(files, {
+    env: {},
+    write: (line) => calls.lines.push(line),
+    commitAt: () => SHA,
+    checkBase: () => {
+      calls.checkBase += 1;
+      return null;
+    },
+    planCosts: () => costs,
+    controllerCapability,
+    controllerHeadroom,
+    discover: async () => {
+      calls.discovery += 1;
+      return {machines: [peer ?? labHost('peer', 1)]};
+    },
+    runLocal: (planned) => {
+      calls.local.push(...planned);
+      return 0;
+    },
+    runRemote: ({files: planned}) => {
+      calls.remote.push(...planned);
+      return {done: Promise.resolve({status: 0,
+        log: planned.map((file) => `ok ${file} (1 assertions, 5ms)`).join('\n')})};
+    },
+  }), 0);
+  assert.deepEqual([...calls.local, ...calls.remote].sort(), [...files].sort());
+  return {calls, files, peerFiles};
+}
+
+test('automatic placement avoids a remote job that cannot shorten the local plan', async () => {
+  // Both files fit in one local wave. Offloading the short one saves no time.
+  const {calls, files} = await runCriticalLaneSample([120_000]);
+  assert.equal(calls.discovery, 1);
+  assert.deepEqual(calls.remote, []);
+  assert.equal(calls.checkBase, 0);
+  assert.deepEqual(calls.local, files);
+  assert.match(calls.lines[0], /^placement: local - no lab machine would shorten this run$/u);
+});
+
+test('automatic placement still helps when files do not fit into the local lane estimate', async () => {
+  // The local work/slots bound is six minutes. Five indivisible 200-second files
+  // need two waves on the three workers left by the six-minute file.
+  const {calls} = await runCriticalLaneSample([200_000, 200_000, 200_000, 200_000, 200_000]);
+  assert.ok(calls.remote.length > 0);
+});
+
+test('automatic placement accounts for untimed files already ordered first in a lane', async () => {
+  // The runner prices untimed files at the measured lane median and runs them first.
+  // With two jobs the 360-second file starts at 60 seconds, although LPT would start it at zero.
+  const {calls, peerFiles} = await runCriticalLaneSample(
+    [60_000, 60_000, 60_000, 60_000, 60_000], {jobs: 2, untimedFirst: 2},
+  );
+  assert.deepEqual(calls.remote, peerFiles);
+});
+
+test('automatic placement preserves headroom and capability routing when the split costs more',
+  async () => {
+    const peer = labHost('peer', 1, {waitMs: 240_000, capability: {dockerReachable: true}});
+    const hot = await runCriticalLaneSample([120_000], {peer,
+      controllerHeadroom: () => ({fit: false, reason: 'load exceeds the limit'})});
+    assert.deepEqual(hot.calls.remote, hot.peerFiles);
+    const needsDocker = await runCriticalLaneSample([120_000], {peer,
+      controllerCapability: {dockerReachable: false}, requires: [REQUIRES_DOCKER]});
+    assert.deepEqual(needsDocker.calls.remote, needsDocker.peerFiles);
   });
 
 test('preflight fails closed on missing/unknown facts and refuses oversized native bundles (>720 KiB)',
@@ -504,3 +591,341 @@ test('unused busy hosts report 0ms and are excluded from predicted and simulated
     name: 'busy-tier1', fileCount: 0, batchCount: 0, predictedMs: 0, simulatedMs: 0,
   });
 });
+
+function cleanShardLog(sha, lane, jobs, entries) {
+  const assertionTotal = entries.reduce((sum, entry) => sum + entry.assertions, 0);
+  return [
+    `placement-head=${sha}`,
+    `# test-files planned=${entries.length}`,
+    `classified lane ${lane}: ${entries.length} file(s), jobs=${jobs}`,
+    ...entries.map(({file, assertions, ms}) => `ok ${file} (${assertions} assertions, ${ms}ms)`),
+    `# test-files total=${entries.length} pass=${entries.length} fail=0 ` +
+      `assertions=${assertionTotal}`,
+  ].join('\n');
+}
+
+test('same-host timing improves placed scheduling without double-scaling and rejects invalid data',
+  async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'step7a-same-host-timing-'));
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    const storePath = path.join(root, 'test-output', 'placement', 'same-host-timing.json');
+    const fixedNow = 1_760_000_000_000;
+    const dayMs = 24 * 60 * 60 * 1000;
+    const bootA = '12345678-9abc-4def-b012-3456789abcde';
+    const bootB = '23456789-9abc-4def-b012-3456789abcde';
+    const bootReplaced = '34567890-9abc-4def-b012-3456789abcde';
+    const hostA = labHost('host-a', 2.0, {
+      capability: {nodeVersion: 'v22.22.3', bootId: bootA, thermal: 'measured'},
+    });
+    const hostB = labHost('host-b', 2.0, {
+      capability: {nodeVersion: 'v22.22.3', bootId: bootB, thermal: 'measured'},
+    });
+    const files = [
+      'test/ordinary/f1.test.js',
+      'test/ordinary/f2.test.js',
+      'test/ordinary/f3.test.js',
+      'test/ordinary/f4.test.js',
+      'test/ordinary/f5.test.js',
+      'test/ordinary/f6.test.js',
+    ];
+    // 6 files * 120s / 2 jobs = 360s (>= 300s placement cutoff); 120s * 2.0 = 240s <= 300s fit cap.
+    const costs = files.map((file) => ({file, ms: 120_000, jobs: 2, lane: 'ordinary'}));
+    const costByFile = new Map(costs.map((cost) => [cost.file, cost]));
+    const digests = new Map(files.map((file, idx) => [file, String(idx + 1).repeat(40)]));
+    const trueMs = {
+      'host-a': {
+        [files[0]]: 40_000, [files[1]]: 40_000, [files[2]]: 40_000,
+        [files[3]]: 180_000, [files[4]]: 180_000, [files[5]]: 180_000,
+      },
+      'host-b': {
+        [files[0]]: 180_000, [files[1]]: 180_000, [files[2]]: 180_000,
+        [files[3]]: 40_000, [files[4]]: 40_000, [files[5]]: 40_000,
+      },
+    };
+    const shardLogFor = (machineName, shardFiles) => cleanShardLog(
+      SHA, 'ordinary', 2,
+      shardFiles.map((file) => ({file, assertions: 4, ms: trueMs[machineName][file]})),
+    );
+    const makeRun = ({
+      timingStorePath, contentDigests, nowMs, remoteHandler, machines = [hostA, hostB],
+    }) => {
+      const dispatched = new Map();
+      const deadlines = new Map();
+      return {
+        dispatched,
+        deadlines,
+        run: () => runPlacedTestFiles(files, {
+          root,
+          timingStorePath,
+          contentDigests,
+          now: () => nowMs,
+          env: {},
+          write: () => {},
+          commitAt: () => SHA,
+          checkBase: () => null,
+          planCosts: () => costs,
+          controllerHeadroom: () => ({fit: false, reason: 'load exceeds the limit'}),
+          discover: async () => ({machines}),
+          runLocal: () => 0,
+          runRemote: (shard, options) => {
+            dispatched.set(shard.machine.name, [...shard.files].sort());
+            deadlines.set(shard.machine.name, options.deadlineMs);
+            return {done: Promise.resolve(remoteHandler(shard))};
+          },
+        }),
+      };
+    };
+
+    // Cold run: matches baseline split identically and records clean settled observations.
+    const cold = makeRun({
+      timingStorePath: storePath,
+      contentDigests: digests,
+      nowMs: fixedNow,
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shardLogFor(shard.machine.name, shard.files),
+      }),
+    });
+    assert.equal(await cold.run(), 0);
+    const baselineShards = placeTestFiles(costs, [{...CONTROLLER, tier: 2}, hostA, hostB]);
+    for (const shard of baselineShards) {
+      assert.deepEqual(cold.dispatched.get(shard.machine.name), [...shard.files].sort());
+    }
+    const afterCold = loadTimingStore(storePath, {now: fixedNow});
+    assert.equal(Object.keys(afterCold.samples).length, files.length);
+
+    // Seed remaining clean observations so both hosts have verified same-host history for all 6.
+    for (const host of [hostA, hostB]) {
+      const obs = extractCleanShardObservations({
+        result: {
+          shard: {machine: host, files},
+          outcome: {status: 0, confirmedClosed: true, log: shardLogFor(host.name, files)},
+        },
+        sha: SHA,
+        checkoutRoot: root,
+        costsByFile: costByFile,
+        contentDigests: digests,
+        jobsOn,
+        now: fixedNow,
+      });
+      recordTimingObservations(storePath, obs, {now: fixedNow});
+    }
+
+    // Warm run: routes each host's fast files to that host without double-scaling.
+    const warm = makeRun({
+      timingStorePath: storePath,
+      contentDigests: digests,
+      nowMs: fixedNow + 1000,
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shardLogFor(shard.machine.name, shard.files),
+      }),
+    });
+    assert.equal(await warm.run(), 0);
+    assert.deepEqual(warm.dispatched.get('host-a'), [files[0], files[1], files[2]]);
+    assert.deepEqual(warm.dispatched.get('host-b'), [files[3], files[4], files[5]]);
+
+    // True makespan improves strictly (80s vs 180s) using unscaled same-host ms (no x2 scaling).
+    const trueWall = (map) => Math.max(...[hostA, hostB].map((host) => {
+      const assigned = map.get(host.name) ?? [];
+      const sorted = assigned.map((file) => trueMs[host.name][file]).sort((a, b) => b - a);
+      const slots = [0, 0];
+      for (const ms of sorted) slots[slots[0] <= slots[1] ? 0 : 1] += ms;
+      return Math.max(...slots);
+    }));
+    assert.equal(trueWall(warm.dispatched), 80_000);
+    assert.equal(trueWall(cold.dispatched), 180_000);
+
+    const session = preparePlacementTiming({
+      root, timingStorePath: storePath, files, sha: SHA, jobsOn, contentDigests: digests,
+      now: fixedNow + 1000,
+    });
+    assert.equal(
+      estimateShardWallMs(hostA, [costs[0], costs[1]], {
+        jobsOn, coldSetupMs: 0, costOn: session.costOn,
+      }),
+      40_000,
+      'same-host estimate must bypass host speed factor (40s, not 80s)',
+    );
+    // Deadline sizing remains strictly baseline-derived (unchanged by advisory timing).
+    assert.equal(warm.deadlines.get('host-a'), cold.deadlines.get('host-a'));
+    assert.equal(warm.deadlines.get('host-b'), cold.deadlines.get('host-b'));
+
+    // Negative control 1: changed content digest falls back identically to cold baseline.
+    const editedStore = path.join(root, 'test-output', 'placement', 'edited-timing.json');
+    fs.copyFileSync(storePath, editedStore);
+    const editedHex = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const editedDigests = new Map(files.map((file, idx) => [file, editedHex[idx].repeat(40)]));
+    const edited = makeRun({
+      timingStorePath: editedStore,
+      contentDigests: editedDigests,
+      nowMs: fixedNow + 2000,
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shardLogFor(shard.machine.name, shard.files),
+      }),
+    });
+    assert.equal(await edited.run(), 0);
+    assert.deepEqual(edited.dispatched, cold.dispatched);
+
+    // Negative control 2: stale timestamp past TTL falls back identically to cold baseline.
+    const staleStore = path.join(root, 'test-output', 'placement', 'stale-timing.json');
+    fs.copyFileSync(storePath, staleStore);
+    const stale = makeRun({
+      timingStorePath: staleStore,
+      contentDigests: digests,
+      nowMs: fixedNow + 15 * dayMs,
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shardLogFor(shard.machine.name, shard.files),
+      }),
+    });
+    assert.equal(await stale.run(), 0);
+    assert.deepEqual(stale.dispatched, cold.dispatched);
+
+    // Negative control 3: replaced physical hosts (different bootId) fall back to baseline.
+    const replacedStore = path.join(root, 'test-output', 'placement', 'replaced-timing.json');
+    fs.copyFileSync(storePath, replacedStore);
+    const replaced = makeRun({
+      timingStorePath: replacedStore,
+      contentDigests: digests,
+      nowMs: fixedNow + 2000,
+      machines: [
+        labHost('host-a', 2.0, {
+          capability: {nodeVersion: 'v22.22.3', bootId: bootReplaced, thermal: 'measured'},
+        }),
+        labHost('host-b', 2.0, {
+          capability: {nodeVersion: 'v22.22.3', bootId: bootReplaced, thermal: 'measured'},
+        }),
+      ],
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shardLogFor(shard.machine.name, shard.files),
+      }),
+    });
+    assert.equal(await replaced.run(), 0);
+    assert.deepEqual(replaced.dispatched, cold.dispatched);
+
+    // Negative control 4: retried, wrong-jobs, or missing-summary shards NEVER write store.
+    const rejectedStore = path.join(root, 'test-output', 'placement', 'rejected-timing.json');
+    const retriedRun = makeRun({
+      timingStorePath: rejectedStore,
+      contentDigests: digests,
+      nowMs: fixedNow,
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shard.files.flatMap((file) => [
+          `not ok ${file} (1 assertions, 1000ms)`,
+          `ok ${file} (2 assertions, 2000ms)`,
+          `# retried-once pass ${file}`,
+        ]).join('\n'),
+      }),
+    });
+    assert.equal(await retriedRun.run(), 0);
+    assert.equal(fs.existsSync(rejectedStore), false, 'retried shards must not create store');
+
+    const wrongJobsRun = makeRun({
+      timingStorePath: rejectedStore,
+      contentDigests: digests,
+      nowMs: fixedNow,
+      remoteHandler: (shard) => ({
+        status: 0,
+        confirmedClosed: true,
+        log: shardLogFor(shard.machine.name, shard.files).replace('jobs=2', 'jobs=4'),
+      }),
+    });
+    assert.equal(await wrongJobsRun.run(), 0);
+    assert.equal(fs.existsSync(rejectedStore), false, 'wrong worker jobs must not create store');
+  });
+
+test('same-host timing preserves no-gain local avoidance and writes nothing on local exit',
+  async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'step7a-same-host-nogain-'));
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    const storePath = path.join(root, 'test-output', 'placement', 'same-host-timing.json');
+    const fixedNow = 1_760_000_000_000;
+    const peer = labHost('peer', 1.0, {
+      capability: {
+        nodeVersion: 'v22.22.3',
+        bootId: '12345678-9abc-4def-b012-3456789abcde',
+        thermal: 'measured',
+      },
+    });
+    const localFile = 'test/scripts/proof-authority.test.js';
+    const fileA = 'test/ordinary/a.test.js';
+    const fileB = 'test/ordinary/b.test.js';
+    const files = [localFile, fileA, fileB];
+    const costs = [
+      {file: localFile, ms: 360_000, jobs: 2, lane: 'ordinary'},
+      {file: fileA, ms: 200_000, jobs: 2, lane: 'ordinary'},
+      {file: fileB, ms: 200_000, jobs: 2, lane: 'ordinary'},
+    ];
+    const digests = new Map(files.map((file, idx) => [file, String(idx + 1).repeat(40)]));
+
+    // Cold baseline: controller alone takes 380s; peer takes 230s for [fileA, fileB], so cold
+    // placement engages and records the observed 400s same-host durations after safe completion.
+    const coldRemote = [];
+    assert.equal(await runPlacedTestFiles(files, {
+      root,
+      timingStorePath: storePath,
+      contentDigests: digests,
+      now: () => fixedNow,
+      env: {},
+      write: () => {},
+      commitAt: () => SHA,
+      checkBase: () => null,
+      planCosts: () => costs,
+      discover: async () => ({machines: [peer]}),
+      runLocal: () => 0,
+      runRemote: (shard) => {
+        coldRemote.push(...shard.files);
+        return {
+          done: Promise.resolve({
+            status: 0,
+            confirmedClosed: true,
+            log: cleanShardLog(
+              SHA, 'ordinary', 2,
+              shard.files.map((file) => ({file, assertions: 2, ms: 400_000})),
+            ),
+          }),
+        };
+      },
+    }), 0);
+    assert.deepEqual(coldRemote.sort(), [fileA, fileB]);
+    const collected = loadTimingStore(storePath, {now: fixedNow});
+    assert.equal(collected.samples[fileA]?.peer?.ms, 400_000);
+    assert.equal(collected.samples[fileB]?.peer?.ms, 400_000);
+    const beforeBytes = fs.readFileSync(storePath, 'utf8');
+
+    // Warm run: peer would take 430s (> 380s local), so placement avoids pointless offload.
+    const warmRemote = [];
+    const warmLines = [];
+    assert.equal(await runPlacedTestFiles(files, {
+      root,
+      timingStorePath: storePath,
+      contentDigests: digests,
+      now: () => fixedNow + 1000,
+      env: {},
+      write: (line) => warmLines.push(line),
+      commitAt: () => SHA,
+      checkBase: () => null,
+      planCosts: () => costs,
+      discover: async () => ({machines: [peer]}),
+      runLocal: () => 0,
+      runRemote: (shard) => {
+        warmRemote.push(...shard.files);
+        return {done: Promise.resolve({status: 0, log: ''})};
+      },
+    }), 0);
+    assert.deepEqual(warmRemote, [], 'slow verified same-host timing avoids pointless remote job');
+    assert.match(warmLines[0], /^placement: local - no lab machine would shorten this run$/u);
+    assert.equal(
+      fs.readFileSync(storePath, 'utf8'), beforeBytes, 'local exit never rewrites store',
+    );
+  });

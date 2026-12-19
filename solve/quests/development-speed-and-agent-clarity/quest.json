@@ -1,0 +1,20 @@
+{
+  "schema": "solve-quest/2",
+  "id": "development-speed-and-agent-clarity",
+  "class": "fix",
+  "statement": "Make agent startup and effective publication planning actionable, preserve proof and recovery semantics, correct measured wasted execution in placement and static work, and evaluate further simplifications on retained evidence. Independent tooling and product changes have different execution costs. Keep coupled changes together. No new proof exemptions, live activation or publication.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/development-speed-and-agent-clarity/evidence/receipt.json",
+      "requiredReceipts": [
+        "guidance-and-effective-preview",
+        "preview-success-refusal-and-no-dispatch",
+        "placement-cost-witness",
+        "static-work-and-selection-comparison",
+        "nightly-and-simplification-evaluation"
+      ]
+    }
+  },
+  "sealedAt": "969dff78acab3c4b7ce6b0b56c6662107b6a4d0b"
+}

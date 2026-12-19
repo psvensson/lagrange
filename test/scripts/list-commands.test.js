@@ -12,13 +12,20 @@ const PACKAGE_JSON_ENCODING = 'utf8';
 const COMMAND_ENTRY_SEPARATOR = ' - ';
 const COMMAND_CHAIN_SEPARATOR = ' && ';
 
-const ORIENTATION_GROUP_TITLE = 'Orientation';
+const QUEST_GROUP_TITLE = 'Work That Requires A Quest';
 const MODEL_CONTRACT_GROUP_TITLE = 'Model And Contract Checks';
 const REPORT_TRIAGE_GROUP_TITLE = 'Report And Triage';
 const GUIDELINE_GUARDRAILS_GROUP_TITLE = 'Guideline Guardrails';
 const EVIDENCE_GROUP_TITLE = 'Evidence Tools';
+const MAINTENANCE_GROUP_TITLE = 'Maintenance';
 
-const COMMANDS_COMMAND = 'npm run commands';
+const ADVANCED_COMMANDS_COMMAND = 'npm run commands -- --advanced';
+const FOCUSED_TEST_COMMAND = 'npm run test:file -- test/path/to/file.test.js';
+const CHANGE_TEST_COMMAND = 'npm test';
+const GATE_PREVIEW_COMMAND =
+  'LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --plan-summary';
+const PUBLISH_COMMAND = 'npm run publish';
+const NIGHTLY_COVERAGE_STATUS_COMMAND = 'node scripts/solve/nightly-coverage-status.js --lookback 7';
 const SOLVE_START_COMMAND = 'npm run solve:start -- --id <quest>';
 const SOLVE_NOTE_COMMAND =
   'npm run solve:note -- --id <quest> --attempt "<what changed>"';
@@ -116,11 +123,17 @@ function readPackageScripts() {
   return packageJson.scripts;
 }
 
-test('default command help exposes only the four Quest verbs', (t) => {
+test('default help leads with focused testing, preview and publication', (t) => {
   const rendered = renderCommandList();
   const commands = COMMAND_GROUPS.flatMap((group) => group.commands)
     .map((entry) => entry.command);
   t.same(commands, [
+    FOCUSED_TEST_COMMAND,
+    CHANGE_TEST_COMMAND,
+    GATE_PREVIEW_COMMAND,
+    PUBLISH_COMMAND,
+    ADVANCED_COMMANDS_COMMAND,
+    SOLVE_BOARD_COMMAND,
     SOLVE_START_COMMAND,
     SOLVE_NOTE_COMMAND,
     SOLVE_PROBE_COMMAND,
@@ -135,11 +148,11 @@ test('default command help exposes only the four Quest verbs', (t) => {
   t.end();
 });
 
-test('command list is Quest-first and keeps deterministic guardrails', (t) => {
+test('advanced help retains Quest commands and deterministic guardrails', (t) => {
   const rendered = renderCommandList(ADVANCED_COMMAND_GROUPS);
 
   for (const command of [
-    COMMANDS_COMMAND,
+    ADVANCED_COMMANDS_COMMAND,
     SOLVE_START_COMMAND,
     SOLVE_NOTE_COMMAND,
     SOLVE_PROBE_COMMAND,
@@ -165,15 +178,20 @@ test('command list is Quest-first and keeps deterministic guardrails', (t) => {
   }
 
   t.notMatch(rendered, RUNTIME_GRAMMAR_BROAD_COMMAND);
-  const orientation = ADVANCED_COMMAND_GROUPS.find((group) =>
-    group.title === ORIENTATION_GROUP_TITLE);
+  const quest = ADVANCED_COMMAND_GROUPS.find((group) =>
+    group.title === QUEST_GROUP_TITLE);
   t.same(
-    orientation.commands.slice(1, 5).map((entry) => entry.command),
-    [SOLVE_START_COMMAND, SOLVE_NOTE_COMMAND, SOLVE_PROBE_COMMAND, SOLVE_LAND_COMMAND],
-    'the start/note/probe/land workflow leads component commands',
+    quest.commands.map((entry) => entry.command),
+    [
+      SOLVE_BOARD_COMMAND,
+      SOLVE_START_COMMAND,
+      SOLVE_NOTE_COMMAND,
+      SOLVE_PROBE_COMMAND,
+      SOLVE_LAND_COMMAND,
+    ],
   );
-  t.equal(findCommandEntry(SOLVE_BOARD_COMMAND).group.title, ORIENTATION_GROUP_TITLE);
   t.equal(findCommandEntry(SOLVE_EVIDENCE_COMMAND).group.title, EVIDENCE_GROUP_TITLE);
+  t.equal(findCommandEntry(STEERING_PACK_COMMAND).group.title, MAINTENANCE_GROUP_TITLE);
   t.equal(
     findCommandEntry(MODEL_CONTRACT_RECORDS_COMMAND).group.title,
     MODEL_CONTRACT_GROUP_TITLE,
@@ -190,13 +208,19 @@ test('command list is Quest-first and keeps deterministic guardrails', (t) => {
   t.match(
     rendered,
     `${SOLVE_BOARD_COMMAND}\`${COMMAND_ENTRY_SEPARATOR}` +
-      'Print the open epics and quests on demand.',
+      'Show open epics and Quest status, next owners for recorded holds and ' +
+      'latest recorded dates. Pass -- --id <quest> [--json] for one Quest.',
   );
+  t.match(rendered, /selection attribution/u);
   t.end();
 });
 
 test('command list includes report and triage discovery commands', (t) => {
   const rendered = renderCommandList(ADVANCED_COMMAND_GROUPS);
+  const triage = ADVANCED_COMMAND_GROUPS.find((group) =>
+    group.title === REPORT_TRIAGE_GROUP_TITLE);
+  t.equal(triage.commands[0].command, NIGHTLY_COVERAGE_STATUS_COMMAND);
+  t.match(triage.commands[0].description, /action summary.*--json/u);
 
   for (const command of [
     DISTRIBUTED_FAILURE_COMMAND,
@@ -207,6 +231,7 @@ test('command list includes report and triage discovery commands', (t) => {
     OWNER_FILES_COMMAND,
     PRIORITY_RESIDUALS_COMMAND,
     HARNESS_SUMMARY_COMMAND,
+    NIGHTLY_COVERAGE_STATUS_COMMAND,
   ]) {
     t.match(rendered, command);
     t.equal(findCommandEntry(command).group.title, REPORT_TRIAGE_GROUP_TITLE);
@@ -214,12 +239,37 @@ test('command list includes report and triage discovery commands', (t) => {
   t.end();
 });
 
-test('command discovery entries are unique', (t) => {
-  const commands = ADVANCED_COMMAND_GROUPS.flatMap((group) =>
-    group.commands.map((entry) => entry.command));
-  const uniqueCommands = new Set(commands);
+test(
+  'command discovery entries are unique with one canonical entry per script or entrypoint',
+  (t) => {
+    const commands = ADVANCED_COMMAND_GROUPS.flatMap((group) =>
+      group.commands.map((entry) => entry.command));
+    const uniqueCommands = new Set(commands);
 
-  t.equal(uniqueCommands.size, commands.length);
+    t.equal(uniqueCommands.size, commands.length);
+
+    const canonicalTargets = commands.map((command) => {
+      const npmMatch = command.match(/^npm (?:run )?([\w:-]+)/u);
+      if (npmMatch) return `npm:${npmMatch[1]}`;
+      const scriptMatch = command.match(/\b(?:node|bash) (scripts\/[\w./-]+)/u);
+      return scriptMatch ? `script:${scriptMatch[1]}` : command;
+    });
+    t.equal(new Set(canonicalTargets).size, canonicalTargets.length);
+    t.end();
+  });
+
+test('displayed commands resolve to package scripts or repository entrypoints', (t) => {
+  const scripts = readPackageScripts();
+  const repo = new URL('../../', import.meta.url);
+
+  for (const {command} of ADVANCED_COMMAND_GROUPS.flatMap((group) => group.commands)) {
+    const [, scriptName] = command.match(/^npm (?:run )?([\w:-]+)/u) ?? [];
+    const invocation = scriptName ? scripts[scriptName] : command;
+    t.type(invocation, 'string', command);
+    for (const [, target] of (invocation ?? '').matchAll(/\b(?:node|bash) (scripts\/[\w./-]+)/gu)) {
+      t.ok(fs.existsSync(new URL(target, repo)), target);
+    }
+  }
   t.end();
 });
 

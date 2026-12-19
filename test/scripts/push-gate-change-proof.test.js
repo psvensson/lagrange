@@ -67,8 +67,8 @@ const MACHINERY_FILES = Object.freeze([
   'scripts/run-test-files.js',
   'scripts/run-classified-test-files.js',
   'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
-  'scripts/lab/process.js',
-  'scripts/lab/state.js',
+  'scripts/lab/process.js', 'scripts/lab/state.js',
+  'scripts/lab/placement-scheduler.js', 'scripts/lab/placement-timing.js',
   'scripts/plan-test-lane.js',
   'scripts/select-change-tests.js',
   'scripts/check-subsystem.js',
@@ -82,6 +82,8 @@ const MACHINERY_FILES = Object.freeze([
   'scripts/checks/impact-contract-registry.js',
   'src/utils/canonical-json-data.js',
   'scripts/checks/push-gate-change-proof.js',
+  'scripts/checks/push-gate-plan-summary.js',
+  'scripts/checks/push-gate-selection-summary.js',
   'scripts/checks/proof-machinery.js',
   'scripts/checks/test-primary-classification.js',
   'scripts/checks/impact-proof-cone-constants.js',
@@ -206,6 +208,14 @@ test('gate-closure placement relay stays proof machinery while non-closure night
   assert.equal(
     proofMachineryChanges(['scripts/lab/placement-execution-report-relay.js']).length,
     1);
+  for (const [rule, file] of [
+    ['test-placement', 'scripts/lab/placement-scheduler.js'],
+    ['test-placement', 'scripts/lab/placement-timing.js'],
+    ['selection-machinery', 'scripts/checks/push-gate-plan-summary.js'],
+    ['selection-machinery', 'scripts/checks/push-gate-selection-summary.js'],
+  ]) {
+    assert.deepEqual(proofMachineryChanges([file]), [`changed ${rule}: ${file}`]);
+  }
   assert.equal(
     proofMachineryChanges(['vendor/raft-rs-wasm/artifact-digest.json']).length,
     1);
@@ -820,12 +830,11 @@ test('an exemption holds only while a test observes the file by name', () => {
 // records it so the post-push canary can skip a corpus already proved for the
 // same sha (before this, a gate that refused early cost a 74-minute re-proof).
 // The same authority checks the report before the push and records it after the push.
-const STATUS_ARGUMENTS = Object.freeze(['status', '--porcelain']);
+const STATUS_ARGUMENTS = Object.freeze(['status', '--porcelain', '--untracked-files=normal']);
 const ANCESTOR_ARGUMENTS = Object.freeze(['merge-base', '--is-ancestor']);
 // A tree that IS the commit: HEAD equals the sha, nothing modified. The spy
-// records what it was asked, because the question matters: dropping
-// --untracked-files=no is what makes a smuggled fixture block the receipt,
-// and an unpinned flag list could regress silently (verifier round 3).
+// records what it was asked: the explicit flag makes untracked files count
+// even when the checkout's Git status configuration suppresses them.
 const provingTree = (sha, asked = []) => (args) => {
   asked.push(args);
   return args[0] === 'rev-parse' ? {status: 0, stdout: `${sha}\n`} :

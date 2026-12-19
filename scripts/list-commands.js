@@ -1,20 +1,45 @@
 #!/usr/bin/env node
 
-const ADVANCED_COMMAND_GROUPS = Object.freeze([
+const COMMAND_GROUPS = Object.freeze([
   Object.freeze({
-    title: 'Orientation',
+    title: 'Develop And Publish',
     commands: Object.freeze([
       Object.freeze({
-        command: 'npm run commands',
-        description: 'Print the Quest-first command index with diagnostic, triage, and validation entrypoints.',
+        command: 'npm run test:file -- test/path/to/file.test.js',
+        description: 'Run the named test files through the classified runner.',
+      }),
+      Object.freeze({
+        command: 'npm test',
+        description: 'Run the safety spine and tests selected from working-tree changes.',
+      }),
+      Object.freeze({
+        command: 'LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --plan-summary',
+        description: 'Preview the effective gate, route and selection attribution on a clean committed candidate with base set to fetched main. Use --plan-json for automation.',
+      }),
+      Object.freeze({
+        command: 'npm run publish',
+        description: 'Prove and publish the exact committed candidate within existing destination authority.',
+      }),
+      Object.freeze({
+        command: 'npm run commands -- --advanced',
+        description: 'Print the development command index. Add --advanced for diagnostic, triage and validation commands.',
+      }),
+    ]),
+  }),
+  Object.freeze({
+    title: 'Work That Requires A Quest',
+    commands: Object.freeze([
+      Object.freeze({
+        command: 'npm run solve:board',
+        description: 'Show open epics and Quest status, next owners for recorded holds and latest recorded dates. Pass -- --id <quest> [--json] for one Quest.',
       }),
       Object.freeze({
         command: 'npm run solve:start -- --id <quest>',
-        description: 'Seal a quest: validate quest.json and its epic, refuse a green probe, record sealedAt and the seal-time metric.',
+        description: 'Validate and seal a Quest against a measuring red probe.',
       }),
       Object.freeze({
         command: 'npm run solve:note -- --id <quest> --attempt "<what changed>"',
-        description: 'Append a log entry: --finding (kinds theory, altitude-check, decision, ruled-out, evidence), --attempt, --verification with --verifier subagent:<id> --verdict approve|reject, or --blocked/--exhausted/--superseded.',
+        description: 'Record an attempt, finding, verification or blocked entry.',
       }),
       Object.freeze({
         command: 'npm run solve:probe -- --id <quest>',
@@ -22,18 +47,14 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
       }),
       Object.freeze({
         command: 'npm run solve:land -- --id <quest>',
-        description: 'Land prepares: green probe, last verdict, src/ verification, altitude budget, epic scope, coupled-pair guard, static checkers, then commit; executes no tests; closure is not yet activated, so land on a prepared quest refuses; never pushes.',
-      }),
-      Object.freeze({
-        command: 'npm run solve:board',
-        description: 'Print the open epics and quests on demand.',
-      }),
-      Object.freeze({
-        command: 'npm run steering:generate',
-        description: 'Regenerate compact steering packs for prompt loading.',
+        description: 'Apply the guards, commit the candidate and mark the Quest prepared. Tests and publication run separately. Repeating land on a prepared Quest refuses while closure is inactive.',
       }),
     ]),
   }),
+]);
+
+const ADVANCED_COMMAND_GROUPS = Object.freeze([
+  ...COMMAND_GROUPS,
   Object.freeze({
     title: 'Model And Contract Checks',
     commands: Object.freeze([
@@ -62,12 +83,6 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
       Object.freeze({
         command: 'npm run test:smoke',
         description: 'Run the versioned short developer proof through the fail-closed acceptance executor.',
-      }),
-      Object.freeze({
-        command: 'npm run test:file -- test/path/to/file.test.js',
-        description: 'Run one focused TAP test file via the fail-closed ' +
-          'runner (npm test ignores file arguments and runs the full ' +
-          'sharded suite).',
       }),
       Object.freeze({
         command: 'npm run test:metrics:scoped -- <files...>',
@@ -115,6 +130,10 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
     title: 'Report And Triage',
     commands: Object.freeze([
       Object.freeze({
+        command: 'node scripts/solve/nightly-coverage-status.js --lookback 7',
+        description: 'Read seven nights of retained coverage with top action summary and read-only recovery guidance. Add --json for machine output.',
+      }),
+      Object.freeze({
         command: 'npm run analyze:distributed-failure -- --report <path>',
         description: 'Print consolidated distributed report and triage diagnostics.',
       }),
@@ -141,10 +160,6 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
       Object.freeze({
         command: 'npm run analyze:priority-recovery-residuals -- <artifact>',
         description: 'Extract priority-recovery residual witnesses grouped by owner and boundary.',
-      }),
-      Object.freeze({
-        command: 'npm run analyze:formation-release-phases -- <report-dir> [--json]',
-        description: 'Print per-node formation-release phases (W -> handoff observed -> barrier release -> READY with deltas) and the analyzer-classified outcome for one five-node GCP run directory.',
       }),
       Object.freeze({
         command: 'npm run summarize:harness -- --report-dir test-output/reports',
@@ -218,40 +233,16 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
     title: 'Maintenance',
     commands: Object.freeze([
       Object.freeze({
+        command: 'npm run steering:generate',
+        description: 'Regenerate the steering tools and Solver command indexes.',
+      }),
+      Object.freeze({
         command: 'npm run test-output:prune:dry',
         description: 'Preview which old test-harness artifacts would be pruned, without deleting.',
       }),
       Object.freeze({
         command: 'npm run test-output:prune',
         description: 'Delete old test-harness artifacts; keeps pinned names, recent items, and a few per category.',
-      }),
-      Object.freeze({
-        command: 'npm run summarize:harness',
-        description: 'Summarize distributed harness runs across reports.',
-      }),
-    ]),
-  }),
-]);
-
-const COMMAND_GROUPS = Object.freeze([
-  Object.freeze({
-    title: 'Quest Workflow',
-    commands: Object.freeze([
-      Object.freeze({
-        command: 'npm run solve:start -- --id <quest>',
-        description: 'Seal a quest against a red probe.',
-      }),
-      Object.freeze({
-        command: 'npm run solve:note -- --id <quest> --attempt "<what changed>"',
-        description: 'Record an attempt, finding, verification or blocked entry.',
-      }),
-      Object.freeze({
-        command: 'npm run solve:probe -- --id <quest>',
-        description: 'Measure the doneWhen probe.',
-      }),
-      Object.freeze({
-        command: 'npm run solve:land -- --id <quest>',
-        description: 'Prepare the quest without tests (guards, commit); closure is not yet activated, so land on a prepared quest refuses; never push.',
       }),
     ]),
   }),

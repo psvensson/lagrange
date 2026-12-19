@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,10 +7,12 @@ import {test} from 'node:test';
 
 import {
   PRIMARY_CLASSES,
+  PRIMARY_CLASS_MANIFEST_PATH,
   buildManifest,
   classifyTestFile,
   collectTestFiles,
   loadManifest,
+  manifestDigest,
   verifyManifest,
 } from '../../scripts/checks/test-primary-classification.js';
 
@@ -134,5 +137,62 @@ test('bootstrap directory wins over integration suffix in derivation', () => {
       'bootstrap');
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+function primaryClassificationCliFixture(t) {
+  const dir = makeTree(['test/integration/a.test.js', 'test/shards/.keep']);
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const script = 'scripts/generate-test-primary-classes.js';
+  for (const relativePath of [script, 'scripts/checks/test-primary-classification.js',
+    'scripts/checks/test-primary-classification-constants.js']) {
+    const target = path.join(dir, relativePath);
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.copyFileSync(path.join(root, relativePath), target);
+  }
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
+  const trace = path.join(dir, 'count-scans.mjs');
+  fs.writeFileSync(trace, `
+    import fs from 'node:fs';
+    const readdirSync = fs.readdirSync;
+    let scans = 0;
+    fs.readdirSync = (dir, options) => {
+      if (dir === ${JSON.stringify(path.join(dir, 'test/'))}) scans += 1;
+      return readdirSync(dir, options);
+    };
+    process.on('exit', () => process.stdout.write('census scans: ' + scans + '\\n'));
+  `);
+  const run = (...args) => spawnSync(process.execPath,
+    ['--import', trace, path.join(dir, script), ...args], {encoding: 'utf8'});
+  const generated = run();
+  assert.equal(generated.status, 0, generated.stderr);
+  return {run, manifestPath: path.join(dir, PRIMARY_CLASS_MANIFEST_PATH)};
+}
+
+test('primary classification CLI scans the live census once per verification mode', (t) => {
+  const {run} = primaryClassificationCliFixture(t);
+  const results = [run('--verify'), run('--check')];
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  const scans = results.map(({stdout}) => Number(stdout.match(/^census scans: (\d+)$/mu)?.[1]));
+  assert.deepEqual(scans, [1, 1]);
+});
+
+test('primary classification CLI preserves byte and rule drift checks', (t) => {
+  const {run, manifestPath} = primaryClassificationCliFixture(t);
+  const original = fs.readFileSync(manifestPath, 'utf8');
+  fs.writeFileSync(manifestPath, `${original}\n`);
+  assert.equal(run('--verify').status, 0);
+  const drift = run('--check');
+  assert.equal(drift.status, 1);
+  assert.match(drift.stderr, /manifest bytes differ from regenerated census/u);
+
+  const corrupted = JSON.parse(original);
+  corrupted.classes['test/integration/a.test.js'] = 'unit';
+  corrupted.digest = manifestDigest(corrupted.classes);
+  fs.writeFileSync(manifestPath, JSON.stringify(corrupted));
+  for (const mode of ['--verify', '--check']) {
+    const result = run(mode);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /class drift for test\/integration\/a\.test\.js/u);
   }
 });

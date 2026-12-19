@@ -51,6 +51,7 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const jsonParse = JSON.parse.bind(JSON);
 const jsonStringify = JSON.stringify.bind(JSON);
+const mathMax = Math.max;
 const mathRound = Math.round;
 const objectKeys = Object.keys;
 const regExpTest = Function.call.bind(RegExp.prototype.test);
@@ -70,8 +71,6 @@ const REASON_PREDECESSOR_SELECTED = 'predecessor-selected';
 const REASON_PREDECESSOR_RETAINED = 'predecessor-retained';
 const REASON_FULL_CORPUS = 'full-corpus';
 const COMMA = ',';
-const TAP_DIR = '.tap';
-const TEST_RESULTS_DIR = 'test-results';
 const PLACEMENT_REASON_UNAVAILABLE = 'placed-runner-unavailable';
 const PLACEMENT_REASON_IDENTICAL = 'execution-closure-identical';
 const PLACEMENT_REASON_DIRTY = 'checkout-not-clean';
@@ -168,23 +167,16 @@ function buildReasonsByFile({plan, predecessorTests, retainedTests, fullCorpusEx
   return result;
 }
 
-function hasLastResult(resultsRoots, file) {
-  for (let index = 0; index < resultsRoots.length; index += 1) {
-    if (fs.existsSync(path.join(resultsRoots[index], TAP_DIR, TEST_RESULTS_DIR, `${file}.tap`))) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function defaultEstimateLanes(root, files, env = process.env) {
   if (files.length === 0) {
     return {ok: true, lanes: [], totalEstimatedMs: 0, unknownCount: 0};
   }
-  const lanePlan = planClassifiedTestFiles(root, files);
+  // Lane membership does not need the runner's timing-based dispatch order.
+  const lanePlan = planClassifiedTestFiles(root, files, []);
   const resultsRoots = lastResultsRoots(root);
   const cap = laneJobsCap(env);
-  const costs = estimateFileCosts(lanePlan, resultsRoots, cap);
+  const unmeasuredFiles = new Set();
+  const costs = estimateFileCosts(lanePlan, resultsRoots, cap, (file) => unmeasuredFiles.add(file));
   const costByFile = new Map();
   for (let index = 0; index < costs.length; index += 1) {
     costByFile.set(costs[index].file, costs[index]);
@@ -195,16 +187,18 @@ function defaultEstimateLanes(root, files, env = process.env) {
   for (let laneIndex = 0; laneIndex < lanePlan.length; laneIndex += 1) {
     const lane = lanePlan[laneIndex];
     let laneSumMs = 0;
+    let slowestFileMs = 0;
     let laneUnknown = 0;
     let jobs = 1;
     for (let index = 0; index < lane.files.length; index += 1) {
       const file = lane.files[index];
       const entry = costByFile.get(file);
-      jobs = entry?.jobs ?? 1;
-      laneSumMs += entry?.ms ?? 0;
-      if (!hasLastResult(resultsRoots, file)) laneUnknown += 1;
+      jobs = entry.jobs;
+      laneSumMs += entry.ms;
+      slowestFileMs = mathMax(slowestFileMs, entry.ms);
+      if (unmeasuredFiles.has(file)) laneUnknown += 1;
     }
-    const estimatedMs = mathRound(laneSumMs / jobs);
+    const estimatedMs = mathMax(slowestFileMs, mathRound(laneSumMs / jobs));
     totalEstimatedMs += estimatedMs;
     totalUnknown += laneUnknown;
     lanes.push({

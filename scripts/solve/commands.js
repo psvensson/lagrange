@@ -51,9 +51,11 @@ import {
   PUBLICATION_PROBLEM, candidateContentProblems, stagedContentIdentity,
 } from './land-publication.js';
 import {tryAcquireLandingLock} from './landing-lock.js';
+import {boardQuestDetail, latestRecordedAt} from './board-detail.js';
 
 const TEXT_ENCODING = 'utf8';
 const LINE_SEPARATOR = '\n';
+const ID_OPTION = 'id';
 const ALTITUDE_BUDGET = 3;
 const RECENT_ENTRIES = 3;
 const LANDING_MARKER_ENV = 'LAGRANGE_SOLVER_LANDING';
@@ -738,18 +740,26 @@ function evidenceRelocate(root, options) {
 // --- board ------------------------------------------------------------------------
 
 /**
- * Open epics with their open quests, computed on demand; nothing is written.
+ * Open epics with their open quests (or one named quest when `options.id` is
+ * provided), computed on demand; nothing is written.
  * @param {string} root
+ * @param {{id?: string}} [options]
  * @return {Object}
  */
-function board(root) {
+function board(root, options) {
+  if (options && Object.hasOwn(options, ID_OPTION)) {
+    return boardQuestDetail(root, options[ID_OPTION],
+      {refuse, altitudeBudget: ALTITUDE_BUDGET});
+  }
   const quests = listQuestIds(root).map((id) => {
     const quest = readQuest(root, id);
-    const state = questState(readLog(root, id));
+    const entries = readLog(root, id);
+    const state = questState(entries);
     return {id, epic: quest.epic || null, class: quest.class || null,
       status: state.status, sealed: Boolean(state.seal),
       attempts: state.attempts.length,
-      nextOwner: state.blocked?.nextOwner || null};
+      nextOwner: state.blocked?.nextOwner || null,
+      lastRecordedAt: latestRecordedAt(entries)};
   });
   const openQuests = quests.filter((quest) => !TERMINAL_STATUSES.includes(quest.status));
   const epics = listEpics(root).map((epic) => ({

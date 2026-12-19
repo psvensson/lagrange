@@ -3,9 +3,10 @@ import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} fro
 import {collectShardRequirements as shardReqs, finishLocally, needsController,
   refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
 import {
-  assignShardsBySchedule as scheduleShards, costsForPlannedLanes, effectiveFileMs as costMs,
-  effectiveSpeedForCost as costSpeed, estimateShardWallMs as shardWallMs,
+  assignShardsBySchedule as scheduleShards, controllerCanMatchPlacement, costsForPlannedLanes,
+  effectiveFileMs as costMs, effectiveSpeedForCost as costSpeed, estimateShardWallMs as shardWallMs,
 } from './placement-scheduler.js';
+import {logVerdicts, preparePlacementTiming} from './placement-timing.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -30,7 +31,7 @@ import {
 import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
   from '../checks/wait-for-thermal-headroom.js';
-import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../run-test-files.js';
+import {formatTestFilesSummary, relayedLine} from '../run-test-files.js';
 import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
   executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
@@ -1177,10 +1178,6 @@ const PLACEMENT_SHELL_LINE = /^placement-shell=(\d+)$/mu;
 // A stopped shard's shell gets this long to clean up before its connection
 // is cut.
 const PLACEMENT_STOP_GRACE_MS = 10 * MS_PER_SECOND;
-// The runner's per-file verdict line (TEST_FILE_LINE.VERDICT, its owner's):
-// `ok|not ok FILE (N assertions, Tms)`.
-const PLACEMENT_VERDICT_GREEN = 'ok';
-const PLACEMENT_VERDICT_PART = Object.freeze({VERDICT: 1, FILE: 2, ASSERTIONS: 3});
 // A bundle upload that has not finished by this is a stalled machine.
 const PLACEMENT_UPLOAD_DEADLINE_SECONDS = 300;
 // What the controller's own run policy hands a lab machine's runner, and the
@@ -1327,10 +1324,12 @@ const PLACEMENT_TEXT = Object.freeze({
  * @param {{setupMs?: number}} [options]
  * @return {Array<{machine: Object, files: string[], loadMs: number}>}
  */
-export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETUP_MS} = {}) {
+export function placeTestFiles(costs, machines, {
+  setupMs = PLACEMENT_REMOTE_SETUP_MS, costOn,
+} = {}) {
   let candidates = machines;
   for (;;) {
-    const shards = assignByCost(costs, candidates, setupMs);
+    const shards = assignByCost(costs, candidates, setupMs, costOn);
     const free = candidates.filter((machine) => !machine.tier).length;
     const idle = shards
       .filter((shard) => !shard.machine.controller &&
@@ -1342,8 +1341,10 @@ export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETU
   }
 }
 
-function assignByCost(costs, machines, setupMs) {
-  const {shards, refused} = scheduleShards(costs, machines, {fits, jobsOn, coldSetupMs: setupMs});
+function assignByCost(costs, machines, setupMs, costOn) {
+  const {shards, refused} = scheduleShards(
+    costs, machines, {fits, jobsOn, coldSetupMs: setupMs, costOn},
+  );
   if (refused.length > 0) throw new PlacementRefusal(unplaceableRefusals(machines, refused));
   return shards;
 }
@@ -1453,34 +1454,6 @@ function minutes(ms) {
 
 function deadlineFor(shard) {
   return Math.max(PLACEMENT_DEADLINE_FLOOR_MS, PLACEMENT_DEADLINE_FACTOR * shard.loadMs);
-}
-
-// A shard's file verdicts from stdout lines (never from exit status alone).
-function logVerdicts(files, log) {
-  const given = new Set(files);
-  const green = new Set();
-  const red = new Set();
-  const assertions = new Map();
-  const lines = String(log || EMPTY).split(PLACEMENT_LINE);
-  for (const line of lines) {
-    const verdict = TEST_FILE_LINE.VERDICT.exec(line);
-    const file = verdict?.[PLACEMENT_VERDICT_PART.FILE];
-    if (verdict && given.has(file)) {
-      (verdict[PLACEMENT_VERDICT_PART.VERDICT] === PLACEMENT_VERDICT_GREEN ? green : red)
-        .add(file);
-      assertions.set(file, Number(verdict[PLACEMENT_VERDICT_PART.ASSERTIONS]));
-    }
-    const retried = TEST_FILE_LINE.RETRIED_PASS.exec(line);
-    if (retried && given.has(retried[1])) green.add(retried[1]);
-  }
-  for (const line of lines) {
-    const retried = TEST_FILE_LINE.RETRIED_PASS.exec(line);
-    if (retried) red.delete(retried[1]);
-  }
-  return {
-    green, red, assertions,
-    unreported: files.filter((file) => !green.has(file) && !red.has(file)),
-  };
 }
 
 // A host whose runner refused as too hot, relayed in its stream.
@@ -1614,12 +1587,17 @@ export async function runPlacedTestFiles(files, deps) {
   }
   if (fleet.interrupted) return PLACEMENT_EXIT.INTERRUPTED;
   if (fleet.machines.length === 0) return local(PLACEMENT_TEXT.NO_MACHINE);
-  // A controller without headroom takes only what no lab machine can.
   const headroom = deps.controllerHeadroom ? deps.controllerHeadroom() : CONTROLLER_FIT;
-  const shards = placeTestFiles(costs, [{...CONTROLLER_MACHINE, tier: headroom.fit ? 0 : TIER.HOT,
-    capability: deps.controllerCapability}, ...fleet.machines]);
+  const controller = {...CONTROLLER_MACHINE, tier: headroom.fit ? 0 : TIER.HOT,
+    capability: deps.controllerCapability};
+  const timing = preparePlacementTiming({
+    root: deps.root, timingStorePath: deps.timingStorePath, env, files, sha, jobsOn,
+    contentDigests: deps.contentDigests, now: deps.now,
+  });
+  const shards = placeTestFiles(costs, [controller, ...fleet.machines], {costOn: timing.costOn});
   const remote = shards.filter((shard) => !shard.machine.controller);
-  if (remote.length === 0) return local(PLACEMENT_TEXT.NO_GAIN);
+  if (remote.length === 0 || controllerCanMatchPlacement(controller, shards, costs,
+    {fits, jobsOn, aloneMs, costOn: timing.costOn})) return local(PLACEMENT_TEXT.NO_GAIN);
   let checkBase;
   try {
     checkBase = deps.checkBase();
@@ -1631,9 +1609,11 @@ export async function runPlacedTestFiles(files, deps) {
   if (executionReportFile) {
     appendExecutionSection(executionReportFile, {kind: SECTION_KIND.GATE, placed: true});
   }
+  const costByFile = new Map(costs.map((cost) => [cost.file, cost]));
   const context = {deps, sha, env, now: deps.now, forward: forwardedPolicy(env, checkBase), costs,
-    write, executionReportFile, machines: fleet.machines, ready: new Set(), refreshed: new Map(),
-    tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
+    costByFile, timing, write, executionReportFile, machines: fleet.machines, ready: new Set(),
+    refreshed: new Map(), tried: new Set(remote.map((shard) => shard.machine.name)), runs: [],
+    leftover: []};
   return drainPlacement([...remote, ...shards.filter((s) => s.machine.controller)], context);
 }
 
@@ -1695,6 +1675,7 @@ async function drainPlacement(shards, context) {
       await finishLocally(remaining, (files) => run({machine: controller, files}),
         () => context.cancelled);
     }
+    if (!context.cancelled) context.timing?.flush();
     return context.cancelled ? PLACEMENT_EXIT.INTERRUPTED : firstFailure;
   } catch (error) {
     await cancel();
@@ -1704,7 +1685,6 @@ async function drainPlacement(shards, context) {
   }
 }
 
-// The placement decision, as the lines a placed run starts with.
 function reportPlacement({files, shards, headroom, aloneMs, write}) {
   if (!headroom.fit) write(`${PLACEMENT_TEXT.PREFIX}${FLEET_CONTROLLER_NAME}: ${headroom.reason}`);
   write(`${PLACEMENT_TEXT.PREFIX}${files.length} files over ${shards.length} machines, ` +
@@ -1761,10 +1741,13 @@ function abortOnSignals(deps, cutAll) {
   };
 }
 
-function recordPlacementResult(result, {write, executionReportFile, leftover}) {
+function recordPlacementResult(
+  result, {write, executionReportFile, leftover, timing, costByFile},
+) {
   const {shard, outcome, assigned} = result;
   relayShardLines(shard, outcome, write);
   relayOutcomeExecutionReport(outcome, executionReportFile, assigned);
+  timing?.collectSettled(result, costByFile);
   const {red, unreported: pending} = logVerdicts(shard.files, outcome.log);
   const uncertain = !assigned && !result.setup &&
     (outcome.status !== 0 || outcome.reason || pending.length);
@@ -2441,7 +2424,7 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
 export function placementDeps({root, failFast = false, env = process.env,
   planCosts, runLocal, controllerCapability}) {
   return {
-    failFast, env, planCosts, runLocal, controllerCapability,
+    root, failFast, env, planCosts, runLocal, controllerCapability,
     runLocalChild: (files) => runClassifiedChild(root, files, env),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),
@@ -2669,10 +2652,10 @@ const CONTROLLER_ROLE_TEXT = Object.freeze({
  *   reserve: boolean}}}
  */
 export function planLabSplit(plan, machines, {controller = CONTROLLER_MACHINE, costs = [],
-  held = [], controllerHeadroom = CONTROLLER_FIT} = {}) {
+  held = [], controllerHeadroom = CONTROLLER_FIT, costOn} = {}) {
   if (machines.length + held.length === 0) throw new Error(PLACEMENT_TEXT.NO_MACHINE);
   const split = (tier, heldMachines) =>
-    splitLanes(plan, [{...controller, tier}, ...machines, ...heldMachines], costs);
+    splitLanes(plan, [{...controller, tier}, ...machines, ...heldMachines], costs, costOn);
   const heldTier = held.map((machine) => ({...machine, tier: TIER.HELD}));
   const role = (assignments, reason, reserve) => ({assignments, controller: {reason, reserve}});
   if (!controllerHeadroom.fit) {
@@ -2732,9 +2715,9 @@ function labShareEstimateMs(machine, lanes, costOf) {
 }
 
 // The plan's files spread by cost, each machine's share as its own lanes.
-function splitLanes(plan, candidates, costs) {
+function splitLanes(plan, candidates, costs, costOn) {
   const priced = costsForPlannedLanes(plan, new Map(costs.map((cost) => [cost.file, cost])));
-  return placeTestFiles(priced, candidates).map((shard) => {
+  return placeTestFiles(priced, candidates, {costOn}).map((shard) => {
     const files = new Set(shard.files);
     return {machine: shard.machine, loadMs: shard.loadMs,
       lanes: plan.map((lane) => ({...lane, files: lane.files.filter((file) => files.has(file))}))

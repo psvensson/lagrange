@@ -29,32 +29,36 @@ work. Rules R15 to R23 and R26 own the invariants. The generated
    its applicable guards and review. `land` rechecks the actual collected bytes,
    runs the applicable static checks and records the immutable local candidate
    as `prepared`; it executes no test suite.
-7. Publish within existing task and destination authority. The exact-candidate
-   publication gate is the one integration proof of the composed candidate;
-   after it passes, `land` records `solved` for each prepared Quest whose
-   content the published range introduced. Closure is not yet activated: after
-   publication the Quest remains `prepared`, with its publication receipt as
-   the evidence of integration; closure follows in a separate reviewed change.
-   Use the runbook's documentation-only
-   PR route when that proof scope applies; it writes no receipt, so it never
-   closes a Quest, whose candidate is published with `npm run publish`.
-   Preparation, integration and the completed claim are separate.
+7. Publish within existing task and destination authority. Run the exact-candidate
+   integration proof once for the composed candidate through `npm run publish`.
+   Closure is currently inactive. An integrated Quest remains `prepared` and
+   its publication receipt establishes integration. Use the runbook's
+   documentation-only PR route when that proof scope applies. That route
+   produces no Quest publication receipt.
 
 The [runbook](../../development/solver-runbook.md#complete-quest-example) shows
 supported commands for the whole sequence; preparation is work, not a new command.
 
 ## Choosing the unit
 
-An attempt is one coherent hypothesis, change and measurement cycle. Individual
-commands, test invocations and red/green observations within that cycle are not
-separate attempts. Work expected to need more than one cycle, or to change an
-owner-boundary contract, is a quest (R15). A known local defect with an unchanged
-contract and an obvious regression witness may use the direct-change route;
-several competing causal hypotheses or a boundary change require a quest.
-Elapsed session time alone does not choose the route. Direct source/proof changes
-retain independent review in their existing review record. Define the bounded
-claim under [Separate Acceptance Claims](../../../test/guidelines/release-gate.md#separate-acceptance-claims);
-a repair may integrate while a separately recorded cause keeps wider claims red.
+An attempt is one coherent hypothesis, change and measurement cycle. Several
+commands or red/green observations can be part of one attempt.
+
+- **Direct change.** Use this route for explanatory documentation or work with
+  a known local cause, an unchanged owner-boundary contract, an identified
+  witness and one expected attempt.
+- **Quest.** Seal a Quest for work expected to need multiple attempts, for
+  competing causal hypotheses or for an owner-boundary contract change (R15).
+  Apply the [contract-first trigger](#contract-first-owner-work) before changing
+  an authoritative transition or proof path that meets those criteria.
+
+If a direct change's witness refutes the diagnosis, the contract must change
+or the repair now needs multiple attempts, stop editing under the direct
+assignment. Preserve the patch and first evidence, then seal the Quest
+against the genuine red baseline and record its authorized scope before
+continuing. The inherited-green procedure below applies to a preserved repair.
+Use [separate acceptance claims](../../../test/guidelines/release-gate.md#separate-acceptance-claims)
+so a bounded repair can integrate while another cause keeps wider claims red.
 
 A quest directory holds its record, append-only log and required evidence.
 The record names the statement, owning epic (or `class: fix`) and one
@@ -191,8 +195,15 @@ A standing rejection blocks landing until answered. Review must remain bound
 to the actual candidate and acceptance inputs; retain unaffected approval only
 where the existing provenance and proof-selection owners establish applicability.
 The [validator owner](../../../docs/development/quest-validators.md) distinguishes
-this policy from the implemented automatic review trigger. Use the same independent
-review record, without adding another approval stage.
+this policy from the implemented automatic review trigger.
+
+For a direct change, keep one existing PR or review record throughout. Before
+writing, name the base, authorized scope, affected decision and path,
+dependencies, exclusions and expected witness there. At review, identify the
+exact candidate by commit or content and link its focused results and any
+first failure. Where independent review applies, record the reviewer, verdict
+and the candidate and evidence reviewed. Renew approval for changes that
+invalidate it. This is the existing review record for the work.
 
 ## Publication authority
 
@@ -213,22 +224,22 @@ interaction and static guards (delegating staged JS checks once to
 scoped tree and records `prepared`. It executes no tests: focused correctness
 evidence belongs to the implementation and its independent verification, and the
 composed candidate's outstanding execution obligations belong to the one
-publication integration proof. A prepared Quest is a local candidate, neither
-integrated nor complete, and stays open; a new attempt voids it. Its record
-identifies the committed content (each changed path with its blob, the Quest log
-excluded). `land` records `solved` only from a publication receipt whose gated,
-pushed range introduced that content, for a head the remote's `main` reports,
-while each content path still holds the prepared state or a later change that is
-another Quest's prepared commit or another gated publication and does not
-restore the earlier state; the
-[runbook](../../development/solver-runbook.md#publish-and-git-exceptions) lists
-the conditions and the residual trust in the local receipt. Closure is not yet
-activated: after publication the Quest remains `prepared`, with its publication
-receipt as the evidence of integration; closure follows in a separate reviewed
-change. A merge or a clean
-rebase keeps the candidate closable only while main has changed none of its
-content paths, generated outputs included; otherwise, and for an amended commit,
-withdraw the Quest (new attempt, renewed review, prepare again). Review the actual
+publication integration proof. The prepared record identifies the local
+commit's content by path and blob, excluding the Quest log. The publication
+receipt establishes integration. Closure is currently inactive, so the Quest
+remains open as `prepared` even after publication. A new attempt voids the
+prepared record.
+
+The inactive closure path requires a receipt whose gated, pushed range
+introduced that content and a head on the remote's `main`. Every content path
+must hold the prepared state or an eligible later change by another prepared
+Quest or gated publication without restoring the earlier state. The
+[runbook](../../development/solver-runbook.md#publish-and-git-exceptions)
+details the checks and the residual trust in the local receipt. A merge or clean
+rebase preserves closure eligibility only when main has changed none of the
+candidate's content paths, including generated outputs. A changed content path
+or amended commit requires withdrawal, a new attempt, renewed review and
+preparation. Review the actual
 collected candidate and isolate unrelated changes first; the tool does not
 select the assignment from a mixed worktree. The
 [validator owner](../../../docs/development/quest-validators.md) describes scope

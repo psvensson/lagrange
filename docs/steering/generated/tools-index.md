@@ -14,11 +14,11 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 - `check` — `node scripts/check-fast-static.js && npm test`
 - `cli` — `node src/cli/bin/lagrange-admin.js`
-- `commands` — Print the curated Quest-first command quickstart.
+- `commands` — Print the development command index. Add --advanced for diagnostic, triage and validation commands.
 - `gate` — Run the rolling-restart statistical gate (scripts/rolling-restart-stat-gate.sh).
 - `lint` — `eslint src/ test/ --ignore-pattern 'test/.gitkeep'`
 - `prepare` — `node -e "import('node:fs').then(({existsSync}) => existsSync('scripts/install-git-hooks.js') && import('./scripts/install-git-hooks.js'))"`
-- `publish` — `node scripts/publish-head.js`
+- `publish` — Prove and publish the exact committed candidate within existing destination authority.
 - `repro` — Run a closure-ledger reproduction case (npm run repro -- CL-0NN).
 - `session-worktree` — `node scripts/session-worktree.js`
 - `solve` — `node scripts/solve.js`
@@ -218,12 +218,12 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ## solve
 
-- `solve:board` — `node scripts/solve.js board`
+- `solve:board` — Show open epics and Quest status, next owners for recorded holds and latest recorded dates. Pass -- --id <quest> [--json] for one Quest.
 - `solve:evidence` — `node scripts/solve.js evidence`
-- `solve:land` — Prepare the quest without tests (guards, commit); closure is not yet activated, so land on a prepared quest refuses; never push.
+- `solve:land` — Apply the guards, commit the candidate and mark the Quest prepared. Tests and publication run separately. Repeating land on a prepared Quest refuses while closure is inactive.
 - `solve:note` — Record an attempt, finding, verification or blocked entry.
-- `solve:probe` — Measure the doneWhen probe.
-- `solve:start` — Seal a quest against a red probe.
+- `solve:probe` — Measure the doneWhen probe (or an epic with --epic) and show the delta from the seal-time value.
+- `solve:start` — Validate and seal a Quest against a measuring red probe.
 
 ## start
 
@@ -271,7 +271,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:duplication:strict` — `node scripts/check-duplication.js --strict`
 - `test:e2e:movielens-3node` — `node examples/service-data-affinity/run-movielens-3node-e2e.js`
 - `test:fast` — `node scripts/run-classified-test-files.js --primary unit,packaging,integration --exclude-prefix test/integration/,test/bootstrap/`
-- `test:file` — `node scripts/run-classified-test-files.js`
+- `test:file` — Run the named test files through the classified runner.
 - `test:gate` — `node scripts/run-project-hardening-acceptance.js`
 - `test:gate:postpush` — `node scripts/run-project-hardening-acceptance.js --manifest test/manifests/project-hardening-proof-postpush-manifest.json`
 - `test:metadata-gateway:audit` — `node scripts/check-unified-system-metadata-gateway.js`
@@ -317,4 +317,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-215 scripts indexed; 41 have a curated description, 174 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+215 scripts indexed; 44 have a curated description, 171 fall back to their raw command. Improve coverage in the two sources named in the header comment.

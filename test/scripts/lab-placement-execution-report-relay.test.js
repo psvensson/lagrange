@@ -49,6 +49,39 @@ const FIXTURE_HOLDER = Object.freeze({purpose: 'relay-proof', expectedMs: 2 * MI
 const REMOTE_PASS_TEST = 'test/address/address-round-trip.property.test.js';
 const IMPORT_GRAPH_PRODUCER = PROOF_CHECKOUT_GENERATORS[0].producer;
 const PRODUCER_STUB = 'process.exit(0);\n';
+const CANDIDATE_ENTRYPOINTS = Object.freeze([
+  'scripts/lab/harnessd.js',
+  'scripts/lab/probe.js',
+  'scripts/lab/placement-worker.js',
+  'scripts/lab/placement-subreaper.py',
+  'scripts/run-test-files.js',
+  'scripts/run-classified-test-files.js',
+]);
+const RELATIVE_IMPORT_SPECIFIER =
+  /(?:(?:from|import)\s+|import\s*\(\s*)['"](\.\.?\/[^'"]+)['"]/gu;
+const JS_MODULE_EXTENSIONS = Object.freeze(['.js', '.mjs']);
+
+function collectCandidateClosure(entrypoints) {
+  const seen = new Set();
+  const queue = [...entrypoints];
+  while (queue.length > 0) {
+    const relative = queue.shift();
+    if (seen.has(relative)) continue;
+    seen.add(relative);
+    if (!JS_MODULE_EXTENSIONS.some((ext) => relative.endsWith(ext))) continue;
+    const absolute = path.join(REPO_ROOT, relative);
+    const source = fs.readFileSync(absolute, 'utf8');
+    for (const match of source.matchAll(RELATIVE_IMPORT_SPECIFIER)) {
+      const targetAbsolute = path.resolve(path.dirname(absolute), match[1]);
+      if (!fs.existsSync(targetAbsolute)) {
+        throw new Error(`unresolved relative import ${match[1]} from ${relative}`);
+      }
+      const targetRelative = path.relative(REPO_ROOT, targetAbsolute).split(path.sep).join('/');
+      if (!seen.has(targetRelative)) queue.push(targetRelative);
+    }
+  }
+  return [...seen].sort();
+}
 
 function git(cwd, ...args) {
   const result = spawnGit(args, {cwd, encoding: 'utf8', env: gitProcessEnvironment()});
@@ -72,36 +105,15 @@ function createRelayFixture(t) {
   fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(controller, 'node_modules'));
   const basis = git(remoteNode, 'rev-parse', 'HEAD');
 
-  // Copy the working-tree probe.js and its sibling closure into the controller
-  // commit so the test exercises the exact candidate before it is committed.
-  const candidateFiles = [
-    'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
-    'scripts/lab/placement-batches.js',
-    'scripts/lab/placement-scheduler.js',
-    'scripts/lab/placement-subreaper.py',
-    'scripts/test-execution-thermal.js',
-    'scripts/test-execution-report.js',
-    'scripts/test-execution-sections.js',
-    'scripts/test-execution-invocation-plan.js',
-    'scripts/test-execution-invocation-dispatch.js',
-    'scripts/test-execution-delta-invocations.js',
-    'scripts/lab/process.js',
-    'scripts/lab/placement-worker.js',
-    'scripts/lab/placement-execution-report-relay.js',
-    'scripts/lab/controller-reservation.js',
-    'scripts/solve/landing-lock.js',
-    'scripts/checks/thermal-watchdog.js',
-    'scripts/checks/wait-for-load-headroom.js',
-    'scripts/checks/wait-for-thermal-headroom.js',
-    'scripts/test-dispatch-gate.js',
-    'scripts/entrypoint-identity.js',
-    'scripts/test-retry-policy.js',
-    'scripts/release-proof-obligations.js',
-    'scripts/run-test-files.js',
-    'scripts/run-classified-test-files.js',
-  ];
+  // Copy the working-tree relay entrypoints and their full transitive local
+  // import closure into the controller commit so the test exercises the exact
+  // candidate (including newly added modules such as placement-timing.js)
+  // before it is committed.
+  const candidateFiles = collectCandidateClosure(CANDIDATE_ENTRYPOINTS);
   for (const relative of candidateFiles) {
-    fs.copyFileSync(path.join(REPO_ROOT, relative), path.join(controller, relative));
+    const destination = path.join(controller, relative);
+    fs.mkdirSync(path.dirname(destination), {recursive: true});
+    fs.copyFileSync(path.join(REPO_ROOT, relative), destination);
   }
   fs.writeFileSync(path.join(controller, IMPORT_GRAPH_PRODUCER), PRODUCER_STUB);
   git(controller, 'config', 'user.email', 'relay-test@example.invalid');

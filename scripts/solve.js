@@ -14,7 +14,7 @@
 //   node scripts/solve.js evidence add <file> --id <quest> [--text "<why>"] [--replace]
 //   node scripts/solve.js evidence delete <asset> --authorize-asset <asset>
 //   node scripts/solve.js evidence relocate --id <quest> --paths-file <list> --source-commit <sha> [--record-to <quest>] [--label <name>] [--dry-run]
-//   node scripts/solve.js board
+//   node scripts/solve.js board [--id <quest>]
 // Every command accepts --json.
 
 import fs from 'node:fs';
@@ -28,6 +28,9 @@ import {
   SolveError, board, evidenceAdd, evidenceDelete, evidenceRelocate, land, note,
   probe, start,
 } from './solve/commands.js';
+import {
+  formatRecordedDate, isQuestDetailResult, renderQuestDetail,
+} from './solve/board-detail.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JSON_FLAG = '--json';
@@ -61,6 +64,8 @@ const LIST_SEPARATOR = ', ';
 const NO_QUESTS = '(no quests)';
 const FIX_EPIC = '(fix)';
 const UNSEALED_TAG = ' (unsealed)';
+const PREPARED_BOARD_HINT = ' (publication proof or closure pending)';
+const ID_FLAG = 'id';
 // One note flag per entry shape; the first flag present wins.
 const NOTE_SHAPES = Object.freeze([
   {flag: 'finding', build: (flags) => ({type: ENTRY_TYPE.FINDING, text: flags.finding,
@@ -153,7 +158,10 @@ function cmdEvidence(root, {flags, positional}) {
     tmpdir: os.tmpdir()});
 }
 
-function cmdBoard(root) {
+function cmdBoard(root, {flags} = {}) {
+  if (flags && Object.hasOwn(flags, ID_FLAG)) {
+    return board(root, {id: flags[ID_FLAG]});
+  }
   return board(root);
 }
 
@@ -187,6 +195,7 @@ function renderProbe(result) {
 }
 
 function renderBoard(result) {
+  if (isQuestDetailResult(result)) return renderQuestDetail(result);
   const lines = [`epics open: ${result.epics.length} of ${result.counts.epics}`];
   for (const epic of result.epics) {
     lines.push(`  ${epic.id} [${epic.proof}${epic.legacy ? LEGACY_TAG : ''}] ` +
@@ -194,8 +203,12 @@ function renderBoard(result) {
   }
   lines.push(`quests open: ${result.quests.length} of ${result.counts.quests}`);
   for (const quest of result.quests) {
-    lines.push(`  ${quest.id} ${quest.status}${quest.nextOwner ? ` -> ${quest.nextOwner}` : ''} ` +
-      `epic=${quest.epic || FIX_EPIC} attempts=${quest.attempts}${quest.sealed ? '' : UNSEALED_TAG}`);
+    const prepared = quest.status === QUEST_STATUS.PREPARED ? PREPARED_BOARD_HINT : '';
+    const next = quest.nextOwner ? ` -> ${quest.nextOwner}` : '';
+    const recordedDate = formatRecordedDate(quest.lastRecordedAt);
+    lines.push(`  ${quest.id} ${quest.status}${prepared}${next} ` +
+      `epic=${quest.epic || FIX_EPIC} attempts=${quest.attempts}` +
+      `${quest.sealed ? '' : UNSEALED_TAG} last-recorded=${recordedDate}`);
   }
   return lines.join(LINE_SEPARATOR);
 }

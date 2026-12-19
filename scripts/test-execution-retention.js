@@ -73,7 +73,8 @@ const CONTINUATION_OWNERS = Object.freeze([
   'scripts/checks/push-gate-change-proof.js', 'scripts/checks/push-gate-effective-plan.js', 'scripts/checks/push-gate-corpus-worktree.js',
   'scripts/checks/proof-machinery.js', 'scripts/checks/proof-machinery-recovery.js', 'scripts/lab/placement-execution-report-relay.js',
   'scripts/lab/placement-worker.js', 'scripts/lab/placement-scheduler.js',
-  'scripts/lab/placement-subreaper.py', 'scripts/publish-head.js',
+  'scripts/lab/placement-timing.js', 'scripts/lab/placement-subreaper.py',
+  'scripts/publish-head.js',
   'scripts/checks/local-corpus-observation.js', 'scripts/checks/local-corpus-execution.js',
 ]);
 const AUTOMATIC_ROUND = Object.freeze({trigger: CONTINUATION_TRIGGER.AUTOMATIC});

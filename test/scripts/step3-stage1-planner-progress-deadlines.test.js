@@ -26,12 +26,21 @@ import {
   runAcceptanceManifestAsync,
 } from '../../scripts/checks/acceptance-proof-manifest-runner.js';
 import {
+  OBSERVATION_DRIFT_HINT,
   PROOF_MODE,
   REFUSAL_RELEASE_PROOF_REQUIRED,
   REFUSAL_UNKNOWN_SCOPE,
+  REFUSED_IMPORT_GRAPH_PROBLEM,
   SELECTION_PRECISE,
   SELECTION_REFUSED,
 } from '../../scripts/checks/change-selection-constants.js';
+import {
+  IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH,
+} from '../../scripts/checks/impact-proof-cone-constants.js';
+import {
+  OBSERVATION_DRIFT_PROBLEM,
+  SUBSYSTEM_MANIFEST_PATH,
+} from '../../scripts/checks/test-subsystem-classification-constants.js';
 import {
   PREDECESSOR_PROGRESS_CONSUME_ENABLED,
   PREDECESSOR_PROGRESS_STAGE,
@@ -46,6 +55,10 @@ import {
   EXECUTION_ROUTE,
   buildEffectivePushProofPlan,
 } from '../../scripts/checks/push-gate-effective-plan.js';
+import {renderPushGatePlanSummary} from '../../scripts/checks/push-gate-plan-summary.js';
+import {
+  summarizeSelectionAttribution,
+} from '../../scripts/checks/push-gate-selection-summary.js';
 import {
   DEFAULT_TERMINATE_GRACE_MS,
 } from '../../scripts/checks/thermal-watchdog.js';
@@ -78,6 +91,7 @@ import {
 } from '../../scripts/test-execution-report.js';
 
 const UTF8 = 'utf8';
+const POSTPUSH_MANIFEST_PATH = 'test/manifests/project-hardening-proof-postpush-manifest.json';
 
 function makeDisposableGitRepo(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-stage1-repo-'));
@@ -107,6 +121,37 @@ function makeDisposableGitRepo(t) {
   const candidateSha = git(['rev-parse', 'HEAD']);
   const checkout = describeCheckout(dir);
   return {dir, git, baseSha, candidateSha, checkout};
+}
+
+function makeDisposableCliRepo(t) {
+  const repo = makeDisposableGitRepo(t);
+  const {dir, git} = repo;
+  fs.renameSync(path.join(dir, 'scripts'), path.join(dir, 'fixture-scripts'));
+  fs.symlinkSync(path.resolve('scripts'), path.join(dir, 'scripts'), 'dir');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'test-output/\n');
+  const manifestDestination = path.join(dir, POSTPUSH_MANIFEST_PATH);
+  fs.mkdirSync(path.dirname(manifestDestination), {recursive: true});
+  fs.copyFileSync(path.resolve(POSTPUSH_MANIFEST_PATH), manifestDestination);
+  const digests = {
+    sourceDigest: 'fixture', producerInputDigest: 'fixture',
+    resolverStateDigest: 'fixture', snapshotDigest: 'fixture',
+  };
+  for (const [file, value] of [
+    [SUBSYSTEM_MANIFEST_PATH, {classes: {}, observations: {}}],
+    [IMPORT_GRAPH_PATH, {schemaVersion: 1, importers: {}, ...digests}],
+    [IMPORT_GRAPH_SEAL_PATH, {importGraphSchemaVersion: 1, ...digests}],
+  ]) {
+    const absolute = path.join(dir, file);
+    fs.mkdirSync(path.dirname(absolute), {recursive: true});
+    fs.writeFileSync(absolute, JSON.stringify(value));
+  }
+  git(['add', '--all']);
+  git(['commit', '-q', '-m', 'configure fixture CLI']);
+  const head = git(['rev-parse', 'HEAD']);
+  // Keep the entrypoint URL in this disposable checkout while using the real code.
+  const cli = ['--preserve-symlinks-main', 'scripts/checks/push-gate-change-proof.js'];
+  const options = {cwd: dir, env: {...process.env, LAGRANGE_CHECK_BASE: 'HEAD'}, encoding: UTF8};
+  return {...repo, head, cli, options};
 }
 
 function writePartialSections(sectionsFile, checkout, planned, results, runId = 'run-1') {
@@ -161,6 +206,13 @@ test('Step 3.1: buildEffectivePushProofPlan emits canonical planDigest, handles 
   assert.equal(refused.ok, false);
   assert.equal(refused.exitCode, 1);
   assert.equal(refused.route, EXECUTION_ROUTE.REFUSED);
+  const refusalSummary = renderPushGatePlanSummary(refused, {
+    baseCommit: repo.baseSha, exactCheckout: false, checkoutRoot: repo.dir,
+  });
+  assert.match(refusalSummary, /Checkout: dirty or unreadable/u);
+  assert.match(refusalSummary, /Route: refused/u);
+  assert.match(refusalSummary, /Refusal \(UNKNOWN_SCOPE\): unowned\.xyz is outside the taxonomy/u);
+  assert.match(refusalSummary, /Declared test requirements \(advisory\): unknown \(proof plan refused\)/u);
 
   // 3. Release proof required: refused when missing receipt, accepted when satisfied.
   const releasePlan = {
@@ -230,6 +282,43 @@ test('Step 3.1: buildEffectivePushProofPlan emits canonical planDigest, handles 
   assert.deepEqual(withRename.liveChecks, ['movielens-3node']);
   assert.deepEqual(withRename.tests.reasonsByFile['test/renamed-spine.test.js'],
     ['predecessor-retained']);
+  const placedSummary = renderPushGatePlanSummary(withRename, {
+    baseCommit: repo.baseSha, exactCheckout: true, checkoutRoot: repo.dir,
+  });
+  assert.match(placedSummary, /eligible for placement \(execution-closure-identical\)/u);
+  assert.doesNotMatch(placedSummary, /The predecessor union runs on the controller/u);
+
+  const withLocalUnion = buildEffectivePushProofPlan({
+    root: repo.dir,
+    range: {base: repo.baseSha, source: 'environment'},
+    plan: machineryPlan,
+    decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
+    predecessor: renamedPred,
+    closureCheck: () => ({identical: false, reason: 'closure-changed: scripts/run-test-files.js'}),
+    estimateLanes: () => ({
+      lanes: [{lane: 'ordinary', jobs: 2, fileCount: 3, estimatedMs: 120000, unknownCount: 1}],
+      totalEstimatedMs: 120000,
+      unknownCount: 1,
+    }),
+  });
+  assert.equal(withLocalUnion.route, EXECUTION_ROUTE.PREDECESSOR_LOCAL);
+  const localSummary = renderPushGatePlanSummary(withLocalUnion, {
+    baseCommit: repo.baseSha, exactCheckout: true, checkoutRoot: repo.dir,
+  });
+  assert.match(localSummary, /proof preview \(read-only\)/u);
+  assert.ok(localSummary.includes(repo.candidateSha));
+  assert.ok(localSummary.includes(repo.baseSha));
+  assert.match(localSummary, /Route: predecessor-local/u);
+  assert.match(localSummary, /1 candidate, 1 predecessor-selected, 1 retained, 3 unique effective/u);
+  assert.match(localSummary, /Proof machinery changes .*scripts\/checks\/push-gate-change-proof\.js/u);
+  assert.match(localSummary, /local execution \(closure-changed: scripts\/run-test-files\.js\)/u);
+  assert.match(localSummary, /independently, preview each separately against its publication base/u);
+  assert.match(localSummary, /Keep coupled changes and their witnesses together/u);
+  assert.match(localSummary, /Test lane estimate: ~120 s total, 1 file without usable timing\./u);
+  assert.match(localSummary, /ordinary: 3 files, 2 jobs, ~120 s, 1 without usable timing/u);
+  assert.match(localSummary, /Live checks: movielens-3node/u);
+  assert.match(localSummary, /Predecessor progress persistence: supported/u);
+  assert.match(localSummary, /Publication validates any retained progress/u);
 
   const deletedPred = {
     ...renamedPred,
@@ -259,18 +348,14 @@ function assertOwnedAllocationsRemoved(ownedPaths) {
 
 test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and cleans up owned predecessor extractions alongside a live sibling barrier', async (t) => {
   // 1. Real CLI clean HEAD check (schema, digest, no predecessor extracted).
-  const res = spawnSync(process.execPath, [
-    'scripts/checks/push-gate-change-proof.js', '--plan-json',
-  ], {
-    cwd: process.cwd(),
-    env: {...process.env, LAGRANGE_CHECK_BASE: 'HEAD'},
-    encoding: UTF8,
-  });
+  const fixture = makeDisposableCliRepo(t);
+  const res = spawnSync(process.execPath, [...fixture.cli, '--plan-json'], fixture.options);
   assert.equal(res.status, 0, res.stderr || res.stdout);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.schema, EFFECTIVE_PLAN_SCHEMA);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.exitCode, 0);
+  assert.equal(parsed.range.clean, true);
   assert.equal(parsed.predecessor.active, false);
   assert.equal(parsed.staticObligations.manifestCommandIds.includes('change-proof'), true);
   assert.match(parsed.planDigest, /^[0-9a-f]{64}$/u);
@@ -407,6 +492,146 @@ test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and
     await siblingTask;
   }
   assertOwnedAllocationsRemoved(siblingAllocations);
+});
+
+test('Step 3.1: effective lane estimates count unusable TAP and include the longest file', (t) => {
+  const repo = makeDisposableGitRepo(t);
+  const testsByTap = {
+    'test/long.test.js': 'ok 1 - long\n# time=120000ms\n',
+    'test/red.test.js': 'not ok 1 - red\n# time=50ms\n',
+    'test/no-time.test.js': 'ok 1 - no timing\n',
+    'test/no-verdict.test.js': '# time=10ms\n',
+  };
+  const tapDir = path.join(repo.dir, '.tap/test-results');
+  fs.mkdirSync(path.join(tapDir, 'test'), {recursive: true});
+  fs.mkdirSync(path.join(repo.dir, 'test'), {recursive: true});
+  for (const [file, tap] of Object.entries(testsByTap)) {
+    fs.writeFileSync(path.join(repo.dir, file), '');
+    fs.writeFileSync(path.join(tapDir, `${file}.tap`), tap);
+  }
+  const planFor = (files, env = {}) => buildEffectivePushProofPlan({
+    root: repo.dir,
+    range: {base: repo.baseSha, source: 'environment'},
+    plan: {
+      kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+      changedPaths: ['src/index.js'], tests: files.map((file) => ({path: file})),
+      runLiveE2e: false,
+    },
+    decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
+    env,
+  });
+  const single = planFor(['test/long.test.js']);
+  assert.equal(single.ok, true, JSON.stringify(single.refusals));
+  assert.ok(single.laneEstimates.lanes[0].jobs > 1);
+  assert.equal(single.laneEstimates.totalEstimatedMs, 120000);
+  assert.equal(single.laneEstimates.unknownCount, 0);
+
+  const singleFailed = planFor(['test/red.test.js'], {LAGRANGE_LANE_JOBS_CAP: '1'});
+  assert.equal(singleFailed.ok, true, JSON.stringify(singleFailed.refusals));
+  assert.equal(singleFailed.laneEstimates.unknownCount, 1);
+  const singleFailedSummary = renderPushGatePlanSummary(singleFailed, {
+    baseCommit: repo.baseSha, exactCheckout: true, checkoutRoot: repo.dir,
+  });
+  assert.match(
+    singleFailedSummary,
+    /Test lane estimate: ~\d+ s total, 1 file without usable timing\./u,
+  );
+  assert.match(
+    singleFailedSummary,
+    /ordinary: 1 file, 1 job, ~\d+ s, 1 without usable timing\./u,
+  );
+
+  const files = Object.keys(testsByTap);
+  const mixed = planFor(files, {LAGRANGE_LANE_JOBS_CAP: '2'});
+  assert.equal(mixed.ok, true, JSON.stringify(mixed.refusals));
+  assert.deepEqual(mixed.laneEstimates.lanes[0], {
+    lane: 'ordinary', jobs: 2, fileCount: 4, estimatedMs: 240000, unknownCount: 3,
+  });
+  assert.equal(mixed.laneEstimates.unknownCount, 3);
+  fs.writeFileSync(path.join(tapDir, 'test/red.test.js.tap'), 'ok 1 - passed\n# time=500ms\n');
+  const updated = planFor(files, {LAGRANGE_LANE_JOBS_CAP: '2'});
+  assert.equal(updated.laneEstimates.unknownCount, 2);
+  assert.equal(updated.planDigest, mixed.planDigest);
+});
+
+test('Step 3.1: preview lists selected source requirements without preparing them', (t) => {
+  const repo = makeDisposableGitRepo(t);
+  const dataset = 'data/examples/movielens-100k/u.data';
+  const dockerSource = 'import {execFileSync} from "node:child_process";\n' +
+    'execFileSync("docker", ["info"]);\n';
+  const selected = {
+    'test/a-docker.test.js': dockerSource + 'execFileSync("wasm-tools", ["--version"]);\n',
+    'test/b-docker.test.js': dockerSource,
+    'test/dataset.test.js': `import fs from "node:fs";\nfs.readFileSync("${dataset}");\n`,
+    'test/unresolved.test.js': 'import "./unavailable.js";\nimport "./z-missing.js";\n',
+  };
+  fs.mkdirSync(path.join(repo.dir, 'test'));
+  for (const [file, source] of Object.entries(selected)) {
+    fs.writeFileSync(path.join(repo.dir, file), source);
+  }
+  fs.writeFileSync(path.join(repo.dir, 'test/unselected.test.js'),
+    'import {execFileSync} from "node:child_process";\nexecFileSync("java", ["--version"]);\n');
+  const effective = buildEffectivePushProofPlan({
+    root: repo.dir,
+    range: {base: repo.baseSha, source: 'environment'},
+    plan: {
+      kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+      changedPaths: ['src/index.js'], tests: Object.keys(selected).map((file) => ({path: file})),
+      runLiveE2e: false,
+    },
+    decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
+    env: {},
+  });
+  assert.equal(effective.exitCode, 0);
+  const summary = renderPushGatePlanSummary(effective, {
+    baseCommit: repo.baseSha, exactCheckout: false, checkoutRoot: repo.dir,
+  });
+  assert.match(summary, /Declared test requirements \(advisory\):/u);
+  assert.match(summary, /dataset:movielens-100k: 1 file\(s\), including test\/dataset\.test\.js/u);
+  assert.match(summary, /docker: 2 file\(s\), including test\/a-docker\.test\.js/u);
+  assert.match(summary, /exec:wasm-tools: 1 file\(s\), including test\/a-docker\.test\.js/u);
+  assert.ok(summary.includes('Unknown for 1 selected file(s), including test/unresolved.test.js ' +
+    '(unresolvable:./unavailable.js).'));
+  assert.doesNotMatch(summary, /exec:java|prerequisite-missing|z-missing/u);
+  assert.equal(fs.existsSync(path.join(repo.dir, dataset)), false);
+});
+
+test('Step 3.1: --plan-summary formats the CLI plan and exits before dispatch', () => {
+  const env = {...process.env, LAGRANGE_CHECK_BASE: 'HEAD'};
+  const script = 'scripts/checks/push-gate-change-proof.js';
+  const options = {cwd: process.cwd(), env, encoding: UTF8};
+  const json = spawnSync(process.execPath, [script, '--plan-json'], options);
+  const summary = spawnSync(process.execPath, [script, '--plan-summary'], options);
+  assert.equal(summary.status, json.status, summary.stderr || summary.stdout);
+  const effective = JSON.parse(json.stdout);
+  assert.match(summary.stdout, /Publication proof preview \(read-only\)/u);
+  assert.ok(summary.stdout.includes(`Candidate: ${effective.range.head}`));
+  assert.ok(summary.stdout.includes(`Base: ${effective.range.head} (source environment)`));
+  assert.ok(summary.stdout.includes(`Route: ${effective.route}`));
+  assert.ok(summary.stdout.includes(`${effective.tests.effective.length} unique effective`));
+  assert.ok(summary.stdout.includes('Declared test requirements (advisory):'));
+  assert.ok(summary.stdout.includes('Pre-push manifest commands:'));
+  assert.doesNotMatch(summary.stdout, /proof range:|^TAP version|^# Subtest:/mu);
+});
+
+test('Step 3.1: --plan-summary sees untracked files hidden by Git status config', (t) => {
+  const {dir, git, head, cli, options} = makeDisposableCliRepo(t);
+  git(['config', 'status.showUntrackedFiles', 'no']);
+
+  const clean = spawnSync(process.execPath, [...cli, '--plan-summary'], options);
+  assert.equal(clean.status, 0, clean.stderr || clean.stdout);
+  assert.match(clean.stdout, /Checkout: clean/u);
+
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'docs/untracked-fixture.md'), '# Untracked fixture\n');
+  assert.equal(git(['status', '--porcelain']), '');
+  const json = spawnSync(process.execPath, [...cli, '--plan-json'], options);
+  const summary = spawnSync(process.execPath, [...cli, '--plan-summary'], options);
+  assert.equal(json.status, 0, json.stderr || json.stdout);
+  assert.equal(summary.status, 0, summary.stderr || summary.stdout);
+  assert.equal(JSON.parse(json.stdout).range.clean, true);
+  assert.match(summary.stdout, /Checkout: dirty or unreadable/u);
+  assert.equal(git(['rev-parse', 'HEAD']), head);
 });
 
 test('Step 3.2-3.3: atomic predecessor progress binding refuses every single mutated bound input, expiry, corruption, tampered digest, and unresolved worker', (t) => {
@@ -1089,10 +1314,7 @@ test('Step 3 Stage 1 adversarial regressions (Findings 1-6): retry eligibility, 
     'defaultEstimateLanes must honor LAGRANGE_LANE_JOBS_CAP');
 
   fs.mkdirSync(path.join(repo.dir, 'test/manifests'), {recursive: true});
-  fs.writeFileSync(
-    path.join(repo.dir, 'test/manifests/project-hardening-proof-postpush-manifest.json'),
-    '{not-json',
-  );
+  fs.writeFileSync(path.join(repo.dir, POSTPUSH_MANIFEST_PATH), '{not-json');
   const badManifestPlan = buildEffectivePushProofPlan({
     root: repo.dir,
     range: {base: repo.baseSha, source: 'environment'},
@@ -1123,4 +1345,147 @@ test('Step 3 Stage 1 adversarial regressions (Findings 1-6): retry eligibility, 
   assert.equal(
     postThermalReport.terminationReason, ACCEPTANCE_PROOF.DIAGNOSTIC_CLASS.DEADLINE_DRAIN,
   );
+});
+
+test('Step 3.1: selection attribution and recovery guidance cover overlap, observers, fixed-safety, predecessor, missing-reason, inert, and refusal plans', (t) => {
+  const repo = makeDisposableGitRepo(t);
+  const ctx = {baseCommit: repo.baseSha, exactCheckout: true, checkoutRoot: repo.dir};
+  const effective = buildEffectivePushProofPlan({
+    root: repo.dir,
+    range: {base: repo.baseSha, source: 'environment'},
+    plan: {
+      kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+      changedPaths: ['scripts/checks/push-gate-change-proof.js'],
+      tests: [
+        {path: 'test/overlap.test.js', reasons: [
+          'observer: files: scripts/runner.js', 'observer: files: scripts/alpha.js',
+          'observer: files: scripts/beta.js',
+        ]},
+        {path: 'test/sole-runner.test.js', reasons: ['observer: files: scripts/runner.js']},
+        {path: 'test/sole-beta.test.js', reasons: ['observer: files: scripts/beta.js']},
+        {path: 'test/fixed-alpha.test.js', reasons: [
+          'safety-spine', 'developer-smoke', 'observer: files: scripts/alpha.js',
+        ]},
+        {path: 'test/spine-only.test.js', reasons: ['safety-spine']},
+        {path: 'test/smoke-only.test.js', reasons: ['developer-smoke']},
+      ],
+      runLiveE2e: false,
+    },
+    decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
+    predecessor: {
+      base: repo.baseSha, directory: repo.dir, hasPlacedRunner: false, hasProgressSupport: true,
+      retained: {required: ['test/retained-only.test.js'], outstanding: []},
+      plan: () => ({
+        tests: [{path: 'test/overlap.test.js'}, {path: 'test/pred-only.test.js'}],
+        runLiveE2e: false, refusals: [],
+      }),
+      planTestPaths: (p) => p.tests.map((entry) => entry.path),
+    },
+    estimateLanes: (_root, files) => ({
+      lanes: [{
+        lane: 'ordinary', jobs: 2, fileCount: files.length, estimatedMs: 1000, unknownCount: 0,
+      }],
+      totalEstimatedMs: 1000, unknownCount: 0,
+    }),
+  });
+
+  const attr = summarizeSelectionAttribution(effective, {topObserverLimit: 2});
+  assert.deepEqual(
+    [attr.status, attr.effectiveCount, attr.overlappingCandidateCount, attr.singleCandidateCount,
+      attr.provenanceOnlyCount, attr.missingReasonCount, attr.observerUniqueFileCount,
+      attr.observerTriggerCount],
+    ['ready', 8, 2, 4, 2, 0, 4, 3],
+  );
+  assert.deepEqual(attr.fixed, {
+    uniqueCount: 3, fixedOnlyCount: 2, fixedAndVariableCount: 1,
+    variableOnlyCount: 3, safetySpineCount: 2, developerSmokeCount: 2,
+  });
+  assert.deepEqual(attr.provenance, {
+    predecessorSelectedCount: 2, predecessorRetainedCount: 1,
+    fullCorpusCount: 0, provenanceOnlyCount: 2,
+  });
+  assert.deepEqual(attr.topObservers.map((o) => [o.trigger, o.fileCount, o.soleCandidateCount]), [
+    ['scripts/beta.js', 2, 1], ['scripts/runner.js', 2, 1],
+  ]);
+
+  const summary = renderPushGatePlanSummary(effective, ctx);
+  for (const pattern of [
+    /Selection attribution \(from effective plan; read-only, does not authorize omitting tests\):/u,
+    /2 overlapping, 4 single-candidate-reason, 2 provenance-only \(8 effective\)/u,
+    /Fixed safety baseline: 3 unique \(2 safety-spine, 2 developer-smoke; 2 fixed-only, 1 also change-selected\)/u,
+    /Provenance: 2 predecessor-selected, 1 predecessor-retained\./u,
+    /scripts\/beta\.js: 2 files \(1 sole candidate reason\)\./u,
+    /scripts\/alpha\.js: 2 files \(0 sole candidate reason\)\./u,
+    /validate and resume retained predecessor progress/u,
+    /`--rerun-outstanding` does not apply to predecessor unions/u,
+  ]) assert.match(summary, pattern);
+  assert.doesNotMatch(summary, /\b(?:droppable|auto-remove|skip tests)\b/iu);
+
+  const predOnlyPlan = {...effective, tests: {
+    candidate: [], predecessor: ['test/p.test.js'], retained: ['test/r.test.js'],
+    effective: ['test/p.test.js', 'test/r.test.js'],
+    reasonsByFile: {
+      'test/p.test.js': ['predecessor-selected'], 'test/r.test.js': ['predecessor-retained'],
+    },
+  }};
+  const predOnlyAttr = summarizeSelectionAttribution(predOnlyPlan);
+  assert.deepEqual(
+    [predOnlyAttr.status, predOnlyAttr.overlappingCandidateCount,
+      predOnlyAttr.singleCandidateCount, predOnlyAttr.provenanceOnlyCount],
+    ['ready', 0, 0, 2],
+  );
+  assert.match(renderPushGatePlanSummary(predOnlyPlan, ctx), /Top observer triggers: none\./u);
+
+  const missingPlan = {...effective, tests: {...effective.tests, reasonsByFile: {}}};
+  assert.equal(summarizeSelectionAttribution(missingPlan).status, 'unavailable');
+  assert.match(renderPushGatePlanSummary(missingPlan, ctx),
+    /Selection attribution: unavailable \(per-file selection reasons missing\)\./u);
+
+  const inertPlan = {
+    ...effective, route: EXECUTION_ROUTE.INERT, inert: true,
+    predecessor: {...effective.predecessor, active: false},
+    tests: {candidate: [], predecessor: [], retained: [], effective: [], reasonsByFile: {}},
+    laneEstimates: {lanes: [], totalEstimatedMs: 0, unknownCount: 0},
+  };
+  assert.equal(summarizeSelectionAttribution(inertPlan).status, 'empty');
+  const inertSummary = renderPushGatePlanSummary(inertPlan, ctx);
+  assert.match(inertSummary, /Selection attribution: none \(0 effective test files\)\./u);
+  assert.doesNotMatch(inertSummary, /Recovery guidance:/u);
+
+  const basePred = {
+    ...effective.predecessor, active: false, base: null,
+    supportsProgressPersistence: false, progressConsumptionEnabled: false,
+  };
+  assert.equal(summarizeSelectionAttribution({...effective, ok: false}).status, 'refused');
+  const refusedCase = (code, refusals, extra = {}) => ({
+    ok: false, route: EXECUTION_ROUTE.REFUSED, refusalCode: code, refusals, ...extra,
+  });
+  const cases = [
+    [refusedCase(REFUSAL_RELEASE_PROOF_REQUIRED, ['Release proof receipt is required']),
+      [/Selection attribution: unavailable \(proof plan refused\)\./u, /npm run check:release/u]],
+    [refusedCase(REFUSAL_UNKNOWN_SCOPE, [
+      `${OBSERVATION_DRIFT_PROBLEM}: test/a.test.js: ${OBSERVATION_DRIFT_HINT}`,
+    ]), [/Observation census drift: regenerate with node scripts\/generate-test-subsystem-classes\.js/u]],
+    [refusedCase(REFUSAL_UNKNOWN_SCOPE, [REFUSED_IMPORT_GRAPH_PROBLEM]),
+      [/node scripts\/generate-global-owner-debt-inventory\.js --refresh-import-graph-only/u]],
+    [refusedCase('PREDECESSOR_REFUSED', ['deleted'], {
+      predecessor: {...basePred, active: true, outstandingDeleted: ['test/del.test.js']},
+    }), [/Deleted base obligation: restore the deleted required test/u]],
+    [refusedCase('PREDECESSOR_REFUSED', ['no base'], {range: {...effective.range, base: null}}),
+      [/LAGRANGE_CHECK_BASE=<base>/u]],
+    [{route: EXECUTION_ROUTE.CONE, predecessor: basePred}, [
+      /same-SHA continuation resumes unsettled files automatically/u,
+      /npm run publish -- --rerun-outstanding "<why>"/u,
+    ]],
+    [{route: EXECUTION_ROUTE.PREDECESSOR_LOCAL, predecessor: {
+      ...basePred, active: true, base: repo.baseSha, placementReason: 'placed-runner-unavailable',
+    }}, [
+      /base predecessor does not persist partial progress/u,
+      /`--rerun-outstanding` does not apply to predecessor unions/u,
+    ]],
+  ];
+  for (const [overrides, expected] of cases) {
+    const out = renderPushGatePlanSummary({...effective, ...overrides}, ctx);
+    for (const pattern of expected) assert.match(out, pattern);
+  }
 });

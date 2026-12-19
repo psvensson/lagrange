@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2757,
+    "unit": 2759,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3145,
-  "digest": "fnv1a32-8e005835",
+  "censusSize": 3147,
+  "digest": "fnv1a32-d4957acc",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2760,6 +2760,7 @@
     "test/scripts/model-tlc-mode-selection.test.js": "unit",
     "test/scripts/model-tlc-output-tail.test.js": "unit",
     "test/scripts/nightly-controller-install.test.js": "unit",
+    "test/scripts/nightly-coverage-status-work.test.js": "unit",
     "test/scripts/nightly-lab-admission.test.js": "unit",
     "test/scripts/nightly-lab-execution.test.js": "unit",
     "test/scripts/nightly-static-models.test.js": "unit",
@@ -2772,6 +2773,7 @@
     "test/scripts/participant-release-completion-contract-probe.test.js": "unit",
     "test/scripts/participant-release-completion-owner.test.js": "unit",
     "test/scripts/partition-write-phase-field-producer-census.test.js": "unit",
+    "test/scripts/placement-timing.test.js": "unit",
     "test/scripts/pre-push-hook-control-flow.test.js": "unit",
     "test/scripts/pre-push-stage-manifest.test.js": "unit",
     "test/scripts/priority-recovery-current-artifact-fixture.test.js": "unit",

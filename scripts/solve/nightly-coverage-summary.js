@@ -569,26 +569,33 @@ function buildIncompleteNightSummary({
   };
 }
 
-function resolveNightlyContext(options) {
+function readNightlyProofContext(options, {nowDate, repoRoot}) {
   const {
-    date, now = () => new Date(), repoRoot = REPO_ROOT, proofReceipts = null,
-    readGitProofs = false, headSha = null, changedCommits = null, changedPaths = null, git,
+    proofReceipts, readGitProofs, changedCommits, changedPaths, git,
   } = options;
+  return {
+    proofFreshness: summarizeProofFreshness({
+      now: nowDate, proofReceipts, repoRoot, readGitProofs, git,
+    }),
+    resolveChanges: (baseProofSha, headSha) => summarizeOutstandingChanges({
+      repoRoot, baseProofSha, headSha, changedCommits, changedPaths, now: nowDate, git,
+    }),
+  };
+}
+
+function resolveNightlyContext(options, proofContext) {
+  const {date, now = () => new Date(), repoRoot = REPO_ROOT, headSha = null} = options;
   if (!isValidDateString(date)) throw new Error(INVALID_DATE_ERROR);
   const nowDate = toInstantDate(now);
   const canonicalProbes = loadCanonicalConvergenceProbes(repoRoot);
-  const proofFreshness = summarizeProofFreshness({
-    now: nowDate, proofReceipts, repoRoot, readGitProofs, git,
-  });
+  const {proofFreshness, resolveChanges} = proofContext ??
+    readNightlyProofContext(options, {nowDate, repoRoot});
   const baseProofSha = proofFreshness.lastCleanProofSha ?? proofFreshness.lastQualifiedProofSha;
   return {
     nowDate,
     canonicalProbes,
-    proofFreshness,
-    resolveChanges: (sha) => summarizeOutstandingChanges({
-      repoRoot, baseProofSha, headSha: headSha ?? sha, changedCommits, changedPaths,
-      now: nowDate, git,
-    }),
+    proofFreshness: proofContext ? structuredClone(proofFreshness) : proofFreshness,
+    resolveChanges: (sha) => resolveChanges(baseProofSha, headSha ?? sha),
   };
 }
 
@@ -705,12 +712,13 @@ function summarizeMissingObservation({date, admission, evidenceState, ctx, opts}
 /**
  * Build the concise structured per-night visibility summary for one Stockholm date.
  * @param {Object} options
+ * @param {Object} [proofContext] Shared by the coverage status reader for one evaluation.
  * @return {Object}
  */
-export function buildNightlySummary(options) {
+export function buildNightlySummary(options, proofContext) {
   const opts = summaryOptionsWithDefaults(options);
   const {date} = opts;
-  const ctx = resolveNightlyContext(opts);
+  const ctx = resolveNightlyContext(opts, proofContext);
   const admissionResult = opts.admission ? readOutcome(PRESENT_STATE, opts.admission) :
     optionalRead(() => readNightlyAdmission(opts.admissionDirectory, date, opts.admissionUid));
   if (admissionResult.state !== PRESENT_STATE) {

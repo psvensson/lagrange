@@ -76,6 +76,8 @@ const HEX_RADIX = 16;
 const PAD_CHARACTER = '0';
 const MANIFEST_NOT_OBJECT_PROBLEM = 'manifest is not an object';
 const CLASSES_NOT_OBJECT_PROBLEM = 'manifest.classes is not an object';
+const BYTE_DRIFT_PROBLEM =
+  'manifest bytes differ from regenerated census (ordering/metadata drift)';
 const HIDDEN_ENTRY_PREFIX = '.';
 const PATH_SEPARATOR = path.sep;
 const POSIX_SEPARATOR = '/';
@@ -186,7 +188,10 @@ export function manifestDigest(classes) {
 }
 
 export function buildManifest(root) {
-  const {census, classes} = derivePrimaryClasses(root);
+  return buildManifestFromDerivation(derivePrimaryClasses(root));
+}
+
+function buildManifestFromDerivation({census, classes}) {
   const counts = {};
   for (const primaryClass of PRIMARY_CLASSES) {
     counts[primaryClass] = 0;
@@ -204,6 +209,19 @@ export function buildManifest(root) {
   };
 }
 
+export function serializeManifest(manifest) {
+  const sorted = {
+    schemaVersion: manifest.schemaVersion,
+    id: manifest.id,
+    counts: manifest.counts,
+    censusSize: manifest.censusSize,
+    digest: manifest.digest,
+    classes: Object.fromEntries(arrayMap(
+      Object.keys(manifest.classes).sort(), (key) => [key, manifest.classes[key]])),
+  };
+  return `${JSON.stringify(sorted, null, 2)}${NEWLINE_SEPARATOR}`;
+}
+
 export function loadManifest(root, manifestPath = PRIMARY_CLASS_MANIFEST_PATH) {
   const absolute = path.join(root, manifestPath);
   if (!fs.existsSync(absolute)) {
@@ -218,14 +236,7 @@ export function loadManifest(root, manifestPath = PRIMARY_CLASS_MANIFEST_PATH) {
   return {ok: true, manifest: parsed, problems: []};
 }
 
-function collectManifestRuleDriftProblems(
-  root,
-  census,
-  seen,
-  validClasses,
-  classes,
-) {
-  const {classes: derived} = derivePrimaryClasses(root);
+function collectManifestRuleDriftProblems({census, classes: derived}, seen, validClasses, classes) {
   const driftProblems = [];
   for (const testPath of census) {
     if (seen.has(testPath) && validClasses.has(classes[testPath]) &&
@@ -241,16 +252,28 @@ function collectManifestRuleDriftProblems(
 // human-readable problems; an empty list means the manifest is the exact
 // primary-class census of the tree.
 export function verifyManifest(root, manifest) {
+  return verifyManifestAndDerive(root, manifest).problems;
+}
+
+export function verifyManifestBytes(root, manifest) {
+  const {problems, derived} = verifyManifestAndDerive(root, manifest);
+  if (problems.length > 0) return problems;
+  const expected = serializeManifest(buildManifestFromDerivation(derived));
+  const onDisk = fs.readFileSync(path.join(root, PRIMARY_CLASS_MANIFEST_PATH), UTF8_ENCODING);
+  return onDisk === expected ? [] : [BYTE_DRIFT_PROBLEM];
+}
+
+function verifyManifestAndDerive(root, manifest) {
   const problems = [];
   if (!manifest || typeof manifest !== 'object') {
-    return [MANIFEST_NOT_OBJECT_PROBLEM];
+    return {problems: [MANIFEST_NOT_OBJECT_PROBLEM]};
   }
   if (manifest.schemaVersion !== PRIMARY_CLASS_SCHEMA_VERSION) {
     problems.push(`unsupported schemaVersion: ${manifest.schemaVersion}`);
   }
   const classes = manifest.classes;
   if (!classes || typeof classes !== 'object' || Array.isArray(classes)) {
-    return [...problems, CLASSES_NOT_OBJECT_PROBLEM];
+    return {problems: [...problems, CLASSES_NOT_OBJECT_PROBLEM]};
   }
 
   const validClasses = new Set(PRIMARY_CLASSES);
@@ -269,7 +292,8 @@ export function verifyManifest(root, manifest) {
     }
   }
 
-  const census = collectTestFiles(root);
+  const derived = derivePrimaryClasses(root);
+  const {census} = derived;
   const censusSet = new Set(census);
   for (const testPath of census) {
     if (!seen.has(testPath)) {
@@ -284,19 +308,11 @@ export function verifyManifest(root, manifest) {
 
   // Rule reproducibility: the stored class must be exactly what the rules
   // derive today. A hand-edited manifest entry fails closed here.
-  problems.push(
-    ...collectManifestRuleDriftProblems(
-      root,
-      census,
-      seen,
-      validClasses,
-      classes,
-    ),
-  );
+  problems.push(...collectManifestRuleDriftProblems(derived, seen, validClasses, classes));
 
   const expectedDigest = manifestDigest(classes);
   if (manifest.digest !== expectedDigest) {
     problems.push(`digest mismatch: manifest="${manifest.digest}" expected="${expectedDigest}"`);
   }
-  return problems;
+  return {problems, derived};
 }

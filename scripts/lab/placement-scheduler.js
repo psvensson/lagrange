@@ -61,6 +61,14 @@ function effectiveFileMs(cost, {
   return Number.isFinite(cost.ms) && cost.ms >= ZERO ? cost.ms : unknownFileMs * unknownUncertainty;
 }
 
+function resolvedFileMsOnMachine(machine, cost, options) {
+  if (typeof options?.costOn === 'function') {
+    const measured = options.costOn(machine, cost);
+    if (Number.isFinite(measured) && measured > ZERO) return measured;
+  }
+  return effectiveFileMs(cost, options) * effectiveSpeedForCost(machine, cost);
+}
+
 function resolveBatchSetupMs(machine, batchIndex, coldSetupMs, warmSetupMs) {
   if (machine.controller) return ZERO;
   if (batchIndex === ZERO && !machine.warmRepo) return coldSetupMs;
@@ -76,8 +84,7 @@ function batchWallMs(machine, batchCosts, jobsOn, options) {
   const byLane = new Map();
   for (const cost of batchCosts) {
     const key = laneKeyOf(cost);
-    const speed = effectiveSpeedForCost(machine, cost);
-    const singleMs = effectiveFileMs(cost, options) * speed;
+    const singleMs = resolvedFileMsOnMachine(machine, cost, options);
     const jobs = Math.max(MIN_JOBS, jobsOn(machine, cost));
     const entry = byLane.get(key) ?? {workMs: ZERO, maxSingleMs: ZERO};
     entry.workMs += singleMs / jobs;
@@ -140,11 +147,12 @@ function createShardState(machine) {
 }
 
 function projectShardFinishMs(state, cost, {
-  jobsOn, coldSetupMs, warmSetupMs, maxFilesPerBatch, unknownFileMs, unknownUncertainty,
+  jobsOn, coldSetupMs, warmSetupMs, maxFilesPerBatch, unknownFileMs, unknownUncertainty, costOn,
 }) {
   const laneKey = laneKeyOf(cost);
-  const speed = effectiveSpeedForCost(state.machine, cost);
-  const singleMs = effectiveFileMs(cost, {unknownFileMs, unknownUncertainty}) * speed;
+  const singleMs = resolvedFileMsOnMachine(
+    state.machine, cost, {unknownFileMs, unknownUncertainty, costOn},
+  );
   const jobs = Math.max(MIN_JOBS, jobsOn(state.machine, cost));
   const workDelta = singleMs / jobs;
   const startsNewBatch = !state.machine.controller &&
@@ -223,6 +231,45 @@ function pickBestScheduledShard(states, cost, params) {
   return {best, bestProjection};
 }
 
+function memoizeByMachineFile(fn) {
+  if (typeof fn !== 'function') return null;
+  const byMachine = new Map();
+  return (machine, cost) => {
+    let byFile = byMachine.get(machine);
+    if (!byFile) {
+      byFile = new Map();
+      byMachine.set(machine, byFile);
+    }
+    if (byFile.has(cost.file)) return byFile.get(cost.file);
+    const value = fn(machine, cost);
+    byFile.set(cost.file, value);
+    return value;
+  };
+}
+
+function machineWorkEstimate(machine, cost, params) {
+  const measured = params.costOn(machine, cost);
+  const hit = Number.isFinite(measured) && measured > ZERO;
+  const singleMs = hit ? measured :
+    effectiveFileMs(cost, params) * effectiveSpeedForCost(machine, cost);
+  return {hit, perJob: singleMs / Math.max(MIN_JOBS, params.jobsOn(machine, cost))};
+}
+
+function schedulingWeight(cost, machines, params) {
+  if (typeof params.costOn === 'function') {
+    let hasMeasured = false;
+    let bestWork = null;
+    for (const machine of machines) {
+      if (!params.fits(machine, cost)) continue;
+      const {hit, perJob} = machineWorkEstimate(machine, cost, params);
+      if (hit) hasMeasured = true;
+      if (bestWork === null || perJob < bestWork) bestWork = perJob;
+    }
+    if (hasMeasured && bestWork !== null) return bestWork;
+  }
+  return effectiveFileMs(cost, params) / Math.max(MIN_JOBS, cost.jobs || MIN_JOBS);
+}
+
 /**
  * Assign test files across candidate machines while pricing multi-batch setup
  * (cold first batch, warm subsequent batches), indivisible single-file lower
@@ -241,24 +288,30 @@ function assignShardsBySchedule(costs, machines, options) {
     maxFilesPerBatch = DEFAULT_MAX_FILES_PER_BATCH,
     unknownFileMs = DEFAULT_UNKNOWN_FILE_MS,
     unknownUncertainty = DEFAULT_UNKNOWN_UNCERTAINTY,
+    costOn,
   } = options;
   const resolvedWarm = resolveWarmSetupMs(coldSetupMs, warmSetupMs);
   const states = machines.map((machine) => createShardState(machine));
-  const weight = (cost) => effectiveFileMs(cost, {unknownFileMs, unknownUncertainty}) /
-    Math.max(MIN_JOBS, cost.jobs || MIN_JOBS);
-  const ordered = [...costs].sort((left, right) =>
-    weight(right) - weight(left) || (left.file < right.file ? -ONE : ONE));
+  const cachedCostOn = memoizeByMachineFile(costOn);
+  const cachedFits = cachedCostOn ? memoizeByMachineFile(fits) : fits;
   const params = {
-    fits,
+    fits: cachedFits,
     jobsOn,
     coldSetupMs,
     warmSetupMs: resolvedWarm,
     maxFilesPerBatch,
     unknownFileMs,
     unknownUncertainty,
+    costOn: cachedCostOn,
   };
+  const weighted = costs.map((cost) => ({
+    cost,
+    weight: schedulingWeight(cost, machines, params),
+  }));
+  weighted.sort((left, right) =>
+    right.weight - left.weight || (left.cost.file < right.cost.file ? -ONE : ONE));
   const refused = [];
-  for (const cost of ordered) {
+  for (const {cost} of weighted) {
     const {best, bestProjection} = pickBestScheduledShard(states, cost, params);
     if (!best) {
       refused.push(cost);
@@ -276,18 +329,17 @@ function assignShardsBySchedule(costs, machines, options) {
 
 function simulateLaneWallMs(items) {
   if (items.length === ZERO) return ZERO;
-  const ordered = [...items].sort((left, right) => right.ms - left.ms);
   let maxJobs = MIN_JOBS;
-  for (const item of ordered) {
+  for (const item of items) {
     if (item.jobs > maxJobs) maxJobs = item.jobs;
   }
   if (maxJobs === ONE) {
     let total = ZERO;
-    for (const item of ordered) total += item.ms;
+    for (const item of items) total += item.ms;
     return total;
   }
   const slots = new Array(maxJobs).fill(ZERO);
-  for (const item of ordered) {
+  for (const item of items) {
     const cap = Math.min(slots.length, item.jobs);
     let minIndex = ZERO;
     for (let idx = ONE; idx < cap; idx += ONE) {
@@ -298,20 +350,22 @@ function simulateLaneWallMs(items) {
   return Math.max(ZERO, ...slots);
 }
 
-function simulateExactBatchWallMs(machine, batchCosts, jobsOn, options) {
+function simulateExactBatchWallMs(machine, batchCosts, options, {preserveLaneOrder = false} = {}) {
   if (batchCosts.length === ZERO) return ZERO;
+  const {jobsOn} = options;
   const byLane = new Map();
   for (const cost of batchCosts) {
     const key = laneKeyOf(cost);
     const list = byLane.get(key) ?? [];
     list.push({
-      ms: effectiveFileMs(cost, options) * effectiveSpeedForCost(machine, cost),
+      ms: resolvedFileMsOnMachine(machine, cost, options),
       jobs: Math.max(MIN_JOBS, jobsOn(machine, cost)),
     });
     byLane.set(key, list);
   }
   let totalMs = ZERO;
   for (const items of byLane.values()) {
+    if (!preserveLaneOrder) items.sort((left, right) => right.ms - left.ms);
     totalMs += simulateLaneWallMs(items);
   }
   return totalMs;
@@ -328,7 +382,6 @@ function simulateExactBatchWallMs(machine, batchCosts, jobsOn, options) {
  */
 function simulateAssignedShards(shards, costByFile, options) {
   const {
-    jobsOn,
     coldSetupMs = ZERO,
     warmSetupMs,
     maxFilesPerBatch = DEFAULT_MAX_FILES_PER_BATCH,
@@ -359,7 +412,7 @@ function simulateAssignedShards(shards, costByFile, options) {
         (file) => costByFile.get(file) ?? {file, jobs: ONE, unknown: true},
       );
       simulatedMs += resolveBatchSetupMs(machine, b, coldSetupMs, resolvedWarm);
-      simulatedMs += simulateExactBatchWallMs(machine, batchCosts, jobsOn, options);
+      simulatedMs += simulateExactBatchWallMs(machine, batchCosts, options);
     }
     if (shard.loadMs > predictedMakespanMs) predictedMakespanMs = shard.loadMs;
     if (simulatedMs > simulatedMakespanMs) simulatedMakespanMs = simulatedMs;
@@ -372,6 +425,27 @@ function simulateAssignedShards(shards, costByFile, options) {
     });
   }
   return {predictedMakespanMs, simulatedMakespanMs, perHost};
+}
+
+// The divided-work estimate can hide an extra wave of indivisible files.
+// Compare the placed lower bound with the local lane simulation before
+// dropping a remote plan that the controller is fit and equipped to run.
+function controllerCanMatchPlacement(
+  controller, shards, costs, {fits, jobsOn, aloneMs, costOn},
+) {
+  const placedMs = Math.max(...shards.map((shard) => shard.loadMs));
+  const controllerBoundMs = typeof costOn === 'function' ?
+    estimateShardWallMs(controller, costs, {jobsOn, costOn}) :
+    aloneMs;
+  if (controller.tier || placedMs < controllerBoundMs ||
+      !costs.every((cost) => fits(controller, cost))) {
+    return false;
+  }
+  // The classified plan already orders its lanes, including red and untimed files first.
+  const localMs = simulateExactBatchWallMs(
+    controller, costs, {jobsOn, costOn}, {preserveLaneOrder: true},
+  );
+  return localMs <= placedMs;
 }
 
 function splitIntoBatches(files, maxFilesPerBatch) {
@@ -420,6 +494,7 @@ export {
   NATIVE_MAX_BUNDLE_BYTES,
   PREFLIGHT_REASON,
   assignShardsBySchedule,
+  controllerCanMatchPlacement,
   costsForPlannedLanes,
   effectiveFileMs,
   effectiveSpeedForCost,

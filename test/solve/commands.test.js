@@ -26,7 +26,8 @@ import {gitWorktreeDir} from '../../scripts/solve/guards.js';
 import {
   PLACEMENT_CANDIDATE_REF_PREFIX, PLACEMENT_COMMIT_ENV, bundleFor, commitAt,
 } from '../../scripts/lab/probe.js';
-import {COMMANDS} from '../../scripts/solve.js';
+import {COMMANDS, main} from '../../scripts/solve.js';
+import {REVIEW_APPLICABILITY} from '../../scripts/solve/board-detail.js';
 import {
   DOC_FILE, EPIC_ID, ORACLE, QUEST_ID, SRC_FILE, TEXT, VERIFIER, approve, assign, git,
   goGreen, refuses, repo, write,
@@ -147,6 +148,52 @@ test('a legacy epic retains package scope; explanatory docs need no verifier', (
   assert.equal(shown.quests[0].status, QUEST_STATUS.PREPARED);
   assert.equal(shown.counts.quests, 1);
   assert.equal(shown.epics[0].legacy, true);
+});
+
+test('board reports recorded dates and dispositions through text and JSON', (t) => {
+  const root = repo(t, {assigned: false});
+  const firstTs = '2026-01-03T08:30:00.000Z';
+  const lastTs = '2026-01-05T13:00:00.000Z';
+  const draft = readQuest(root, QUEST_ID);
+  const logs = {
+    'board-blocked': [{ts: firstTs, type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.BLOCKED,
+      nextOwner: NEXT_OWNER.VERIFICATION, text: TEXT}],
+    'board-prepared': [{ts: firstTs, type: ENTRY_TYPE.FINDING, seal: {metric: 1}, text: TEXT},
+      {ts: lastTs, type: ENTRY_TYPE.FINDING, prepared: {pathCount: 1}, text: TEXT},
+      {type: ENTRY_TYPE.FINDING, text: TEXT}],
+    'board-terminal': [{ts: lastTs, type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.EXHAUSTED,
+      text: TEXT}],
+  };
+  for (const [id, entries] of Object.entries(logs)) {
+    write(root, `solve/quests/${id}/quest.json`, JSON.stringify({...draft, id}));
+    write(root, `solve/quests/${id}/log.ndjson`,
+      entries.map((entry) => JSON.stringify(entry)).join('\n'));
+  }
+
+  const output = [];
+  const writer = t.mock.method(process.stdout, 'write', (chunk) => output.push(chunk));
+  try {
+    assert.equal(main(['board'], root), 0);
+    assert.equal(main(['board', '--json'], root), 0);
+  } finally {
+    writer.mock.restore();
+  }
+
+  const [human, json] = output;
+  const {quests, counts} = JSON.parse(json);
+  assert.equal(counts.quests, 4);
+  assert.deepEqual(quests.map(({id}) => id), ['board-blocked', 'board-prepared', QUEST_ID]);
+  assert.deepEqual(quests[0], {id: 'board-blocked', epic: EPIC_ID, class: null,
+    status: QUEST_STATUS.BLOCKED, sealed: false, attempts: 0,
+    nextOwner: NEXT_OWNER.VERIFICATION, lastRecordedAt: firstTs});
+  assert.equal(quests[1].status, QUEST_STATUS.PREPARED);
+  assert.equal(quests[1].lastRecordedAt, lastTs);
+  assert.equal(quests[2].status, QUEST_STATUS.OPEN);
+  assert.equal(quests[2].lastRecordedAt, null);
+  assert.match(human, /board-blocked blocked -> verification .*last-recorded=2026-01-03/u);
+  assert.match(human, /board-prepared prepared \(publication proof or closure pending\) .*last-recorded=2026-01-05/u);
+  assert.match(human, /demo open .*last-recorded=unrecorded/u);
+  assert.doesNotMatch(human, /board-terminal/u);
 });
 
 test('package assignment refuses missing and unintended scope before staging', (t) => {
@@ -1262,5 +1309,184 @@ test('doc-only and proof-only landings execute zero JS quality checkers while st
     assert.equal(readJsonLines(logPath).length, 0, `${mode} land ran zero JS checkers`);
     assert.equal(fs.readFileSync(hookLogPath, 'utf8').trim(), 'hook',
       `${mode} staged pre-commit hook still ran once`);
+  }
+});
+
+function captureMain(t, argv, root) {
+  const stdout = [];
+  const stderr = [];
+  const outMock = t.mock.method(process.stdout, 'write', (chunk) => stdout.push(chunk));
+  const errMock = t.mock.method(process.stderr, 'write', (chunk) => stderr.push(chunk));
+  try {
+    const code = main(argv, root);
+    return {code, stdout: stdout.join(''), stderr: stderr.join('')};
+  } finally {
+    outMock.mock.restore();
+    errMock.mock.restore();
+  }
+}
+
+test('board --id reports targeted quest details without scanning unrelated quests', (t) => {
+  const root = repo(t, {assigned: false});
+  const sealed = start(root, {id: QUEST_ID});
+  const assignedPaths = [SRC_FILE, DOC_FILE];
+  assign(root, assignedPaths, 'bounded lane-a authority');
+  write(root, DOC_FILE, TEXT);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: 'first measured pass'});
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.BLOCKED,
+    nextOwner: NEXT_OWNER.VERIFICATION, text: 'awaiting independent verifier'});
+  write(root, 'solve/quests/unrelated-corrupt/quest.json', '{not valid json');
+
+  const readdirSpy = t.mock.method(fs, 'readdirSync');
+  let humanRun;
+  let jsonRun;
+  let direct;
+  try {
+    direct = board(root, {id: QUEST_ID});
+    humanRun = captureMain(t, ['board', '--id', QUEST_ID], root);
+    jsonRun = captureMain(t, ['board', '--id', QUEST_ID, '--json'], root);
+  } finally {
+    readdirSpy.mock.restore();
+  }
+
+  assert.equal(readdirSpy.mock.callCount(), 0, 'targeted board never scans solve/quests');
+  assert.equal(humanRun.code, 0);
+  assert.equal(jsonRun.code, 0);
+  const parsed = JSON.parse(jsonRun.stdout);
+  assert.deepEqual(parsed, direct);
+  assert.equal(parsed.view, 'quest');
+  assert.equal(parsed.id, QUEST_ID);
+  assert.equal(parsed.status, QUEST_STATUS.BLOCKED);
+  assert.equal(parsed.sealedAt, sealed.sealedAt);
+  assert.deepEqual(parsed.recordedBase, {commit: sealed.sealedAt, source: 'attempt'});
+  assert.deepEqual(parsed.assignment.paths, assignedPaths);
+  assert.equal(parsed.assignment.authority, 'bounded lane-a authority');
+  assert.equal(parsed.attempts.count, 1);
+  assert.equal(parsed.review.applicability, REVIEW_APPLICABILITY.NONE);
+  assert.equal(parsed.nextOwner, NEXT_OWNER.VERIFICATION);
+  assert.equal(parsed.hold.text, 'awaiting independent verifier');
+  assert.match(parsed.lastRecordedDate, /^\d{4}-\d{2}-\d{2}$/u);
+  assert.equal(parsed.resume.epicCurrentWork, `solve/epics/${EPIC_ID}.md#current-work`);
+  assert.match(humanRun.stdout, new RegExp(`quest ${QUEST_ID}: blocked`, 'u'));
+  assert.match(humanRun.stdout, new RegExp(`base: ${sealed.sealedAt} \\(from attempt\\)`, 'u'));
+  assert.match(humanRun.stdout, /paths: src\/thing\.js, docs\/thing\.md/u);
+  assert.match(humanRun.stdout, /review: none \(no verification recorded\)/u);
+  assert.match(humanRun.stdout, /hold: next-owner=verification/u);
+  assert.match(humanRun.stdout, /resume: solve\/quests\/demo\/quest\.json/u);
+
+  fs.rmSync(path.join(root, 'solve/quests/unrelated-corrupt'), {recursive: true, force: true});
+  const wholeRun = captureMain(t, ['board', '--json'], root);
+  assert.equal(wholeRun.code, 0);
+  const whole = JSON.parse(wholeRun.stdout);
+  assert.equal(whole.view, undefined);
+  assert.equal(whole.counts.quests, 1);
+  assert.equal(whole.counts.epics, 1);
+  assert.equal(whole.quests[0].id, QUEST_ID);
+});
+
+test('board --id handles historical undated entries, legacy approvals and terminal quests', (t) => {
+  const root = repo(t, {assigned: false});
+  const draft = readQuest(root, QUEST_ID);
+  write(root, 'solve/quests/legacy-undated/quest.json', JSON.stringify({
+    ...draft, id: 'legacy-undated',
+  }));
+  write(root, 'solve/quests/legacy-undated/log.ndjson', [
+    JSON.stringify({type: ENTRY_TYPE.FINDING, text: 'undated historical note'}),
+    JSON.stringify({type: ENTRY_TYPE.FINDING, kind: 'verifier-approval', text: 'v1 ok'}),
+  ].join('\n'));
+  write(root, 'solve/quests/old-superseded/quest.json', JSON.stringify({
+    ...draft, id: 'old-superseded',
+  }));
+  write(root, 'solve/quests/old-superseded/log.ndjson', JSON.stringify({
+    type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.SUPERSEDED,
+    supersededBy: QUEST_ID, text: 'replaced by demo',
+  }));
+
+  const legacy = board(root, {id: 'legacy-undated'});
+  assert.equal(legacy.lastRecordedAt, null);
+  assert.equal(legacy.lastRecordedDate, null);
+  assert.equal(legacy.undatedEntries, 2);
+  assert.equal(legacy.recordedBase.commit, null);
+  assert.equal(legacy.review.verdict, VERDICT.APPROVE);
+  assert.equal(legacy.review.applicability, REVIEW_APPLICABILITY.MISSING_CANDIDATE_DIGEST);
+  const legacyHuman = captureMain(t, ['board', '--id', 'legacy-undated'], root);
+  assert.equal(legacyHuman.code, 0);
+  assert.match(legacyHuman.stdout, /last-recorded: unrecorded \(2 undated\)/u);
+  assert.match(legacyHuman.stdout, /review: missing-candidate-digest/u);
+
+  const superseded = board(root, {id: 'old-superseded'});
+  assert.equal(superseded.status, QUEST_STATUS.SUPERSEDED);
+  assert.equal(superseded.terminal, true);
+  assert.equal(superseded.terminalRecord.supersededBy, QUEST_ID);
+  assert.match(superseded.resume.hint, new RegExp(`superseded by ${QUEST_ID}`, 'u'));
+});
+
+test('board --id marks changed-after-review and never infers approval', (t) => {
+  const root = repo(t, {legacy: true});
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, SRC_FILE, 'export const v = 1;\n');
+  refreshMetadata(root);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: 'initial attempt'});
+  approve(root);
+
+  const matched = board(root, {id: QUEST_ID});
+  assert.equal(matched.review.applicability, REVIEW_APPLICABILITY.MATCHES_CURRENT_CANDIDATE);
+  assert.equal(matched.review.currentCandidateDigest, matched.review.candidateDigest);
+  assert.match(matched.review.note, /probes and guards not run/u);
+
+  write(root, SRC_FILE, 'export const v = 2;\n');
+  const mutated = board(root, {id: QUEST_ID});
+  assert.equal(mutated.review.applicability, REVIEW_APPLICABILITY.STALE_CANDIDATE_CHANGED);
+  assert.notEqual(mutated.review.currentCandidateDigest, mutated.review.candidateDigest);
+
+  approve(root);
+  assign(root, [SRC_FILE, DOC_FILE], 'amended scope authority');
+  const amended = board(root, {id: QUEST_ID});
+  assert.equal(amended.review.applicability, REVIEW_APPLICABILITY.STALE_AFTER_ASSIGNMENT);
+  assert.deepEqual(amended.assignment.paths, [SRC_FILE, DOC_FILE]);
+
+  approve(root);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: 'post-review attempt'});
+  const afterAttempt = board(root, {id: QUEST_ID});
+  assert.equal(afterAttempt.review.applicability, REVIEW_APPLICABILITY.STALE_AFTER_ATTEMPT);
+  assert.equal(afterAttempt.review.newerThanLastAttempt, false);
+
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.VERIFICATION, text: 'needs repair',
+    verifier: VERIFIER, verdict: VERDICT.REJECT});
+  assert.equal(board(root, {id: QUEST_ID}).review.applicability, REVIEW_APPLICABILITY.REJECTED);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: 'repair after reject'});
+  assert.equal(board(root, {id: QUEST_ID}).review.applicability,
+    REVIEW_APPLICABILITY.ATTEMPT_AFTER_REJECTION);
+
+  assign(root, [SRC_FILE, 'test/', 'test-output/'], 'full scope for prepared check');
+  refreshMetadata(root);
+  approve(root);
+  const landed = land(root, {id: QUEST_ID});
+  const prepared = board(root, {id: QUEST_ID});
+  assert.equal(prepared.status, QUEST_STATUS.PREPARED);
+  assert.equal(prepared.review.applicability, REVIEW_APPLICABILITY.PREPARED_CANDIDATE);
+  assert.equal(prepared.prepared.contentDigest, prepared.review.candidateDigest);
+  assert.equal(prepared.recordedBase.source, 'prepared');
+  assert.match(landed.commit, /^[0-9a-f]{40}$/u);
+});
+
+test('board --id rejects missing, unsafe or unknown IDs without whole-board fallback', (t) => {
+  const root = repo(t);
+  for (const badId of ['', '   ', true, undefined, '../escape', 'a/b', ' demo', 'UPPER']) {
+    refuses(() => board(root, {id: badId}), /--id <quest> is required|invalid quest id/u);
+  }
+  refuses(() => board(root, {id: 'unknown-quest'}), /no quest unknown-quest/u);
+
+  for (const argv of [
+    ['board', '--id'],
+    ['board', '--id', '--json'],
+    ['board', '--id', '../escape'],
+    ['board', '--id', 'unknown-quest', '--json'],
+  ]) {
+    const run = captureMain(t, argv, root);
+    assert.equal(run.code, 1, `expected refusal for ${argv.join(' ')}`);
+    assert.equal(run.stdout, '', `must not fall back to whole board for ${argv.join(' ')}`);
+    assert.match(run.stderr, /--id <quest> is required|invalid quest id|no quest/u);
   }
 });

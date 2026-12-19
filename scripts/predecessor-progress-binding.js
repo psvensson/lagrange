@@ -79,6 +79,7 @@ const EXECUTOR_CLOSURE_PATHS = Object.freeze([
   'scripts/lab/placement-batches.js',
   'scripts/lab/placement-deadline-policy.js',
   'scripts/lab/placement-scheduler.js',
+  'scripts/lab/placement-timing.js',
   'scripts/lab/placement-subreaper.py',
   'scripts/lab/placement-worker.js',
   'scripts/lab/placement-execution-report-relay.js',

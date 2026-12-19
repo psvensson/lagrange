@@ -5,9 +5,9 @@ documentClass: current
 
 # Contributions
 
-This project is open source (AGPL-3.0) but **does not accept code contributions**.
-Pull requests are disabled on this repository, and patches sent by other means
-will not be merged.
+This project is open source (AGPL-3.0). The maintainer uses pull requests
+for repository work. The project **does not accept third-party code
+contributions**, including patches sent through other channels.
 
 Two reasons:
 

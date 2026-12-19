@@ -87,6 +87,7 @@ const NEWLINE = '\n';
 const INDENT = '  ';
 const EXPLAIN_FLAG = '--explain';
 const PLAN_JSON_FLAG = '--plan-json';
+const PLAN_SUMMARY_FLAG = '--plan-summary';
 const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
   'Run npm run check:release and record the result.';
 const LOG_PREFIX = '[push-gate-change-proof]';
@@ -129,7 +130,7 @@ const LABEL_DIRTY_GATE_CHECKOUT =
 // tree passes locally while HEAD's own corpus would be red. Ignored build
 // artifacts are not listed by --porcelain, so the gate's own materialised
 // checkout stays clean (verifier round 2).
-const STATUS_ARGUMENTS = Object.freeze(['status', '--porcelain']);
+const STATUS_ARGUMENTS = Object.freeze(['status', '--porcelain', '--untracked-files=normal']);
 const MAIN_REMOTE_REF = 'origin/main';
 const ANCESTOR_ARGUMENTS = Object.freeze(['merge-base', '--is-ancestor']);
 const LABEL_CORPUS_RECEIPT_UNPUBLISHED =
@@ -645,10 +646,27 @@ function defaultMachinePlanWrite(text) {
   process.stdout.write(text);
 }
 
+function formatMachinePlan(effective) {
+  return `${JSON.stringify(effective, null, 2)}${NEWLINE}`;
+}
+
+async function loadPlanSummaryFormatter() {
+  const {renderPushGatePlanSummary} = await import('./push-gate-plan-summary.js');
+  return (effective) => {
+    const {base, head} = effective.range;
+    return renderPushGatePlanSummary(effective, {
+      baseCommit: base === null ? null : resolvedCheckBaseCommit(base, {}, root),
+      exactCheckout: head !== null && treeIsCommit(head),
+      checkoutRoot: root,
+    });
+  };
+}
+
 const DEFAULT_MACHINE_PLAN_DEPS = Object.freeze({
   checkoutRoot: root,
   loadPredecessorFn: loadPredecessor,
   buildPlan: buildEffectivePushProofPlan,
+  format: formatMachinePlan,
   write: defaultMachinePlanWrite,
 });
 
@@ -674,7 +692,7 @@ export async function emitMachinePlan(input) {
       predecessorProblem: loaded.problem ?? null,
       env,
     });
-    deps.write(`${JSON.stringify(effective, null, 2)}${NEWLINE}`);
+    deps.write(deps.format(effective));
     return effective;
   } finally {
     loaded.predecessor?.remove?.();
@@ -684,12 +702,14 @@ export async function emitMachinePlan(input) {
 async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
   const planJson = arrayIncludes(process.argv, PLAN_JSON_FLAG);
+  const planSummary = arrayIncludes(process.argv, PLAN_SUMMARY_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
   const records = changedRecords({root, base: range.base});
   const plan = buildPushProofPlan(records, range.base);
   const decision = decidePushProof({plan, env: process.env});
-  if (planJson) {
-    const effective = await emitMachinePlan({range, records, plan, decision});
+  if (planJson || planSummary) {
+    const effective = await emitMachinePlan({range, records, plan, decision,
+      format: planJson ? formatMachinePlan : await loadPlanSummaryFormatter()});
     process.exitCode = effective.exitCode;
     return;
   }
