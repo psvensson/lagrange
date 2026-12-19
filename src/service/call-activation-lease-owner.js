@@ -138,6 +138,37 @@ function liveActivationPinNodeIds({systemTableCache, serviceId, nowMs}) {
   return [...nodes].sort();
 }
 
+/**
+ * Planner-side pure reader: node ids of this service's EXPIRED activation
+ * leases (excluding any node that also holds a live lease). Lets surplus
+ * reclamation reclaim expired temporary activations before disturbing
+ * unpinned base incumbents, without ever resurrecting expired leases.
+ *
+ * @param {object} options {systemTableCache, serviceId, nowMs}
+ * @return {string[]} sorted expired-lease node ids
+ */
+function expiredActivationLeaseNodeIds({systemTableCache, serviceId, nowMs}) {
+  const rows =
+    systemTableCache?.getAll?.(SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES) ||
+    [];
+  const live = new Set();
+  const expired = new Set();
+  for (const row of rows) {
+    if (row?.service_id !== serviceId || !isNonEmptyString(row?.node_id)) {
+      continue;
+    }
+    const expiresAt = Number(row?.lease_expires_at);
+    if (!Number.isFinite(expiresAt)) continue;
+    if (expiresAt > nowMs) {
+      live.add(row.node_id);
+    } else {
+      expired.add(row.node_id);
+    }
+  }
+  for (const nodeId of live) expired.delete(nodeId);
+  return [...expired].sort();
+}
+
 const NO_FOLLOW_UP_PUBLISH = Object.freeze({scheduled: false});
 
 function createFollowUpPublish(requestedAt, leaseExpiresAt) {
@@ -524,5 +555,6 @@ export {
   ACTIVATION_LEASE_RENEWAL_OUTCOME,
   buildActivationLeaseId,
   createCallActivationLeaseOwner,
+  expiredActivationLeaseNodeIds,
   liveActivationPinNodeIds,
 };

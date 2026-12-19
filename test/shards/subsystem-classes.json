@@ -16,7 +16,7 @@
     "query-sql": 264,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 198,
+    "services-runtime": 199,
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3145,
-  "digest": "fnv1a32-6c9ce5c9",
+  "censusSize": 3146,
+  "digest": "fnv1a32-e2802cf1",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-b5e36d0a",
+  "observationDigest": "fnv1a32-c142250a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2890,6 +2890,7 @@
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
     "test/service/call-shard-dispatch-pool.test.js": "services-runtime",
     "test/service/call-shard-read-view-reader-pool.test.js": "services-runtime",
+    "test/service/call-stale-replica-exclusion-and-surplus-eviction.test.js": "services-runtime",
     "test/service/cell-ingress-removing-replica-failover.test.js": "services-runtime",
     "test/service/data-local-owner-boundaries.test.js": "services-runtime",
     "test/service/external-service-manifest.test.js": "services-runtime",
@@ -39282,6 +39283,15 @@
         "src/raft/raft-rs-ready-loop-constants.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/service/call-stale-replica-exclusion-and-surplus-eviction.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/service/call-binding-route-resolver.js",
+        "src/service/call-cell-statement-adapter.js",
+        "src/service/request-cell-call-bridge.js"
       ]
     },
     "test/service/cell-ingress-removing-replica-failover.test.js": {

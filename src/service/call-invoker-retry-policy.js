@@ -250,7 +250,9 @@ function createBoundedParameterFence({
   return Object.freeze({acquire, release, size});
 }
 
-function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) {
+function buildShardDispatchPayload(
+  request, defaultCallCell, executionEvidence, excludedReplicaIds = null,
+) {
   const hostTopology = request.shard.hostTopology;
   return {
     argumentsJson: request.argumentsJson,
@@ -259,6 +261,8 @@ function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) 
     callerServiceId: request.callerServiceId,
     canRetry: () => !executionEvidence?.started && !executionEvidence?.failed,
     deadlineMs: request.deadlineMs,
+    ...(excludedReplicaIds && excludedReplicaIds.size > 0 ?
+      {excludeReplicaIds: new Set(excludedReplicaIds)} : {}),
     exportName: RUN_EXPORT,
     ...(request.fusedReduce !== undefined ? {fusedReduce: request.fusedReduce} : {}),
     hostNodeId: hostTopology?.hostNodeId,
@@ -317,6 +321,11 @@ async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
   const priorActiveIds = collectActiveHostReplicaIds(
     systemTableCache, serviceId, hostNodeId,
   );
+  if (loopState.excludedReplicaIds) {
+    for (const staleId of loopState.excludedReplicaIds) {
+      priorActiveIds.add(staleId);
+    }
+  }
   const nowMs = deps.now();
   const deadlineExceeded =
     nowMs + deps.activationRetryIntervalMs > loopState.activationDeadline;
@@ -408,23 +417,40 @@ const PARTITION_FENCE_REPLAN_POLICY = Object.freeze({
   sleepAbortable,
 });
 
-async function handleShardDispatchFailure(
-  error, request, loopState, executionEvidence, deps,
-) {
-  if (await tryRetryRouteUnavailableShard(
-    error, request, loopState, executionEvidence, deps,
-  )) {
+function tryExcludeStaleReplicaShard(error, request, loopState, executionEvidence, deps) {
+  const staleId = error?.staleReplicaId;
+  const pageIndex = request.pageRequest?.pageIndex;
+  if (
+    error?.code !== CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
+    error?.staleKind !== CALL_CELL_STALE_KIND.REPLICA ||
+    typeof staleId !== 'string' || staleId.length === 0 ||
+    loopState.excludedReplicaIds.has(staleId) ||
+    (Number.isInteger(pageIndex) && pageIndex > 0) ||
+    !request.shard.hostTopology?.hostNodeId ||
+    !isShardFailurePreExecutionRetryable(error, executionEvidence, request.signal) ||
+    deps.now() >= loopState.activationDeadline
+  ) {
     return false;
   }
-  if (await tryRetryReplicaStaleShard(
-    error, request, loopState, executionEvidence, deps,
-  )) {
+  loopState.excludedReplicaIds.add(staleId);
+  assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
+  return true;
+}
+
+async function handleShardDispatchFailure(error, request, loopState, executionEvidence, deps) {
+  if (await tryRetryRouteUnavailableShard(error, request, loopState, executionEvidence, deps)) {
+    return false;
+  }
+  if (tryExcludeStaleReplicaShard(error, request, loopState, executionEvidence, deps)) {
+    return true;
+  }
+  if (await tryRetryReplicaStaleShard(error, request, loopState, executionEvidence, deps)) {
     return false;
   }
   if (await tryReplanPartitionFenceShard(
-    error, request, loopState, executionEvidence, deps,
-    PARTITION_FENCE_REPLAN_POLICY,
+    error, request, loopState, executionEvidence, deps, PARTITION_FENCE_REPLAN_POLICY,
   )) {
+    loopState.excludedReplicaIds.clear();
     return true;
   }
   if (canRetryHostCellActivation(error, {
@@ -489,6 +515,7 @@ async function dispatchShardRunWithRetry(
   );
   const loopState = {
     activationDeadline,
+    excludedReplicaIds: new Set(),
     nextLeaseRefreshAtMs: Number.NEGATIVE_INFINITY,
     partitionFenceReplans: 0,
     publishedActivationLease: false,
@@ -498,7 +525,7 @@ async function dispatchShardRunWithRetry(
     telemetry,
   };
   let payload = buildShardDispatchPayload(
-    request, deps.callCellBudgets, executionEvidence,
+    request, deps.callCellBudgets, executionEvidence, loopState.excludedReplicaIds,
   );
   for (;;) {
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
@@ -510,12 +537,12 @@ async function dispatchShardRunWithRetry(
       renewActivationLeaseOnHealthyHit(request, loopState, deps);
       return delivery;
     } catch (error) {
-      const replanned = await handleShardDispatchFailure(
+      const rebuildPayload = await handleShardDispatchFailure(
         error, request, loopState, executionEvidence, deps,
       );
-      if (replanned) {
+      if (rebuildPayload) {
         payload = buildShardDispatchPayload(
-          request, deps.callCellBudgets, executionEvidence,
+          request, deps.callCellBudgets, executionEvidence, loopState.excludedReplicaIds,
         );
       }
     }

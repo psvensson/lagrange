@@ -57,7 +57,7 @@ documentClass: generated
 - [replicated-service-topology.js](replicated-service-topology.js) - A new replica's bootstrap membership: every replica the given service rows name, then the joining target, each with... (importers: few)
 - [request-binding-route-resolver.js](request-binding-route-resolver.js) - No leading comment; first export: RequestBindingRouteResolver. (importers: many)
 - [request-cell-bridge-state.js](request-cell-bridge-state.js) - Active invocation-state custody, capacity backpressure, and bounded delegation reservation accounting for... (importers: one)
-- [request-cell-call-bridge.js](request-cell-call-bridge.js) - RequestCellCallBridge - parent-side owner of bridged `call-binding` and Call Cell `call-bounded` host imports:... (importers: many)
+- [request-cell-call-bridge.js](request-cell-call-bridge.js) - RequestCellCallBridge - parent-side owner of bridged `call-binding` and Call Cell `call-bounded` host imports:... (importers: hub)
 - [request-cell-fanout-contract.js](request-cell-fanout-contract.js) - Request-Cell concurrent child fan-out contract: branch envelope validation, bounded concurrency slot allocation,... (importers: many)
 - [request-cell-http-adapter.js](request-cell-http-adapter.js) - No leading comment; first export: RequestCellHttpAdapter. (importers: many)
 - [request-cell-http-authenticator.js](request-cell-http-authenticator.js) - No leading comment; first export: createRequestCellBasicAuthenticator. (importers: one)

@@ -337,16 +337,20 @@ function orderIncumbentReservedNodeIds(evidence, scoreResult) {
     ...affinityUnpinned,
   ]);
   const activationPinNodeIdSet = new Set(evidence.activationPinNodeIds);
+  const expiredLeaseNodeIdSet = new Set(evidence.expiredActivationLeaseNodeIds);
   const incumbentCandidates = scoreResult.rankedNodeIds
     .filter((nodeId) =>
       incumbentRetentionNodeIdSet.has(nodeId) &&
       !evidence.transitionReservations.has(nodeId),
     );
-  if (activationPinNodeIdSet.size === 0) {
+  if (activationPinNodeIdSet.size === 0 && expiredLeaseNodeIdSet.size === 0) {
     return incumbentCandidates;
   }
   return [
-    ...incumbentCandidates.filter((nodeId) => !activationPinNodeIdSet.has(nodeId)),
+    ...incumbentCandidates.filter((nodeId) =>
+      !activationPinNodeIdSet.has(nodeId) && !expiredLeaseNodeIdSet.has(nodeId)),
+    ...incumbentCandidates.filter((nodeId) =>
+      !activationPinNodeIdSet.has(nodeId) && expiredLeaseNodeIdSet.has(nodeId)),
     ...incumbentCandidates.filter((nodeId) => activationPinNodeIdSet.has(nodeId)),
   ];
 }
