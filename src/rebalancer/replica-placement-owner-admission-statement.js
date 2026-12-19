@@ -260,6 +260,13 @@ function canonicalRuntimeConcurrentAddMove(kind, move) {
     ordered(move, RUNTIME_CONCURRENT_ADD_MOVE_FIELDS) : null;
 }
 
+function canonicalVoterRetirementMove(kind, move) {
+  const scope = canonicalVoterRetirement(move[VOTER_RETIREMENT]);
+  return kind === KIND.PLACEMENT && move.type === OperationType.REMOVE &&
+    hasExactFields(move, VOTER_RETIREMENT_MOVE_FIELDS) && scope !== null ?
+    ordered({...move, [VOTER_RETIREMENT]: scope}, VOTER_RETIREMENT_MOVE_FIELDS) : null;
+}
+
 function canonicalMove(kind, value) {
   const move = copyStrictOwnDataRecord(value);
   if (move === null || !MOVE_TYPES.has(move.type) || !isMoveShapeValid(kind, move)) return null;
@@ -270,10 +277,7 @@ function canonicalMove(kind, value) {
     return canonicalRuntimeConcurrentAddMove(kind, move);
   }
   if (Object.hasOwn(move, VOTER_RETIREMENT)) {
-    const scope = canonicalVoterRetirement(move[VOTER_RETIREMENT]);
-    return kind === KIND.PLACEMENT && move.type === OperationType.REMOVE &&
-      hasExactFields(move, VOTER_RETIREMENT_MOVE_FIELDS) && scope !== null ?
-      ordered({...move, [VOTER_RETIREMENT]: scope}, VOTER_RETIREMENT_MOVE_FIELDS) : null;
+    return canonicalVoterRetirementMove(kind, move);
   }
   if (!Object.hasOwn(move, LEARNER_RETIREMENT)) {
     return hasExactFields(move, MOVE_FIELDS) ? ordered(move, MOVE_FIELDS) : null;
