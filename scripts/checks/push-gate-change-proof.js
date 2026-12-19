@@ -224,8 +224,7 @@ function executeClassifiedRunner(testList, options = {}) {
   let firstFailure = EXIT_SUCCESS;
   for (let index = 0; index < groups.length; index += 1) {
     const group = groups[index];
-    const groupEnv = group.cliArgs.length > 0 ?
-      invocationContextEnv(options.env, group.context) : options.env;
+    const groupEnv = invocationContextEnv(options.env, group.context);
     const result = spawn(process.execPath, [CLASSIFIED_RUNNER, STDIN_FLAG, ...group.cliArgs], {
       cwd: root,
       env: groupEnv,

@@ -23,7 +23,7 @@ import {
   RETRY_FAILED_ONCE_ENV, TAP_ASSERTIONS_FAILED,
 } from './test-execution-report.js';
 import {executionSections} from './test-execution-sections.js';
-import {SEED_ENV_NAME, parseInvocationCliFlags} from './test-execution-invocation-dispatch.js';
+import {applyInvocationSeedEnv, parseInvocationCliFlags} from './test-execution-invocation-dispatch.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 import {
   DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV,
@@ -317,7 +317,7 @@ function prepareTestRun(file, options) {
     TAP_FAIL_TODO: '1',
     _TAPJS_PROCESSINFO_COVERAGE_: '0',
   };
-  if (options.invocationContext?.seed) env[SEED_ENV_NAME] = options.invocationContext.seed;
+  applyInvocationSeedEnv(env, options.invocationContext);
   // Strip NODE_TEST_CONTEXT so separately spawned files emit TAP rather than
   // inheriting a parent node:test runner's binary event stream.
   delete env.NODE_TEST_CONTEXT;

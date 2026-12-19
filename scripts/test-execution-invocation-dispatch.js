@@ -18,6 +18,7 @@ const DEFAULT_STAGE = 'test';
 const DEFAULT_PURPOSE = 'verification';
 const DEFAULT_REPETITION = 1;
 const EQUALS_SIGN = '=';
+const FLAG_PREFIX = '-';
 const SEED_ENV_NAME = 'LAGRANGE_TEST_SEED';
 
 const INVOCATION_CLI_FLAG = Object.freeze({
@@ -80,26 +81,27 @@ function normalizeInvocationContext(input = null) {
 function readFlagValue(argv, index, eqIndex, flagName) {
   if (eqIndex > 0) {
     const value = argv[index].slice(eqIndex + 1);
-    if (value.length === 0) throw new Error(`${flagName} requires a value`);
+    if (value.trim().length === 0) throw new Error(`${flagName} requires a value`);
     return {nextIndex: index, value};
   }
   const value = argv[index + 1];
-  if (typeof value !== 'string' || value.length === 0) {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.startsWith(FLAG_PREFIX)) {
     throw new Error(`${flagName} requires a value`);
   }
   return {nextIndex: index + 1, value};
 }
 
 function applyParsedSemanticFlag(context, field, value, flagName) {
+  const trimmed = value.trim();
   if (field === CONTEXT_FIELD.REPETITION) {
-    const parsed = Number.parseInt(value, 10);
-    if (!Number.isSafeInteger(parsed) || parsed <= 0 || String(parsed) !== value.trim()) {
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || String(parsed) !== trimmed) {
       throw new Error(`${flagName} must be a positive integer: ${value}`);
     }
     context.repetition = parsed;
     return;
   }
-  context[field] = field === CONTEXT_FIELD.SEED ? normalizeSeed(value) : value;
+  context[field] = field === CONTEXT_FIELD.SEED ? normalizeSeed(trimmed) : trimmed;
 }
 
 /**
@@ -165,6 +167,13 @@ export function invocationContextToCliArgs(input) {
  * @param {Object|null} input
  * @return {Object}
  */
+export function applyInvocationSeedEnv(env, invocationContext) {
+  if (!invocationContext) return env;
+  if (invocationContext.seed) env[SEED_ENV_NAME] = invocationContext.seed;
+  else delete env[SEED_ENV_NAME];
+  return env;
+}
+
 export function invocationContextEnv(env, input) {
   const ctx = normalizeInvocationContext(input);
   const next = {...(env ?? process.env)};

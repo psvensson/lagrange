@@ -18,6 +18,7 @@ import {
   deltaContinuedReportInput, evaluateCandidateDelta, evaluateCompositeMergeDelta,
 } from '../../scripts/test-execution-delta.js';
 import {buildInvocationIdentity} from '../../scripts/test-execution-invocation-plan.js';
+import {parseInvocationCliFlags} from '../../scripts/test-execution-invocation-dispatch.js';
 import {
   EXECUTION_SECTIONS_ENV, RETRY_POLICY, buildExecutionReport, continuationPlan,
   executionReportProblems, outstandingObligations, readExecutionReport, readExecutionRuns,
@@ -461,10 +462,37 @@ test('P0-A dispatch: runClassifiedCone produces distinct runner args and env for
   assert.ok(calls[1].args.includes('--seed=2'));
 
   calls.length = 0;
-  const plainStatus = runClassifiedCone([FILE_A], {env: {}, spawn});
+  const plainStatus = runClassifiedCone([FILE_A], {
+    env: {LAGRANGE_TEST_SEED: 'stale-99'}, spawn,
+  });
   assert.equal(plainStatus, 0);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].args, ['scripts/run-classified-test-files.js', '--stdin']);
+  assert.equal(calls[0].env.LAGRANGE_TEST_SEED, undefined,
+    'plain unseeded dispatch must strip stale LAGRANGE_TEST_SEED');
+
+  calls.length = 0;
+  const mixedStatus = runClassifiedCone([FILE_A, FILE_B], {
+    env: {LAGRANGE_TEST_SEED: 'stale-99'},
+    invocations: [{file: FILE_A, seed: '1'}, {file: FILE_B, seed: null}],
+    spawn,
+  });
+  assert.equal(mixedStatus, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].env.LAGRANGE_TEST_SEED, '1');
+  assert.equal(calls[1].env.LAGRANGE_TEST_SEED, undefined,
+    'unseeded sibling group must not inherit stale LAGRANGE_TEST_SEED');
+
+  for (const badArgv of [
+    ['--seed=   ', FILE_A],
+    ['--stage=   ', FILE_A],
+    ['--purpose=   ', FILE_A],
+    ['--seed', '--jobs=1', FILE_A],
+    ['--repetition=0', FILE_A],
+    ['--repetition=abc', FILE_A],
+  ]) {
+    assert.throws(() => parseInvocationCliFlags(badArgv), /requires a value|positive integer/u);
+  }
 });
 
 test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes only ' +
@@ -595,4 +623,14 @@ test('P0-A end-to-end interrupted-seed witness: executeWithContinuation resumes 
   assert.deepEqual(check.problems, []);
   assert.equal(check.summary.planned, 2);
   assert.equal(check.summary.executed, 2);
+
+  // P0A-2: non-seed semantic context (--stage=canary) strips stale LAGRANGE_TEST_SEED.
+  const canaryStatus = runClassifiedTestFiles([testRel], {
+    root: tempRoot,
+    env: {...baseEnv, LAGRANGE_TEST_SEED: 'stale-99'},
+    write: () => {},
+    invocations: [{file: testRel, stage: 'canary', seed: null}],
+  });
+  assert.equal(canaryStatus, 0);
+  assert.deepEqual(fs.readFileSync(seedLogPath, UTF8).trim().split('\n'), ['1', '2', 'none']);
 });
