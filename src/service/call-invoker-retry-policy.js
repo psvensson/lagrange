@@ -262,7 +262,7 @@ function buildShardDispatchPayload(
     canRetry: () => !executionEvidence?.started && !executionEvidence?.failed,
     deadlineMs: request.deadlineMs,
     ...(excludedReplicaIds && excludedReplicaIds.size > 0 ?
-      {excludeReplicaIds: new Set(excludedReplicaIds)} : {}),
+      {excludeReplicaIds: new Set(excludedReplicaIds.keys())} : {}),
     exportName: RUN_EXPORT,
     ...(request.fusedReduce !== undefined ? {fusedReduce: request.fusedReduce} : {}),
     hostNodeId: hostTopology?.hostNodeId,
@@ -298,42 +298,39 @@ function resolveNextLeaseRefreshAtMs(lease, nowMs) {
   return nowMs + Math.max(1, Math.floor(remainingMs / 2));
 }
 
-async function publishAndRecordActivationLease(
-  request, hostNodeId, loopState, deps,
-) {
+async function publishAndRecordActivationLease(request, hostNodeId, loopState, deps) {
   const publishedLease = await deps.activationLeases.publishActivationLease(
     request.resolution.serviceId, hostNodeId,
   );
-  const nowAfterPublishMs = deps.now();
   loopState.publishedActivationLease = true;
-  loopState.nextLeaseRefreshAtMs = resolveNextLeaseRefreshAtMs(
-    publishedLease, nowAfterPublishMs,
-  );
-  if (loopState.telemetry) {
-    loopState.telemetry.activationLeasesPublished += 1;
-  }
+  loopState.nextLeaseRefreshAtMs = resolveNextLeaseRefreshAtMs(publishedLease, deps.now());
+  if (loopState.telemetry) loopState.telemetry.activationLeasesPublished += 1;
 }
 
-async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
+function resolveExhaustedHostUnavailableError(error, loopState, executionEvidence) {
+  const causedByStaleExclusion =
+    error?.code === CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE &&
+    loopState.excludedReplicaErrors.size > 0 &&
+    !executionEvidence?.started && !executionEvidence?.failed;
+  if (!causedByStaleExclusion) return error;
+  let lastStaleError = error;
+  for (const staleError of loopState.excludedReplicaErrors.values()) {
+    lastStaleError = staleError;
+  }
+  return lastStaleError;
+}
+
+async function waitActivationLeaseOrThrow(error, request, loopState, executionEvidence, deps) {
   const hostNodeId = request.shard.hostTopology?.hostNodeId;
   const serviceId = request.resolution?.serviceId;
   const systemTableCache = deps.routeResolver?.getSystemTableCache?.() ?? null;
-  const priorActiveIds = collectActiveHostReplicaIds(
-    systemTableCache, serviceId, hostNodeId,
-  );
-  if (loopState.excludedReplicaIds) {
-    for (const staleId of loopState.excludedReplicaIds) {
-      priorActiveIds.add(staleId);
-    }
-  }
+  const priorActiveIds = collectActiveHostReplicaIds(systemTableCache, serviceId, hostNodeId);
+  for (const staleId of loopState.excludedReplicaErrors.keys()) priorActiveIds.add(staleId);
   const nowMs = deps.now();
-  const deadlineExceeded =
-    nowMs + deps.activationRetryIntervalMs > loopState.activationDeadline;
+  const deadlineExceeded = nowMs + deps.activationRetryIntervalMs > loopState.activationDeadline;
   if (!loopState.publishedActivationLease ||
       (!deadlineExceeded && nowMs >= loopState.nextLeaseRefreshAtMs)) {
-    await publishAndRecordActivationLease(
-      request, hostNodeId, loopState, deps,
-    );
+    await publishAndRecordActivationLease(request, hostNodeId, loopState, deps);
   }
   if (deps.now() + deps.activationRetryIntervalMs > loopState.activationDeadline) {
     reportWaitBoundSpent(deps.logger, {
@@ -350,16 +347,11 @@ async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
         partitionId: request.shard.partitionId,
       }),
     });
-    throw error;
+    throw resolveExhaustedHostUnavailableError(error, loopState, executionEvidence);
   }
   await waitForActivationRetryOrServiceWake(deps.activationRetryIntervalMs, {
-    createAbortOrDeadlineError,
-    hostNodeId,
-    priorActiveIds,
-    serviceId,
-    signal: request.signal,
-    sleepAbortable,
-    systemTableCache,
+    createAbortOrDeadlineError, hostNodeId, priorActiveIds, serviceId,
+    signal: request.signal, sleepAbortable, systemTableCache,
   });
 }
 
@@ -438,11 +430,11 @@ function canExcludeStaleReplicaOnShard(error, request, loopState, executionEvide
 }
 
 function tryExcludeStaleReplicaShard(error, request, loopState, executionEvidence, deps) {
-  const staleId = extractExcludableStaleReplicaId(error, loopState.excludedReplicaIds);
+  const staleId = extractExcludableStaleReplicaId(error, loopState.excludedReplicaErrors);
   const canExclude = staleId !== null &&
     canExcludeStaleReplicaOnShard(error, request, loopState, executionEvidence, deps);
   if (!canExclude) return false;
-  loopState.excludedReplicaIds.add(staleId);
+  loopState.excludedReplicaErrors.set(staleId, error);
   assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
   return true;
 }
@@ -460,7 +452,7 @@ async function handleShardDispatchFailure(error, request, loopState, executionEv
   if (await tryReplanPartitionFenceShard(
     error, request, loopState, executionEvidence, deps, PARTITION_FENCE_REPLAN_POLICY,
   )) {
-    loopState.excludedReplicaIds.clear();
+    loopState.excludedReplicaErrors.clear();
     return true;
   }
   if (canRetryHostCellActivation(error, {
@@ -470,12 +462,12 @@ async function handleShardDispatchFailure(error, request, loopState, executionEv
     pageIndex: request.pageRequest?.pageIndex,
     signal: request.signal,
   })) {
-    await waitActivationLeaseOrThrow(error, request, loopState, deps);
+    await waitActivationLeaseOrThrow(error, request, loopState, executionEvidence, deps);
     if (executionEvidence?.failed) throw error;
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
     return false;
   }
-  throw error;
+  throw resolveExhaustedHostUnavailableError(error, loopState, executionEvidence);
 }
 
 function isNonEmptyString(value) {
@@ -525,7 +517,7 @@ async function dispatchShardRunWithRetry(
   );
   const loopState = {
     activationDeadline,
-    excludedReplicaIds: new Set(),
+    excludedReplicaErrors: new Map(),
     nextLeaseRefreshAtMs: Number.NEGATIVE_INFINITY,
     partitionFenceReplans: 0,
     publishedActivationLease: false,
@@ -535,7 +527,7 @@ async function dispatchShardRunWithRetry(
     telemetry,
   };
   let payload = buildShardDispatchPayload(
-    request, deps.callCellBudgets, executionEvidence, loopState.excludedReplicaIds,
+    request, deps.callCellBudgets, executionEvidence, loopState.excludedReplicaErrors,
   );
   for (;;) {
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
@@ -552,7 +544,7 @@ async function dispatchShardRunWithRetry(
       );
       if (rebuildPayload) {
         payload = buildShardDispatchPayload(
-          request, deps.callCellBudgets, executionEvidence, loopState.excludedReplicaIds,
+          request, deps.callCellBudgets, executionEvidence, loopState.excludedReplicaErrors,
         );
       }
     }

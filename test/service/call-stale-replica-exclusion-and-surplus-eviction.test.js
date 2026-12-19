@@ -418,6 +418,83 @@ test('P0-B witness 2: when fresh replacement already exists in CDC alongside ' +
   assert.equal(dispatchedReplicaIds.at(-1), freshId);
 });
 
+test('P0-B witness 2b: when all advertised replicas are proven stale and no ' +
+  'replacement activates before activationWaitMs expires, preserves TARGET_STALE ' +
+  'instead of masking it as HOST_CELL_UNAVAILABLE', async () => {
+  const rows = createCallDeploymentRows();
+  const serviceId = rows.definition.service_id;
+  const staleId = `${serviceId}-r2`;
+  const cache = makeCallBindingCache(rows, [staleId]);
+  let leasesPublished = 0;
+
+  const {invoker} = makeRealInvokerStack({
+    activationRetryIntervalMs: 20,
+    activationWaitMs: 60,
+    cache,
+    dispatchImpl: async () => ({
+      answer: {
+        invocationOutcome: {
+          classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+          code: CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+          invoked: false,
+          message: 'stale replica',
+          staleKind: CALL_CELL_STALE_KIND.REPLICA,
+        },
+        processed: false,
+      },
+    }),
+    publishActivationLease: async () => {
+      leasesPublished += 1;
+      return {leaseExpiresAt: Date.now() + 120_000};
+    },
+  });
+
+  await assert.rejects(
+    () => invoker.invoke({
+      argumentsJson: '{}',
+      name: BINDING_NAME,
+      securityContext: SECURITY_CONTEXT,
+    }),
+    (error) => error instanceof CallCellRoutingError &&
+      error.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+      error.staleKind === CALL_CELL_STALE_KIND.REPLICA &&
+      error.invoked === false,
+  );
+  assert.equal(leasesPublished, 1,
+    'must still attempt activation lease before wait bound expires');
+
+  // Control without activation lease owner: also preserves TARGET_STALE.
+  const {invoker: noLeaseInvoker} = makeRealInvokerStack({
+    activationRetryIntervalMs: 20,
+    activationWaitMs: 60,
+    cache,
+    dispatchImpl: async () => ({
+      answer: {
+        invocationOutcome: {
+          classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+          code: CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+          invoked: false,
+          message: 'stale replica',
+          staleKind: CALL_CELL_STALE_KIND.REPLICA,
+        },
+        processed: false,
+      },
+    }),
+    publishActivationLease: null,
+  });
+  await assert.rejects(
+    () => noLeaseInvoker.invoke({
+      argumentsJson: '{}',
+      name: BINDING_NAME,
+      securityContext: SECURITY_CONTEXT,
+    }),
+    (error) => error instanceof CallCellRoutingError &&
+      error.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+      error.staleKind === CALL_CELL_STALE_KIND.REPLICA &&
+      error.invoked === false,
+  );
+});
+
 test('P0-B negative controls: partition-fence TARGET_STALE, untagged ' +
   'TARGET_STALE, and invoked=true refuse without stale-replica exclusion',
 async () => {
