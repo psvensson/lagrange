@@ -4,8 +4,10 @@ import {
 } from '../control-plane/owners/deployment-binding-contract.js';
 
 import {UNIFIED_REBALANCER_SHARED} from './unified-rebalancer-shared.js';
-import {liveActivationPinNodeIds} from
-  '../service/call-activation-lease-owner.js';
+import {
+  expiredActivationLeaseNodeIds,
+  liveActivationPinNodeIds,
+} from '../service/call-activation-lease-owner.js';
 import {
   buildServiceDataAffinityWeights,
   createServiceDataAffinityHistory,
@@ -138,13 +140,22 @@ class UnifiedRebalancerPolicySchedulerMethods {
     // execution-time requirement, not a steady-state preference). An
     // expired lease stops pinning, so the surplus cure reclaims the
     // activated replica on the next pass.
+    const nowMs = ownerNowMs(this);
     const activationPinNodeIds = liveActivationPinNodeIds({
-      nowMs: ownerNowMs(this),
+      nowMs,
       serviceId: this.entityId,
       systemTableCache: this.systemTableCache,
     });
     if (activationPinNodeIds.length > 0) {
       policy.activationPinNodeIds = activationPinNodeIds;
+    }
+    const expiredLeaseNodeIds = expiredActivationLeaseNodeIds({
+      nowMs,
+      serviceId: this.entityId,
+      systemTableCache: this.systemTableCache,
+    });
+    if (expiredLeaseNodeIds.length > 0) {
+      policy.expiredActivationLeaseNodeIds = expiredLeaseNodeIds;
     }
     if (!this.serviceDataAffinityHistory) {
       this.serviceDataAffinityHistory = createServiceDataAffinityHistory(

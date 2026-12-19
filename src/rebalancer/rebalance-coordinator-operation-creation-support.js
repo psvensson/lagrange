@@ -17,6 +17,9 @@ import {COLUMN, TABLES} from '../constants/index.js';
 import {LEDGER_PARTITION_ID, isFounderOperationLive} from
   '../partition/partition-placement-admission-decision.js';
 import {
+  RUNTIME_CONCURRENT_ADD_POLICY, RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+} from '../partition/partition-placement-admission-identity.js';
+import {
   PLACEMENT_REPAIR_PREPARE_TYPE, PLACEMENT_REPAIR_TYPE, PLACEMENT_ADMISSION_ERROR,
   PLACEMENT_RESULT_FIELD, RETAINED_PLACEMENT_ATTEMPT,
 } from '../partition/partition-placement-admission-constants.js';
@@ -641,7 +644,10 @@ const operationCreationSupportMethods = {
             targetNodeId: move.nodeId, replicaId: operationReplicaId, sourceReplicaId,
             copySourceNodeId: null,
             targetNodeBootIncarnation: move.targetNodeBootIncarnation ?? null,
-            targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null},
+            targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null,
+            ...(normalizedMoveType === OperationType.ADD ? {
+              [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+            } : {})},
         });
         return this.commitSingleCreatedPlacementOperation(
           context, statement, resolveRuntimeServiceIntentKey(context, operationReplicaId),

@@ -426,8 +426,10 @@ for (const [label, claimFields, expectedPattern] of [
   ['without the claim', {}, /revision absent is outside/],
   ['with another revision', {[CLUSTER_FORMAT_REVISION_FIELD]: OTHER_REVISION},
     new RegExp(`revision ${OTHER_REVISION} is outside`)],
+  ['with prior format revision', {[CLUSTER_FORMAT_REVISION_FIELD]: CLUSTER_FORMAT_REVISION - 1},
+    new RegExp(`revision ${CLUSTER_FORMAT_REVISION - 1} is outside`)],
   ['with a string claim', {[CLUSTER_FORMAT_REVISION_FIELD]: String(CLUSTER_FORMAT_REVISION)},
-    /revision "1" is outside/],
+    new RegExp(`revision "${CLUSTER_FORMAT_REVISION}" is outside`)],
   ['with a non-coercible object claim',
     {[CLUSTER_FORMAT_REVISION_FIELD]: {toString: 1, valueOf: 1}},
     /revision non-integer \(object\) is outside/],
@@ -538,7 +540,9 @@ test('W-FENCE (F2/F4): adversarial carriers, non-integers, inherited claims, ' +
   const cases = [
     [inherited, /revision absent is outside/, null],
     [{[CLUSTER_FORMAT_REVISION_FIELD]: uncoercible}, /non-integer \(object\)/, null],
-    [{[CLUSTER_FORMAT_REVISION_FIELD]: '1'}, /revision "1" is outside/, '1'],
+    [{[CLUSTER_FORMAT_REVISION_FIELD]: String(CLUSTER_FORMAT_REVISION)},
+      new RegExp(`revision "${CLUSTER_FORMAT_REVISION}" is outside`),
+      String(CLUSTER_FORMAT_REVISION)],
     [{[CLUSTER_FORMAT_REVISION_FIELD]: boxedOne}, /non-integer \(object\)/, null],
     [{[CLUSTER_FORMAT_REVISION_FIELD]: Number.NaN}, /revision NaN is outside/, null],
     [{[CLUSTER_FORMAT_REVISION_FIELD]: true}, /revision true is outside/, true],
@@ -554,7 +558,10 @@ test('W-FENCE (F2/F4): adversarial carriers, non-integers, inherited claims, ' +
     assert.ok(conflict !== null);
     assert.equal(conflict.code, OUTSIDE);
     assert.match(conflict.error, pattern);
-    assert.doesNotMatch(conflict.error, /cluster format revision 1 is outside/);
+    assert.doesNotMatch(
+      conflict.error,
+      new RegExp(`cluster format revision ${CLUSTER_FORMAT_REVISION} is outside`),
+    );
     assert.equal(conflict.peerClusterFormatRevision, expectedDiagnostic);
     assert.doesNotThrow(() => JSON.stringify(conflict));
 

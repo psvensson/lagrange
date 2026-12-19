@@ -1,5 +1,5 @@
 {
-  "clusterFormatRevision": 1,
+  "clusterFormatRevision": 2,
   "boundaries": {
     "artifactAbi": "service-cell-v2",
     "protocolBoundary": "node-transport-mtls-v1",
@@ -29,5 +29,5 @@
     "sourceVersion": "0.4.1",
     "targetVersion": "0.5.0"
   },
-  "envelopeDigest": "fceef284fc18bb105406d1ae640be9b0dd30510ff4b56b337df73f395bdf2e43"
+  "envelopeDigest": "f099c09a8c7a2ed8d3daf07254736d6536a0a271bfc60ba164487da0073ae726"
 }

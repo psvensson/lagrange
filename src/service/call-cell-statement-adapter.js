@@ -377,6 +377,36 @@ function resolveAdapterRouteParameters(
   return {parameters: undefined, parametersDigest: null};
 }
 
+function mergeExcludedReplicaIds(callerExcluded, attemptExcluded) {
+  const hasCaller = callerExcluded && (
+    (callerExcluded instanceof Set && callerExcluded.size > 0) ||
+    (Array.isArray(callerExcluded) && callerExcluded.length > 0)
+  );
+  const hasAttempt = attemptExcluded && attemptExcluded.size > 0;
+  if (!hasCaller && !hasAttempt) return null;
+  const merged = new Set();
+  if (hasCaller) {
+    for (const id of callerExcluded) merged.add(id);
+  }
+  if (hasAttempt) {
+    for (const id of attemptExcluded) merged.add(id);
+  }
+  return merged;
+}
+
+function attachStaleReplicaAttribution(error, replicaId) {
+  if (
+    error?.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+    error?.staleKind === CALL_CELL_STALE_KIND.REPLICA &&
+    !error.staleReplicaId &&
+    typeof replicaId === 'string' &&
+    replicaId.length > 0
+  ) {
+    error.staleReplicaId = replicaId;
+  }
+  return error;
+}
+
 class CallCellStatementAdapter extends CellIngressAdapterBase {
   constructor(options = {}) {
     if (!options.routeResolver ||
@@ -415,6 +445,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
     preferredHostNodeId,
     expectedNodeId,
     expectedReplicaId,
+    excludeReplicaIds,
     signal,
     exportName = CALL_CELL_INVOKE_EXPORT_DEFAULT,
     invocationId: providedInvocationId,
@@ -465,11 +496,15 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
             CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_EXPIRED,
           );
         }
+        const effectiveExcludeReplicaIds = mergeExcludedReplicaIds(
+          excludeReplicaIds,
+          attemptContext.excludeReplicaIds,
+        );
         const route = this._routeResolver.resolve({
           bindingVersionId,
           callerServiceId,
-          ...(attemptContext.excludeReplicaIds.size > 0 ?
-            {excludeReplicaIds: attemptContext.excludeReplicaIds} :
+          ...(effectiveExcludeReplicaIds ?
+            {excludeReplicaIds: effectiveExcludeReplicaIds} :
             {}),
           ...(expectedNodeId ? {expectedNodeId} : {}),
           ...(expectedReplicaId ? {expectedReplicaId} : {}),
@@ -505,32 +540,36 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
             {}),
           tenantId: frozenContext.tenantId,
         });
-        return this._dispatchAttempt({
-          activeRequest,
-          attempt,
-          attemptContext,
-          batch,
-          callArguments,
-          callCell,
-          deadlineMs: absoluteDeadlineMs,
-          dispatchId,
-          exportName,
-          ...(validatedFusedReduce !== null ? {fusedReduce: validatedFusedReduce} : {}),
-          ingressNodeId: null,
-          intentDigest,
-          invocationId,
-          name,
-          pageRequest,
-          parameters: resolvedParams.parameters,
-          parametersDigest: resolvedParams.parametersDigest,
-          partials,
-          partitionFence,
-          partitionId,
-          route,
-          securityContext: frozenContext,
-          ...(signal !== undefined ? {signal: activeRequest.abortController.signal} : {}),
-          traceId: invocationId,
-        });
+        try {
+          return await this._dispatchAttempt({
+            activeRequest,
+            attempt,
+            attemptContext,
+            batch,
+            callArguments,
+            callCell,
+            deadlineMs: absoluteDeadlineMs,
+            dispatchId,
+            exportName,
+            ...(validatedFusedReduce !== null ? {fusedReduce: validatedFusedReduce} : {}),
+            ingressNodeId: null,
+            intentDigest,
+            invocationId,
+            name,
+            pageRequest,
+            parameters: resolvedParams.parameters,
+            parametersDigest: resolvedParams.parametersDigest,
+            partials,
+            partitionFence,
+            partitionId,
+            route,
+            securityContext: frozenContext,
+            ...(signal !== undefined ? {signal: activeRequest.abortController.signal} : {}),
+            traceId: invocationId,
+          });
+        } catch (error) {
+          throw attachStaleReplicaAttribution(error, route.replicaId);
+        }
       }, attemptOptions);
     } finally {
       unlinkSignal();

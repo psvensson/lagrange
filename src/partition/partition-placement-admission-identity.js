@@ -61,6 +61,11 @@ function isCanonicalRuntimeTarget(targetNodeId) {
 // Include terminal rows. A competing placement can both start and finish
 // between the proposal's ledger observation and this command's apply.
 const RUNTIME_TARGET_CLAIMS = 'runtimeTargetClaims';
+// Explicit committed policy discriminator for disjoint-host concurrent
+// RUNTIME_SERVICE ADDs. Historical commands without this key keep strict
+// entity-serialized replay semantics (REFUSED / PARTITION_BUSY).
+const RUNTIME_CONCURRENT_ADD_POLICY = 'runtimeConcurrentAddPolicy';
+const RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST = 'disjoint-host';
 function runtimeTargetClaimsDigest(entityId, targetNodeId, rows) {
   const claims = rows.filter((row) => row.target_node_id === targetNodeId &&
     (row.type === OperationType.ADD || row.type === OperationType.REPLACE))
@@ -71,6 +76,7 @@ function runtimeTargetClaimsDigest(entityId, targetNodeId, rows) {
 }
 
 export {
+  RUNTIME_CONCURRENT_ADD_POLICY, RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
   RUNTIME_TARGET_CLAIMS, isCanonicalRuntimeTarget, runtimeTargetClaimsDigest,
   isPlacementOperationForPartition, placementOperationIdOf,
   placementOperationPositionOf, placementReplicaIdOf,

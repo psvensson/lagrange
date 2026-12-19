@@ -25,6 +25,7 @@ const PLACEMENT_OWNER_POLICY_FIELD = Object.freeze({
   DATA_AFFINITY_GROUP_WEIGHTS: 'groupWeights',
   DATA_AFFINITY_NODE_WEIGHTS: 'nodeWeights',
   ACTIVATION_PIN_NODE_IDS: 'activationPinNodeIds',
+  EXPIRED_ACTIVATION_LEASE_NODE_IDS: 'expiredActivationLeaseNodeIds',
 });
 const PLACEMENT_OWNER_DIAGNOSTIC_FIELD = Object.freeze({
   TOTAL_CANDIDATES: 'totalCandidates',
@@ -215,22 +216,41 @@ function resolveIncumbentRetentionNodeIds(currentReplicas, retainHealthyIncumben
   return nodeIds;
 }
 
-function normalizeActivationPinNodeIds(policy) {
-  const rawPins = policy?.[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS];
-  if (!Array.isArray(rawPins)) {
+function normalizePolicyNodeIdList(policy, field, excludeNodeIds = null) {
+  const rawList = policy?.[field];
+  if (!Array.isArray(rawList)) {
     return Object.freeze([]);
   }
   const seen = new Set();
   const nodeIds = [];
-  for (const rawNodeId of rawPins) {
+  for (const rawNodeId of rawList) {
     const nodeId = normalizeNodeId(rawNodeId);
-    if (nodeId.length === 0 || seen.has(nodeId)) {
+    if (
+      nodeId.length === 0 ||
+      seen.has(nodeId) ||
+      (excludeNodeIds && excludeNodeIds.has(nodeId))
+    ) {
       continue;
     }
     seen.add(nodeId);
     nodeIds.push(nodeId);
   }
   return Object.freeze(nodeIds);
+}
+
+function normalizeActivationPinNodeIds(policy) {
+  return normalizePolicyNodeIdList(
+    policy,
+    PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS,
+  );
+}
+
+function normalizeExpiredActivationLeaseNodeIds(policy, activationPinNodeIds) {
+  return normalizePolicyNodeIdList(
+    policy,
+    PLACEMENT_OWNER_POLICY_FIELD.EXPIRED_ACTIVATION_LEASE_NODE_IDS,
+    new Set(activationPinNodeIds),
+  );
 }
 
 function hasActiveDataAffinityContext(placementConstraints, dataAffinityContext) {
@@ -395,6 +415,10 @@ function normalizePlacementOwnerEvidence(options = {}) {
     dataAffinityContext,
   );
   const activationPinNodeIds = normalizeActivationPinNodeIds(options.policy);
+  const expiredActivationLeaseNodeIds = normalizeExpiredActivationLeaseNodeIds(
+    options.policy,
+    activationPinNodeIds,
+  );
   // Canonical RUNTIME_SERVICE incumbent stickiness: without active data
   // affinity, transient CPU/memory spikes must never displace a healthy
   // feasible runtime-service incumbent; load ranks non-incumbent candidates
@@ -435,6 +459,7 @@ function normalizePlacementOwnerEvidence(options = {}) {
     dataAffinityContext,
     dataAffinityActive,
     activationPinNodeIds,
+    expiredActivationLeaseNodeIds,
     leaderRetentionNodeId: resolveLeaderRetentionNodeId(
       currentReplicas,
       normalizePositiveInteger(options.targetCount),
@@ -461,7 +486,8 @@ function resolveAffinityUnpinnedIncumbentRetentionNodeIds(
 ) {
   if (
     evidence.dataAffinityActive !== true ||
-    evidence.activationPinNodeIds.length === 0 ||
+    (evidence.activationPinNodeIds.length === 0 &&
+      evidence.expiredActivationLeaseNodeIds.length === 0) ||
     evidence.placementPolicy !== PLACEMENT_OWNER_POLICY.RUNTIME_SERVICE_SPREAD
   ) {
     return [];

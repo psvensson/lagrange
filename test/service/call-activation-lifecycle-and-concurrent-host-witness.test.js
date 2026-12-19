@@ -56,9 +56,35 @@ import {
   decidePlacementAdmission,
 } from '../../src/partition/partition-placement-admission-decision.js';
 import {
+  RUNTIME_CONCURRENT_ADD_POLICY,
+  RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+  RUNTIME_TARGET_CLAIMS,
+  runtimeTargetClaimsDigest,
+} from '../../src/partition/partition-placement-admission-identity.js';
+import {
+  buildPlacementCommand,
+} from '../../src/partition/partition-placement-admission-command.js';
+import {
+  PLACEMENT_ADMIT_TYPE,
+} from '../../src/partition/partition-placement-admission-constants.js';
+import {
+  applyCommitted,
+} from '../test-helpers/participant-transaction-fixture.js';
+import {
+  PLACEMENT_STATEMENT_VALIDITY,
+  buildPlacementAdmissionStatement,
   buildRuntimeServiceAdmissionStatement,
+  canonicalPlacementStatement,
 } from '../../src/rebalancer/replica-placement-owner-admission-statement.js';
 import {
+  CLUSTER_FORMAT_REVISION,
+  CLUSTER_FORMAT_REVISION_FIELD,
+  SUPPORT_ENVELOPE_REASON_CODE,
+  assertCurrentClusterFormatDeclaration,
+  resolveJoinSupportEnvelopeConflict,
+} from '../../src/bootstrap/owners/support-envelope-owner.js';
+import {
+  PLACEMENT_CLASS,
   PLACEMENT_OUTCOME,
   PLACEMENT_REFUSAL,
   PLACEMENT_RUNTIME_SERVICE_CAPACITY,
@@ -83,6 +109,7 @@ import {
 import {withNodeReadinessService} from '../helpers/readiness-service-fixture.js';
 import {
   NODE,
+  ledgerRows,
   onLedgerLeader,
   stepLedgerRow,
 } from '../partition/placement-admission-fixture.js';
@@ -511,7 +538,8 @@ test('4A-2: PLACEMENT_ADMIT admits concurrent independent-host RUNTIME_SERVICE A
         (error) => error.failureCode === PLACEMENT_REFUSAL.PARTITION_BUSY,
       );
 
-      // Direct PLACEMENT_ADMIT same-host ADD must refuse with PARTITION_BUSY.
+      // Direct PLACEMENT_ADMIT same-host ADD must refuse with PARTITION_BUSY
+      // even when carrying the disjoint-host concurrent policy discriminator.
       const directSameHost = decidePlacementAdmission(leader.db, {
         command: {
           entryId: 'direct-same-host-a',
@@ -533,6 +561,7 @@ test('4A-2: PLACEMENT_ADMIT admits concurrent independent-host RUNTIME_SERVICE A
             copySourceNodeId: null,
             targetNodeBootIncarnation: null,
             targetNodeStorageIncarnation: null,
+            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
           },
         }),
       });
@@ -1253,4 +1282,188 @@ test('4A-5: MovePlanner emits disjoint-host RUNTIME_SERVICE ADD while another AD
     [],
     'user PARTITION keeps cleanupOnlyWhilePending suppression for concurrent ADDs',
   );
+});
+
+test('4A-7: deterministic replay compatibility boundary — legacy committed bytes keep ' +
+  'PARTITION_BUSY, discriminated bytes admit disjoint hosts, and format revision 2 fences rev 1',
+async () => {
+  await onLedgerLeader(async (leader, proposed) => {
+    const buildAddStatement = ({targetNodeId, replicaId, includePolicy}) =>
+      buildRuntimeServiceAdmissionStatement({
+        serviceId: SERVICE_ID,
+        sourceNodeId: NODE.A,
+        formationLatchEpoch: 1,
+        membershipPublicationEpoch: null,
+        positions: {
+          ledgerAppliedIndex: 1,
+          [RUNTIME_TARGET_CLAIMS]: runtimeTargetClaimsDigest(SERVICE_ID, targetNodeId, []),
+        },
+        move: {
+          type: OperationType.ADD,
+          targetNodeId,
+          replicaId,
+          sourceReplicaId: null,
+          copySourceNodeId: null,
+          targetNodeBootIncarnation: null,
+          targetNodeStorageIncarnation: null,
+          ...(includePolicy ? {
+            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+          } : {}),
+        },
+      });
+
+    // 1. Replay of pre-feature committed bytes (no runtimeConcurrentAddPolicy):
+    //    ADD(A) admits; subsequent ADD(B) without discriminator deterministically
+    //    replays as REFUSED(PARTITION_BUSY), identical to pre-047796a7a builds.
+    const legacyAddA = buildPlacementCommand(leader, {
+      type: PLACEMENT_ADMIT_TYPE,
+      entryId: 'legacy-add-a',
+      body: buildAddStatement({
+        targetNodeId: NODE.A, replicaId: `${SERVICE_ID}-legacy-a`, includePolicy: false,
+      }),
+    });
+    const legacyAddB = buildPlacementCommand(leader, {
+      type: PLACEMENT_ADMIT_TYPE,
+      entryId: 'legacy-add-b',
+      body: buildAddStatement({
+        targetNodeId: NODE.B, replicaId: `${SERVICE_ID}-legacy-b`, includePolicy: false,
+      }),
+    });
+    assert.ok(legacyAddA && legacyAddB, 'legacy committed statements remain canonical');
+
+    const readOutcome = (entryId) => {
+      const row = leader.db.prepare(
+        'SELECT owner_result_text FROM _partition_statement_outcomes WHERE entry_key = ?',
+      ).get(leader.getCommittedEntryKey({entryId}));
+      assert.ok(row?.owner_result_text, `durable outcome recorded for ${entryId}`);
+      return JSON.parse(row.owner_result_text);
+    };
+
+    await applyCommitted(leader, legacyAddA);
+    assert.equal(readOutcome(legacyAddA.entryId).outcome, PLACEMENT_OUTCOME.ADMITTED);
+    await applyCommitted(leader, legacyAddB);
+    const replayLegacyB = readOutcome(legacyAddB.entryId);
+    assert.equal(replayLegacyB.outcome, PLACEMENT_OUTCOME.REFUSED,
+      'legacy ADD(B) without discriminator must keep historical REFUSED outcome on replay');
+    assert.equal(replayLegacyB.reason, PLACEMENT_REFUSAL.PARTITION_BUSY);
+    assert.equal(ledgerRows(leader).length, 1, 'legacy refusal inserts zero rows');
+
+    // 2. Discriminated committed bytes (move.runtimeConcurrentAddPolicy = 'disjoint-host'):
+    //    ADD(B) admits concurrently on disjoint host; same-host ADD(A) still refuses.
+    //    Because the discriminator lives on strict-schema moves[0], Revision 1's
+    //    hasExactFields(move, MOVE_FIELDS) rejects it closed with ERROR.BYTES.
+    const discriminatedAddB = buildPlacementCommand(leader, {
+      type: PLACEMENT_ADMIT_TYPE,
+      entryId: 'discriminated-add-b',
+      body: buildAddStatement({
+        targetNodeId: NODE.B, replicaId: `${SERVICE_ID}-v2-b`, includePolicy: true,
+      }),
+    });
+    const discriminatedSameHostA = buildPlacementCommand(leader, {
+      type: PLACEMENT_ADMIT_TYPE,
+      entryId: 'discriminated-same-host-a',
+      body: buildAddStatement({
+        targetNodeId: NODE.A, replicaId: `${SERVICE_ID}-v2-a2`, includePolicy: true,
+      }),
+    });
+    await applyCommitted(leader, discriminatedAddB);
+    assert.equal(readOutcome(discriminatedAddB.entryId).outcome, PLACEMENT_OUTCOME.ADMITTED);
+    await applyCommitted(leader, discriminatedSameHostA);
+    const replaySameHostA = readOutcome(discriminatedSameHostA.entryId);
+    assert.equal(replaySameHostA.outcome, PLACEMENT_OUTCOME.REFUSED);
+    assert.equal(replaySameHostA.reason, PLACEMENT_REFUSAL.PARTITION_BUSY);
+    assert.equal(ledgerRows(leader).length, 2);
+
+    // 3. Production coordinator stamps the committed discriminator on fresh runtime ADDs.
+    const stopAutoCommit = attachAutoCommitLoop(leader, proposed);
+    try {
+      const coordinator = createCoordinatorWithLedger(leader);
+      attachEmptyServicesInventory(coordinator);
+      const freshC = await coordinator.createOperation({
+        type: OperationType.ADD,
+        entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+        entityId: `${SERVICE_ID}-fresh`,
+        partitionId: `${SERVICE_ID}-fresh`,
+        nodeId: NODE.C,
+        replicaId: `${SERVICE_ID}-fresh-r1`,
+      });
+      assert.equal(freshC.targetNodeId, NODE.C);
+      const stamped = proposed.at(-1);
+      assert.equal(
+        stamped.body.moves[0][RUNTIME_CONCURRENT_ADD_POLICY],
+        RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+        'fresh production runtime-service ADD stamps committed concurrent policy on moves[0]',
+      );
+      assert.equal(
+        Object.hasOwn(stamped.body.positions, RUNTIME_CONCURRENT_ADD_POLICY),
+        false,
+        'policy discriminator is carried on strict-schema moves[0], not open-map positions',
+      );
+    } finally {
+      stopAutoCommit();
+    }
+
+    // 4. Unknown policy values or misplaced policy on non-runtime-ADD statements fail closed.
+    const baseValid = buildAddStatement({
+      targetNodeId: NODE.D, replicaId: `${SERVICE_ID}-check`, includePolicy: false,
+    });
+    for (const badPolicy of ['disjoint-host-v2', 'legacy', null, 1, '']) {
+      const check = canonicalPlacementStatement({
+        ...baseValid,
+        moves: [{...baseValid.moves[0], [RUNTIME_CONCURRENT_ADD_POLICY]: badPolicy}],
+      });
+      assert.equal(check.validity, PLACEMENT_STATEMENT_VALIDITY.INVALID,
+        `unknown policy ${String(badPolicy)} must be rejected`);
+    }
+    const misplacedRemove = canonicalPlacementStatement({
+      ...baseValid,
+      moves: [{
+        ...baseValid.moves[0],
+        type: OperationType.REMOVE,
+        [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+      }],
+    });
+    assert.equal(misplacedRemove.validity, PLACEMENT_STATEMENT_VALIDITY.INVALID,
+      'policy discriminator on RUNTIME_SERVICE REMOVE must be rejected');
+    assert.throws(
+      () => buildPlacementAdmissionStatement(
+        {
+          partitionId: 'orders-p1',
+          placementClass: PLACEMENT_CLASS.USER,
+          repair: false,
+          move: {
+            type: OperationType.ADD,
+            targetNodeId: NODE.B,
+            copySourceNodeId: NODE.A,
+            [RUNTIME_CONCURRENT_ADD_POLICY]: RUNTIME_CONCURRENT_ADD_POLICY_DISJOINT_HOST,
+          },
+        },
+        {
+          sourceNodeId: NODE.A,
+          repairWaitingSourceNodeIds: new Set(),
+          formationLatchEpoch: 1,
+          membershipPublicationEpoch: null,
+          positions: {ledgerAppliedIndex: 1},
+          kSrc: 1,
+          kTgt: 1,
+        },
+      ),
+      (error) => error.code === 'placement_admission_statement_invalid',
+      'policy discriminator on user PARTITION ADD must be rejected',
+    );
+
+    // 5. Format revision fence prevents Revision 1 and Revision 2 builds from sharing state.
+    assert.ok(CLUSTER_FORMAT_REVISION >= 2,
+      'CLUSTER_FORMAT_REVISION bumped past Revision 1 across placement replay boundary');
+    const rev1Carrier = {[CLUSTER_FORMAT_REVISION_FIELD]: 1};
+    const joinConflict = resolveJoinSupportEnvelopeConflict({
+      nodeId: 'rev1-peer', nodeAddress: 'ws://127.0.0.1:9091', carrier: rev1Carrier,
+    });
+    assert.equal(joinConflict?.code, SUPPORT_ENVELOPE_REASON_CODE.OUTSIDE_SUPPORT_ENVELOPE);
+    assert.throws(
+      () => assertCurrentClusterFormatDeclaration(rev1Carrier),
+      (error) => error.code ===
+        SUPPORT_ENVELOPE_REASON_CODE.ORIGINAL_ALLOCATION_FOUNDING_LAYOUT_UNSUPPORTED,
+    );
+  });
 });
