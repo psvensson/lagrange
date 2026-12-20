@@ -202,27 +202,38 @@ function roleNodeIdOf(r, address, idx) {
   return `node-${idx + 1}`;
 }
 
-function compactCursorStartAfter(preWindowCursor, role, nodeId, address) {
-  const nodes = preWindowCursor?.nodes;
+function isNonEmptyText(value) {
+  return typeof value === 'string' && value !== '';
+}
+
+function hasValidCursorFenceTriple(entry) {
+  return numberIsSafeInteger(entry.sinceSequence) && entry.sinceSequence >= 0 &&
+    numberIsSafeInteger(entry.bootIncarnation) && entry.bootIncarnation > 0 &&
+    numberIsSafeInteger(entry.telemetryEpoch) && entry.telemetryEpoch > 0;
+}
+
+function compactCursorStartAfter(preWindowCursor, role, address, uniqueAddress) {
+  const nodes = uniqueAddress ? preWindowCursor?.nodes : null;
   if (!arrayIsArray(nodes)) return null;
   const matches = arrayFilter(nodes, (entry) => entry?.address === address);
   if (matches.length !== 1) return null;
   const entry = matches[0];
-  if (entry?.state !== 'ANSWERED') return null;
-  if (typeof role?.nodeId === 'string' && role.nodeId !== '' &&
-      typeof entry.nodeId === 'string' && entry.nodeId !== '' &&
-      role.nodeId !== entry.nodeId) {
-    return null;
-  }
-  const {sinceSequence, bootIncarnation, telemetryEpoch} = entry;
-  if (!numberIsSafeInteger(sinceSequence) || sinceSequence < 0 ||
-      !numberIsSafeInteger(bootIncarnation) || bootIncarnation <= 0 ||
-      !numberIsSafeInteger(telemetryEpoch) || telemetryEpoch <= 0) {
-    return null;
-  }
-  const cursorNodeId = typeof entry.nodeId === 'string' && entry.nodeId !== '' ?
-    entry.nodeId : nodeId;
-  return {nodeId: cursorNodeId, address, sinceSequence, bootIncarnation, telemetryEpoch};
+  if (entry?.state !== 'ANSWERED' || !isNonEmptyText(entry.nodeId)) return null;
+  if (isNonEmptyText(role?.nodeId) && role.nodeId !== entry.nodeId) return null;
+  if (!hasValidCursorFenceTriple(entry)) return null;
+  return {
+    nodeId: entry.nodeId, address, sinceSequence: entry.sinceSequence,
+    bootIncarnation: entry.bootIncarnation, telemetryEpoch: entry.telemetryEpoch,
+  };
+}
+
+function buildTelemetryNodeEntry(role, idx, address, startAfter) {
+  if (startAfter) return {nodeId: startAfter.nodeId, address, startAfter};
+  const hasExplicitId = isNonEmptyText(role?.nodeId);
+  return {
+    nodeId: roleNodeIdOf(role, address, idx), address,
+    ...(!hasExplicitId ? {syntheticNodeId: true} : {}),
+  };
 }
 
 function appendRoleTelemetryNode(
@@ -230,15 +241,13 @@ function appendRoleTelemetryNode(
   idx,
   telemetryNodes,
   telemetryNodeAddresses,
-  preWindowCursor = null,
+  preWindowCursor,
+  uniqueAddress,
 ) {
   const address = r?.address ?? r?.host ?? '';
-  if (typeof address !== 'string' || address === '') return;
-  const nodeId = roleNodeIdOf(r, address, idx);
-  const startAfter = compactCursorStartAfter(preWindowCursor, r, nodeId, address);
-  telemetryNodes.push(startAfter ?
-    {nodeId: startAfter.nodeId, address, startAfter} :
-    {nodeId, address});
+  if (!isNonEmptyText(address)) return;
+  const startAfter = compactCursorStartAfter(preWindowCursor, r, address, uniqueAddress);
+  telemetryNodes.push(buildTelemetryNodeEntry(r, idx, address, startAfter));
   if (!arrayIncludes(telemetryNodeAddresses, address)) {
     telemetryNodeAddresses.push(address);
   }
@@ -254,9 +263,15 @@ function telemetryNodesOf(run, manifest, deployment, setupFailure, preWindowCurs
   const roles = arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node');
   const telemetryNodes = [];
   const telemetryNodeAddresses = [];
-  roles.forEach((r, idx) => appendRoleTelemetryNode(
-    r, idx, telemetryNodes, telemetryNodeAddresses, preWindowCursor,
-  ));
+  roles.forEach((r, idx) => {
+    const address = r?.address ?? r?.host ?? '';
+    const uniqueAddress = arrayFilter(
+      roles, (cand) => (cand?.address ?? cand?.host ?? '') === address,
+    ).length === 1;
+    appendRoleTelemetryNode(
+      r, idx, telemetryNodes, telemetryNodeAddresses, preWindowCursor, uniqueAddress,
+    );
+  });
   return {telemetryNodes, telemetryNodeAddresses};
 }
 
@@ -272,6 +287,22 @@ function resolveRetainedDeploymentContext(run, groupState = null, explicitRetain
   };
 }
 
+function buildWorkloadRequestPlan(run, manifest, retainedDeployment) {
+  const effectiveWorkload = run.workload ?? manifest.plan.workload;
+  return {
+    offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
+    orderIndex: run.orderIndex,
+    ...(run.runId ? {runId: run.runId} : {}),
+    ...(Number.isInteger(run.trialIndex) ? {trialIndex: run.trialIndex} : {}),
+    sweepPlanSha256: manifest.plan.sweepPlanDigest ?
+      bareDigest(manifest.plan.sweepPlanDigest) : null,
+    // Profiles whose workloadProfileId owns its workload omit workload here;
+    // capacity, research and non-owning profiles take the run's or manifest's.
+    ...(shouldOmitWorkloadFromRequest(manifest.plan) ? {} : {workload: effectiveWorkload}),
+    ...(retainedDeployment ? {retainedDeployment} : {}),
+  };
+}
+
 /**
  * The B1 request for one manifest run against one deployment. A run whose
  * deployment never became ready carries the deployer's setup failure and no
@@ -282,30 +313,17 @@ function workloadRequestOf({
   retainedDeployment = null,
 }) {
   const {telemetryNodes, telemetryNodeAddresses} = telemetryNodesOf(
-    run,
-    manifest,
-    deployment,
-    setupFailure,
-    preWindowCursor,
+    run, manifest, deployment, setupFailure, preWindowCursor,
   );
-  const effectiveWorkload = run.workload ?? manifest.plan.workload;
-  return {targetId: run.targetId, system: run.system, scenario: run.scenario,
+  return {
+    targetId: run.targetId, system: run.system, scenario: run.scenario,
     subkind: run.workloadSubkind,
     ...(setupFailure ? {setupFailure} : {connection: connectionOf(run, deployment)}),
     ...(telemetryNodes.length > 0 ? {telemetryNodes, telemetryNodeAddresses} : {}),
     ...(retainedDeployment ? {retainedDeployment} : {}),
-    plan: {offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
-      orderIndex: run.orderIndex,
-      ...(run.runId ? {runId: run.runId} : {}),
-      ...(Number.isInteger(run.trialIndex) ? {trialIndex: run.trialIndex} : {}),
-      sweepPlanSha256: manifest.plan.sweepPlanDigest ?
-        bareDigest(manifest.plan.sweepPlanDigest) : null,
-      // Profiles whose workloadProfileId owns its workload omit workload here;
-      // capacity, research and non-owning profiles take the run's or manifest's.
-      ...(shouldOmitWorkloadFromRequest(manifest.plan) ? {} :
-        {workload: effectiveWorkload}),
-      ...(retainedDeployment ? {retainedDeployment} : {})},
-    evidenceDir};
+    plan: buildWorkloadRequestPlan(run, manifest, retainedDeployment),
+    evidenceDir,
+  };
 }
 
 function resolveRunTarget(request, runOrOpts) {

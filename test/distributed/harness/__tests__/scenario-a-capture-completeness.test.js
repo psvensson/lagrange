@@ -515,7 +515,7 @@ test('fenced cursors preserve paging, withoutSample, droppedCount, restarts, ' +
     makePage({sinceSequence: 10, lastCompletionSequence: 12, sampleSequences: [11, 12],
       withoutSampleEntries: preWithout}),
     makePage({sinceSequence: 12, lastCompletionSequence: 16, sampleSequences: [13, 14],
-      moreFollows: true, nextSinceSequence: 14, droppedCount: 1,
+      moreFollows: true, nextSinceSequence: 14, droppedCount: 0,
       withoutSampleEntries: postWithout}),
     makePage({sinceSequence: 14, lastCompletionSequence: 16, sampleSequences: [15, 16],
       moreFollows: false, nextSinceSequence: 16, droppedCount: 0,
@@ -544,14 +544,16 @@ test('fenced cursors preserve paging, withoutSample, droppedCount, restarts, ' +
   const collected = await collectors.collectTransactionTelemetryWindow({
     deployment, windowAlignedTelemetry: pre,
   });
+  assert.equal(collected.status, 'measured');
   assert.equal(collected.pageCount, 2);
   assert.equal(collected.nodes[0].windowComparable, true);
-  assert.equal(collected.nodes[0].samplesDroppedCount, 1);
+  assert.equal(collected.nodes[0].samplesDroppedCount, 0);
   assert.deepEqual(arrayMap(collected.samples, (s) => s.completionSequence), [13, 14, 15, 16]);
   assert.deepEqual(
     arrayMap(collected.withoutSample, (w) => w.identity.transactionId),
     ['in-window-ws'],
   );
+  assert.equal(collected.endCursor.nodes[0].sinceSequence, 16);
 
   const restartedRefused = await createTransactionTelemetryCollectors({
     fetchHttpJson: async () => ({status: 409, json: {reason: 'OTHER_BOOT_INCARNATION'}}),
@@ -577,6 +579,8 @@ test('fenced cursors preserve paging, withoutSample, droppedCount, restarts, ' +
     }),
     port: TELEMETRY_PORT,
   }).collectTransactionTelemetryWindow({deployment, windowAlignedTelemetry: preZero});
+  assert.equal(restartedZero.status, 'unavailable');
+  assert.equal(restartedZero.nodes[0].state, 'UNAVAILABLE');
   assert.equal(restartedZero.nodes[0].windowComparable, false);
   assert.equal(Object.hasOwn(restartedZero, 'endCursor'), false);
 
@@ -591,11 +595,16 @@ test('fenced cursors preserve paging, withoutSample, droppedCount, restarts, ' +
         sampleSequences: [truncSeq],
         moreFollows: true,
         nextSinceSequence: truncSeq,
+        withoutSampleEntries: postWithout,
       });
     },
     port: TELEMETRY_PORT,
   }).collectTransactionTelemetryWindow({deployment, windowAlignedTelemetry: pre});
+  assert.equal(truncated.status, 'unavailable');
   assert.equal(truncated.pageCount, 128);
+  assert.equal(truncated.nodes[0].state, 'UNAVAILABLE');
+  assert.equal(truncated.nodes[0].windowComparable, false);
+  assert.equal(truncated.nodes[0].reason, 'Telemetry page limit exceeded');
   assert.equal(Object.hasOwn(truncated, 'endCursor'), false);
 });
 
@@ -642,7 +651,7 @@ test('campaign: retained session advances fenced telemetry cursor, strips endCur
     collectTransactionTelemetryWindow: async () => ({
       status: 'measured',
       collectionElapsedMs: 4,
-      nodes: [{nodeId: 'n1', state: 'ANSWERED'}],
+      nodes: [{nodeId: 'n1', address: NODE_1_ADDRESS, state: 'ANSWERED', windowComparable: true}],
       samples: [],
       withoutSample: [],
       endCursor: {
@@ -703,7 +712,7 @@ test('campaign: retained session advances fenced telemetry cursor, strips endCur
       return {
         status: 'measured',
         collectionElapsedMs: 4,
-        nodes: [{nodeId: 'n1', state: 'ANSWERED'}],
+        nodes: [{nodeId: 'n1', address: NODE_1_ADDRESS, state: 'ANSWERED', windowComparable: true}],
         samples: [],
         withoutSample: [],
         endCursor: {
@@ -780,4 +789,5 @@ test('campaign: retained session advances fenced telemetry cursor, strips endCur
   assert.equal(trial2Node.state, 'HTTP_REFUSED');
   assert.equal(trial2Node.stage, 'outer-pre');
   assert.equal(trial2Node.reason, 'OTHER_BOOT_INCARNATION');
+  assert.equal(trial2Node.windowComparable, false);
 });

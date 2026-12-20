@@ -598,4 +598,36 @@ test('forwards answered preWindowCursor bounds onto research telemetryNodes ' +
     },
     {nodeId: 'n2', address: '10.0.0.2'},
   ]);
+
+  // Duplicate role addresses or answered cursor lacking nodeId must never forge startAfter:
+  const dupDep = {
+    ...deployment(),
+    roles: [
+      {role: 'lagrange-node', host: '10.0.0.1', address: '10.0.0.1', nodeId: 'n1'},
+      {role: 'lagrange-node', host: '10.0.0.1', address: '10.0.0.1', nodeId: 'n1-dup'},
+      {role: 'lagrange-node', host: '10.0.0.2', address: '10.0.0.2', nodeId: 'n2'},
+    ],
+  };
+  await execute({
+    run: RUN,
+    manifest: researchManifest,
+    deployment: dupDep,
+    preWindowCursor: {
+      nodes: [
+        {
+          nodeId: 'n1', address: '10.0.0.1', state: 'ANSWERED',
+          sinceSequence: 42, bootIncarnation: 2, telemetryEpoch: 5,
+        },
+        {
+          nodeId: '', address: '10.0.0.2', state: 'ANSWERED',
+          sinceSequence: 10, bootIncarnation: 2, telemetryEpoch: 5,
+        },
+      ],
+    },
+  });
+  assert.deepEqual(seen[1].telemetryNodes, [
+    {nodeId: 'n1', address: '10.0.0.1'},
+    {nodeId: 'n1-dup', address: '10.0.0.1'},
+    {nodeId: 'n2', address: '10.0.0.2'},
+  ]);
 });

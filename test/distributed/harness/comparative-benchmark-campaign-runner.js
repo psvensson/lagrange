@@ -52,6 +52,7 @@ import {
   writeResearchSessionSummary,
 } from './raw-observation-research-fields.js';
 import {
+  clearRetainedGroupCursor,
   recordRetainedGroupEndCursor,
   takeRetainedGroupPriorCursor,
 } from './raw-observation-transaction-telemetry-cursor.js';
@@ -1011,6 +1012,10 @@ function buildEmptyDeploymentAttempt(error) {
   };
 }
 
+function failedAttemptOf(err, baseErr) {
+  return hasCampaignAttempt(err) ? err.attempt : buildEmptyDeploymentAttempt(baseErr);
+}
+
 // Measure the run, or record the deployer's described readiness exhaustion;
 // any failure keeps the attempt it reached.
 async function settleAttempt({run, trialIndex = FIRST_TRIAL_INDEX, groupState = null, manifest,
@@ -1023,6 +1028,7 @@ async function settleAttempt({run, trialIndex = FIRST_TRIAL_INDEX, groupState = 
       failure: null,
     };
   } catch (error) {
+    clearRetainedGroupCursor(groupState);
     if (isStrategyFailure(error)) throw error;
     const failure = failureOf(error, signal);
     failFast?.recordIfCommonFormationFailure({
@@ -1031,20 +1037,12 @@ async function settleAttempt({run, trialIndex = FIRST_TRIAL_INDEX, groupState = 
     if (failure.aborted) {
       events.push({kind: EVENT.WATCHDOG_STOP, observedAt: iso(deps.now())});
     }
-    if (!isDescribedExhaustion(error)) {
-      const recordedAttempt = hasCampaignAttempt(error) ?
-        error.attempt :
-        buildEmptyDeploymentAttempt(error);
-      return {attempt: recordedAttempt, failure};
-    }
+    if (!isDescribedExhaustion(error)) return {attempt: failedAttemptOf(error, error), failure};
     try {
       return {attempt: await unmeasuredAttempt({run, manifest, deps, events, error, signal}),
         failure};
     } catch (unrecorded) {
-      const fallbackAttempt = hasCampaignAttempt(unrecorded) ?
-        unrecorded.attempt :
-        buildEmptyDeploymentAttempt(error);
-      return {attempt: fallbackAttempt, failure};
+      return {attempt: failedAttemptOf(unrecorded, error), failure};
     }
   }
 }
