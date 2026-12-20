@@ -4,12 +4,17 @@
 // dataset and a product setup failure are typed; the load generator is never
 // a product host. Substituted: B1's runner (its record shape) and ssh.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
 
+import {retainBenchmarkResponseEvidence} from '../benchmark-operation-outcome.js';
 import {
   COMPARATIVE_SMOKE_PROFILE,
   buildComparativeCampaignManifest,
 } from '../comparative-benchmark-campaign-manifest.js';
+import {BENCHMARK_PROFILE_CLASS} from '../benchmark-workload-dispatch.js';
 import {
   createRemoteWorkloadRunner,
   createWorkloadRunExecutor,
@@ -17,9 +22,11 @@ import {
 } from '../comparative-benchmark-workload-call-site.js';
 import {createScriptedSsh} from './real-product-deployer-scripted-ssh-fixture.js';
 import {
+  arrayFilter,
   arrayFind,
   arraySome,
   stringIncludes,
+  stringReplace,
 } from '../real-product-captured-intrinsics.js';
 
 const MANIFEST = buildComparativeCampaignManifest({campaignId: 'bench-x',
@@ -436,3 +443,159 @@ test('Lagrange connection derives sqlEndpoints strictly from discovered sys-post
     await run({run: RUN, manifest: MANIFEST, deployment: singleListenerDeployment});
     assert.equal(Object.hasOwn(seen[1].connection, 'sqlEndpoints'), false);
   });
+
+test('takes custody of retained warmup and measured statements and fails closed on drift/loss',
+  async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-warmup-custody-'));
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    const evidenceDir = path.join(root, 'generator');
+    const retain = (opId, attempts) => ({
+      opId,
+      ...retainBenchmarkResponseEvidence(attempts, {evidenceDir, inlineMaxBytes: 1}),
+    });
+    const begin = {sql: 'BEGIN', status: 'ok'};
+    const commit = {sql: 'COMMIT', status: 'ok'};
+    const update = 'UPDATE district SET next_order_id = next_order_id + 1';
+    const warm = retain('warmup:1:5', [
+      {statements: [begin, {sql: update, status: 'error'}, {sql: 'ROLLBACK', status: 'ok'}]},
+      {statements: [begin, {sql: update, status: 'ok'}, commit]},
+    ]);
+    const warmInline = {
+      opId: 'warmup:1:1',
+      responseEvidence: {encoding: 'inline', bytes: 32, sha256: 'b'.repeat(64)},
+    };
+    const measured = retain('measurement:1:1', [
+      {statements: [begin, {sql: 'SELECT 1', status: 'ok'}, commit]},
+    ]);
+    const measuredInline = {
+      opId: 'measurement:1:2',
+      responseEvidence: {encoding: 'inline', bytes: 28, sha256: 'c'.repeat(64)},
+    };
+    const record = b1Record({
+      observations: {
+        runStatus: 'completed',
+        warmup: {records: [warmInline, warm]},
+        requests: [measured, measuredInline],
+      },
+    });
+    const fetchRule = ({responseEvidence: file}) => [`base64 -w0 '${file.path}'`, () =>
+      fs.existsSync(file.path) ? `${fs.readFileSync(file.path, 'base64')}\n__exit_code=0` :
+        '\n__exit_code=1'];
+    const ssh = createScriptedSsh([
+      [/git rev-parse HEAD/u, 'abc'],
+      ...detachedWorkloadRules(0),
+      [/tail -n 1/u, JSON.stringify(record)],
+      fetchRule(warm),
+      fetchRule(measured),
+    ]);
+    const host = {ip: '10.0.0.9', repoPath: '/srv/lagrange', nodePath: '/usr/bin/node'};
+    const run = (campaignEvidenceDir) => createRemoteWorkloadRunner({
+      sshRun: ssh.sshRun, opts: {}, host, harnessCommit: 'abc', campaignId: 'bench-x',
+      campaignEvidenceDir,
+    })({system: 'lagrange', evidenceDir}, RUN);
+
+    const dir = path.join(root, 'campaign');
+    const {observations} = await run(dir);
+    for (const [source, saved] of [
+      [measured, observations.requests[0]],
+      [warm, observations.warmup.records[1]],
+    ]) {
+      const {sha256, bytes} = source.responseEvidence;
+      const relative = path.join(RUN.runId, `${sha256}.json`);
+      assert.deepEqual(saved.responseEvidence.custody, {path: relative, sha256, bytes},
+        source.opId);
+      assert.deepEqual(fs.readFileSync(path.join(dir, relative)),
+        fs.readFileSync(source.responseEvidence.path));
+    }
+    // Inline warmup and measured records are never fetched or double-counted:
+    const base64Fetches = arrayFilter(
+      ssh.calls, (call) => stringIncludes(call.command, 'base64 -w0'),
+    );
+    assert.equal(base64Fetches.length, 2);
+    assert.equal(Object.hasOwn(observations.warmup.records[0].responseEvidence, 'custody'), false);
+    assert.equal(Object.hasOwn(observations.requests[1].responseEvidence, 'custody'), false);
+    assert.equal(observations.warmup.records.length, 2);
+    assert.equal(observations.requests.length, 2);
+
+    const failedWarmup = (code) => (error) => error.code === code &&
+      error.diagnostic.opId === warm.opId && error.diagnostic.path === warm.responseEvidence.path;
+    // Warmup-only retained file without campaignEvidenceDir fails closed as unretained:
+    const warmOnlyRecord = b1Record({
+      observations: {
+        runStatus: 'completed',
+        warmup: {records: [warm]},
+        requests: [measuredInline],
+      },
+    });
+    const warmOnlySsh = createScriptedSsh([
+      [/git rev-parse HEAD/u, 'abc'],
+      ...detachedWorkloadRules(0),
+      [/tail -n 1/u, JSON.stringify(warmOnlyRecord)],
+    ]);
+    await assert.rejects(
+      createRemoteWorkloadRunner({
+        sshRun: warmOnlySsh.sshRun, opts: {}, host, harnessCommit: 'abc', campaignId: 'bench-x',
+      })({system: 'lagrange', evidenceDir}, RUN),
+      (error) => error.code === 'statement_evidence_unretained',
+    );
+    // Same-length digest tamper:
+    const payload = fs.readFileSync(warm.responseEvidence.path, 'utf8');
+    fs.writeFileSync(warm.responseEvidence.path, stringReplace(payload, '+ 1', '+ 2'));
+    await assert.rejects(run(path.join(root, 'changed-digest')),
+      failedWarmup('statement_evidence_digest_mismatch'));
+    // Byte-length tamper:
+    fs.writeFileSync(warm.responseEvidence.path, `${payload} `);
+    await assert.rejects(run(path.join(root, 'changed-length')),
+      failedWarmup('statement_evidence_digest_mismatch'));
+    fs.unlinkSync(warm.responseEvidence.path);
+    await assert.rejects(run(path.join(root, 'missing')),
+      failedWarmup('statement_evidence_missing'));
+  });
+
+test('forwards answered preWindowCursor bounds onto research telemetryNodes ' +
+  'without forging failed ones', async () => {
+  const seen = [];
+  const execute = createWorkloadRunExecutor({
+    clientHost: '10.0.0.9',
+    runWorkload: async (request) => {
+      seen.push(request);
+      return b1Record();
+    },
+    describeLoadGenerator: async () => ({hostname: 'lg', bootId: 'b'}),
+  });
+  const researchManifest = {
+    ...MANIFEST,
+    plan: {...MANIFEST.plan, profileClass: BENCHMARK_PROFILE_CLASS.RESEARCH},
+  };
+  const dep = {
+    ...deployment(),
+    roles: [
+      {role: 'lagrange-node', host: '10.0.0.1', address: '10.0.0.1', nodeId: 'n1'},
+      {role: 'lagrange-node', host: '10.0.0.2', address: '10.0.0.2', nodeId: 'n2'},
+    ],
+  };
+  const preWindowCursor = {
+    nodes: [
+      {
+        nodeId: 'n1', address: '10.0.0.1', state: 'ANSWERED',
+        sinceSequence: 42, bootIncarnation: 2, telemetryEpoch: 5,
+      },
+      {
+        nodeId: 'n2', address: '10.0.0.2', state: 'TIMED_OUT',
+        sinceSequence: 0, bootIncarnation: null, telemetryEpoch: null,
+      },
+    ],
+  };
+  await execute({run: RUN, manifest: researchManifest, deployment: dep, preWindowCursor});
+  assert.deepEqual(seen[0].telemetryNodes, [
+    {
+      nodeId: 'n1',
+      address: '10.0.0.1',
+      startAfter: {
+        nodeId: 'n1', address: '10.0.0.1',
+        sinceSequence: 42, bootIncarnation: 2, telemetryEpoch: 5,
+      },
+    },
+    {nodeId: 'n2', address: '10.0.0.2'},
+  ]);
+});

@@ -48,8 +48,13 @@ import {
   groupCampaignRuns,
   isStrategyFailure,
   requireStrategyApplicator,
+  setGroupActiveDeployment,
   writeResearchSessionSummary,
 } from './raw-observation-research-fields.js';
+import {
+  recordRetainedGroupEndCursor,
+  takeRetainedGroupPriorCursor,
+} from './raw-observation-transaction-telemetry-cursor.js';
 import {DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH} from './raw-observation-store.js';
 import {resolveRunExitCode} from './scenario-outcome.js';
 import {canonicalJson} from './comparative-benchmark-campaign-manifest.js';
@@ -452,13 +457,6 @@ const STOP_REASON = Object.freeze({
   FINAL_STATE_UNRECONCILED: 'final_state_unreconciled',
 });
 
-function setGroupActiveDeployment(groupState, deployment, run) {
-  if (!groupState) return;
-  groupState.deployment = deployment;
-  groupState.activeDeployment = deployment;
-  if (run !== undefined) groupState.activeRun = run;
-}
-
 async function storeGroupDeploymentBaseline(groupState, attempt, deps, run) {
   if (!groupState) return;
   groupState.readyAfterMs = attempt.readyAfterMs;
@@ -554,25 +552,23 @@ async function captureTelemetryCursorIfConfigured(research, deps, context) {
 
 async function attachResearchTransactionTelemetry({
   research, attempt, deps, run, manifest, deployment, preWindowCursor, signal, deadlineAtMs,
+  groupState = null,
 }) {
   if (!research || isNonLagrangeSystem(run) ||
       typeof deps.collectTransactionTelemetryWindow !== 'function') return;
   const windowAlignedTelemetry = attempt?.workload?.windowAlignedTelemetry ?? null;
   const transactionTelemetry = await withAttempt(attempt, () =>
     deps.collectTransactionTelemetryWindow({
-      run,
-      manifest,
-      deployment,
-      preWindowCursor,
+      run, manifest, deployment, preWindowCursor,
       requireScenarioBCutoff: run.scenario === BENCHMARK_SCENARIO.B,
-      windowAlignedTelemetry,
-      signal,
-      deadlineAtMs,
+      windowAlignedTelemetry, signal, deadlineAtMs,
     }));
-  if (!transactionTelemetry || !attempt?.workload?.observations) return;
+  const persistedTelemetry = recordRetainedGroupEndCursor(
+    groupState, attempt, transactionTelemetry,
+  );
+  if (!persistedTelemetry || !attempt?.workload?.observations) return;
   attempt.workload.observations = {
-    ...attempt.workload.observations,
-    transactionTelemetry,
+    ...attempt.workload.observations, transactionTelemetry: persistedTelemetry,
   };
 }
 
@@ -648,17 +644,19 @@ async function measureRun({run, trialIndex = FIRST_TRIAL_INDEX, groupState = nul
   const research = manifest.plan.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH;
   const roundTripBefore = await withAttempt(attempt, () =>
     measureRoundTripIfConfigured(research, deps, deployment, signal));
-  const preWindowCursor = await withAttempt(attempt, () =>
-    captureTelemetryCursorIfConfigured(research, deps, {
-      run, manifest, deployment, signal, deadlineAtMs,
-    }));
+  const priorCursor = takeRetainedGroupPriorCursor(groupState);
+  const preWindowCursor = await withAttempt(attempt, () => captureTelemetryCursorIfConfigured(
+    research, deps, {run, manifest, deployment, signal, deadlineAtMs,
+      ...(priorCursor ? {priorCursor} : {})},
+  ));
   attempt.workload = await withAttempt(attempt, () => deps.executeWorkloadRun({
     run, manifest, deployment, signal, deadlineAtMs, semanticGate: attempt.semanticGate,
-    ...(groupState ? {groupState} : {}),
+    ...(preWindowCursor ? {preWindowCursor} : {}), ...(groupState ? {groupState} : {}),
   }));
   captureScenarioBServiceManifest(groupState, run, attempt.workload);
   await attachResearchTransactionTelemetry({
     research, attempt, deps, run, manifest, deployment, preWindowCursor, signal, deadlineAtMs,
+    groupState,
   });
   await attachResearchRoundTrips({
     research, attempt, deps, run, groupState, roundTripBefore, deployment, signal,

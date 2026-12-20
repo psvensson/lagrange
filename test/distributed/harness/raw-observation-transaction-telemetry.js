@@ -40,6 +40,16 @@ import {
   validateNodeResourceDiagnostics,
 } from './raw-observation-transaction-telemetry-services.js';
 import {
+  DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS,
+  buildEndCursorNode,
+  defaultLocalFetchHttpJson,
+  emptyPreWindowCursorFields,
+  extractAnsweredPreWindowCursor,
+  matchesFencedCursorBoundary,
+  normalizeTelemetryNodeRoles,
+  resolvePreWindowStartCursor,
+} from './raw-observation-transaction-telemetry-cursor.js';
+import {
   DateConstructor, MapConstructor, arrayFilter, arrayFind, arrayIncludes, arrayIsArray,
   arrayMap, arrayPush, arraySome, dateNow, dateToISOString, mapGet, mapSet, numberIsFinite,
   numberIsSafeInteger, objectKeys,
@@ -57,7 +67,6 @@ const HTTP_NOT_FOUND = 404;
 const MAX_TELEMETRY_PAGES = 128;
 const METRIC_DIGITS = 3;
 const QUANTILES = Object.freeze(['p50', 'p95', 'p99']);
-const DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS = 5000;
 const METADATA_SUBMISSIONS_UNIT = 'coordinator-metadata-submissions-per-committed-tx';
 const METADATA_PERSIST_MS_UNIT = 'coordinator-metadata-persist-ms-per-committed-tx';
 const METADATA_SCOPE = 'committed-coordinator-transactions';
@@ -203,7 +212,8 @@ function isTelemetryAnswerBody(body) {
 
 function isTimedOutResponse(response) {
   if (!response) return false;
-  return response.timedOut === true || response.httpTimedOut === true;
+  return response.timedOut === true || response.httpTimedOut === true ||
+    response.deadlineExpired === true;
 }
 
 function classifyFailedFetchResponse(base, response) {
@@ -221,10 +231,28 @@ function classifyFailedFetchResponse(base, response) {
     };
   }
   if (isTimedOutResponse(response)) {
-    return {...base, state: TRANSACTION_TELEMETRY_NODE_STATE.TIMED_OUT};
+    return {
+      ...base,
+      state: TRANSACTION_TELEMETRY_NODE_STATE.TIMED_OUT,
+      ...(status === HTTP_OK ? {httpStatus: status, reason: 'response body timed out'} : {}),
+      ...(response?.error ? {error: response.error} : {}),
+    };
+  }
+  if (response?.transportError === true) {
+    return {
+      ...base,
+      state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
+      ...(status === HTTP_OK ? {httpStatus: status, reason: 'response body disconnected'} : {}),
+      error: response?.error || 'unreachable',
+    };
   }
   if (status === HTTP_OK) {
-    return {...base, state: TRANSACTION_TELEMETRY_NODE_STATE.MALFORMED, httpStatus: HTTP_OK};
+    return {
+      ...base,
+      state: TRANSACTION_TELEMETRY_NODE_STATE.MALFORMED,
+      httpStatus: HTTP_OK,
+      ...(response?.error ? {error: response.error} : {}),
+    };
   }
   return {
     ...base,
@@ -246,11 +274,6 @@ function classifySingleTelemetryPage(base, response) {
     httpStatus: HTTP_OK,
     answer: body,
   };
-}
-
-function emptyPreWindowCursorFields() {
-  return {sinceSequence: 0, bootIncarnation: null, telemetryEpoch: null,
-    lastWithoutSampleSequence: 0, answerBuildMs: 0, answer: null};
 }
 
 // The placement window rides in the same answer: a decision, no decision (typed), or the typed
@@ -303,38 +326,45 @@ async function fetchNodeServiceDiagnostics(address, nodeId, {
   }
 }
 
-function extractAnsweredPreWindowCursor(classified, address) {
-  const body = classified.answer;
-  const coord = body.sections.coordinator || {};
-  const samples = coord.samples || {};
-  const withoutSample = coord.withoutSample || {};
-  return {
-    nodeId: classified.nodeId, address, state: TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED,
-    httpStatus: HTTP_OK, sinceSequence: samples.lastCompletionSequence ?? 0,
-    bootIncarnation: body.bootIncarnation ?? null, telemetryEpoch: coord.telemetryEpoch ?? null,
-    lastWithoutSampleSequence: maxCompletionSequenceOf(withoutSample.entries),
-    answerBuildMs: numberIsFinite(body.answerBuildMs) ? body.answerBuildMs : 0, answer: body,
-  };
-}
-
 async function capturePreWindowNodeCursor(role, index, {
   fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics = false,
+  aligned = false, priorCursor = null,
 }) {
   const address = roleAddressOf(role);
   const base = {nodeId: fallbackNodeIdOf(role, index), address};
-  const url = buildTransactionTelemetryUrl(address, {sinceSequence: 0, port});
+  const stage = aligned ? 'aligned-pre' : 'outer-pre';
+  const resolvedStart = resolvePreWindowStartCursor(role, address, priorCursor);
+  if (!resolvedStart.ok) {
+    return {
+      ...base, stage, state: TRANSACTION_TELEMETRY_NODE_STATE.MALFORMED,
+      reason: resolvedStart.reason, ...emptyPreWindowCursorFields(),
+    };
+  }
+  const {start} = resolvedStart;
+  const url = buildTransactionTelemetryUrl(address, start ? {
+    sinceSequence: start.sinceSequence,
+    bootIncarnation: start.bootIncarnation,
+    telemetryEpoch: start.telemetryEpoch,
+    port,
+  } : {sinceSequence: 0, port});
   let response;
   try {
     response = await fetchHttpJson({nodeId: base.nodeId, address, url, signal, timeoutMs});
   } catch (error) {
-    return {...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
+    return {...base, stage, state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
       error: String(error?.message || error), ...emptyPreWindowCursorFields()};
   }
   const classified = classifySingleTelemetryPage(base, response);
   const answered = classified.state === TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED;
   const cursor = answered ?
-    extractAnsweredPreWindowCursor(classified, address) :
-    {...classified, ...emptyPreWindowCursorFields()};
+    extractAnsweredPreWindowCursor(classified, address, maxCompletionSequenceOf) :
+    {...classified, stage, ...emptyPreWindowCursorFields()};
+  if (answered && start !== null && !matchesFencedCursorBoundary(start, cursor)) {
+    return {
+      ...base, stage, state: TRANSACTION_TELEMETRY_NODE_STATE.MALFORMED,
+      reason: 'Inconsistent fenced telemetry cursor boundary', ...emptyPreWindowCursorFields(),
+    };
+  }
   if (!collectServiceDiagnostics ||
       (!answered && classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE)) {
     return cursor;
@@ -349,54 +379,6 @@ async function capturePreWindowNodeCursor(role, index, {
   };
 }
 
-function normalizeTelemetryNodeRoles(telemetryNodes) {
-  if (!arrayIsArray(telemetryNodes) || telemetryNodes.length === 0) return [];
-  const roles = [];
-  for (let i = 0; i < telemetryNodes.length; i += 1) {
-    const entry = telemetryNodes[i];
-    if (typeof entry === 'string' && entry !== '') {
-      arrayPush(roles, {role: LAGRANGE_NODE_ROLE, address: entry, nodeId: `node-${i + 1}`});
-    } else if (entry && typeof entry === 'object') {
-      const address = roleAddressOf(entry);
-      if (address) {
-        arrayPush(roles, {
-          role: LAGRANGE_NODE_ROLE,
-          address,
-          nodeId: fallbackNodeIdOf(entry, i),
-        });
-      }
-    }
-  }
-  return roles;
-}
-
-async function defaultLocalFetchHttpJson({
-  url,
-  timeoutMs = DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS,
-}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {signal: controller.signal});
-    let json = null;
-    try {
-      json = await res.json();
-    } catch {
-      json = null;
-    }
-    return {status: res.status, json};
-  } catch (error) {
-    return {
-      status: null,
-      json: null,
-      timedOut: controller.signal.aborted,
-      error: String(error?.message || error),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function windowRequestOptions(runtime) {
   const fetchHttpJson = typeof runtime?.fetchTelemetryHttpJson === 'function' ?
     runtime.fetchTelemetryHttpJson : defaultLocalFetchHttpJson;
@@ -406,14 +388,15 @@ function windowRequestOptions(runtime) {
 }
 
 async function captureWindowAlignedPreMeasurementCursor(telemetryNodes, runtime = {}) {
-  const roles = normalizeTelemetryNodeRoles(telemetryNodes);
+  const roles = normalizeTelemetryNodeRoles(telemetryNodes, roleAddressOf, fallbackNodeIdOf);
   if (roles.length === 0) return null;
   const opts = windowRequestOptions(runtime);
+  const priorCursor = runtime?.priorCursor ?? null;
   const clock = typeof runtime?.telemetryNow === 'function' ? runtime.telemetryNow : dateNow;
   const startedAtMs = clock();
   const preMeasurementNodes = await Promise.all(
     arrayMap(roles, (role, index) => capturePreWindowNodeCursor(role, index, {
-      ...opts, collectServiceDiagnostics: true,
+      ...opts, collectServiceDiagnostics: true, aligned: true, priorCursor,
     })),
   );
   const preWindowCaptureElapsedMs = round(Math.max(0, clock() - startedAtMs)) ?? 0;
@@ -569,7 +552,9 @@ function resolveComparablePreSections(preNode, lastPage) {
   };
 }
 
-function buildAnsweredNodeTelemetryResult({base, preNode, pages, end, capture}) {
+function buildAnsweredNodeTelemetryResult({
+  base, preNode, pages, end, capture, truncatedPages = false,
+}) {
   const boundary = capture ? pages[0] : pages[pages.length - 1];
   const nodeId = resolveAnsweredNodeId(boundary, base.nodeId);
   const {comparable, preCoord, preDelivery, minWithoutSeq, preBuildMs} =
@@ -580,6 +565,9 @@ function buildAnsweredNodeTelemetryResult({base, preNode, pages, end, capture}) 
   const deliveryDeltaCount = sectionObsCountDelta(preDelivery, postDelivery, comparable);
   const {postBuildMs, droppedSamples, samples} = collectSamplesAcrossPages(pages, nodeId, end);
   const withoutSample = filterPostWindowWithoutSampleEntries(postCoord, minWithoutSeq, nodeId);
+  const endCursorNode = buildEndCursorNode({
+    comparable, truncatedPages, boundary, postCoord, nodeId, address: base.address,
+  });
   return {
     nodeId,
     address: base.address,
@@ -599,6 +587,7 @@ function buildAnsweredNodeTelemetryResult({base, preNode, pages, end, capture}) 
     },
     samples,
     withoutSample,
+    endCursorNode,
   };
 }
 
@@ -624,6 +613,7 @@ function buildUnansweredNodeResult(classified, preNode, pageCount = 0) {
     ...(classified.httpStatus !== undefined ? {httpStatus: classified.httpStatus} : {}),
     ...(classified.reason ? {reason: classified.reason} : {}),
     ...(classified.error ? {error: classified.error} : {}),
+    stage: classified.stage ?? 'post',
     pageCount,
     answerBuildMs: round(preBuild) ?? 0,
     observationCountDelta: 0,
@@ -717,6 +707,11 @@ async function collectScenarioBNode(role, index, aligned, opts, alignedMaps) {
   const preNode = match(aligned?.preMeasurementNodes);
   const first = match(aligned?.postMeasurementTransactions);
   const base = {nodeId: preNode?.nodeId ?? fallbackNodeIdOf(role, index), address};
+  if (preNode?.state && preNode.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
+    const failedPre = buildUnansweredNodeResult(preNode, preNode, 0);
+    failedPre.windowComparable = false;
+    return attachOptionalServiceDiagnostics(failedPre, preNode, false, opts, alignedMaps);
+  }
   const result = await readScenarioBTransactionPages({
     preNode, first, pageLimit: MAX_TELEMETRY_PAGES,
     fetchNext: (sinceSequence) => fetchOnePostWindowPage(
@@ -747,10 +742,11 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
   const base = {nodeId: preNode?.nodeId || fallbackNodeIdOf(role, index), address};
   const diagOpts = {fetchHttpJson, port, signal, timeoutMs};
   const alignedMaps = {alignedDiagMap, alignedRaftMap};
-  if (preNode?.state === TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE) {
-    return attachOptionalServiceDiagnostics(buildUnansweredNodeResult({
-      ...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE, httpStatus: HTTP_NOT_FOUND,
-    }, preNode, 0), preNode, collectServiceDiagnostics, diagOpts, alignedMaps);
+  if (preNode?.state && preNode.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
+    return attachOptionalServiceDiagnostics(
+      buildUnansweredNodeResult(preNode, preNode, 0),
+      preNode, collectServiceDiagnostics, diagOpts, alignedMaps,
+    );
   }
   let cursor = initialPostWindowCursor(preNode);
   const pages = [];
@@ -766,14 +762,17 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
     arrayPush(pages, classified.answer);
     cursor = nextCursorFromPage(cursor, classified.answer);
   }
-  const answered = buildAnsweredNodeTelemetryResult({base, preNode, pages});
+  const answered = buildAnsweredNodeTelemetryResult({
+    base, preNode, pages, truncatedPages: cursor !== null,
+  });
   return attachOptionalServiceDiagnostics(
     answered, preNode, collectServiceDiagnostics, diagOpts, alignedMaps,
   );
 }
 
 function summarizeNodeResultForRecord(node) {
-  const {samples, withoutSample, ...nodeSummary} = node;
+  const {samples, withoutSample, endCursorNode, ...nodeSummary} = node;
+  void endCursorNode;
   return {
     ...nodeSummary,
     sampleCount: samples.length,
@@ -792,6 +791,7 @@ function aggregateCollectedNodeTelemetry(nodeResults, {
   const samples = [];
   const withoutSample = [];
   const nodes = [];
+  const endCursorNodes = [];
   for (const node of nodeResults) {
     if (node.state === TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) anyAnswered = true;
     totalAnswerBuildMs += node.answerBuildMs;
@@ -799,8 +799,11 @@ function aggregateCollectedNodeTelemetry(nodeResults, {
     totalObservationCountDelta += node.observationCountDelta;
     for (const s of node.samples) arrayPush(samples, s);
     for (const w of node.withoutSample) arrayPush(withoutSample, w);
+    if (node.endCursorNode) arrayPush(endCursorNodes, node.endCursorNode);
     arrayPush(nodes, summarizeNodeResultForRecord(node));
   }
+  const allEndCursorsReady = nodeResults.length > 0 &&
+    endCursorNodes.length === nodeResults.length;
   return {
     status: anyAnswered ?
       TRANSACTION_TELEMETRY_STATUS.MEASURED :
@@ -813,6 +816,7 @@ function aggregateCollectedNodeTelemetry(nodeResults, {
     nodes,
     samples,
     withoutSample,
+    ...(allEndCursorsReady ? {endCursor: {nodes: endCursorNodes}} : {}),
   };
 }
 
@@ -853,12 +857,15 @@ function createTransactionTelemetryCollectors({
   collectServiceDiagnostics = false,
 } = {}) {
   const clock = typeof now === 'function' ? now : dateNow;
-  async function captureTransactionTelemetryCursor({deployment, signal, timeoutMs} = {}) {
+  async function captureTransactionTelemetryCursor({
+    deployment, priorCursor = null, signal, timeoutMs,
+  } = {}) {
     const roles = lagrangeNodeRolesOf(deployment);
     const startedAtMs = clock();
     const nodes = await Promise.all(
       arrayMap(roles, (role, index) => capturePreWindowNodeCursor(role, index, {
         fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics,
+        aligned: false, priorCursor,
       })),
     );
     const preWindowCaptureElapsedMs = round(Math.max(0, clock() - startedAtMs)) ?? 0;

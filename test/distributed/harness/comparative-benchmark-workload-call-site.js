@@ -36,12 +36,14 @@ import {
   DateConstructor,
   arrayFilter,
   arrayIncludes,
+  arrayIsArray,
   arrayJoin,
   arrayMap,
   dateNow,
   dateToISOString,
   numberIsFinite,
   numberIsInteger,
+  numberIsSafeInteger,
   stringIncludes,
   stringLastIndexOf,
   stringReplace,
@@ -200,17 +202,49 @@ function roleNodeIdOf(r, address, idx) {
   return `node-${idx + 1}`;
 }
 
-function appendRoleTelemetryNode(r, idx, telemetryNodes, telemetryNodeAddresses) {
+function compactCursorStartAfter(preWindowCursor, role, nodeId, address) {
+  const nodes = preWindowCursor?.nodes;
+  if (!arrayIsArray(nodes)) return null;
+  const matches = arrayFilter(nodes, (entry) => entry?.address === address);
+  if (matches.length !== 1) return null;
+  const entry = matches[0];
+  if (entry?.state !== 'ANSWERED') return null;
+  if (typeof role?.nodeId === 'string' && role.nodeId !== '' &&
+      typeof entry.nodeId === 'string' && entry.nodeId !== '' &&
+      role.nodeId !== entry.nodeId) {
+    return null;
+  }
+  const {sinceSequence, bootIncarnation, telemetryEpoch} = entry;
+  if (!numberIsSafeInteger(sinceSequence) || sinceSequence < 0 ||
+      !numberIsSafeInteger(bootIncarnation) || bootIncarnation <= 0 ||
+      !numberIsSafeInteger(telemetryEpoch) || telemetryEpoch <= 0) {
+    return null;
+  }
+  const cursorNodeId = typeof entry.nodeId === 'string' && entry.nodeId !== '' ?
+    entry.nodeId : nodeId;
+  return {nodeId: cursorNodeId, address, sinceSequence, bootIncarnation, telemetryEpoch};
+}
+
+function appendRoleTelemetryNode(
+  r,
+  idx,
+  telemetryNodes,
+  telemetryNodeAddresses,
+  preWindowCursor = null,
+) {
   const address = r?.address ?? r?.host ?? '';
   if (typeof address !== 'string' || address === '') return;
   const nodeId = roleNodeIdOf(r, address, idx);
-  telemetryNodes.push({nodeId, address});
+  const startAfter = compactCursorStartAfter(preWindowCursor, r, nodeId, address);
+  telemetryNodes.push(startAfter ?
+    {nodeId: startAfter.nodeId, address, startAfter} :
+    {nodeId, address});
   if (!arrayIncludes(telemetryNodeAddresses, address)) {
     telemetryNodeAddresses.push(address);
   }
 }
 
-function telemetryNodesOf(run, manifest, deployment, setupFailure) {
+function telemetryNodesOf(run, manifest, deployment, setupFailure, preWindowCursor = null) {
   const collectTelemetry =
     manifest?.plan?.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH ||
     isScenarioBRun(run);
@@ -220,8 +254,9 @@ function telemetryNodesOf(run, manifest, deployment, setupFailure) {
   const roles = arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node');
   const telemetryNodes = [];
   const telemetryNodeAddresses = [];
-  roles.forEach((r, idx) =>
-    appendRoleTelemetryNode(r, idx, telemetryNodes, telemetryNodeAddresses));
+  roles.forEach((r, idx) => appendRoleTelemetryNode(
+    r, idx, telemetryNodes, telemetryNodeAddresses, preWindowCursor,
+  ));
   return {telemetryNodes, telemetryNodeAddresses};
 }
 
@@ -243,13 +278,15 @@ function resolveRetainedDeploymentContext(run, groupState = null, explicitRetain
  * connection: B1 records it unopened.
  */
 function workloadRequestOf({
-  run, manifest, deployment, evidenceDir, setupFailure = null, retainedDeployment = null,
+  run, manifest, deployment, preWindowCursor = null, evidenceDir, setupFailure = null,
+  retainedDeployment = null,
 }) {
   const {telemetryNodes, telemetryNodeAddresses} = telemetryNodesOf(
     run,
     manifest,
     deployment,
     setupFailure,
+    preWindowCursor,
   );
   const effectiveWorkload = run.workload ?? manifest.plan.workload;
   return {targetId: run.targetId, system: run.system, scenario: run.scenario,
@@ -349,8 +386,16 @@ async function runLoadGeneratorCliProcess({sshRun, host, cd, effectiveOpts, time
 }
 
 function retainedEvidenceRequests(record) {
-  return arrayFilter(record.observations?.requests ?? [],
-    (request) => request.responseEvidence?.encoding === RETAINED_FILE_ENCODING);
+  const {warmup, requests} = record.observations ?? {};
+  const seen = new Set();
+  const retained = [];
+  for (const request of [...(warmup?.records ?? []), ...(requests ?? [])]) {
+    if (request?.responseEvidence?.encoding !== RETAINED_FILE_ENCODING) continue;
+    if (seen.has(request)) continue;
+    seen.add(request);
+    retained.push(request);
+  }
+  return retained;
 }
 
 // The retained statement file of one request, read from the load generator,
@@ -742,6 +787,7 @@ function normalizeExecuteParams(params) {
   return {
     run: params.run, manifest: params.manifest, deployment: params.deployment,
     semanticGate: params.semanticGate ?? null, setupFailure: params.setupFailure ?? null,
+    preWindowCursor: params.preWindowCursor ?? null,
     groupState: params.groupState ?? null, retainedDeployment: params.retainedDeployment ?? null,
     signal: params.signal ?? null, deadlineAtMs: params.deadlineAtMs ?? null,
   };
@@ -762,7 +808,7 @@ function createWorkloadRunExecutor(input) {
     maxDisconnectWindowMs: input.maxDisconnectWindowMs, sleep: input.sleep};
   return async (params) => {
     const {
-      run, manifest, deployment, semanticGate, setupFailure, groupState,
+      run, manifest, deployment, semanticGate, setupFailure, preWindowCursor, groupState,
       retainedDeployment, signal, deadlineAtMs,
     } = normalizeExecuteParams(params);
     const productHosts = productHostsOf(deployment);
@@ -778,7 +824,7 @@ function createWorkloadRunExecutor(input) {
       detachedDefaults, callParams: params,
     });
     const record = await executedRecord(runWorkload, workloadRequestOf({run, manifest,
-      deployment, evidenceDir: evidenceDirOf(run), setupFailure,
+      deployment, preWindowCursor, evidenceDir: evidenceDirOf(run), setupFailure,
       retainedDeployment: resolvedRetained}), run, callOpts);
     const outcome = outcomeOf(record, manifest, deployment, unopened);
     const requiredTables = isScenarioBRun(run) ?

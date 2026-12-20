@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3119,
+    "ordinary": 3120,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3147,
-  "digest": "fnv1a32-27be5d08",
+  "censusSize": 3148,
+  "digest": "fnv1a32-ac3063fb",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1081,6 +1081,7 @@
     "test/distributed/harness/__tests__/run.test.js": "ordinary",
     "test/distributed/harness/__tests__/scale-certification-receipt-freshness.test.js": "ordinary",
     "test/distributed/harness/__tests__/scale-evidence-contract.test.js": "ordinary",
+    "test/distributed/harness/__tests__/scenario-a-capture-completeness.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js": "ordinary",
