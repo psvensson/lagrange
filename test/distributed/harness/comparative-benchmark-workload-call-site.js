@@ -36,12 +36,14 @@ import {
   DateConstructor,
   arrayFilter,
   arrayIncludes,
+  arrayIsArray,
   arrayJoin,
   arrayMap,
   dateNow,
   dateToISOString,
   numberIsFinite,
   numberIsInteger,
+  numberIsSafeInteger,
   stringIncludes,
   stringLastIndexOf,
   stringReplace,
@@ -200,17 +202,58 @@ function roleNodeIdOf(r, address, idx) {
   return `node-${idx + 1}`;
 }
 
-function appendRoleTelemetryNode(r, idx, telemetryNodes, telemetryNodeAddresses) {
+function isNonEmptyText(value) {
+  return typeof value === 'string' && value !== '';
+}
+
+function hasValidCursorFenceTriple(entry) {
+  return numberIsSafeInteger(entry.sinceSequence) && entry.sinceSequence >= 0 &&
+    numberIsSafeInteger(entry.bootIncarnation) && entry.bootIncarnation > 0 &&
+    numberIsSafeInteger(entry.telemetryEpoch) && entry.telemetryEpoch > 0;
+}
+
+function compactCursorStartAfter(preWindowCursor, role, address, uniqueAddress) {
+  const nodes = uniqueAddress ? preWindowCursor?.nodes : null;
+  if (!arrayIsArray(nodes)) return null;
+  const matches = arrayFilter(nodes, (entry) => entry?.address === address);
+  if (matches.length !== 1) return null;
+  const entry = matches[0];
+  if (entry?.state !== 'ANSWERED' || !isNonEmptyText(entry.nodeId)) return null;
+  if (isNonEmptyText(role?.nodeId) && role.nodeId !== entry.nodeId) return null;
+  if (!hasValidCursorFenceTriple(entry)) return null;
+  return {
+    nodeId: entry.nodeId, address, sinceSequence: entry.sinceSequence,
+    bootIncarnation: entry.bootIncarnation, telemetryEpoch: entry.telemetryEpoch,
+  };
+}
+
+function buildTelemetryNodeEntry(role, idx, address, startAfter) {
+  if (startAfter) return {nodeId: startAfter.nodeId, address, startAfter};
+  const hasExplicitId = isNonEmptyText(role?.nodeId);
+  return {
+    nodeId: roleNodeIdOf(role, address, idx), address,
+    ...(!hasExplicitId ? {syntheticNodeId: true} : {}),
+  };
+}
+
+function appendRoleTelemetryNode(
+  r,
+  idx,
+  telemetryNodes,
+  telemetryNodeAddresses,
+  preWindowCursor,
+  uniqueAddress,
+) {
   const address = r?.address ?? r?.host ?? '';
-  if (typeof address !== 'string' || address === '') return;
-  const nodeId = roleNodeIdOf(r, address, idx);
-  telemetryNodes.push({nodeId, address});
+  if (!isNonEmptyText(address)) return;
+  const startAfter = compactCursorStartAfter(preWindowCursor, r, address, uniqueAddress);
+  telemetryNodes.push(buildTelemetryNodeEntry(r, idx, address, startAfter));
   if (!arrayIncludes(telemetryNodeAddresses, address)) {
     telemetryNodeAddresses.push(address);
   }
 }
 
-function telemetryNodesOf(run, manifest, deployment, setupFailure) {
+function telemetryNodesOf(run, manifest, deployment, setupFailure, preWindowCursor = null) {
   const collectTelemetry =
     manifest?.plan?.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH ||
     isScenarioBRun(run);
@@ -220,8 +263,15 @@ function telemetryNodesOf(run, manifest, deployment, setupFailure) {
   const roles = arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node');
   const telemetryNodes = [];
   const telemetryNodeAddresses = [];
-  roles.forEach((r, idx) =>
-    appendRoleTelemetryNode(r, idx, telemetryNodes, telemetryNodeAddresses));
+  roles.forEach((r, idx) => {
+    const address = r?.address ?? r?.host ?? '';
+    const uniqueAddress = arrayFilter(
+      roles, (cand) => (cand?.address ?? cand?.host ?? '') === address,
+    ).length === 1;
+    appendRoleTelemetryNode(
+      r, idx, telemetryNodes, telemetryNodeAddresses, preWindowCursor, uniqueAddress,
+    );
+  });
   return {telemetryNodes, telemetryNodeAddresses};
 }
 
@@ -237,38 +287,43 @@ function resolveRetainedDeploymentContext(run, groupState = null, explicitRetain
   };
 }
 
+function buildWorkloadRequestPlan(run, manifest, retainedDeployment) {
+  const effectiveWorkload = run.workload ?? manifest.plan.workload;
+  return {
+    offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
+    orderIndex: run.orderIndex,
+    ...(run.runId ? {runId: run.runId} : {}),
+    ...(Number.isInteger(run.trialIndex) ? {trialIndex: run.trialIndex} : {}),
+    sweepPlanSha256: manifest.plan.sweepPlanDigest ?
+      bareDigest(manifest.plan.sweepPlanDigest) : null,
+    // Profiles whose workloadProfileId owns its workload omit workload here;
+    // capacity, research and non-owning profiles take the run's or manifest's.
+    ...(shouldOmitWorkloadFromRequest(manifest.plan) ? {} : {workload: effectiveWorkload}),
+    ...(retainedDeployment ? {retainedDeployment} : {}),
+  };
+}
+
 /**
  * The B1 request for one manifest run against one deployment. A run whose
  * deployment never became ready carries the deployer's setup failure and no
  * connection: B1 records it unopened.
  */
 function workloadRequestOf({
-  run, manifest, deployment, evidenceDir, setupFailure = null, retainedDeployment = null,
+  run, manifest, deployment, preWindowCursor = null, evidenceDir, setupFailure = null,
+  retainedDeployment = null,
 }) {
   const {telemetryNodes, telemetryNodeAddresses} = telemetryNodesOf(
-    run,
-    manifest,
-    deployment,
-    setupFailure,
+    run, manifest, deployment, setupFailure, preWindowCursor,
   );
-  const effectiveWorkload = run.workload ?? manifest.plan.workload;
-  return {targetId: run.targetId, system: run.system, scenario: run.scenario,
+  return {
+    targetId: run.targetId, system: run.system, scenario: run.scenario,
     subkind: run.workloadSubkind,
     ...(setupFailure ? {setupFailure} : {connection: connectionOf(run, deployment)}),
     ...(telemetryNodes.length > 0 ? {telemetryNodes, telemetryNodeAddresses} : {}),
     ...(retainedDeployment ? {retainedDeployment} : {}),
-    plan: {offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
-      orderIndex: run.orderIndex,
-      ...(run.runId ? {runId: run.runId} : {}),
-      ...(Number.isInteger(run.trialIndex) ? {trialIndex: run.trialIndex} : {}),
-      sweepPlanSha256: manifest.plan.sweepPlanDigest ?
-        bareDigest(manifest.plan.sweepPlanDigest) : null,
-      // Profiles whose workloadProfileId owns its workload omit workload here;
-      // capacity, research and non-owning profiles take the run's or manifest's.
-      ...(shouldOmitWorkloadFromRequest(manifest.plan) ? {} :
-        {workload: effectiveWorkload}),
-      ...(retainedDeployment ? {retainedDeployment} : {})},
-    evidenceDir};
+    plan: buildWorkloadRequestPlan(run, manifest, retainedDeployment),
+    evidenceDir,
+  };
 }
 
 function resolveRunTarget(request, runOrOpts) {
@@ -349,8 +404,16 @@ async function runLoadGeneratorCliProcess({sshRun, host, cd, effectiveOpts, time
 }
 
 function retainedEvidenceRequests(record) {
-  return arrayFilter(record.observations?.requests ?? [],
-    (request) => request.responseEvidence?.encoding === RETAINED_FILE_ENCODING);
+  const {warmup, requests} = record.observations ?? {};
+  const seen = new Set();
+  const retained = [];
+  for (const request of [...(warmup?.records ?? []), ...(requests ?? [])]) {
+    if (request?.responseEvidence?.encoding !== RETAINED_FILE_ENCODING) continue;
+    if (seen.has(request)) continue;
+    seen.add(request);
+    retained.push(request);
+  }
+  return retained;
 }
 
 // The retained statement file of one request, read from the load generator,
@@ -742,6 +805,7 @@ function normalizeExecuteParams(params) {
   return {
     run: params.run, manifest: params.manifest, deployment: params.deployment,
     semanticGate: params.semanticGate ?? null, setupFailure: params.setupFailure ?? null,
+    preWindowCursor: params.preWindowCursor ?? null,
     groupState: params.groupState ?? null, retainedDeployment: params.retainedDeployment ?? null,
     signal: params.signal ?? null, deadlineAtMs: params.deadlineAtMs ?? null,
   };
@@ -762,7 +826,7 @@ function createWorkloadRunExecutor(input) {
     maxDisconnectWindowMs: input.maxDisconnectWindowMs, sleep: input.sleep};
   return async (params) => {
     const {
-      run, manifest, deployment, semanticGate, setupFailure, groupState,
+      run, manifest, deployment, semanticGate, setupFailure, preWindowCursor, groupState,
       retainedDeployment, signal, deadlineAtMs,
     } = normalizeExecuteParams(params);
     const productHosts = productHostsOf(deployment);
@@ -778,7 +842,7 @@ function createWorkloadRunExecutor(input) {
       detachedDefaults, callParams: params,
     });
     const record = await executedRecord(runWorkload, workloadRequestOf({run, manifest,
-      deployment, evidenceDir: evidenceDirOf(run), setupFailure,
+      deployment, preWindowCursor, evidenceDir: evidenceDirOf(run), setupFailure,
       retainedDeployment: resolvedRetained}), run, callOpts);
     const outcome = outcomeOf(record, manifest, deployment, unopened);
     const requiredTables = isScenarioBRun(run) ?

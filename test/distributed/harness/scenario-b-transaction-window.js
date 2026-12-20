@@ -77,10 +77,14 @@ async function collectThroughCutoff(first, end, fetchNext, pageLimit) {
 export async function readScenarioBTransactionPages({preNode, first, fetchNext, pageLimit}) {
   const before = preNode?.answer;
   const after = first?.answer;
-  if (!measured(before) || before.sinceSequence !== 0 || !after) {
+  if (!measured(before) || !after) {
     return {reason: 'missing_transaction_boundary'};
   }
   const start = before.sections.coordinator.samples.lastCompletionSequence;
+  if (!Number.isSafeInteger(before.sinceSequence) || before.sinceSequence < 0 ||
+      before.sinceSequence > start) {
+    return {reason: 'missing_transaction_boundary'};
+  }
   if (!comparablePage(before, after, start)) return {reason: 'incomparable_transaction_page'};
   const {samples, withoutSample} = after.sections.coordinator;
   const end = samples.lastCompletionSequence;

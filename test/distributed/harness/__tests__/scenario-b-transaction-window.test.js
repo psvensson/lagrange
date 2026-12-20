@@ -122,3 +122,60 @@ for (const [label, mutate] of failures) {
     assert.deepEqual(result.samples, []);
   });
 }
+
+test('Scenario B accepts fenced aligned-pre cursor (sinceSequence > 0) and preserves ' +
+  'failed aligned-pre state/stage', async () => {
+  const source = transactionFixture('n1');
+  const role = {address: '10.0.0.1', nodeId: 'n1', role: 'lagrange-node'};
+  const reads = [];
+  const fetchHttpJson = async ({url}) => {
+    if (!stringIncludes(url, '/transactions?')) return {status: 404};
+    const body = source.answer(url);
+    arrayPush(reads, body.sinceSequence);
+    return {status: 200, json: body};
+  };
+  const collector = createTransactionTelemetryCollectors({fetchHttpJson});
+  const outer = await collector.captureTransactionTelemetryCursor({deployment: {roles: [role]}});
+  assert.equal(outer.nodes[0].sinceSequence, 10);
+  source.advance(1, 1, 0, 12);
+  const startAfter = {
+    nodeId: outer.nodes[0].nodeId,
+    address: role.address,
+    sinceSequence: outer.nodes[0].sinceSequence,
+    bootIncarnation: outer.nodes[0].bootIncarnation,
+    telemetryEpoch: outer.nodes[0].telemetryEpoch,
+  };
+  const runtime = {fetchTelemetryHttpJson: fetchHttpJson};
+  const pre = await captureWindowAlignedPreMeasurementCursor([{...role, startAfter}], runtime);
+  assert.equal(pre.preMeasurementNodes[0].sinceSequence, 12);
+  source.advance(5, 3, 1, 15);
+  const aligned = await captureWindowAlignedPostMeasurementDiagnostics(pre, runtime, {
+    captureTransactions: true,
+  });
+  const result = await collector.collectTransactionTelemetryWindow({
+    deployment: {roles: [role]},
+    preWindowCursor: outer,
+    windowAlignedTelemetry: aligned,
+    requireScenarioBCutoff: true,
+  });
+  assert.equal(result.status, 'measured');
+  assert.deepEqual(reads, [0, 10, 12, 14]);
+  assert.deepEqual(arrayMap(result.samples, (s) => s.completionSequence), [13, 14, 15]);
+
+  // Failed aligned-pre (TIMED_OUT) preserves typed state and stage with windowComparable=false:
+  const timedOutPre = await captureWindowAlignedPreMeasurementCursor([role], {
+    fetchTelemetryHttpJson: async () => ({
+      status: 200, json: null, timedOut: true, error: 'body timeout',
+    }),
+  });
+  const failed = await collector.collectTransactionTelemetryWindow({
+    deployment: {roles: [role]},
+    windowAlignedTelemetry: timedOutPre,
+    requireScenarioBCutoff: true,
+  });
+  assert.equal(failed.status, 'unavailable');
+  assert.equal(failed.nodes[0].state, 'TIMED_OUT');
+  assert.equal(failed.nodes[0].stage, 'aligned-pre');
+  assert.equal(failed.nodes[0].httpStatus, 200);
+  assert.equal(failed.nodes[0].windowComparable, false);
+});

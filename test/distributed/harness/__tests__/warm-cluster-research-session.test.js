@@ -1474,9 +1474,12 @@ describe('warm-cluster research session loop', () => {
         {status: 200, json: {diagnostics: {resources: {
           latest: {process: {sampleIntervalMs: 5}},
         }}}} :
-        {status: 200, json: {nodeId: 'node-1', bootIncarnation: 1, sections: {
-          coordinator: {telemetryEpoch: 1, samples: {lastCompletionSequence: 42}},
-          delivery: {telemetryEpoch: 1},
+        {status: 200, json: {nodeId: 'node-1', bootIncarnation: 1, sinceSequence: 0, sections: {
+          coordinator: {availability: {state: 'measured'}, telemetryEpoch: 1, samples: {
+            lastCompletionSequence: 42, droppedCount: 0, moreFollows: false,
+            nextSinceSequence: 42, entries: [],
+          }},
+          delivery: {availability: {state: 'measured'}, telemetryEpoch: 1},
         }}},
     });
     const alignedWindow = await captureWindowAlignedPostMeasurementDiagnostics(alignedPre, {

@@ -729,6 +729,7 @@ function createDeploymentGroupState(group) {
     roundTripAtDeployment: null,
     previousRecord: null,
     previousRolesAfter: null,
+    previousTelemetryCursor: null,
     placementEpoch: INITIAL_PLACEMENT_EPOCH,
     stopped: null,
   };
@@ -749,10 +750,21 @@ function attachCleanupOutcomeToError(caughtError, recordedClosure, teardownError
   }
 }
 
+function setGroupActiveDeployment(groupState, deployment, run) {
+  if (!groupState) return;
+  if (deployment === null || groupState.deployment !== deployment) {
+    groupState.previousTelemetryCursor = null;
+  }
+  groupState.deployment = deployment;
+  groupState.activeDeployment = deployment;
+  if (run !== undefined) groupState.activeRun = run;
+}
+
 function clearGroupActiveDeployment(groupState) {
   if (!groupState) return;
   groupState.deployment = null;
   groupState.activeDeployment = null;
+  groupState.previousTelemetryCursor = null;
   groupState.activeRun = null;
 }
 
@@ -1006,6 +1018,7 @@ export {
   isStrategyFailure,
   loadGeneratorSharesProductHost,
   requireStrategyApplicator,
+  setGroupActiveDeployment,
   validateEvidenceCustody,
   validateResearchSessionRunFields,
   validateRoundTrip,
