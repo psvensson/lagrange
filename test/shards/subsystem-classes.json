@@ -28,7 +28,7 @@
   "censusSize": 3149,
   "digest": "fnv1a32-758f8456",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-dd93e87c",
+  "observationDigest": "fnv1a32-8fddce57",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -39930,20 +39930,28 @@
     },
     "test/service/scenario-b-native-nested-call-custody.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/constants/unified-service-lifecycle.js",
         "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/node/runtime-service-call-cell-handler.js",
+        "src/node/runtime-service-handler.js",
         "src/runtime/call-cell-reduce-coordinator.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
         "src/runtime/wasi-component-cell-errors.js",
         "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
         "src/service/call-binding-route-resolver.js",
         "src/service/call-cell-batch-executor.js",
         "src/service/call-cell-statement-adapter.js",
         "src/service/call-shard-paged-execution.js",
         "src/service/request-cell-call-bridge.js",
+        "src/service/request-cell-routing-contract.js",
         "test/control-plane/serve-eligibility-test-support.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
         "wit/world.wit"
       ],
       "directories": [
