@@ -31,6 +31,7 @@ import {PAGED_CONSISTENCY_SCOPE} from
   '../../src/service/call-shard-paged-execution.js';
 import {REQUEST_CALL_BRIDGE_TRACE_STATUS} from
   '../../src/service/request-cell-call-bridge.js';
+import {heldPromise, isPending} from '../helpers/promise-settlement.js';
 import {
   ALL_NODES,
   BINDING_ACCOUNT,
@@ -43,12 +44,13 @@ import {
   SECURITY_CONTEXT,
   SHORT_IDLE_TTL_MS,
   assertHealthyLeafControl,
+  captureExpectedSlotPools,
   createScenarioBClusterHarness,
   getCompiledScenarioBGuestBytes,
+  waitForSlotPoolsToScaleDownToMinimum,
 } from './scenario-b-native-nested-call-custody-fixture.js';
 
 const MAX_RESPONSE_BYTES_1KIB = 1024;
-const IDLE_DRAIN_WAIT_MS = 120;
 
 test('R1 native-child-origin-and-reduced-result: partition Call Cell ' +
   'discovers child keys from actual rows and executes multi-hop nested ' +
@@ -493,6 +495,10 @@ test('R4 pool-progress-under-saturation: saturated slot pool progresses ' +
     const accountServiceId = [...harness.serviceDefinitions.keys()][1];
     const sharedPool = harness.cellRuntime.cells.get(accountServiceId);
     assert.equal(sharedPool.slots.length, 1);
+    const expectedPools = captureExpectedSlotPools(
+      harness.cellRuntime,
+      harness.serviceDefinitions.keys(),
+    );
 
     const [res101, res202] = await Promise.all([
       harness.invoker.invoke({
@@ -518,11 +524,28 @@ test('R4 pool-progress-under-saturation: saturated slot pool progresses ' +
     assert.equal(JSON.parse(res101).totalRiskScore, 545);
     assert.equal(JSON.parse(res202).totalRiskScore, 415);
 
-    await new Promise((resolve) => {
-      setTimeout(resolve, IDLE_DRAIN_WAIT_MS);
-    });
+    await waitForSlotPoolsToScaleDownToMinimum(
+      harness.cellRuntime,
+      expectedPools,
+    );
     for (const svcId of harness.serviceDefinitions.keys()) {
       const pool = harness.cellRuntime.cells.get(svcId);
+      const expected = expectedPools.get(svcId);
+      assert.equal(
+        pool.serviceGeneration,
+        expected.serviceGeneration,
+        `pool ${svcId} preserved original service generation after saturation`,
+      );
+      assert.equal(
+        pool.startingSlots.size,
+        0,
+        `pool ${svcId} settled all starting slots after saturation`,
+      );
+      assert.equal(
+        pool.waiters.length,
+        0,
+        `pool ${svcId} drained all queued waiters after saturation`,
+      );
       assert.equal(
         pool.slots.length,
         1,
@@ -865,4 +888,158 @@ test('R5 failure-cancel-and-cleanup: child failure, deadline expiry, ' +
   } finally {
     await harness.close();
   }
+});
+
+function createSyntheticPoolRuntime(svcId) {
+  const warmSlot = {
+    busy: false,
+    generation: 'gen-1',
+    idleTimer: null,
+    ready: true,
+    terminated: false,
+    waitingOnHostCall: false,
+  };
+  const pool = {
+    draining: false,
+    generation: 'pool-gen-1',
+    isSlotPool: true,
+    minWarmSlots: 1,
+    serviceGeneration: 1,
+    slots: [warmSlot],
+    startingSlots: new Set(),
+    stopped: false,
+    waiters: [],
+  };
+  let currentServiceGeneration = 1;
+  const cellRuntime = {
+    cells: new Map([[svcId, pool]]),
+    getRuntimePressureTelemetry: () => ({
+      activeEmitBufferBytes: 0,
+      activeEmitBufferCount: 0,
+      busyCellCount: pool.slots.filter((slot) => slot.busy).length,
+    }),
+    isCurrentServiceGeneration: (id, gen) =>
+      id === svcId && gen === currentServiceGeneration,
+  };
+  return {
+    cellRuntime,
+    pool,
+    setCurrentServiceGeneration: (gen) => {
+      currentServiceGeneration = gen;
+    },
+  };
+}
+
+test('R4b waitForSlotPoolsToScaleDownToMinimum: waits for late startingSlots, ' +
+  'retires cleanly on TTL, and fails with diagnostics on retained slot, ' +
+  'startup failure, or generation drift', async () => {
+  const svcId = 'synthetic-scale-down-service';
+
+  const pos = createSyntheticPoolRuntime(svcId);
+  const posExpected = captureExpectedSlotPools(pos.cellRuntime, [svcId]);
+  const lateStart = heldPromise();
+  const extraSlot = {
+    busy: false,
+    generation: 'gen-2',
+    idleTimer: null,
+    ready: false,
+    readyPromise: lateStart.promise,
+    terminated: false,
+    waitingOnHostCall: false,
+  };
+  pos.pool.startingSlots.add(extraSlot);
+  const posWait = waitForSlotPoolsToScaleDownToMinimum(
+    pos.cellRuntime,
+    posExpected,
+    {timeoutMs: 1_000},
+  );
+  assert.equal(
+    await isPending(posWait),
+    true,
+    'wait must not falsely pass while startingSlots is non-empty',
+  );
+  pos.pool.startingSlots.delete(extraSlot);
+  extraSlot.ready = true;
+  pos.pool.slots.push(extraSlot);
+  extraSlot.idleTimer = setTimeout(() => {
+    extraSlot.idleTimer = null;
+    const idx = pos.pool.slots.indexOf(extraSlot);
+    if (idx !== -1) pos.pool.slots.splice(idx, 1);
+  }, SHORT_IDLE_TTL_MS);
+  lateStart.release();
+  const posReport = await posWait;
+  assert.equal(posReport.allSettled, true);
+  assert.equal(pos.pool.slots.length, 1);
+  assert.equal(pos.pool.startingSlots.size, 0);
+
+  const neg = createSyntheticPoolRuntime(svcId);
+  const negExpected = captureExpectedSlotPools(neg.cellRuntime, [svcId]);
+  neg.pool.slots.push({
+    busy: false,
+    generation: 'gen-retained',
+    idleTimer: null,
+    ready: true,
+    terminated: false,
+    waitingOnHostCall: false,
+  });
+  await assert.rejects(
+    () => waitForSlotPoolsToScaleDownToMinimum(
+      neg.cellRuntime,
+      negExpected,
+      {timeoutMs: 80},
+    ),
+    (err) => {
+      assert.match(err.message, /timed out waiting for slot pools/u);
+      assert.match(err.message, /"slots":2/u);
+      assert.match(err.message, /"expectedMinWarmSlots":1/u);
+      assert.match(err.message, new RegExp(svcId, 'u'));
+      return true;
+    },
+  );
+
+  const failStart = createSyntheticPoolRuntime(svcId);
+  const failExpected = captureExpectedSlotPools(failStart.cellRuntime, [svcId]);
+  const failedReady = heldPromise();
+  const brokenSlot = {
+    busy: false,
+    generation: 'gen-failed',
+    idleTimer: null,
+    ready: false,
+    readyPromise: failedReady.promise,
+    terminated: false,
+    waitingOnHostCall: false,
+  };
+  failStart.pool.startingSlots.add(brokenSlot);
+  const failWait = waitForSlotPoolsToScaleDownToMinimum(
+    failStart.cellRuntime,
+    failExpected,
+    {timeoutMs: 1_000},
+  );
+  assert.equal(await isPending(failWait), true);
+  failStart.pool.startingSlots.delete(brokenSlot);
+  failedReady.fail(new Error('simulated scale-up boot failure'));
+  await assert.rejects(
+    () => failWait,
+    (err) => {
+      assert.match(err.message, /scale-up-start-failed/u);
+      assert.match(err.message, /simulated scale-up boot failure/u);
+      return true;
+    },
+  );
+
+  const drift = createSyntheticPoolRuntime(svcId);
+  const driftExpected = captureExpectedSlotPools(drift.cellRuntime, [svcId]);
+  drift.pool.serviceGeneration = 2;
+  drift.setCurrentServiceGeneration(2);
+  await assert.rejects(
+    () => waitForSlotPoolsToScaleDownToMinimum(
+      drift.cellRuntime,
+      driftExpected,
+      {timeoutMs: 1_000},
+    ),
+    (err) => {
+      assert.match(err.message, /pool-generation-changed/u);
+      return true;
+    },
+  );
 });
