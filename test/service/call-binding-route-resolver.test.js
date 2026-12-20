@@ -4,6 +4,8 @@ import {describe, test} from 'node:test';
 
 import {SYSTEM_TABLE_NAME} from
   '../../src/bootstrap/system-table-schemas-constants.js';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {CDC_OPERATION} from '../../src/constants/cdc.js';
 import {UNIFIED_SERVICE_TYPE} from
   '../../src/constants/unified-service-lifecycle.js';
 import {
@@ -24,6 +26,7 @@ import {CallBindingRouteResolver} from
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
+  CALL_CELL_STALE_KIND,
   createCallReduceInvocationId,
   createCallSlotInvocationId,
 } from '../../src/service/call-cell-routing-contract.js';
@@ -578,5 +581,350 @@ describe('CallBindingRouteResolver generational revision transition', () => {
       securityContext: SECURITY_CONTEXT,
     });
     assert.equal(callerRoute.bindingVersionId, gen1.bindingRow.binding_version_id);
+  });
+});
+
+function createRealSystemTableCacheWithDeployments(deployments, actuals = []) {
+  const cache = new SystemTableCache();
+  for (const dep of deployments) {
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.UPSERT,
+      dep.bindingRow,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+      CDC_OPERATION.UPSERT,
+      dep.definition,
+    );
+  }
+  for (const actual of actuals) {
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICES,
+      CDC_OPERATION.UPSERT,
+      actual,
+    );
+  }
+  return cache;
+}
+
+function createCountingCacheProxy(cache) {
+  const counts = {serviceBindingsGetAll: 0, serviceDefinitionsGet: 0, servicesGetAll: 0};
+  const proxy = new Proxy(cache, {
+    get(target, prop) {
+      if (prop === 'getAll') {
+        return (tableName) => {
+          if (tableName === SYSTEM_TABLE_NAME.SERVICE_BINDINGS) {
+            counts.serviceBindingsGetAll += 1;
+          } else if (tableName === SYSTEM_TABLE_NAME.SERVICES) {
+            counts.servicesGetAll += 1;
+          }
+          return target.getAll(tableName);
+        };
+      }
+      if (prop === 'get') {
+        return (tableName, key) => {
+          if (tableName === SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS) {
+            counts.serviceDefinitionsGet += 1;
+          }
+          return target.get(tableName, key);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return {counts, proxy};
+}
+
+describe('CallBindingRouteResolver version-fenced projection cache', () => {
+  test('reuses version-fenced projections across resolve and assertSelectedRoute ' +
+    'while keeping host selection, spread, and exclusions live', () => {
+    const depA = createCallDeploymentRows({
+      createdAt: 10,
+      name: 'call-alpha',
+      sourceName: 'call-alpha',
+      statement: CALL_STATEMENT,
+    });
+    const depB = createCallDeploymentRows({
+      createdAt: 20,
+      name: 'call-beta',
+      sourceName: 'call-beta',
+      statement: CALL_STATEMENT,
+    });
+    const actuals = [
+      createActualRow(depA.definition, `${depA.definition.service_id}-r1`, NODE_A),
+      createActualRow(depA.definition, `${depA.definition.service_id}-r2`, NODE_B),
+      createActualRow(depB.definition, `${depB.definition.service_id}-r1`, NODE_A),
+    ];
+    const cache = createRealSystemTableCacheWithDeployments([depA, depB], actuals);
+    const {counts, proxy} = createCountingCacheProxy(cache);
+    const resolver = new CallBindingRouteResolver({systemTableCache: proxy});
+
+    for (let i = 0; i < 12; i += 1) {
+      const targetName = i % 2 === 0 ? 'call-alpha' : 'call-beta';
+      const req = {
+        invocationId: `warm-inv-${i}`,
+        name: targetName,
+        securityContext: SECURITY_CONTEXT,
+      };
+      const route = resolver.resolve(req);
+      assert.equal(Object.isFrozen(route), true);
+      const checked = resolver.assertSelectedRoute(req, route);
+      assert.deepEqual(checked, route);
+    }
+
+    assert.equal(counts.serviceBindingsGetAll, 1,
+      'SERVICE_BINDINGS is scanned once per mutation version');
+    assert.equal(counts.servicesGetAll, 1,
+      'SERVICES is scanned once per mutation version');
+    assert.equal(counts.serviceDefinitionsGet, 2,
+      'each active CALL definition is checked once per version pair');
+
+    // Host restriction, preference, and replica exclusions remain live on warm cache.
+    const hostB = resolver.resolve({
+      hostNodeId: NODE_B,
+      invocationId: 'warm-host-b',
+      name: 'call-alpha',
+      securityContext: SECURITY_CONTEXT,
+    });
+    assert.equal(hostB.nodeId, NODE_B);
+
+    const prefB = resolver.resolve({
+      invocationId: 'warm-pref-b',
+      name: 'call-alpha',
+      preferredHostNodeId: NODE_B,
+      securityContext: SECURITY_CONTEXT,
+    });
+    assert.equal(prefB.nodeId, NODE_B);
+
+    const excludedA = resolver.resolve({
+      excludeReplicaIds: [`${depA.definition.service_id}-r1`],
+      invocationId: 'warm-excl-a',
+      name: 'call-alpha',
+      securityContext: SECURITY_CONTEXT,
+    });
+    assert.equal(excludedA.replicaId, `${depA.definition.service_id}-r2`);
+
+    assert.throws(
+      () => resolver.resolve({
+        excludeReplicaIds: [`${depA.definition.service_id}-r2`],
+        hostNodeId: NODE_B,
+        invocationId: 'warm-excl-host-b',
+        name: 'call-alpha',
+        securityContext: SECURITY_CONTEXT,
+      }),
+      (error) =>
+        error.code === CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE &&
+        error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+    );
+  });
+
+  test('invalidates synchronously across SERVICE_BINDINGS, SERVICE_DEFINITIONS, ' +
+    'and SERVICES mutations including recovery and stale-route rejection', () => {
+    const dep = createCallDeploymentRows({statement: CALL_STATEMENT});
+    const cache = new SystemTableCache();
+    const resolver = new CallBindingRouteResolver({systemTableCache: cache});
+    const req = {
+      invocationId: 'lifecycle-inv-1',
+      name: CALL_BINDING_NAME,
+      securityContext: SECURITY_CONTEXT,
+    };
+
+    // Missing -> present across all 3 tables.
+    assert.throws(
+      () => resolver.resolve(req),
+      (error) => error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_NOT_FOUND,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.UPSERT,
+      dep.bindingRow,
+    );
+    assert.throws(
+      () => resolver.resolve(req),
+      (error) => error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+      CDC_OPERATION.UPSERT,
+      dep.definition,
+    );
+    assert.throws(
+      () => resolver.resolve(req),
+      (error) => error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+    );
+    const rep1 = createActualRow(dep.definition, `${dep.definition.service_id}-r1`, NODE_A);
+    cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, CDC_OPERATION.UPSERT, rep1);
+    const routeA = resolver.resolve(req);
+    assert.equal(routeA.nodeId, NODE_A);
+
+    // SERVICE_DEFINITIONS deactivation -> recovery.
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+      CDC_OPERATION.UPSERT,
+      {...dep.definition, status: 'inactive'},
+    );
+    assert.throws(
+      () => resolver.resolve(req),
+      (error) => error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+      CDC_OPERATION.UPSERT,
+      dep.definition,
+    );
+    assert.equal(resolver.resolve(req).nodeId, NODE_A);
+
+    // SERVICES replica move invalidates and assertSelectedRoute rejects TARGET_STALE.
+    cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, CDC_OPERATION.DELETE, rep1);
+    const rep2 = createActualRow(dep.definition, `${dep.definition.service_id}-r2`, NODE_B);
+    cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, CDC_OPERATION.UPSERT, rep2);
+    assert.equal(resolver.resolve(req).nodeId, NODE_B);
+    assert.throws(
+      () => resolver.assertSelectedRoute(req, routeA),
+      (error) =>
+        error.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+        error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE &&
+        error.preserveReplicaState === true &&
+        error.staleKind === CALL_CELL_STALE_KIND.REPLICA,
+    );
+
+    // SERVICE_BINDINGS deletion -> recovery with next generation.
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.DELETE,
+      dep.bindingRow,
+    );
+    assert.throws(
+      () => resolver.resolve(req),
+      (error) => error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_NOT_FOUND,
+    );
+    const depGen2 = createCallDeploymentRows({
+      createdAt: 2,
+      generation: 2,
+      statement: CALL_STATEMENT,
+    });
+    const repGen2 = createActualRow(
+      depGen2.definition,
+      `${depGen2.definition.service_id}-r1`,
+      NODE_B,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.UPSERT,
+      depGen2.bindingRow,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+      CDC_OPERATION.UPSERT,
+      depGen2.definition,
+    );
+    cache.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICES,
+      CDC_OPERATION.UPSERT,
+      repGen2,
+    );
+    const recoveredRoute = resolver.resolve(req);
+    assert.equal(recoveredRoute.generation, 2);
+    assert.equal(recoveredRoute.nodeId, NODE_B);
+  });
+
+  test('fails closed on corrupt unrelated CALL row in same tenant, isolates ' +
+    'other tenants and REQUEST rows, and keeps distinct cache instances isolated', () => {
+    const depA = createCallDeploymentRows({statement: CALL_STATEMENT});
+    const otherContext = Object.freeze({
+      principal: 'other-user',
+      roles: Object.freeze(['application']),
+      tenantId: 'tenant-b',
+    });
+    const otherArtifact = createArtifact();
+    const otherDecl = createBindingDeclaration(otherArtifact, {statement: CALL_STATEMENT});
+    const otherBindingRow = buildBindingRow(otherDecl, otherContext, 2, 1);
+    const otherBinding = projectBinding(otherBindingRow);
+    const otherCompiled = buildRequestBindingServiceDefinition(otherBindingRow, otherArtifact);
+    const otherDef = buildActivatedRequestBindingServiceDefinition(otherCompiled, otherBinding);
+    const depB = {bindingRow: otherBindingRow, definition: otherDef};
+
+    const cache1 = createRealSystemTableCacheWithDeployments(
+      [depA, depB],
+      [
+        createActualRow(depA.definition, `${depA.definition.service_id}-r1`, NODE_A),
+        createActualRow(depB.definition, `${depB.definition.service_id}-r1`, NODE_A),
+      ],
+    );
+    const cache2 = createRealSystemTableCacheWithDeployments(
+      [depA, depB],
+      [
+        createActualRow(depA.definition, `${depA.definition.service_id}-r2`, NODE_B),
+        createActualRow(depB.definition, `${depB.definition.service_id}-r2`, NODE_B),
+      ],
+    );
+    let activeCache = cache1;
+    const resolver = new CallBindingRouteResolver({
+      systemTableCacheProvider: () => activeCache,
+    });
+    const reqA = {
+      invocationId: 'iso-a',
+      name: CALL_BINDING_NAME,
+      securityContext: SECURITY_CONTEXT,
+    };
+    const reqB = {
+      invocationId: 'iso-b',
+      name: CALL_BINDING_NAME,
+      securityContext: otherContext,
+    };
+
+    // Equal mutation versions across two distinct cache instances stay isolated.
+    assert.equal(
+      cache1.getTableMutationVersion(SYSTEM_TABLE_NAME.SERVICES),
+      cache2.getTableMutationVersion(SYSTEM_TABLE_NAME.SERVICES),
+    );
+    assert.equal(resolver.resolve(reqA).nodeId, NODE_A);
+    activeCache = cache2;
+    assert.equal(resolver.resolve(reqA).nodeId, NODE_B);
+    activeCache = cache1;
+
+    // Corrupt non-matching CALL row in tenant-a fails closed for tenant-a only.
+    const corruptCallA = {
+      ...depA.bindingRow,
+      binding_name: 'corrupt-unrelated-call',
+      binding_version_id: `binding-version-${'a'.repeat(64)}`,
+      normalized_binding: '{broken-json',
+    };
+    cache1.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.UPSERT,
+      corruptCallA,
+    );
+    assert.throws(
+      () => resolver.resolve(reqA),
+      (error) =>
+        error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE &&
+        error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE &&
+        error.cause !== undefined,
+    );
+    assert.equal(resolver.resolve(reqB).nodeId, NODE_A,
+      'corrupt tenant-a CALL row must not affect tenant-b');
+    cache1.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.DELETE,
+      corruptCallA,
+    );
+    assert.equal(resolver.resolve(reqA).nodeId, NODE_A,
+      'deleting corrupt CALL row immediately restores tenant-a');
+
+    // Corrupt REQUEST row in tenant-a does not affect CALL routing.
+    const corruptReqA = {
+      ...corruptCallA,
+      binding_version_id: `binding-version-${'b'.repeat(64)}`,
+      source_kind: 'request',
+    };
+    cache1.applySystemTableChange(
+      SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+      CDC_OPERATION.UPSERT,
+      corruptReqA,
+    );
+    assert.equal(resolver.resolve(reqA).nodeId, NODE_A);
   });
 });
