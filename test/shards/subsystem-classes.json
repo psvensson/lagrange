@@ -28,7 +28,7 @@
   "censusSize": 3149,
   "digest": "fnv1a32-758f8456",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8fddce57",
+  "observationDigest": "fnv1a32-9aedc376",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -26997,6 +26997,17 @@
       ]
     },
     "test/rebalancer/batching-concurrency.property.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
+    "test/rebalancer/blocked-spread-release-event-wake.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-readiness-constants.js",

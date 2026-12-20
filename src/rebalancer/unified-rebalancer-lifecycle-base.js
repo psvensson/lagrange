@@ -520,6 +520,7 @@ class UnifiedRebalancerLifecycleBase extends EventEmitter {
       this.cancelScheduledCheck();
       this.cancelStabilizationTimer();
       this.disarmLocalMutationReadinessWake();
+      this.resetLocalMutationReadinessWakeCadenceState();
       return;
     }
 
@@ -527,6 +528,7 @@ class UnifiedRebalancerLifecycleBase extends EventEmitter {
     this.isLeader = isLeader;
 
     if (isLeader && !wasLeader) {
+      this.resetLocalMutationReadinessWakeCadenceState();
       this.logger.info(REBALANCER_LOG_MSG.LEADER_START, {
         entityId: this.entityId,
         entityType: this.entityType,
@@ -543,6 +545,7 @@ class UnifiedRebalancerLifecycleBase extends EventEmitter {
       this.cancelScheduledCheck();
       this.cancelStabilizationTimer();
       this.disarmLocalMutationReadinessWake();
+      this.resetLocalMutationReadinessWakeCadenceState();
     }
   }
 }

@@ -7,6 +7,10 @@ import {
   isUserTableLeaderCureGapActionable,
 } from './user-table-leader-placement-cure.js';
 import {
+  invalidateClearedWakeCadenceExemption,
+  resolveClearedWakeAwareCadenceDelayMs,
+} from './rebalancer-local-mutation-readiness-wake.js';
+import {
   REBALANCER_PRIORITY_RECOVERY_PLANNING_GATE_METHODS,
 } from './rebalancer-priority-recovery-planning-gate-methods.js';
 import {
@@ -104,7 +108,6 @@ const REBALANCER_PLANNING_GATE_METHODS = {
   },
 
   /**
-   * Cancel any pending stabilization check.
    * Cancel any pending stabilization check.
    */
   cancelStabilizationTimer() {
@@ -708,24 +711,26 @@ const REBALANCER_PLANNING_GATE_METHODS = {
   /**
    * Perform a rebalance check.
    * Requirements: 2.2, 2.3, 2.4
+   * @param {Object|null} [options=null]
    * @return {Promise<void>}
    */
-  async checkRebalance() {
+  async checkRebalance(options = null) {
     if (!this.isLeader || this.isShuttingDown || this.isPlanningParked()) {
+      invalidateClearedWakeCadenceExemption(this);
       return;
     }
 
     const now = ownerNowMs(this);
-    const minInterval = resolveCheckRebalanceMinIntervalMs(this);
-
-    if (
-      this.lastCheckAtMs &&
-      now - this.lastCheckAtMs < minInterval
-    ) {
-      const remainingMs = minInterval - (now - this.lastCheckAtMs);
+    const remainingMs = resolveClearedWakeAwareCadenceDelayMs(this, {
+      minIntervalMs: resolveCheckRebalanceMinIntervalMs(this),
+      nowMs: now,
+      reasons: options?.reasons,
+    });
+    if (remainingMs > UNIFIED_REBALANCER_LITERAL.ZERO) {
       this.scheduleNextCheck(remainingMs);
       return;
     }
+    invalidateClearedWakeCadenceExemption(this);
     this.lastCheckAtMs = now;
 
     let forcePriorityRetry = false;
