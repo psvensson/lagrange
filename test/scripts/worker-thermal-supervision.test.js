@@ -31,6 +31,44 @@ const WORKER = {
   LAGRANGE_DISPATCH_GATE_INTERVAL_MS: '60000',
 };
 
+let sensorUpdateSequence = 0;
+
+function resolveSensorTarget(filePath) {
+  let target = filePath;
+  let existingMode = null;
+  try {
+    const linkStat = fs.lstatSync(target);
+    if (linkStat.isSymbolicLink()) {
+      try {
+        target = fs.realpathSync(target);
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+        target = path.resolve(path.dirname(target), fs.readlinkSync(target));
+      }
+    }
+    existingMode = fs.statSync(target).mode & 0o777;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  return {target, existingMode};
+}
+
+function writeSensorFileAtomically(filePath, value) {
+  const {target, existingMode} = resolveSensorTarget(filePath);
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, {recursive: true});
+  sensorUpdateSequence += 1;
+  const tmp = path.join(dir, `.sensor-update-${process.pid}-${sensorUpdateSequence}.tmp`);
+  try {
+    fs.writeFileSync(tmp, value);
+    if (existingMode !== null) fs.chmodSync(tmp, existingMode);
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    fs.rmSync(tmp, {force: true});
+    throw error;
+  }
+}
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'thermal-worker-'));
   t.after(() => fs.rmSync(root, {force: true, recursive: true}));
@@ -38,6 +76,7 @@ function fixture(t) {
     fs.mkdirSync(path.dirname(path.join(root, file)), {recursive: true});
     fs.writeFileSync(path.join(root, file), value);
   };
+  const writeSensor = (file, value) => writeSensorFileAtomically(path.join(root, file), value);
   const remove = (file) => fs.rmSync(path.join(root, file), {recursive: true, force: true});
   const disk = (index) => {
     const dir = 'class/hwmon/hwmon' + index + '/';
@@ -50,50 +89,95 @@ function fixture(t) {
     write(dir + 'name', 'nvme');
     fs.symlinkSync(controller, path.join(root, dir, 'device'));
     write(dir + 'temp1_label', 'Composite');
-    write(dir + 'temp1_input', '50000');
+    writeSensor(dir + 'temp1_input', '50000');
     return dir;
   };
   write('block/sda/size', '50');
   fs.mkdirSync(path.join(root, 'class/hwmon'), {recursive: true});
   const cpu = 'class/thermal/thermal_zone0/temp';
   write('class/thermal/thermal_zone0/type', 'x86_pkg_temp');
-  write(cpu, '55000');
-  return {root, write, remove, disk, cpu,
+  writeSensor(cpu, '55000');
+  return {root, write, writeSensor, remove, disk, cpu,
     sources: {sysRoot: root, sensors: () => null},
     reservationOptions: {dir: path.join(root, 'empty')}};
 }
 
 test('native inventory tracks the CPU and each NVMe across the run', (t) => {
-  const {sources, write, remove, disk, cpu} = fixture(t);
+  const {sources, write, writeSensor, remove, disk, cpu} = fixture(t);
   const read = thermal.createWorkerThermalReader(sources);
   assert.equal(read().state, 'ok', 'CPU-only Linux machine');
   const first = disk(0);
   assert.equal(read().state, 'ok', 'Composite-only device');
   const second = disk(1);
   write(second + 'temp3_label', 'Sensor 2');
-  write(second + 'temp3_input', '76000');
+  writeSensor(second + 'temp3_input', '76000');
   assert.equal(read().state, 'hold');
-  write(second + 'temp3_input', '71000');
+  writeSensor(second + 'temp3_input', '71000');
   assert.equal(read().state, 'ok');
-  write(first + 'temp1_input', '65000');
+  writeSensor(first + 'temp1_input', '65000');
   assert.equal(read().state, 'hold', 'a second device cannot hide a hot one');
-  write(first + 'temp1_input', '40000');
+  writeSensor(first + 'temp1_input', '40000');
   remove(second + 'temp3_input');
   assert.equal(read().state, 'unmeasurable', 'lost auxiliary sensor');
   assert.equal(thermal.createWorkerThermalReader(sources)().state, 'unmeasurable',
     'missing advertised auxiliary input at first admission');
-  write(second + 'temp3_input', '53000');
+  writeSensor(second + 'temp3_input', '53000');
   remove(first);
   assert.equal(read().state, 'unmeasurable', 'lost device while another reads');
   disk(0);
-  for (const raw of ['48000junk', 'NaN', '0', '-273150']) {
-    write(cpu, raw);
-    assert.equal(read().state, 'unmeasurable', raw);
+  for (const raw of ['', '48000junk', 'NaN', '0', '-273150']) {
+    writeSensor(cpu, raw);
+    assert.equal(read().state, 'unmeasurable', raw || '<empty>');
   }
-  write(cpu, '43000');
+  writeSensor(cpu, '43000');
   remove('block');
   assert.equal(read().state, 'unmeasurable');
 });
+
+test('atomic synthetic sensor updates preserve permissions, symlinks, cleanup, and empty-sensor refusal',
+  (t) => {
+    const {root, sources, writeSensor, cpu, remove} = fixture(t);
+    const cpuPath = path.join(root, cpu);
+    fs.chmodSync(cpuPath, 0o640);
+    writeSensor(cpu, '62000');
+    assert.equal(fs.statSync(cpuPath).mode & 0o777, 0o640);
+    assert.equal(fs.readFileSync(cpuPath, 'utf8'), '62000');
+    assert.deepEqual(
+      fs.readdirSync(path.dirname(cpuPath)).filter((name) => name.startsWith('.sensor-update-')),
+      [],
+    );
+
+    const backing = path.join(root, 'backing-temp');
+    fs.writeFileSync(backing, '51000', {mode: 0o600});
+    fs.chmodSync(backing, 0o600);
+    const linked = 'class/thermal/thermal_zone0/linked_temp';
+    const linkedPath = path.join(root, linked);
+    fs.symlinkSync(backing, linkedPath);
+    writeSensor(linked, '69000');
+    assert.equal(fs.lstatSync(linkedPath).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(backing, 'utf8'), '69000');
+    assert.equal(fs.statSync(backing).mode & 0o777, 0o600);
+    assert.deepEqual(
+      fs.readdirSync(root).filter((name) => name.startsWith('.sensor-update-')),
+      [],
+    );
+
+    const read = thermal.createWorkerThermalReader(sources);
+    assert.equal(read().state, 'ok');
+    writeSensor(cpu, '');
+    assert.equal(read().state, 'unmeasurable', 'intentional empty sensor must still fail closed');
+    remove(cpu);
+    assert.equal(read().state, 'unmeasurable', 'intentional missing sensor must still fail closed');
+
+    const blockedDir = path.join(root, 'blocked-target');
+    fs.mkdirSync(blockedDir, {recursive: true});
+    assert.throws(() => writeSensorFileAtomically(blockedDir, '60000'));
+    assert.deepEqual(
+      fs.readdirSync(root).filter((name) => name.startsWith('.sensor-update-')),
+      [],
+      'failed atomic rename must clean up its temporary file',
+    );
+  });
 
 test('classified gate refuses empty or partial native telemetry even with nested skip', (t) => {
   const {sources, reservationOptions, remove, cpu, disk} = fixture(t);
@@ -181,10 +265,10 @@ function children(pid) {
     .trim().split(' ').filter(Boolean).map(Number);
 }
 
-function triggerStopCase(stop, child, cpu, write, remove) {
+function triggerStopCase(stop, child, cpu, writeSensor, remove) {
   if (stop === 'interrupted') process.kill(-child.pid, 'SIGTERM');
   else if (stop === 'lost') remove(cpu);
-  else write(cpu, stop === 'hold-timeout' ? '75000' : '88000');
+  else writeSensor(cpu, stop === 'hold-timeout' ? '75000' : '88000');
 }
 
 function assertStopCaseOutcome(stop, status, log) {
@@ -239,7 +323,7 @@ async function waitForReadyFile(child, ready, expectedSize, pollMs) {
 // here is the test's own unshare leader while still owned by ChildProcess.
 for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
   test('private worker closes the entire sleeping tree on ' + stop, async (t) => {
-    const {root, cpu, write, remove} = fixture(t);
+    const {root, cpu, writeSensor, remove} = fixture(t);
     const ready = path.join(root, 'ready');
     const sleeper = 'process.on("SIGTERM",()=>{});require("node:fs").appendFileSync(' +
       JSON.stringify(ready) + ',"x");setTimeout(()=>{},12000)';
@@ -257,7 +341,7 @@ for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
     const sleepers = children(parent);
     assert.equal(sleepers.length, 2);
     assert.ok(sleepers.every(live));
-    triggerStopCase(stop, child, cpu, write, remove);
+    triggerStopCase(stop, child, cpu, writeSensor, remove);
     const [status] = await result;
     assertStopCaseOutcome(stop, status, getLog());
     assert.ok([init, reaper, parent, ...sleepers].every((pid) => !live(pid)));
@@ -266,7 +350,7 @@ for (const stop of ['hold-timeout', 'critical', 'lost', 'interrupted']) {
 
 test('private worker pauses namespace descendants on 75C hold, respects 68C hysteresis, and resumes cleanly',
   async (t) => {
-    const {root, cpu, write} = fixture(t);
+    const {root, cpu, write, writeSensor} = fixture(t);
     const ready = path.join(root, 'ready');
     const proceed = path.join(root, 'proceed');
     const done = path.join(root, 'done');
@@ -287,20 +371,29 @@ test('private worker pauses namespace descendants on 75C hold, respects 68C hyst
     const [parent] = children(reaper);
     const sleepers = children(parent);
     assert.equal(sleepers.length, 2);
-    write(cpu, '75000');
+    const sampleStopped = () => [reaper, parent, ...sleepers]
+      .map((pid) => ({pid, state: procState(pid)}));
+    const formatStopDiagnostic = (label, sampled) => {
+      const states = sampled.map(({pid, state}) => `${pid}:${String(state)}`).join(',');
+      const childStatus = `exitCode=${String(child.exitCode)} signalCode=${String(child.signalCode)}`;
+      return `${label} (states=[${states}] child=[${childStatus}] log=${JSON.stringify(getLog())})`;
+    };
+    writeSensor(cpu, '75000');
     for (let i = 0; i < 100; i += 1) {
-      if ([reaper, parent, ...sleepers].every((pid) => procState(pid) === 'T')) break;
+      if (sampleStopped().every(({state}) => state === 'T')) break;
       await delay(15);
     }
-    assert.ok([reaper, parent, ...sleepers].every((pid) => procState(pid) === 'T'),
-      '75C hold must SIGSTOP subreaper, parent and detached descendants: ' + getLog());
+    const sampled75 = sampleStopped();
+    assert.ok(sampled75.every(({state}) => state === 'T'),
+      formatStopDiagnostic('75C hold must SIGSTOP subreaper, parent and detached descendants', sampled75));
     assert.match(getLog(), /thermal: watchdog hold - CPU package 75C >= 75C \(pausing until <= 68C\)/u);
-    write(cpu, '70000');
+    writeSensor(cpu, '70000');
     await delay(80);
-    assert.ok([reaper, parent, ...sleepers].every((pid) => procState(pid) === 'T'),
-      '70C stays paused above the 68C hysteresis resume threshold');
+    const sampled70 = sampleStopped();
+    assert.ok(sampled70.every(({state}) => state === 'T'),
+      formatStopDiagnostic('70C stays paused above the 68C hysteresis resume threshold', sampled70));
     write('proceed', 'go');
-    write(cpu, '68000');
+    writeSensor(cpu, '68000');
     const [status] = await result;
     assert.equal(status, 0, getLog());
     assert.match(getLog(), /thermal: watchdog cooled - resuming/u);
@@ -309,16 +402,16 @@ test('private worker pauses namespace descendants on 75C hold, respects 68C hyst
 
 test('private worker waits out an initial 75C hold before spawning child, then launches once cooled',
   async (t) => {
-    const {root, cpu, write} = fixture(t);
+    const {root, cpu, writeSensor} = fixture(t);
     const started = path.join(root, 'started');
-    write(cpu, '76000');
+    writeSensor(cpu, '76000');
     const runner = 'require("node:fs").writeFileSync(' + JSON.stringify(started) + ',"yes");';
     const command = buildSuperviseCommand(runner, root, 'intervalMs:25,maxHoldMs:5000');
     const {result, getLog} = spawnPrivateWorker(t, root, command, 5000);
     for (let i = 0; i < 100 && !getLog().includes('watchdog hold'); i += 1) await delay(15);
     assert.match(getLog(), /thermal: watchdog hold - CPU package 76C >= 75C/u);
     assert.equal(fs.existsSync(started), false, 'child must not spawn while hot');
-    write(cpu, '67000');
+    writeSensor(cpu, '67000');
     const [status] = await result;
     assert.equal(status, 0, getLog());
     assert.match(getLog(), /thermal: watchdog cooled - resuming/u);
@@ -327,7 +420,7 @@ test('private worker waits out an initial 75C hold before spawning child, then l
 
 test('explicit paced-unmeasurable mode admits sensorless WSL2 hosts while strict-native and critical heat still fail closed',
   async (t) => {
-    const {root, cpu, write, remove} = fixture(t);
+    const {root, cpu, writeSensor, remove} = fixture(t);
     remove(cpu);
     const ran = path.join(root, 'ran');
     const runner = 'require("node:fs").writeFileSync(' + JSON.stringify(ran) + ',"ok");';
@@ -356,7 +449,7 @@ test('explicit paced-unmeasurable mode admits sensorless WSL2 hosts while strict
 
     // If native sensors DO answer on a paced-unmeasurable host, critical heat still aborts.
     fs.unlinkSync(ran);
-    write(cpu, '88000');
+    writeSensor(cpu, '88000');
     const hotPaced = invoke({[WORKER_THERMAL_MODE_ENV]: WORKER_THERMAL_MODE.PACED_UNMEASURABLE});
     assert.equal(hotPaced.status, thermal.THERMAL_REFUSAL_EXIT, hotPaced.stderr);
     assert.match(hotPaced.stdout, /thermal: thermal-headroom-exhausted - CPU package 88C/u);
@@ -365,7 +458,7 @@ test('explicit paced-unmeasurable mode admits sensorless WSL2 hosts while strict
 
 test('between-claim worker admission cools out 75C hold to <=68C and still fails closed on timeout or strict unmeasurable',
   async (t) => {
-    const {sources, cpu, write, remove, reservationOptions} = fixture(t);
+    const {sources, cpu, writeSensor, remove, reservationOptions} = fixture(t);
     const lines = [];
     let polls = 0;
     const gate = dispatchGateFromEnv(WORKER, {
@@ -376,8 +469,8 @@ test('between-claim worker admission cools out 75C hold to <=68C and still fails
       workerMaxHoldMs: 5000,
       thermalSleep: async () => {
         polls += 1;
-        if (polls === 1) write(cpu, '70000');
-        else write(cpu, '68000');
+        if (polls === 1) writeSensor(cpu, '70000');
+        else writeSensor(cpu, '68000');
       },
     });
     const ran = [];
@@ -386,7 +479,7 @@ test('between-claim worker admission cools out 75C hold to <=68C and still fails
       dispatchGate: gate,
       runFile: async (file) => {
         ran.push(file);
-        if (file === 'a') write(cpu, '75000');
+        if (file === 'a') writeSensor(cpu, '75000');
         return {file, ok: true};
       },
     });
@@ -397,7 +490,7 @@ test('between-claim worker admission cools out 75C hold to <=68C and still fails
     assert.ok(lines.some((line) => line.includes('thermal: watchdog cooled - resuming')));
 
     // Bounded cooldown expiry fails closed with exit 75.
-    write(cpu, '76000');
+    writeSensor(cpu, '76000');
     let clock = 1000;
     const expiredGate = dispatchGateFromEnv(WORKER, {
       thermalSources: sources,
@@ -453,7 +546,7 @@ test('between-claim worker admission cools out 75C hold to <=68C and still fails
   });
 
 test('actual generated shell protects graph and runner before invoking their programs', (t) => {
-  const {root, cpu, write, remove} = fixture(t);
+  const {root, cpu, write, writeSensor, remove} = fixture(t);
   const script = placementScript([FILE]);
   const start = script.indexOf('if [ ! -r scripts/lab/placement-worker.js');
   const end = script.indexOf('  stale="', start);
@@ -481,13 +574,13 @@ test('actual generated shell protects graph and runner before invoking their pro
   write('scripts/run-classified-test-files.js', 'import fs from "node:fs";' +
     'console.log(fs.readFileSync(0,"utf8"),process.env.LAGRANGE_DISPATCH_GATE_THERMAL);' +
     'process.exitCode=7;');
-  write(cpu, '88000');
+  writeSensor(cpu, '88000');
   const hot = call(preparation);
   assert.equal(hot.status, thermal.THERMAL_REFUSAL_EXIT, hot.stderr);
   assert.match(hot.stdout.trim(), thermal.THERMAL_REFUSAL_LINE);
   assert.match(hot.stdout.trim(), /88C/u);
   assert.equal(fs.existsSync(path.join(root, 'prepared')), false);
-  write(cpu, '50000');
+  writeSensor(cpu, '50000');
   assert.equal(call(preparation).status, 0);
   assert.equal(fs.existsSync(path.join(root, 'prepared')), true);
   const red = call(launch);
@@ -609,7 +702,7 @@ test('each block controller needs its own stable native sensor association', (t)
 });
 
 test('each retry requires fresh admission before it moves the retained failure', async (t) => {
-  const {root, sources, cpu, write} = fixture(t);
+  const {root, sources, cpu, write, writeSensor} = fixture(t);
   const env = {...WORKER, [RETRY_FAILED_ONCE_ENV]: RETRY_FAILED_ONCE_ENABLED,
     LAGRANGE_DISPATCH_REFUSAL_FILE: path.join(root, 'refusal')};
   const lines = [];
@@ -624,7 +717,7 @@ test('each retry requires fresh admission before it moves the retained failure',
   const status = await retryFailedOnce({failed: 2, results: [first, second]}, {dispatchGate}, {
     env, write: (line) => lines.push(line), runFile: async (file) => {
       called.push(file);
-      write(cpu, '88000');
+      writeSensor(cpu, '88000');
       return {file, ok: true};
     },
   });
@@ -659,7 +752,7 @@ test('two workers awaiting native admission cannot claim past the last file', as
 });
 
 test('a hot claim invalidates active siblings before they can report a result', async (t) => {
-  const {sources, cpu, write} = fixture(t);
+  const {sources, cpu, writeSensor} = fixture(t);
   const gate = dispatchGateFromEnv(WORKER, {thermalSources: sources, write() {}});
   const settled = [];
   const started = [];
@@ -669,7 +762,7 @@ test('a hot claim invalidates active siblings before they can report a result', 
       started.push(file);
       if (file === 'a') {
         await delay(5);
-        write(cpu, '88000');
+        writeSensor(cpu, '88000');
       } else await delay(70);
       return {file, ok: true};
     },
@@ -699,7 +792,14 @@ test('a hot claim stops the namespace without waiting for a watchdog tick', asyn
     await runContinuousQueue(['a','b','c'],{jobs:2,dispatchGate,runFile:async file=>{
       if(file==='a'){
         while(!fs.existsSync(${at('release')})) await delay(10);
-        fs.writeFileSync(${at('class/thermal/thermal_zone0/temp')},'88000');
+        const tmp=${at('class/thermal/thermal_zone0/.sensor-update-lane.tmp')};
+        try {
+          fs.writeFileSync(tmp,'88000');
+          fs.renameSync(tmp,${at('class/thermal/thermal_zone0/temp')});
+        } catch (error) {
+          fs.rmSync(tmp,{force:true});
+          throw error;
+        }
         return {file,ok:true};
       }
       spawn(process.execPath,['-e',${JSON.stringify(
