@@ -1,9 +1,6 @@
-import {SYSTEM_TABLE_NAME} from
-  '../bootstrap/system-table-schemas-constants.js';
 import {
   DEPLOYMENT_BINDING_SCHEMA_VERSION_V3,
   DEPLOYMENT_BINDING_SOURCE_KIND,
-  projectBinding,
 } from '../control-plane/owners/deployment-binding-contract.js';
 import {
   filterExcludedReplicaActuals,
@@ -11,6 +8,9 @@ import {
   findActiveReadyBindingCandidate,
   selectReplicaActual,
 } from './binding-route-actuals.js';
+import {
+  BindingRouteProjectionCache,
+} from './binding-route-projection-cache.js';
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
@@ -182,6 +182,7 @@ class CallBindingRouteResolver {
       typeof options.systemTableCacheProvider === 'function' ?
         options.systemTableCacheProvider :
         () => options.systemTableCache || null;
+    this._projectionCache = new BindingRouteProjectionCache();
   }
 
   getSystemTableCache() {
@@ -205,31 +206,27 @@ class CallBindingRouteResolver {
   }
 
   _findMatchingBindings(cache, request) {
-    const rows =
-      cache.getAll(SYSTEM_TABLE_NAME.SERVICE_BINDINGS) || [];
-    const matches = [];
     const tenantId = request.securityContext?.tenantId ?? request.tenantId;
-    for (const row of rows) {
-      if (
-        row?.tenant_id !== tenantId ||
-        row?.source_kind !== DEPLOYMENT_BINDING_SOURCE_KIND.CALL
-      ) {
-        continue;
-      }
-      try {
-        const binding = projectBinding(row);
-        if (binding.declaration.source.name === request.name) {
-          matches.push(binding);
-        }
-      } catch (cause) {
-        throw createCallRoutingFailure(
-          CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
-          ROUTE_RESOLVER_ERROR.CORRUPT_BINDING,
-          {
-            cause,
-            classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
-          },
-        );
+    const {bindings, corrupt, corruptCause} =
+      this._projectionCache.lookupTenantBindings(
+        cache,
+        DEPLOYMENT_BINDING_SOURCE_KIND.CALL,
+        tenantId,
+      );
+    if (corrupt) {
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+        ROUTE_RESOLVER_ERROR.CORRUPT_BINDING,
+        {
+          cause: corruptCause,
+          classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+        },
+      );
+    }
+    const matches = [];
+    for (const binding of bindings) {
+      if (binding.declaration.source.name === request.name) {
+        matches.push(binding);
       }
     }
     return matches;
@@ -258,6 +255,7 @@ class CallBindingRouteResolver {
       candidates,
       cache,
       DEPLOYMENT_BINDING_SOURCE_KIND.CALL,
+      this._projectionCache,
     );
     if (!active.found) {
       if (candidates.length > 0 &&
