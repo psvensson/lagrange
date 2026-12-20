@@ -51,4 +51,4 @@ documentClass: generated
 - [topology-convergence-publication-normalizers.js](topology-convergence-publication-normalizers.js) - No leading comment; first export: isClosedPublicationOwnerAckState. (importers: one)
 - [topology-convergence-readiness-normalizers.js](topology-convergence-readiness-normalizers.js) - No leading comment; first export: resolveReadinessSupportPath. (importers: one)
 - [topology-convergence-replay.js](topology-convergence-replay.js) - No leading comment; first export: buildTopologyConvergenceReplayFixture. (importers: few)
-- [transaction-telemetry-collection.js](transaction-telemetry-collection.js) - The transaction-path telemetry contract (quest transaction-path-telemetry-export): its vocabulary, the one catalogue... (importers: many)
+- [transaction-telemetry-collection.js](transaction-telemetry-collection.js) - The transaction-path telemetry contract (quest transaction-path-telemetry-export): its vocabulary, the one catalogue... (importers: hub)

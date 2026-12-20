@@ -53,6 +53,10 @@ import {createRequestCellCallBridge} from
   '../../src/service/request-cell-call-bridge.js';
 import {createCommittedServeEligibilityOwner} from
   '../control-plane/serve-eligibility-test-support.js';
+import {
+  countParentHeld,
+  waitFor,
+} from '../runtime/wasi-component-cell-slot-pool-admission-fixture.js';
 
 const CANONICAL_WIT_DIRECTORY = new URL('../../wit', import.meta.url);
 const WORLD_V2 = 'service-cell-v2';
@@ -118,6 +122,7 @@ const DEFAULT_NESTED_BUDGET = 8;
 const DEFAULT_BATCH_ROW_BOUND = 256;
 const DEFAULT_BATCH_BYTE_BOUND = 1_048_576;
 const SHORT_IDLE_TTL_MS = 40;
+const POOL_SCALE_DOWN_TIMEOUT_MS = 5_000;
 
 const GUEST_SOURCE = `
 import {callBounded, emit} from 'lagrange:cell/call-context';
@@ -1080,6 +1085,227 @@ async function assertHealthyLeafControl(harness, accountId = 101) {
   return parsed;
 }
 
+function captureExpectedSlotPools(cellRuntime, serviceIds) {
+  const expectedPools = new Map();
+  for (const svcId of serviceIds) {
+    const pool = cellRuntime.cells.get(svcId);
+    assert.ok(pool?.isSlotPool === true, `expected slot pool for ${svcId}`);
+    expectedPools.set(svcId, Object.freeze({
+      generation: pool.generation,
+      minWarmSlots: pool.minWarmSlots,
+      serviceGeneration: pool.serviceGeneration,
+    }));
+  }
+  return expectedPools;
+}
+
+function trackStartingSlotFailures(svcId, pool, trackedStarts, startupFailures) {
+  if (!pool?.startingSlots) return;
+  for (const slot of pool.startingSlots) {
+    if (!slot?.readyPromise || trackedStarts.has(slot)) continue;
+    trackedStarts.add(slot);
+    void Promise.resolve(slot.readyPromise).then(
+      () => {},
+      (error) => {
+        startupFailures.push({
+          error: error?.message || String(error),
+          generation: slot.generation ?? null,
+          svcId,
+        });
+      },
+    );
+  }
+}
+
+function summarizePoolSlotCounts(pool) {
+  const slots = pool.slots;
+  let busySlots = 0;
+  let waitingOnHostCallSlots = 0;
+  let unreadySlots = 0;
+  let terminatedSlots = 0;
+  let armedIdleTimers = 0;
+  for (const slot of slots) {
+    if (slot.busy === true) busySlots += 1;
+    if (slot.waitingOnHostCall === true) waitingOnHostCallSlots += 1;
+    if (slot.ready !== true) unreadySlots += 1;
+    if (slot.terminated === true) terminatedSlots += 1;
+    if (slot.idleTimer != null) armedIdleTimers += 1;
+  }
+  return {
+    armedIdleTimers,
+    busySlots,
+    parentHeldSlots: countParentHeld(pool),
+    slots: slots.length,
+    startingSlots: pool.startingSlots?.size ?? 0,
+    terminatedSlots,
+    unreadySlots,
+    waiters: Array.isArray(pool.waiters) ? pool.waiters.length : 0,
+    waitingOnHostCallSlots,
+  };
+}
+
+function collectPoolFatalReasons(svcId, pool, expected, counts, sameGeneration) {
+  const reasons = [];
+  if (!pool || pool.isSlotPool !== true) {
+    reasons.push(`${svcId}:pool-missing`);
+    return reasons;
+  }
+  if (pool.stopped === true) reasons.push(`${svcId}:pool-stopped`);
+  if (pool.draining === true) reasons.push(`${svcId}:pool-draining`);
+  if (!sameGeneration) reasons.push(`${svcId}:pool-generation-changed`);
+  if (counts.slots < expected.minWarmSlots && counts.startingSlots === 0) {
+    reasons.push(`${svcId}:below-min-warm-slots(${counts.slots}<${expected.minWarmSlots})`);
+  }
+  return reasons;
+}
+
+function isPoolSettledAtMinimum(pool, expected, counts, sameGeneration) {
+  return sameGeneration &&
+    pool.stopped !== true &&
+    pool.draining !== true &&
+    counts.startingSlots === 0 &&
+    counts.waiters === 0 &&
+    counts.busySlots === 0 &&
+    counts.parentHeldSlots === 0 &&
+    counts.waitingOnHostCallSlots === 0 &&
+    counts.unreadySlots === 0 &&
+    counts.terminatedSlots === 0 &&
+    counts.armedIdleTimers === 0 &&
+    counts.slots === expected.minWarmSlots;
+}
+
+function inspectSinglePoolScaleDown(
+  svcId,
+  expected,
+  cellRuntime,
+  trackedStarts,
+  startupFailures,
+) {
+  const pool = cellRuntime.cells.get(svcId);
+  if (!pool || pool.isSlotPool !== true) {
+    return {
+      fatalReasons: [`${svcId}:pool-missing`],
+      settled: false,
+      snapshot: {expected, present: false, svcId},
+    };
+  }
+  trackStartingSlotFailures(svcId, pool, trackedStarts, startupFailures);
+  const counts = summarizePoolSlotCounts(pool);
+  const currentServiceGeneration = cellRuntime.isCurrentServiceGeneration(
+    svcId,
+    expected.serviceGeneration,
+  );
+  const sameGeneration = pool.serviceGeneration === expected.serviceGeneration &&
+    pool.generation === expected.generation &&
+    currentServiceGeneration;
+  const fatalReasons = collectPoolFatalReasons(
+    svcId, pool, expected, counts, sameGeneration,
+  );
+  const settled = isPoolSettledAtMinimum(pool, expected, counts, sameGeneration);
+  return {
+    fatalReasons,
+    settled,
+    snapshot: {
+      ...counts,
+      currentServiceGeneration,
+      draining: pool.draining === true,
+      expectedGeneration: expected.generation,
+      expectedMinWarmSlots: expected.minWarmSlots,
+      expectedServiceGeneration: expected.serviceGeneration,
+      generation: pool.generation,
+      present: true,
+      serviceGeneration: pool.serviceGeneration,
+      settled,
+      stopped: pool.stopped === true,
+      svcId,
+    },
+  };
+}
+
+function inspectPoolScaleDownState(
+  cellRuntime,
+  expectedPools,
+  trackedStarts,
+  startupFailures,
+) {
+  const pools = [];
+  const fatalReasons = [];
+  let allPoolsSettled = true;
+  for (const [svcId, expected] of expectedPools.entries()) {
+    const result = inspectSinglePoolScaleDown(
+      svcId, expected, cellRuntime, trackedStarts, startupFailures,
+    );
+    pools.push(result.snapshot);
+    fatalReasons.push(...result.fatalReasons);
+    if (!result.settled) allPoolsSettled = false;
+  }
+  for (const failure of startupFailures) {
+    fatalReasons.push(`${failure.svcId}:scale-up-start-failed(${failure.error})`);
+  }
+  const pressure = cellRuntime.getRuntimePressureTelemetry();
+  const pressureSettled = pressure.busyCellCount === 0 &&
+    pressure.activeEmitBufferBytes === 0 &&
+    pressure.activeEmitBufferCount === 0;
+  return {
+    allSettled: allPoolsSettled && pressureSettled && fatalReasons.length === 0,
+    fatalReasons,
+    pools,
+    pressure,
+    startupFailures: [...startupFailures],
+  };
+}
+
+function formatPoolScaleDownFailure(headline, report, elapsedMs, timeoutMs) {
+  return `${headline} (elapsedMs=${elapsedMs}, timeoutMs=${timeoutMs}): ${JSON.stringify(report)}`;
+}
+
+async function waitForSlotPoolsToScaleDownToMinimum(
+  cellRuntime,
+  expectedPools,
+  options = {},
+) {
+  const timeoutMs = options.timeoutMs ?? POOL_SCALE_DOWN_TIMEOUT_MS;
+  const startedAtMs = Date.now();
+  const trackedStarts = new WeakSet();
+  const startupFailures = [];
+  const waitLabel = 'scenario-b-slot-pools-scale-down-to-minimum';
+  let lastReport = null;
+
+  const evaluate = () => {
+    lastReport = inspectPoolScaleDownState(
+      cellRuntime,
+      expectedPools,
+      trackedStarts,
+      startupFailures,
+    );
+    if (lastReport.fatalReasons.length > 0) {
+      assert.fail(formatPoolScaleDownFailure(
+        'slot pool invariant violated while waiting for idle scale-down',
+        lastReport,
+        Date.now() - startedAtMs,
+        timeoutMs,
+      ));
+    }
+    return lastReport.allSettled;
+  };
+
+  try {
+    await waitFor(evaluate, waitLabel, timeoutMs);
+  } catch (error) {
+    if (error?.message === `Timed out waiting for: ${waitLabel}`) {
+      if (evaluate()) return lastReport;
+      assert.fail(formatPoolScaleDownFailure(
+        'timed out waiting for slot pools to scale back down to minWarmSlots',
+        lastReport,
+        Date.now() - startedAtMs,
+        timeoutMs,
+      ));
+    }
+    throw error;
+  }
+  return lastReport;
+}
+
 export {
   ALL_NODES,
   BINDING_ACCOUNT,
@@ -1092,6 +1318,8 @@ export {
   SECURITY_CONTEXT,
   SHORT_IDLE_TTL_MS,
   assertHealthyLeafControl,
+  captureExpectedSlotPools,
   createScenarioBClusterHarness,
   getCompiledScenarioBGuestBytes,
+  waitForSlotPoolsToScaleDownToMinimum,
 };
