@@ -54,13 +54,13 @@ const REBALANCER_NODE_EVENT_METHODS = {
   /**
    * Reconcile callback for the rebalance check queue.
    * Cancels any pending scheduled check and runs checkRebalance.
-   * @param {Array<string>} _reasons - Accumulated reason codes.
+   * @param {Array<string>} reasons - Accumulated reason codes.
    * @private
    */
-  async reconcileRebalanceCheck(_reasons) {
+  async reconcileRebalanceCheck(reasons) {
     this.cancelScheduledCheck();
     this.cancelStabilizationTimer();
-    await this.checkRebalance();
+    await this.checkRebalance({reasons});
   },
 
   /**
