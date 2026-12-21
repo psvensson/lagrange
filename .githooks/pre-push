@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Push gate, fast-fail ordered: cheap static checks first (unused-code ~7s,
 # cached lint of the pushed range (whole repo only without a range),
-# duplication + file-size ~40s, circular-deps ~10s, unused-exports ~60s),
+# file-size and benchmark guards ~40s, circular-deps ~10s, unused-exports ~60s),
 # then - only once everything static is green - the test stage
 # (test:gate:postpush): the focused contracts, the post-push static audits,
 # the model contracts, the import-graph refresh, the golden-capability guard
@@ -12,16 +12,19 @@
 # the whole corpus because of what it touches: scripts/checks/push-gate-change-proof.js
 # prints its decision. Until 2026-09-12 the last stage was the
 # whole corpus on every push; identical bytes were re-proved for 17 minutes
-# a push. The rest of the corpus now runs AFTER the push, gating nothing,
-# locally: the publisher proves what the cone did not, for the pushed commit
-# (scripts/publish-head.js, the local corpus), and a release proves its exact
-# commit locally too (RELEASE.md). LAGRANGE_PUSH_FULL_CORPUS=1 asks for the
-# whole corpus here.
-# This hook is the only per-push run of the static checks: the remote
-# per-push CI gate deliberately skips them and only the on-demand full-gate
-# workflow (workflow_dispatch; there is no scheduled full gate) re-runs them
-# remotely, so drift must be caught BEFORE it lands on the remote (core.md
-# Must-Not #20).
+# a push. Normal `npm run publish` does not auto-spawn a detached
+# remainder-corpus run: broad runs are explicit (Tier 2 nightly runs,
+# `npm run publish -- --post-merge <sha>`, `LAGRANGE_PUSH_FULL_CORPUS=1`, or
+# manual `full-corpus-canary.yml` / `full-gate.yml`), and a release proves its
+# exact commit locally (RELEASE.md).
+# Remote CI's `gate` job runs fast static checks (`npm run check:daily`) plus
+# three structural regression ratchets (`test:complexity`,
+# `test:unused:ratchet`, `audit:file-size`), while the separate advisory
+# `analysis` job on main pushes runs `test:static:from-reports`; this hook
+# runs the full pre-push static gauntlet (unused-files, pushed-range lint,
+# file-size and benchmark guards, circular-deps, unused-exports, plus
+# `test:static:postpush` and `model:contracts` inside `test:gate:postpush`)
+# before anything lands on the remote (core.md Must-Not #20).
 # proof-authority-integrity (2026-09-14): the gate proves the PUSHED SHA and
 # nothing else. Unless this hook already runs inside an exact checkout (the
 # publisher's worktree, or the checkout this hook makes for itself below),
@@ -404,9 +407,11 @@ node scripts/check-unused-exports.js
 # minutes of test time. The change proof is the selection CI runs after the
 # push, fed the same base established before the content stages above.
 # Thermal staging: back-to-back gate runs must not start the heavy
-# corpus on an already-hot machine (session thermal policy: hold at
-# CPU >=75C / NVMe Sensor 2 >=78C). Waits up to 10 minutes, then
-# aborts; fail-open where lm-sensors is absent (CI runners).
+# corpus on an already-hot machine (default thermal policy: CPU
+# hold/resume/abort 75/68/85C, NVMe Composite 65/57/72C, NVMe aux 76/71/82C;
+# verified i5-13600KF publisher callers use desktop limits). Waits up to 10
+# minutes, then aborts; non-workers without sensors report unmeasurable
+# (CI and WSL2).
 # Short stages are done; before paying for the long corpus, prove none of
 # them mutated tracked content - inside the publisher's exact-HEAD worktree
 # a mutation is a hard failure NOW, not after 30 more minutes (operator

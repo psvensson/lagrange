@@ -5,11 +5,13 @@
 # window, ready-lease waits, critical spread, schema admission) and appends
 # one record to the formation trend. The report and trend are uploaded as
 # artifacts and the trend record is pushed to the branch `data/formation-health`
-# (never to main: main requires status checks that a workflow token push cannot
-# satisfy); `npm run health:formation -- --summary --fetch` renders it.
+# (never to main: keeping operational telemetry off source history ensures
+# workflow-token updates never mutate main, even though main currently has no
+# active branch-protection required-check rule);
+# `npm run health:formation -- --summary --fetch` renders it.
 # Runnable on demand only: the nightly schedule was retired on 2026-12-05 (owner
 # ruling 13) after it failed persistently; RELEASE.md states the coverage gap.
-# The GCP runner VM is woken keylessly exactly as release.yml does; the demo
+# The GCP runner VM is woken keylessly the same way full-gate.yml does; the demo
 # provisions its five hosts through the harness's GCP provider with the
 # runner's own credentials.
 name: formation-health
@@ -72,8 +74,8 @@ jobs:
 
       # The trend record's one home. The branch is seeded once by the owner;
       # a missing branch fails this step loudly (no create-if-missing path).
-      # The checkout keeps the workflow token for the record push below; a
-      # token push starts no other workflow, so a nightly record costs no run.
+      # The checkout keeps the workflow token for the record update below; a
+      # token update starts no other workflow, so recording a run costs no extra run.
       - name: Checkout the trend data branch
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -129,9 +131,10 @@ jobs:
         run: npm run health:formation -- --gcp --trend trend-data/trend.ndjson
 
       # trend.ndjson on the branch data/formation-health is committed
-      # evidence, one record per scheduled run, so the release notes and the
-      # consolidation budget read the same file. Only a measuring verdict
-      # appends a record; a red measurement is committed like a green one.
+      # evidence, one record per manual run (the nightly schedule is retired), so
+      # the release notes and the consolidation budget read the same file. Only a
+      # measuring verdict appends a record; a red measurement is committed like a
+      # green one.
       - name: Commit the trend record to the data branch
         if: always()
         working-directory: trend-data

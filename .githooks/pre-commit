@@ -3,8 +3,10 @@
 # would otherwise discover one 15-minute cycle at a time (2026-08-04
 # retrospective: nine push-gate failures, six of them commit-time
 # catchable). Selects STAGED paths for per-file checks; generated inventories
-# are generated from the candidate. Whole-corpus ratchets (duplication, aggregate
-# file-size, cycles, unused-exports) remain push-time concerns.
+# are generated from the candidate. Whole-corpus ratchets (aggregate file-size,
+# cycles, unused-exports at push time; complexity, unused-exports, and
+# file-size in CI; duplication when required by package/full-gate changes)
+# remain push- and CI-time concerns.
 #
 # Regenerate the exact import-graph seal, test census and source-owner indexes
 # when staged work touches their inputs. Comprehensive debt reports are measured
@@ -171,7 +173,8 @@ fi
 if [ "${#CODE_JS_FILES[@]}" -gt 0 ]; then
   # Report-only: scoped mode lists violations in the staged files (exit 0
   # even for pre-existing ones, so an edit to an already-over-threshold
-  # file is not blocked); the aggregate ratchet still gates at push time.
+  # file is not blocked); the aggregate complexity ratchet still gates in CI
+  # (`test:complexity`) and static audits.
   node scripts/check-complexity.js --scoped "${CODE_JS_FILES[@]}" || true
 fi
 if [ "${#DOC_FILES[@]}" -gt 0 ]; then

@@ -1,15 +1,15 @@
 # The whole behavioural corpus on a GitHub-hosted runner - by hand only.
 #
 # The owner's rule (2026-09-18): the corpus is never run on a hosted runner
-# while a local alternative exists, releases included. A push proves its
-# change cone plus the safety spine in the local gate (lean-push-gate,
-# 2026-09-12); the publisher then proves the rest of the corpus for that
-# commit locally, detached, placed across the lab machines, and records the
-# whole-corpus receipt when it is green (scripts/publish-head.js, the local
-# corpus). A red local corpus is reported by the next publish. This workflow
-# therefore has no automatic trigger any more: dispatch it by hand only when
-# no lab machine and no controller can run the corpus. A hand dispatch always
-# re-proves (--force), receipt or not.
+# while a local alternative exists, releases included. A daytime publish proves
+# its Tier 1 daily change proof in the local gate and does not auto-spawn a
+# detached remainder-corpus run: broad corpus runs are explicit (Tier 2 nightly
+# runs, `npm run publish -- --post-merge <sha>`, `LAGRANGE_PUSH_FULL_CORPUS=1`,
+# or manual dispatch of this workflow / `full-gate.yml`). A prior red local
+# corpus record is still reported on the next publish. This workflow therefore
+# has no automatic trigger: dispatch it by hand only when no lab machine and no
+# controller can run the corpus. A hand dispatch always re-proves (--force),
+# receipt or not.
 name: full-corpus-canary
 run-name: "full-corpus: ${{ github.event.head_commit.message || github.ref_name }}"
 
@@ -105,7 +105,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          # The sha the gate proved, not the branch tip at event time.
+          # The dispatched sha (or triggering workflow_run head_sha if present).
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
