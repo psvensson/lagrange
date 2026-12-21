@@ -1090,7 +1090,8 @@ test('partial-clone missing-object reads stay strictly offline with zero lazy pr
     assert.equal(treeChanges.reason, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE);
     assert.equal(fs.existsSync(spyLog), false);
 
-    // 4. Proof ref pointing directly to a missing promisor blob fails closed with 0 fetches.
+    // 4. Proof ref pointing directly to a missing promisor blob fails closed with 0 fetches
+    // and diagnoses the unreadable object explicitly without aborting the whole ref scan.
     const missingRefPath = path.join(
       partialBlob, '.git', 'refs', 'lagrange-proofs', PROOF.CORPUS_FULL, sha2,
     );
@@ -1101,6 +1102,14 @@ test('partial-clone missing-object reads stay strictly offline with zero lazy pr
     });
     assert.equal(missingObjRes.lastCleanProofSha, null);
     assert.equal(missingObjRes.lastQualifiedProofSha, null);
+    assert.equal(missingObjRes.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(missingObjRes.invalidProofs.length, 2);
+    assert.ok(
+      missingObjRes.invalidProofs.some(
+        (entry) => entry.sha === sha2 && /unreadable in local git store/u.test(entry.detail),
+      ),
+      'missing promisor object ref must be diagnosed individually without aborting ref scan',
+    );
     assert.equal(fs.existsSync(spyLog), false);
 
     // 5. Positive control: omitting GIT_NO_LAZY_FETCH/GIT_ALLOW_PROTOCOL WOULD invoke the spy!

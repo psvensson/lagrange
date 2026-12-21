@@ -56,7 +56,7 @@ const ALLOWED_OFFLINE_GIT_CMDS = Object.freeze(new Set([
 const CAT_FILE_FLAG = Object.freeze({TYPE: '-t', PRETTY: '-p'});
 const GIT_ARGS = Object.freeze({
   LIST_PROOFS: Object.freeze([
-    GIT_CMD.FOR_EACH_REF, '--format=%(refname)%09%(objectname)%09%(objecttype)', PROOF_REF_PREFIX,
+    GIT_CMD.FOR_EACH_REF, '--format=%(refname)%09%(objectname)', PROOF_REF_PREFIX,
   ]),
   LOOKUP_FORMAT: '--format=%(objectname)%09%(refname)',
   REV_PARSE_HEAD: Object.freeze([GIT_CMD.REV_PARSE, 'HEAD']),
