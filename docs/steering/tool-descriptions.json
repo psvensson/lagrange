@@ -35,5 +35,6 @@
   "test-output": "(category) test-harness artifact lifecycle tools.",
   "test-output:prune": "Delete old test-harness artifacts (reports, playbacks, run dirs); keeps pinned names, today's items, and the most recent few per category.",
   "test-output:prune:dry": "Preview what test-output:prune would delete without removing anything.",
+  "test:plan:json": "Emit the effective Tier 1 daily push-gate proof plan as JSON without running tests (pass -- --base <sha> or LAGRANGE_CHECK_BASE).",
   "test:topology-failure-gates": "Run the topology failure gates."
 }

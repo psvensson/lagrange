@@ -13,8 +13,8 @@ const COMMAND_GROUPS = Object.freeze([
         description: 'Run the safety spine and tests selected from working-tree changes.',
       }),
       Object.freeze({
-        command: 'LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --plan-summary',
-        description: 'Preview the effective gate, route and selection attribution on a clean committed candidate with base set to fetched main. Use --plan-json for automation.',
+        command: 'npm run test:plan',
+        description: 'Preview effective daily gate, route and selection attribution (no tests; pass -- --base <sha> or LAGRANGE_CHECK_BASE; use npm run test:plan:json for JSON).',
       }),
       Object.freeze({
         command: 'npm run publish',

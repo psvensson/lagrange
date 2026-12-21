@@ -285,6 +285,8 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:pgwire` — `node scripts/run-classified-test-files.js $(cat test/shards/pgwire-unit.txt test/shards/pgwire-integration.txt)`
 - `test:pgwire:integration` — `node scripts/run-classified-test-files.js $(cat test/shards/pgwire-integration.txt)`
 - `test:pgwire:unit` — `node scripts/run-classified-test-files.js $(cat test/shards/pgwire-unit.txt)`
+- `test:plan` — Preview effective daily gate, route and selection attribution (no tests; pass -- --base <sha> or LAGRANGE_CHECK_BASE; use npm run test:plan:json for JSON).
+- `test:plan:json` — Emit the effective Tier 1 daily push-gate proof plan as JSON without running tests (pass -- --base <sha> or LAGRANGE_CHECK_BASE).
 - `test:project-hardening` — `node scripts/run-project-hardening-acceptance.js`
 - `test:quality` — `npm run test:static && npm run test:mutation`
 - `test:quest-proof` — `node scripts/run-quest-proof.js`
@@ -317,4 +319,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-215 scripts indexed; 44 have a curated description, 171 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+217 scripts indexed; 46 have a curated description, 171 fall back to their raw command. Improve coverage in the two sources named in the header comment.
