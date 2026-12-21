@@ -473,20 +473,68 @@ test('CP5 pre-tag status reads npm name in one query and never infers identity f
     }
   }
 
-  // Malformed non-object JSON payloads fail closed in queryNpmPublishedMetadata & preflight.
-  for (const badJson of ['null', '[]', '"lagrange-server"', '123']) {
+  // Malformed non-object JSON and non-string-list versions payloads fail closed in preflight.
+  const badPayloads = [
+    ['json-null', 'null'],
+    ['json-array', '[]'],
+    ['json-string', '"lagrange-server"'],
+    ['json-number', '123'],
+    ['versions-empty-object', JSON.stringify({
+      'name': 'lagrange-server', 'versions': {}, 'dist-tags': {},
+    })],
+    ['versions-object-map-with-candidate', JSON.stringify({
+      'name': 'lagrange-server', 'versions': {'0.1.0': {}, [VERSION]: {}},
+      'dist-tags': {latest: '0.1.0'},
+    })],
+    ['versions-null', JSON.stringify({
+      'name': 'lagrange-server', 'versions': null, 'dist-tags': {latest: '0.1.0'},
+    })],
+    ['versions-false', JSON.stringify({
+      'name': 'lagrange-server', 'versions': false, 'dist-tags': {latest: '0.1.0'},
+    })],
+    ['versions-empty-string', JSON.stringify({
+      'name': 'lagrange-server', 'versions': '', 'dist-tags': {latest: '0.1.0'},
+    })],
+    ['versions-array-with-null', JSON.stringify({
+      'name': 'lagrange-server', 'versions': [null], 'dist-tags': {latest: '0.1.0'},
+    })],
+    ['versions-array-with-empty-string', JSON.stringify({
+      'name': 'lagrange-server', 'versions': [''], 'dist-tags': {latest: '0.1.0'},
+    })],
+  ];
+  for (const [label, badJson] of badPayloads) {
     t.throws(
       () => queryNpmPublishedMetadata('lagrange-server', {runNpmView: () => badJson}),
       /malformed metadata payload/u,
+      `${label}: queryNpmPublishedMetadata throws`,
     );
     const badAvail = defaultNpmVersionChecker({
       packageName: 'lagrange-server', version: VERSION, runNpmView: () => badJson,
     });
-    t.equal(badAvail.outcome, NPM_AVAILABILITY.UNAVAILABLE);
+    t.equal(badAvail.outcome, NPM_AVAILABILITY.UNAVAILABLE, `${label}: outcome unavailable`);
     const evaluated = evaluateReleasePreflight(facts({npmAvailability: badAvail}));
-    t.equal(evaluated.ok, false);
-    t.equal(evaluated.commands.length, 0);
+    t.equal(evaluated.ok, false, `${label}: blocked`);
+    t.equal(evaluated.commands.length, 0, `${label}: zero commands`);
+    t.same(
+      failing(evaluated), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING],
+      `${label}: fails both availability and ordering`,
+    );
   }
+
+  // Raw npmAvailability without npmMeta never passes object-shaped versions as a valid versionsMap.
+  const rawObjectVersions = evaluateReleasePreflight(facts({
+    npmAvailability: {
+      outcome: NPM_AVAILABILITY.AVAILABLE,
+      packageName: 'lagrange-server',
+      observedName: 'lagrange-server',
+      version: VERSION,
+      versions: {},
+      distTags: {},
+    },
+  }));
+  t.equal(rawObjectVersions.ok, false);
+  t.equal(rawObjectVersions.commands.length, 0);
+  t.same(failing(rawObjectVersions), [CHECK.VERSION_ORDERING]);
 
   // Raw npmAvailability without observedName/npmMeta never infers identity from packageName.
   const withoutObserved = evaluateReleasePreflight(facts({

@@ -1204,6 +1204,13 @@ describe('CP5 items 1 & 2: npm version entries and Docker :latest digest validat
       assert.equal(directPublishes, 0, `${label}: direct reconcileNpmChannel zero writes`);
     }
 
+    // Malformed non-candidate version entry also makes observeNpmState and ordering agree.
+    const badNonCandEnv = createCp4RecordingEnv(fixture);
+    badNonCandEnv.state.npmMeta.versions['0.4.4'] = null;
+    const badNonCandObs = observeNpmState(cand, badNonCandEnv.state.npmMeta);
+    assert.equal(badNonCandObs.state, RECONCILE_STATE.CONFLICT);
+    assert.equal(badNonCandObs.code, ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN);
+
     // Positive controls: omitted candidate key, confirmed 404 (null), and matching resume.
     const omittedEnv = createCp4RecordingEnv(fixture);
     assert.equal(observeNpmState(cand, omittedEnv.state.npmMeta).state, RECONCILE_STATE.ABSENT);

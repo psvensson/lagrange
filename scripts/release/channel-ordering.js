@@ -595,10 +595,10 @@ function npmMetadataOwnedByCandidate(candidate, metadata) {
 }
 
 function observeNpmVersionEntry(candidate, metadata) {
-  if (!Object.hasOwn(metadata.versions, candidate.version)) {
-    return {state: CHANNEL_STATE.ABSENT};
-  } else if (!isPlainObject(metadata.versions[candidate.version])) {
+  if (!Object.values(metadata.versions).every(isPlainObject)) {
     return {state: CHANNEL_STATE.CONFLICT, code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN};
+  } else if (!Object.hasOwn(metadata.versions, candidate.version)) {
+    return {state: CHANNEL_STATE.ABSENT};
   } else {
     return observeNpmVersionMatch(metadata.versions[candidate.version], candidate, metadata);
   }

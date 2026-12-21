@@ -146,10 +146,14 @@ function defaultProofResolver({proofId, sha, remote, root}) {
   return resolveProof({proofId, sha, remote, cwd: root});
 }
 
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 function normalizeNpmViewVersions(rawVersions) {
-  if (Array.isArray(rawVersions)) return rawVersions.map(String);
-  if (typeof rawVersions === 'string') return [rawVersions];
-  return rawVersions;
+  if (isNonEmptyString(rawVersions)) return [rawVersions];
+  if (Array.isArray(rawVersions) && rawVersions.every(isNonEmptyString)) return [...rawVersions];
+  throw new Error(CFG.NPM_VIEW_MALFORMED);
 }
 
 function runNpmViewMetadata(packageName) {
@@ -177,8 +181,9 @@ function queryNpmPublishedMetadata(packageName, {runNpmView = runNpmViewMetadata
 }
 
 function buildNpmMetaFromFields(versions, distTags, observedName = undefined) {
-  const versionsMap = Array.isArray(versions) ?
-    Object.fromEntries(versions.map((ver) => [String(ver), {}])) : versions;
+  const validVersions = Array.isArray(versions) && versions.every(isNonEmptyString);
+  const versionsMap = validVersions ?
+    Object.fromEntries(versions.map((ver) => [ver, {}])) : null;
   return {
     ...(observedName !== undefined ? {name: observedName} : {}),
     versions: versionsMap,
@@ -187,17 +192,20 @@ function buildNpmMetaFromFields(versions, distTags, observedName = undefined) {
 }
 
 function buildNpmAvailabilityResult(packageName, version, res) {
-  const {name: observedName, versions, distTags} = res || {};
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error(CFG.NPM_VIEW_MALFORMED);
+  }
+  const {name: observedName, distTags} = res;
+  const versions = normalizeNpmViewVersions(res.versions);
   const npmMeta = buildNpmMetaFromFields(versions, distTags, observedName);
-  return Array.isArray(versions) && versions.includes(version) ?
+  return versions.includes(version) ?
     {
       outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, observedName, version,
       versions, distTags, npmMeta,
     } :
     {
       outcome: NPM_AVAILABILITY.AVAILABLE, packageName, observedName, version,
-      existingCount: Array.isArray(versions) ? versions.length : 0,
-      versions, distTags, npmMeta,
+      existingCount: versions.length, versions, distTags, npmMeta,
     };
 }
 
