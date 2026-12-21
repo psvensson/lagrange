@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
 import {after, before, test} from 'node:test';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
@@ -22,12 +21,16 @@ import {
   cloneMetricFixture,
   createSealedMetricBaseline,
   runMetricProducer,
+  runScriptAsync,
+  runWithConcurrency,
 } from './metric-report-fixture.js';
+
+const CHECKER_CONCURRENCY = 3;
 
 let suiteBaseline = null;
 
-before(() => {
-  suiteBaseline = createSealedMetricBaseline();
+before(async () => {
+  suiteBaseline = await createSealedMetricBaseline();
 });
 
 after(() => {
@@ -72,8 +75,8 @@ test('fresh graph cannot authorize metrics from previous source bytes', async (t
   for (const id of OWNER_DEBT_METRIC_IDS) {
     assert.ok(readCurrentMetricReport(root, id), `${id} producer seals the current measurement`);
   }
-  fs.writeFileSync(path.join(root, 'src/cycle-a.js'), 'import \'./cycle-b.js\';\n');
-  fs.writeFileSync(path.join(root, 'src/cycle-b.js'), 'import \'./cycle-a.js\';\n');
+  fs.writeFileSync(path.join(root, 'test/cycle-a.js'), 'import \'./cycle-b.js\';\n');
+  fs.writeFileSync(path.join(root, 'test/cycle-b.js'), 'import \'./cycle-a.js\';\n');
   await refreshImportGraphReport(root, listJavaScriptFiles(root));
   const ratchet = await collectLiveInputs(root);
   assert.equal(ratchet.cycles.cycleGroups.length, 1,
@@ -276,7 +279,15 @@ test('import-graph verification is read-only and rejects forged or malformed cac
     }
   });
 
-test('all 6 metric checkers refuse missing/stale/tampered reports in --from-report mode and enforce identical ratchets', (t) => {
+async function runProducerAsync(root, script, args = [], extraEnv = {}) {
+  const result = await runScriptAsync(root, `scripts/${script}`, args, extraEnv);
+  if (![0, 1].includes(result.status)) {
+    throw new Error(result.stderr || 'producer failed');
+  }
+  return result;
+}
+
+test('all 6 metric checkers refuse missing/stale/tampered reports in --from-report mode and enforce identical ratchets', async (t) => {
   const unsealedRoot = cloneMetricFixture(suiteBaseline.unsealedRoot, t);
   const checkers = [
     {script: 'check-complexity.js', ids: ['complexity'], mutate: 'test/subject.test.js'},
@@ -288,84 +299,103 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
   ];
 
   // 1. Producer-before-consumer: running --from-report before producer refuses (exit 1).
-  for (const {script} of checkers) {
-    const missing = runMetricProducer(unsealedRoot, script, [FROM_REPORT_FLAG]);
+  await runWithConcurrency(checkers, CHECKER_CONCURRENCY, async ({script}) => {
+    const missing = await runProducerAsync(unsealedRoot, script, [FROM_REPORT_FLAG]);
     assert.equal(missing.status, 1, `${script} --from-report must refuse when report is absent`);
     assert.match(`${missing.stdout}${missing.stderr}`, /Refusing --from-report/u);
-  }
+  });
 
   // 2. Sealed baseline (cold-generated in before()) plus root-bound cycles pass --from-report cleanly.
   const root = cloneMetricFixture(suiteBaseline.sealedRoot, t);
-  const producedCycles = runMetricProducer(root, 'check-circular-dependencies.js');
+  const producedCycles = await runProducerAsync(root, 'check-circular-dependencies.js');
   assert.equal(
     producedCycles.status, 0,
     `check-circular-dependencies.js producer passed: ${producedCycles.stdout}${producedCycles.stderr}`,
   );
-  for (const {script, ids} of checkers) {
+  for (const {ids} of checkers) {
     for (const id of ids) {
       assert.ok(readCurrentMetricReport(root, id), `${id} report sealed and bound to live tree`);
     }
-    const consumed = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
-    assert.equal(consumed.status, 0, `${script} --from-report passed: ${consumed.stdout}${consumed.stderr}`);
   }
+  await runWithConcurrency(checkers, CHECKER_CONCURRENCY, async ({script}) => {
+    const consumed = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
+    assert.equal(consumed.status, 0, `${script} --from-report passed: ${consumed.stdout}${consumed.stderr}`);
+  });
 
-  // 3. Tampered report payload fails closed (digest mismatch) on --from-report.
-  for (const {script, ids} of checkers) {
+  // 3. Tampered report payload fails closed (digest mismatch) on --from-report (disjoint report files).
+  await runWithConcurrency(checkers, CHECKER_CONCURRENCY, async ({script, ids}) => {
     const reportPath = path.join(root, METRIC_REPORTS[ids[0]].reportPath);
     const saved = fs.readFileSync(reportPath, 'utf8');
     const tampered = JSON.parse(saved);
     tampered.tampered = true;
     fs.writeFileSync(reportPath, JSON.stringify(tampered));
-    const refused = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
-    assert.equal(refused.status, 1, `${script} --from-report must refuse tampered report`);
-    fs.writeFileSync(reportPath, saved);
-  }
+    try {
+      const refused = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
+      assert.equal(refused.status, 1, `${script} --from-report must refuse tampered report`);
+    } finally {
+      fs.writeFileSync(reportPath, saved);
+    }
+  });
 
   // 4. Stale live source invalidates --from-report across all 6 checkers.
   fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 2;\n');
   fs.writeFileSync(path.join(root, 'test/subject.test.js'), 'export const changed = 1;\n');
-  for (const {script} of checkers) {
-    const stale = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+  await runWithConcurrency(checkers, CHECKER_CONCURRENCY, async ({script}) => {
+    const stale = await runProducerAsync(root, script, [FROM_REPORT_FLAG]);
     assert.equal(stale.status, 1, `${script} --from-report must refuse stale source digest`);
-  }
+  });
 
-  // 5. No weakened ratchet: a real red cycle fails in BOTH producer and --from-report consumer.
-  fs.writeFileSync(path.join(root, 'src/cycle-a.js'), 'import \'./cycle-b.js\';\nexport const a = 1;\n');
-  fs.writeFileSync(path.join(root, 'src/cycle-b.js'), 'import \'./cycle-a.js\';\nexport const b = 1;\n');
-  const redProducer = runMetricProducer(root, 'check-circular-dependencies.js');
-  assert.equal(redProducer.status, 1, 'real cycle fails producer');
-  assert.ok(readCurrentMetricReport(root, 'cycles'), 'red cycle still seals fresh bound report');
-  const redConsumer = runMetricProducer(root, 'check-circular-dependencies.js', [FROM_REPORT_FLAG]);
-  assert.equal(redConsumer.status, 1, 'real cycle fails --from-report consumer identically');
-
-  // 6. Knip entry/project roots outside src/scripts/test (examples/ and docs/benchmarks/cloud/)
-  // invalidate unusedExports report custody so --from-report cannot false-green on stale imports.
-  fs.mkdirSync(path.join(root, 'examples/demo'), {recursive: true});
-  fs.mkdirSync(path.join(root, 'docs/benchmarks/cloud'), {recursive: true});
-  fs.writeFileSync(path.join(root, 'src/index.js'), 'import {value} from \'./subject.js\';\nexport const main = value;\n');
-  fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 1;\nexport const exampleOnly = 2;\n');
-  fs.writeFileSync(path.join(root, 'examples/demo/app.js'), 'import {exampleOnly} from \'../../src/subject.js\';\nconsole.log(exampleOnly);\n');
-  fs.writeFileSync(path.join(root, 'docs/benchmarks/cloud/run-comparative-benchmarks.mjs'), 'export const ok = true;\n');
-  fs.writeFileSync(path.join(root, 'scripts/baselines/unused-exports-ratchet-baseline.json'), '[]\n');
-  const unusedOk = runMetricProducer(root, 'check-unused-exports.js');
-  assert.equal(unusedOk.status, 0, unusedOk.stdout + unusedOk.stderr);
-  assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 0);
-  // Drop the import in examples/demo/app.js -> introduces real unused export src/subject.js::exampleOnly.
-  fs.writeFileSync(path.join(root, 'examples/demo/app.js'), 'console.log(0);\n');
-  assert.equal(readCurrentMetricReport(root, 'unusedExports'), null,
-    'mutating examples/ invalidates unusedExports report digest');
-  assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 1,
-    '--from-report refuses stale unusedExports report after examples/ edit');
-  assert.equal(runMetricProducer(root, 'check-unused-exports.js').status, 1,
-    'live producer detects newly unused src/subject.js::exampleOnly');
-  // Restore examples/ import, re-seal, then mutate docs/benchmarks/cloud/.
-  fs.writeFileSync(path.join(root, 'examples/demo/app.js'), 'import {exampleOnly} from \'../../src/subject.js\';\nconsole.log(exampleOnly);\n');
-  assert.equal(runMetricProducer(root, 'check-unused-exports.js').status, 0);
-  fs.writeFileSync(path.join(root, 'docs/benchmarks/cloud/run-comparative-benchmarks.mjs'), 'export const ok = false;\n');
-  assert.equal(readCurrentMetricReport(root, 'unusedExports'), null,
-    'mutating docs/benchmarks/cloud/ invalidates unusedExports report digest');
-  assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 1,
-    '--from-report refuses stale unusedExports report after docs/benchmarks/cloud/ edit');
+  // 5 & 6 concurrently on disjoint roots: red cycle on root + knip entry roots on isolated clone.
+  const knipRoot = cloneMetricFixture(suiteBaseline.sealedRoot, t);
+  const runRedCycleCheck = async () => {
+    fs.writeFileSync(path.join(root, 'src/cycle-a.js'), 'import \'./cycle-b.js\';\nexport const a = 1;\n');
+    fs.writeFileSync(path.join(root, 'src/cycle-b.js'), 'import \'./cycle-a.js\';\nexport const b = 1;\n');
+    const redProducer = await runProducerAsync(root, 'check-circular-dependencies.js');
+    assert.equal(redProducer.status, 1, 'real cycle fails producer');
+    assert.ok(readCurrentMetricReport(root, 'cycles'), 'red cycle still seals fresh bound report');
+    const redConsumer = await runProducerAsync(
+      root, 'check-circular-dependencies.js', [FROM_REPORT_FLAG],
+    );
+    assert.equal(redConsumer.status, 1, 'real cycle fails --from-report consumer identically');
+  };
+  const runKnipRootsCheck = async () => {
+    fs.mkdirSync(path.join(knipRoot, 'examples/demo'), {recursive: true});
+    fs.mkdirSync(path.join(knipRoot, 'docs/benchmarks/cloud'), {recursive: true});
+    fs.writeFileSync(path.join(knipRoot, 'src/index.js'), 'import {value} from \'./subject.js\';\nexport const main = value;\n');
+    fs.writeFileSync(path.join(knipRoot, 'src/subject.js'), 'export const value = 1;\nexport const exampleOnly = 2;\n');
+    fs.writeFileSync(path.join(knipRoot, 'examples/demo/app.js'), 'import {exampleOnly} from \'../../src/subject.js\';\nconsole.log(exampleOnly);\n');
+    fs.writeFileSync(path.join(knipRoot, 'docs/benchmarks/cloud/run-comparative-benchmarks.mjs'), 'export const ok = true;\n');
+    fs.writeFileSync(path.join(knipRoot, 'scripts/baselines/unused-exports-ratchet-baseline.json'), '[]\n');
+    const unusedOk = await runProducerAsync(knipRoot, 'check-unused-exports.js');
+    assert.equal(unusedOk.status, 0, unusedOk.stdout + unusedOk.stderr);
+    assert.equal(
+      (await runProducerAsync(knipRoot, 'check-unused-exports.js', [FROM_REPORT_FLAG])).status,
+      0,
+    );
+    // Drop the import in examples/demo/app.js -> introduces real unused export src/subject.js::exampleOnly.
+    fs.writeFileSync(path.join(knipRoot, 'examples/demo/app.js'), 'console.log(0);\n');
+    assert.equal(readCurrentMetricReport(knipRoot, 'unusedExports'), null,
+      'mutating examples/ invalidates unusedExports report digest');
+    assert.equal(
+      (await runProducerAsync(knipRoot, 'check-unused-exports.js', [FROM_REPORT_FLAG])).status,
+      1,
+      '--from-report refuses stale unusedExports report after examples/ edit',
+    );
+    assert.equal((await runProducerAsync(knipRoot, 'check-unused-exports.js')).status, 1,
+      'live producer detects newly unused src/subject.js::exampleOnly');
+    // Restore examples/ import, re-seal, then mutate docs/benchmarks/cloud/.
+    fs.writeFileSync(path.join(knipRoot, 'examples/demo/app.js'), 'import {exampleOnly} from \'../../src/subject.js\';\nconsole.log(exampleOnly);\n');
+    assert.equal((await runProducerAsync(knipRoot, 'check-unused-exports.js')).status, 0);
+    fs.writeFileSync(path.join(knipRoot, 'docs/benchmarks/cloud/run-comparative-benchmarks.mjs'), 'export const ok = false;\n');
+    assert.equal(readCurrentMetricReport(knipRoot, 'unusedExports'), null,
+      'mutating docs/benchmarks/cloud/ invalidates unusedExports report digest');
+    assert.equal(
+      (await runProducerAsync(knipRoot, 'check-unused-exports.js', [FROM_REPORT_FLAG])).status,
+      1,
+      '--from-report refuses stale unusedExports report after docs/benchmarks/cloud/ edit',
+    );
+  };
+  await Promise.all([runRedCycleCheck(), runKnipRootsCheck()]);
 });
 
 function createSiblingWorktreeFixture(t, {sealed = true} = {}) {
@@ -394,20 +424,6 @@ function createSiblingWorktreeFixture(t, {sealed = true} = {}) {
   return {primaryRoot, siblingRoot, commonGitDir};
 }
 
-function runProducerWithEnv(root, script, args = [], extraEnv = {}) {
-  const env = gitProcessEnvironment();
-  delete env.LAGRANGE_CHECK_BASE;
-  delete env.LAGRANGE_WORKSPACE_INJECTIONS;
-  Object.assign(env, extraEnv);
-  const result = spawnSync(process.execPath, [`scripts/${script}`, ...args], {
-    cwd: root, encoding: 'utf8', env,
-  });
-  if (![0, 1].includes(result.status)) {
-    throw new Error(result.stderr || result.error?.message || 'producer failed');
-  }
-  return result;
-}
-
 function sharedMirrorFile(commonGitDir, id) {
   return path.join(commonGitDir, 'lagrange-metric-reports', `${id}.json`);
 }
@@ -423,7 +439,7 @@ function appendBytePreservingMtime(filePath, byte = ' ') {
   };
 }
 
-test('sibling git worktrees hydrate and reuse sealed metric reports without recomputing', (t) => {
+test('sibling git worktrees hydrate and reuse sealed metric reports without recomputing', async (t) => {
   const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const portableCheckers = [
     {script: 'check-complexity.js', ids: ['complexity']},
@@ -446,8 +462,8 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
   }
 
   const stripJscpdBanner = (output) => output.replace(/^.*JSON report saved to .*\n/gmu, '');
-  for (const {script, ids} of portableCheckers) {
-    const sibling = runProducerWithEnv(siblingRoot, script);
+  await runWithConcurrency(portableCheckers, CHECKER_CONCURRENCY, async ({script, ids}) => {
+    const sibling = await runProducerAsync(siblingRoot, script);
     const primary = primaryRuns.get(script);
     assert.equal(sibling.status, primary.status, `${script} status matches across worktrees`);
     assert.equal(
@@ -471,10 +487,10 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
       assert.equal(fs.statSync(mirror).ino, mirrorInodes.get(id),
         `${id} shared mirror inode stays untouched (no live recompute)`);
     }
-  }
+  });
 
   // Escape hatch LAGRANGE_METRIC_NO_REUSE=1 forces live recomputation.
-  const forced = runProducerWithEnv(siblingRoot, 'check-complexity.js', [], {
+  const forced = await runProducerAsync(siblingRoot, 'check-complexity.js', [], {
     LAGRANGE_METRIC_NO_REUSE: '1',
   });
   assert.equal(forced.status, 0, forced.stdout + forced.stderr);
@@ -500,7 +516,7 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
   }
 
   // Root-bound cycle resolver facts fail closed across different worktrees and rehydrate in-root.
-  const primaryCycles = runProducerWithEnv(primaryRoot, 'check-circular-dependencies.js');
+  const primaryCycles = await runProducerAsync(primaryRoot, 'check-circular-dependencies.js');
   assert.equal(primaryCycles.status, 0, primaryCycles.stdout + primaryCycles.stderr);
   assert.equal(readCurrentMetricReport(siblingRoot, 'cycles'), null,
     'cycles resolver custody refuses cross-worktree reuse fail-closed');
@@ -510,64 +526,66 @@ test('sibling git worktrees hydrate and reuse sealed metric reports without reco
     'same-root cycles report rehydrates from verified shared mirror');
 });
 
-test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses shared mirror', (t) => {
-  const {siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
+async function assertMutationRefusesSharedMirror(
+  {siblingRoot, commonGitDir}, {label, apply, extraEnv = {}},
+) {
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
-  const seededMirrorBytes = fs.readFileSync(mirrorPath);
   const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
-  const cases = [
-    {
-      label: '1-byte mutation in measured test file',
-      apply: () => appendBytePreservingMtime(path.join(siblingRoot, 'test/subject.test.js')),
-      extraEnv: {},
-    },
-    {
-      label: '1-byte mutation in scripts/',
-      apply: () => appendBytePreservingMtime(path.join(siblingRoot, 'scripts/check-complexity.js')),
-      extraEnv: {},
-    },
-    {
-      label: '1-byte mutation in root package.json',
-      apply: () => appendBytePreservingMtime(path.join(siblingRoot, 'package.json'), '\n'),
-      extraEnv: {},
-    },
-    {
-      label: 'NODE_OPTIONS runtime change',
-      apply: () => {
-        const saved = process.env.NODE_OPTIONS;
-        process.env.NODE_OPTIONS = `${saved || ''} --no-warnings`.trim();
-        return () => {
-          if (saved === undefined) delete process.env.NODE_OPTIONS;
-          else process.env.NODE_OPTIONS = saved;
-        };
-      },
-      extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --no-warnings`.trim()},
-    },
+  const mirrorInoBefore = fs.statSync(mirrorPath).ino;
+  fs.rmSync(siblingLocalPath, {force: true});
+  const restore = apply();
+  try {
+    assert.equal(readCurrentMetricReport(siblingRoot, 'complexity'), null,
+      `${label}: refuses shared mirror`);
+    assert.equal(fs.existsSync(siblingLocalPath), false,
+      `${label}: never hydrates refused mirror`);
+    const recomputed = await runProducerAsync(siblingRoot, 'check-complexity.js', [], extraEnv);
+    assert.equal(recomputed.status, 0, `${label}: ${recomputed.stdout}${recomputed.stderr}`);
+    assert.equal(fs.existsSync(siblingLocalPath), true,
+      `${label}: writes fresh local report`);
+    assert.notEqual(fs.statSync(mirrorPath).ino, mirrorInoBefore,
+      `${label}: forced live recomputation updated mirror`);
+  } finally {
+    restore();
+  }
+}
+
+test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses shared mirror', async (t) => {
+  const fsCases = [
+    {label: '1-byte mutation in measured test file', relPath: 'test/subject.test.js', byte: ' '},
+    {label: '1-byte mutation in scripts/', relPath: 'scripts/check-complexity.js', byte: ' '},
+    {label: '1-byte mutation in root package.json', relPath: 'package.json', byte: '\n'},
   ];
 
-  for (const item of cases) {
-    fs.writeFileSync(mirrorPath, seededMirrorBytes);
-    const mirrorInoBefore = fs.statSync(mirrorPath).ino;
-    fs.rmSync(siblingLocalPath, {force: true});
-    const restore = item.apply();
-    try {
-      assert.equal(readCurrentMetricReport(siblingRoot, 'complexity'), null,
-        `${item.label}: refuses shared mirror`);
-      assert.equal(fs.existsSync(siblingLocalPath), false,
-        `${item.label}: never hydrates refused mirror`);
-      const recomputed = runProducerWithEnv(siblingRoot, 'check-complexity.js', [], item.extraEnv);
-      assert.equal(recomputed.status, 0, `${item.label}: ${recomputed.stdout}${recomputed.stderr}`);
-      assert.equal(fs.existsSync(siblingLocalPath), true,
-        `${item.label}: writes fresh local report`);
-      assert.notEqual(fs.statSync(mirrorPath).ino, mirrorInoBefore,
-        `${item.label}: forced live recomputation updated mirror`);
-    } finally {
-      restore();
-    }
-  }
+  // Run the 3 independent filesystem-mutation clones concurrently without mutating process.env.
+  await Promise.all(fsCases.map((item) => {
+    const fixture = createSiblingWorktreeFixture(t);
+    return assertMutationRefusesSharedMirror(fixture, {
+      label: item.label,
+      apply: () => appendBytePreservingMtime(
+        path.join(fixture.siblingRoot, item.relPath), item.byte,
+      ),
+    });
+  }));
+
+  // Keep the process.env.NODE_OPTIONS mutation strictly isolated and serialized.
+  const envFixture = createSiblingWorktreeFixture(t);
+  const saved = process.env.NODE_OPTIONS;
+  const nextNodeOptions = `${saved || ''} --no-warnings`.trim();
+  await assertMutationRefusesSharedMirror(envFixture, {
+    label: 'NODE_OPTIONS runtime change',
+    apply: () => {
+      process.env.NODE_OPTIONS = nextNodeOptions;
+      return () => {
+        if (saved === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = saved;
+      };
+    },
+    extraEnv: {NODE_OPTIONS: nextNodeOptions},
+  });
 });
 
-test('corrupt local report is never silently rescued by a valid shared mirror', (t) => {
+test('corrupt local report is never silently rescued by a valid shared mirror', async (t) => {
   const {siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
@@ -586,12 +604,14 @@ test('corrupt local report is never silently rescued by a valid shared mirror', 
       'corrupt local report fails closed without consulting valid mirror');
     assert.equal(fs.readFileSync(siblingLocalPath, 'utf8'), corrupt,
       'corrupt local bytes remain untouched');
-    const fromReport = runProducerWithEnv(siblingRoot, 'check-complexity.js', [FROM_REPORT_FLAG]);
+    const fromReport = await runProducerAsync(
+      siblingRoot, 'check-complexity.js', [FROM_REPORT_FLAG],
+    );
     assert.equal(fromReport.status, 1, '--from-report refuses corrupt local report');
   }
 });
 
-test('tampered shared mirror is rejected fail-closed and never written to local worktree', (t) => {
+test('tampered shared mirror is rejected fail-closed and never written to local worktree', async (t) => {
   const {siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
   const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
   const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
@@ -611,7 +631,7 @@ test('tampered shared mirror is rejected fail-closed and never written to local 
       'tampered shared mirror is never hydrated to local worktree');
   }
 
-  const liveRun = runProducerWithEnv(siblingRoot, 'check-complexity.js');
+  const liveRun = await runProducerAsync(siblingRoot, 'check-complexity.js');
   assert.equal(liveRun.status, 0, liveRun.stdout + liveRun.stderr);
   const restored = readCurrentMetricReport(siblingRoot, 'complexity');
   assert.ok(restored, 'live execution replaces tampered mirror with verified seal');

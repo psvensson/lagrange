@@ -637,26 +637,66 @@ test('R1 real CLI: without jq on PATH, summarize-distributed-failure-report refu
     new RegExp(`^# prerequisite-missing: exec:jq: 1 file\\(s\\) need it, nothing started: ${target}$`, 'mu'));
 });
 
+const ISOLATED_RUNNER_LINKS = Object.freeze([
+  'node_modules', 'package.json', 'package-lock.json', 'scripts/checks', 'scripts/lab',
+  'scripts/entrypoint-identity.js', 'scripts/test-retry-policy.js',
+  'scripts/predecessor-progress-constants.js', 'scripts/predecessor-progress-binding.js',
+  'scripts/predecessor-progress-retention.js', 'scripts/release-proof-obligations.js',
+  'scripts/plan-test-lane.js', 'scripts/run-test-files.js', 'scripts/test-dispatch-gate.js',
+  'scripts/test-machine-factor.js', 'scripts/test-execution-report.js',
+  'scripts/test-execution-invocation-dispatch.js', 'scripts/proof-authority.js',
+]);
+
+function createIsolatedRunnerCheckout(t, prefix, target, extraCopies = []) {
+  const isolatedRoot = temporary(t, prefix);
+  fs.mkdirSync(path.join(isolatedRoot, 'scripts'), {recursive: true});
+  fs.mkdirSync(path.join(isolatedRoot, 'test/scripts'), {recursive: true});
+  for (const file of [
+    ...extraCopies,
+    'scripts/run-classified-test-files.js',
+    'scripts/summarize-distributed-failure-report.sh',
+    target,
+  ]) {
+    fs.copyFileSync(path.join(root, file), path.join(isolatedRoot, file));
+  }
+  for (const link of ISOLATED_RUNNER_LINKS) {
+    fs.symlinkSync(path.join(root, link), path.join(isolatedRoot, link));
+  }
+  return isolatedRoot;
+}
+
 test('B1: classified runner reads >128 KB --stdin without EAGAIN and run-quest-proof propagates exit 78', (t) => {
   const target = 'test/scripts/summarize-distributed-failure-report.test.js';
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'test/shards/resource-classes.json'), UTF8));
-  // Keep >128 KB of real repo tests while excluding dataset-requiring files so
-  // this test never touches this checkout's data/ or network.
-  const datasetUsers = /movielens|nightly-lab-execution|fallback-branch-census/u;
-  const corpusFiles = Object.keys(manifest.classes).filter((file) => !datasetUsers.test(file));
-  assert.ok(corpusFiles.includes(target));
-  const largeInput = `${corpusFiles.join('\n')}\n`;
-  assert.ok(Buffer.byteLength(largeInput, UTF8) > 128 * 1024,
-    `stdin payload must exceed 128 KB (got ${Buffer.byteLength(largeInput, UTF8)} bytes)`);
   const binDir = temporary(t, 'lagrange-large-stdin-no-jq-');
   fs.symlinkSync(process.execPath, path.join(binDir, 'node'));
   for (const tool of ['helm', 'wasm-tools', 'psql', 'java', 'rg', 'docker', 'git']) {
     fs.writeFileSync(path.join(binDir, tool), '#!/bin/sh\nexit 0\n', {mode: 0o755});
   }
+
+  // Build an isolated checkout with 2,500 tiny synthetic .test.js files plus the
+  // real jq-requiring target so --stdin exceeds 140 KiB and exercises real
+  // prepareSelectedObligations + exec:jq exit 78 refusal without parsing the
+  // entire 3,127-file repo src/ closure.
+  const stdinRoot = createIsolatedRunnerCheckout(t, 'lagrange-large-stdin-', target);
+  const syntheticDir = path.join(stdinRoot, 'test/scripts/stdin-synthetic');
+  fs.mkdirSync(syntheticDir, {recursive: true});
+  const syntheticFiles = [];
+  for (let index = 0; index < 2500; index += 1) {
+    const file = `test/scripts/stdin-synthetic/large-stdin-obligation-${String(index).padStart(4, '0')}.test.js`;
+    syntheticFiles.push(file);
+    fs.writeFileSync(path.join(stdinRoot, file), SOURCES[ORDINARY], UTF8);
+  }
+  const corpusFiles = [...syntheticFiles, target];
+  put(stdinRoot, 'test/shards/resource-classes.json', JSON.stringify({
+    classes: Object.fromEntries(corpusFiles.map((file) => [file, 'ordinary'])),
+  }));
+  const largeInput = `${corpusFiles.join('\n')}\n`;
+  assert.ok(Buffer.byteLength(largeInput, UTF8) > 140 * 1024,
+    `stdin payload must exceed 140 KB (got ${Buffer.byteLength(largeInput, UTF8)} bytes)`);
   const runnerResult = spawnSync(
     process.execPath,
     ['scripts/run-classified-test-files.js', '--stdin'],
-    {cwd: root, input: largeInput, encoding: UTF8, env: {PATH: binDir, LAGRANGE_PLACEMENT: 'local'}},
+    {cwd: stdinRoot, input: largeInput, encoding: UTF8, env: {PATH: binDir, LAGRANGE_PLACEMENT: 'local'}},
   );
   assert.equal(runnerResult.status, PREREQUISITE_REFUSAL_EXIT,
     `large --stdin must refuse cleanly with 78, not EAGAIN: ${runnerResult.stdout}${runnerResult.stderr}`);
@@ -665,28 +705,9 @@ test('B1: classified runner reads >128 KB --stdin without EAGAIN and run-quest-p
 
   // Live run-quest-proof.js invocation in an isolated checkout without jq on
   // PATH propagates exact exit 78 (not 1) without touching repo data/ or network.
-  const questRoot = temporary(t, 'lagrange-quest-proof-');
-  fs.mkdirSync(path.join(questRoot, 'scripts'), {recursive: true});
-  fs.mkdirSync(path.join(questRoot, 'test/scripts'), {recursive: true});
-  for (const file of [
-    'scripts/run-quest-proof.js',
-    'scripts/run-classified-test-files.js',
-    'scripts/summarize-distributed-failure-report.sh',
-    target,
-  ]) {
-    fs.copyFileSync(path.join(root, file), path.join(questRoot, file));
-  }
-  for (const link of [
-    'node_modules', 'package.json', 'package-lock.json', 'scripts/checks', 'scripts/lab',
-    'scripts/entrypoint-identity.js', 'scripts/test-retry-policy.js',
-    'scripts/predecessor-progress-constants.js', 'scripts/predecessor-progress-binding.js',
-    'scripts/predecessor-progress-retention.js', 'scripts/release-proof-obligations.js',
-    'scripts/plan-test-lane.js', 'scripts/run-test-files.js', 'scripts/test-dispatch-gate.js',
-    'scripts/test-machine-factor.js', 'scripts/test-execution-report.js',
-    'scripts/test-execution-invocation-dispatch.js', 'scripts/proof-authority.js',
-  ]) {
-    fs.symlinkSync(path.join(root, link), path.join(questRoot, link));
-  }
+  const questRoot = createIsolatedRunnerCheckout(
+    t, 'lagrange-quest-proof-', target, ['scripts/run-quest-proof.js'],
+  );
   const questProofResult = spawnSync(
     process.execPath,
     ['scripts/run-quest-proof.js', '--changed', target],

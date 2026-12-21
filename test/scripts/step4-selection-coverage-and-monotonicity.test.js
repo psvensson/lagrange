@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {before, test} from 'node:test';
 
 import {
   BROAD_CROSS_SUBSYSTEM_UTILITY_RULES,
@@ -63,6 +63,12 @@ import {SENTINEL_REGISTRY, SENTINEL_TEST} from './sentinel-impact-registry-fixtu
 
 const REPO_ROOT = process.cwd();
 const UTF8 = 'utf8';
+
+let repoUniverse = null;
+
+before(() => {
+  repoUniverse = loadDailySelectionUniverse(REPO_ROOT);
+});
 
 function writeText(dir, rel, content) {
   const abs = path.join(dir, rel);
@@ -185,7 +191,7 @@ test('Step 4.1: all four compulsory cases are selected with exact reasons, both 
 
   for (const item of cases) {
     for (const changedPaths of [[item.source], [item.source, ...companions]]) {
-      const plan = selectDailyProofPlan({root: REPO_ROOT, changedPaths});
+      const plan = selectDailyProofPlan({root: REPO_ROOT, changedPaths, universe: repoUniverse});
       assert.equal(plan.kind, SELECTION_PRECISE, `${item.source} must resolve precisely`);
       for (const testPath of item.required) {
         const reasons = reasonsOf(plan, testPath);
@@ -200,7 +206,7 @@ test('Step 4.1: all four compulsory cases are selected with exact reasons, both 
 
 test('Step 4.1: historical push replays (a1f4804d9 and 472e14dad) now include their previously missed tests', () => {
   const range1 = gitChangedPaths('a1f4804d9^', 'a1f4804d9');
-  const plan1 = selectDailyProofPlan({root: REPO_ROOT, ...range1});
+  const plan1 = selectDailyProofPlan({root: REPO_ROOT, ...range1, universe: repoUniverse});
   assert.equal(plan1.kind, SELECTION_PRECISE);
   assert.ok(
     reasonsOf(plan1, 'test/query/query-executor-executeonpartition-leader-resolution.test.js')
@@ -209,7 +215,7 @@ test('Step 4.1: historical push replays (a1f4804d9 and 472e14dad) now include th
   );
 
   const range2 = gitChangedPaths('472e14dad^', '472e14dad');
-  const plan2 = selectDailyProofPlan({root: REPO_ROOT, ...range2});
+  const plan2 = selectDailyProofPlan({root: REPO_ROOT, ...range2, universe: repoUniverse});
   assert.equal(plan2.kind, SELECTION_PRECISE);
   assert.ok(
     reasonsOf(plan2, 'test/distributed/harness/__tests__/comparative-benchmark-runner-lab-default.test.js')
@@ -235,14 +241,18 @@ test('Step 4.2: structural broad-utility guard has NO moving 5-test cutoff and N
       `behavioral constant module ${domainConst} must NEVER be suppressed as broad plumbing`,
     );
   }
-  const cliConstPlan = selectDailyProofPlan({root: REPO_ROOT, changedPaths: ['src/cli/cli-constants.js']});
+  const cliConstPlan = selectDailyProofPlan({
+    root: REPO_ROOT, changedPaths: ['src/cli/cli-constants.js'], universe: repoUniverse,
+  });
   assert.equal(cliConstPlan.kind, SELECTION_PRECISE);
   assert.ok(
     cliConstPlan.tests.some((entry) =>
       entry.reasons.includes(`${REASON_CROSS_SUBSYSTEM_DIRECT_IMPORTER}: src/cli/cli-constants.js`)),
     'src/cli/cli-constants.js must admit its cross-subsystem direct test importers',
   );
-  const tapPlan = selectDailyProofPlan({root: REPO_ROOT, changedPaths: ['src/test-helpers/tap.js']});
+  const tapPlan = selectDailyProofPlan({
+    root: REPO_ROOT, changedPaths: ['src/test-helpers/tap.js'], universe: repoUniverse,
+  });
   assert.equal(tapPlan.kind, SELECTION_PRECISE);
   assert.ok(tapPlan.tests.length < 250, `tap.js must not fan out to 1600+ tests, got ${tapPlan.tests.length}`);
   assert.ok(
@@ -478,6 +488,7 @@ test('Step 4.3: monotonicity for adding a unit test, splitting a module, index e
     changedPaths: ['src/constants/index.js'],
     vanishedPaths: new Set(['src/constants/index.js']),
     baseCommit: 'HEAD',
+    universe: repoUniverse,
   });
   assert.equal(repoBarrelPlan.kind, SELECTION_PRECISE);
   assert.ok(
@@ -501,6 +512,7 @@ test('Step 4.4: prose vs executable tools (gcp-bench-host-bootstrap.mjs), unknow
   const bootstrapPlan = selectDailyProofPlan({
     root: REPO_ROOT,
     changedPaths: ['docs/benchmarks/cloud/gcp-bench-host-bootstrap.mjs'],
+    universe: repoUniverse,
   });
   assert.equal(bootstrapPlan.kind, SELECTION_PRECISE);
   assert.equal(bootstrapPlan.inert, false);
@@ -513,7 +525,9 @@ test('Step 4.4: prose vs executable tools (gcp-bench-host-bootstrap.mjs), unknow
 
   // Unknown executable under docs/, data/, architecture/ FAILS CLOSED!
   for (const unknownExec of ['docs/unowned-tool.mjs', 'data/unowned.sh', 'architecture/unowned.js']) {
-    const refused = selectDailyProofPlan({root: REPO_ROOT, changedPaths: [unknownExec]});
+    const refused = selectDailyProofPlan({
+      root: REPO_ROOT, changedPaths: [unknownExec], universe: repoUniverse,
+    });
     assert.equal(refused.kind, SELECTION_REFUSED, `${unknownExec} must fail closed`);
     assert.equal(refused.refusalCode, REFUSAL_UNKNOWN_SCOPE);
   }
@@ -521,7 +535,9 @@ test('Step 4.4: prose vs executable tools (gcp-bench-host-bootstrap.mjs), unknow
   // Packaging, Dockerfile, and dependency changes admit packaging smoke evidence + explicit wider obligation
   // in Tier 1, while retaining RELEASE_PROOF_REQUIRED refusal in Tier 3.
   for (const releaseFile of ['Dockerfile', 'package.json', 'package-lock.json', '.npmignore']) {
-    const daily = selectDailyProofPlan({root: REPO_ROOT, changedPaths: [releaseFile]});
+    const daily = selectDailyProofPlan({
+      root: REPO_ROOT, changedPaths: [releaseFile], universe: repoUniverse,
+    });
     assert.equal(daily.kind, SELECTION_PRECISE, `${releaseFile} daily plan`);
     assert.equal(daily.runLiveE2e, true);
     const packagingSelected = daily.tests.filter((entry) =>

@@ -16,8 +16,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {LegacyESLint} from 'eslint/use-at-your-own-risk';
-
 import {
   assertScanCompleteness,
   collectRuleViolations,
@@ -159,6 +157,7 @@ if (fromReport) {
     // Self-contained like check-cognitive-complexity.js: without this, the
     // checker resolves a repo eslintrc that no longer exists and silently lints
     // nothing, emptying the complexity report the owner-debt inventory pins.
+    const {LegacyESLint} = await import('eslint/use-at-your-own-risk');
     const eslint = new LegacyESLint({
       cwd: process.cwd(),
       useEslintrc: false,

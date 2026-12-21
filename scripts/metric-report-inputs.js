@@ -18,7 +18,14 @@ export function metricDigest(value) {
   return createHash(DIGEST_ALGORITHM).update(value).digest(DIGEST_ENCODING);
 }
 
-const EXECUTABLE_DIGEST = metricDigest(fs.readFileSync(process.execPath));
+let cachedExecutableDigest = null;
+
+function executableDigest() {
+  if (cachedExecutableDigest === null) {
+    cachedExecutableDigest = metricDigest(fs.readFileSync(process.execPath));
+  }
+  return cachedExecutableDigest;
+}
 
 function addEntry(filename, realDirectory, entry, files, parents) {
   if (!entry.isSymbolicLink()) {
@@ -138,7 +145,7 @@ export function captureMetricInputs(root, descriptor, targets, reportPath,
   return {
     source: sourceDigest(root, targets),
     tools: toolsDigest(root, descriptor.tools),
-    runtime: {executable: EXECUTABLE_DIGEST,
+    runtime: {executable: executableDigest(),
       arguments: runtimeArguments, versions: process.versions, platform: process.platform,
       arch: process.arch, nodeOptions: process.env.NODE_OPTIONS || '',
       homeDirectory: homedir(),

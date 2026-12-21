@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {after, before, test} from 'node:test';
 
 import {
   INCREMENTAL_ANCESTOR_LIMIT,
@@ -205,13 +205,18 @@ function reportForFiles(source, sha, files, options = {}) {
   });
 }
 
-function createIncrementalFixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inc-release-proof-'));
-  tempRoots.push(root);
+const RELATIVE_REMOTE_URL = '../remote.git';
+
+let fixtureTemplate = null;
+
+function createIncrementalFixtureTemplate() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inc-release-proof-template-'));
   const source = path.join(root, 'source');
   const remote = path.join(root, 'remote.git');
   fs.mkdirSync(source);
   git(source, 'init', '--quiet');
+  git(source, 'config', 'maintenance.auto', 'false');
+  git(source, 'config', 'gc.auto', '0');
   git(source, 'config', 'user.name', 'Incremental Fixture');
   git(source, 'config', 'user.email', 'inc@example.invalid');
   writeFile(source, '.gitignore', 'test-output\n');
@@ -228,7 +233,7 @@ function createIncrementalFixture() {
   writeTinyReleaseTailManifest(source);
   const baseSha = commitAll(source, 'base');
   git(root, 'init', '--bare', '--quiet', remote);
-  git(source, 'remote', 'add', 'origin', remote);
+  git(source, 'remote', 'add', 'origin', RELATIVE_REMOTE_URL);
   git(source, 'push', '--quiet', 'origin', 'HEAD:main');
   const baseCorpus = recordProof({
     proofId: PROOF.CORPUS_FULL,
@@ -240,7 +245,52 @@ function createIncrementalFixture() {
     producer: {kind: 'test-fixture', id: 'base-corpus'},
   });
   assert.equal(baseCorpus.outcome, OUTCOME.PROVEN);
-  return {root, source, remote, baseSha, baseCorpus};
+  const sourceHead = git(source, 'rev-parse', 'HEAD');
+  const sourceStatus = git(source, 'status', '--porcelain');
+  const remoteRefs = git(remote, 'for-each-ref', '--format=%(refname) %(objectname)');
+  return {root, source, remote, baseSha, baseCorpus, sourceHead, sourceStatus, remoteRefs};
+}
+
+before(() => {
+  fixtureTemplate = createIncrementalFixtureTemplate();
+});
+
+after(() => {
+  if (!fixtureTemplate) return;
+  try {
+    assert.equal(
+      git(fixtureTemplate.source, 'rev-parse', 'HEAD'),
+      fixtureTemplate.sourceHead,
+      'incremental fixture template HEAD must stay immutable across tests',
+    );
+    assert.equal(
+      git(fixtureTemplate.source, 'status', '--porcelain'),
+      fixtureTemplate.sourceStatus,
+      'incremental fixture template working tree must stay immutable across tests',
+    );
+    assert.equal(
+      git(fixtureTemplate.remote, 'for-each-ref', '--format=%(refname) %(objectname)'),
+      fixtureTemplate.remoteRefs,
+      'incremental fixture template bare remote refs must stay immutable across tests',
+    );
+  } finally {
+    fs.rmSync(fixtureTemplate.root, {recursive: true, force: true});
+    fixtureTemplate = null;
+  }
+});
+
+function createIncrementalFixture() {
+  assert.ok(fixtureTemplate, 'incremental fixture template must be initialized in before()');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inc-release-proof-'));
+  tempRoots.push(root);
+  fs.cpSync(fixtureTemplate.root, root, {recursive: true, verbatimSymlinks: true});
+  return {
+    root,
+    source: path.join(root, 'source'),
+    remote: path.join(root, 'remote.git'),
+    baseSha: fixtureTemplate.baseSha,
+    baseCorpus: structuredClone(fixtureTemplate.baseCorpus),
+  };
 }
 
 function commitBoundedPartitionChange(source) {

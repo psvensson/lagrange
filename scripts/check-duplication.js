@@ -335,8 +335,19 @@ const RATCHET_TARGETS = [
   },
 ];
 
-const require = createRequire(import.meta.url);
-const {detectClones} = require(LOCAL_STR_JSCPD);
+let cachedDetectClones = null;
+
+function loadDetectClones() {
+  if (cachedDetectClones === null) {
+    // Load jscpd lazily on cache miss via CJS require: jscpd's ESM bundle
+    // (@jscpd/finder/dist/index.mjs) invokes an unsupported dynamic __require
+    // shim for cli-table3 at module evaluation time.
+    const require = createRequire(import.meta.url);
+    cachedDetectClones = require(LOCAL_STR_JSCPD).detectClones;
+  }
+  return cachedDetectClones;
+}
+
 const strict = process.argv.includes(STRICT_FLAG);
 const fromReport = process.argv.includes(FROM_REPORT_FLAG);
 
@@ -388,6 +399,7 @@ async function measureTargetDuplication(target) {
     return summarizeDuplicationReport(cached, reportRelativePath);
   }
   const missReason = cached ? METRIC_CACHE_REASON.MISS_SCHEMA : lookup.reason;
+  const detectClones = loadDetectClones();
   const measurement = beginMetricMeasurement(target.metricId);
   const scanStartedAt = Date.now();
   await detectClones({

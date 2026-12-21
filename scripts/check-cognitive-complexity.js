@@ -12,10 +12,6 @@ import {
   readReusableMetricReport, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
-import * as sonarjsNamespace from 'eslint-plugin-sonarjs';
-
-import {LegacyESLint} from 'eslint/use-at-your-own-risk';
-
 import {
   assertScanCompleteness,
   collectRuleViolations,
@@ -84,8 +80,6 @@ const FILTERED_FLAGS = new Set([
   FROM_REPORT_FLAG,
   ARG_SEPARATOR,
 ]);
-const SONAR_PLUGIN =
-  sonarjsNamespace.default.default ?? sonarjsNamespace.default;
 const ESLINT_OVERRIDE_CONFIG = {
   parserOptions: {
     ecmaVersion: 2022,
@@ -152,11 +146,15 @@ if (fromReport) {
     violations = cached.violations;
     assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
   } else {
+    const {LegacyESLint} = await import('eslint/use-at-your-own-risk');
+    const sonarjsNamespace = await import('eslint-plugin-sonarjs');
+    const sonarPlugin =
+      sonarjsNamespace.default?.default ?? sonarjsNamespace.default;
     const eslint = new LegacyESLint({
       cwd: process.cwd(),
       useEslintrc: false,
       plugins: {
-        [SONAR_PLUGIN_NAME]: SONAR_PLUGIN,
+        [SONAR_PLUGIN_NAME]: sonarPlugin,
       },
       overrideConfig: ESLINT_OVERRIDE_CONFIG,
     });

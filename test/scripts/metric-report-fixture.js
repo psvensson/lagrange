@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 
@@ -93,6 +93,47 @@ export function runMetricProducer(root, producer, args = []) {
   return result;
 }
 
+export function runScriptAsync(root, scriptPath, args = [], extraEnv = {}) {
+  const env = {...fixtureEnvironment(), ...extraEnv};
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath, ...args], {
+      cwd: root,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status, signal) => {
+      resolve({status, signal, stdout, stderr});
+    });
+  });
+}
+
+export async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({length: workerCount}, async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await worker(items[current], current);
+    }
+  }));
+  return results;
+}
+
+const BASELINE_CONCURRENCY = 5;
+
 const PORTABLE_PRODUCERS = Object.freeze([
   'check-complexity.js',
   'check-cognitive-complexity.js',
@@ -131,24 +172,27 @@ function snapshotSealedArtifactDigests(root) {
   return entries.join('\n');
 }
 
-export function createSealedMetricBaseline() {
+export async function createSealedMetricBaseline() {
   const unsealedRoot = createMetricFixture();
   const sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
   fs.cpSync(unsealedRoot, sealedRoot, {recursive: true, verbatimSymlinks: true});
   const env = fixtureEnvironment();
   const coldRuns = new Map();
-  for (const script of PORTABLE_PRODUCERS) {
-    const result = spawnSync(process.execPath, [`scripts/${script}`], {
-      cwd: sealedRoot, encoding: 'utf8', env,
-    });
-    if (result.status !== 0) {
-      throw new Error(
-        `sealed baseline producer ${script} failed (${result.status}): ` +
-        `${result.stdout}${result.stderr}`,
-      );
-    }
-    coldRuns.set(script, result);
-  }
+  const runs = await runWithConcurrency(
+    PORTABLE_PRODUCERS,
+    BASELINE_CONCURRENCY,
+    async (script) => {
+      const result = await runScriptAsync(sealedRoot, `scripts/${script}`);
+      if (result.status !== 0) {
+        throw new Error(
+          `sealed baseline producer ${script} failed (${result.status}): ` +
+          `${result.stdout}${result.stderr}`,
+        );
+      }
+      return [script, result];
+    },
+  );
+  for (const [script, result] of runs) coldRuns.set(script, result);
   const unsealedHead = runFixtureGit(unsealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
   const sealedHead = runFixtureGit(sealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
   const sealedArtifactSnapshot = snapshotSealedArtifactDigests(sealedRoot);

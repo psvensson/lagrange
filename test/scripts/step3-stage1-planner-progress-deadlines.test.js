@@ -14,96 +14,64 @@ import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {after, before, test} from 'node:test';
 
+import {ACCEPTANCE_PROOF} from '../../scripts/checks/acceptance-proof-manifest-constants.js';
 import {
-  ACCEPTANCE_PROOF,
-} from '../../scripts/checks/acceptance-proof-manifest-constants.js';
-import {
-  classifyCommandDiagnostic,
-  executeCommandWithAlignedDeadline,
-  runAcceptanceManifest,
-  runAcceptanceManifestAsync,
+  classifyCommandDiagnostic, executeCommandWithAlignedDeadline,
+  runAcceptanceManifest, runAcceptanceManifestAsync,
 } from '../../scripts/checks/acceptance-proof-manifest-runner.js';
 import {
-  OBSERVATION_DRIFT_HINT,
-  PROOF_MODE,
-  REFUSAL_RELEASE_PROOF_REQUIRED,
-  REFUSAL_UNKNOWN_SCOPE,
-  REFUSED_IMPORT_GRAPH_PROBLEM,
-  SELECTION_PRECISE,
-  SELECTION_REFUSED,
+  OBSERVATION_DRIFT_HINT, PROOF_MODE, REFUSAL_RELEASE_PROOF_REQUIRED, REFUSAL_UNKNOWN_SCOPE,
+  REFUSED_IMPORT_GRAPH_PROBLEM, SELECTION_PRECISE, SELECTION_REFUSED,
 } from '../../scripts/checks/change-selection-constants.js';
+import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH}
+  from '../../scripts/checks/impact-proof-cone-constants.js';
+import {OBSERVATION_DRIFT_PROBLEM, SUBSYSTEM_MANIFEST_PATH}
+  from '../../scripts/checks/test-subsystem-classification-constants.js';
 import {
-  IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH,
-} from '../../scripts/checks/impact-proof-cone-constants.js';
-import {
-  OBSERVATION_DRIFT_PROBLEM,
-  SUBSYSTEM_MANIFEST_PATH,
-} from '../../scripts/checks/test-subsystem-classification-constants.js';
-import {
-  PREDECESSOR_PROGRESS_CONSUME_ENABLED,
-  PREDECESSOR_PROGRESS_STAGE,
-  loadPredecessor,
-  provePredecessor,
+  PREDECESSOR_PROGRESS_CONSUME_ENABLED, PREDECESSOR_PROGRESS_STAGE,
+  loadPredecessor, provePredecessor,
 } from '../../scripts/checks/proof-machinery.js';
-import {
-  emitMachinePlan,
-} from '../../scripts/checks/push-gate-change-proof.js';
-import {
-  EFFECTIVE_PLAN_SCHEMA,
-  EXECUTION_ROUTE,
-  buildEffectivePushProofPlan,
-} from '../../scripts/checks/push-gate-effective-plan.js';
+import {emitMachinePlan} from '../../scripts/checks/push-gate-change-proof.js';
+import {EFFECTIVE_PLAN_SCHEMA, EXECUTION_ROUTE, buildEffectivePushProofPlan}
+  from '../../scripts/checks/push-gate-effective-plan.js';
 import {renderPushGatePlanSummary} from '../../scripts/checks/push-gate-plan-summary.js';
+import {summarizeSelectionAttribution} from '../../scripts/checks/push-gate-selection-summary.js';
+import {DEFAULT_TERMINATE_GRACE_MS} from '../../scripts/checks/thermal-watchdog.js';
 import {
-  summarizeSelectionAttribution,
-} from '../../scripts/checks/push-gate-selection-summary.js';
-import {
-  DEFAULT_TERMINATE_GRACE_MS,
-} from '../../scripts/checks/thermal-watchdog.js';
-import {
-  DEADLINE_BUDGET_EXHAUSTED,
-  PLACEMENT_DIAGNOSTIC,
-  alignedShardDeadlineMs,
-  classifyPlacementDiagnostic,
-  isConfirmedWorkerClosed,
+  DEADLINE_BUDGET_EXHAUSTED, PLACEMENT_DIAGNOSTIC, alignedShardDeadlineMs,
+  classifyPlacementDiagnostic, isConfirmedWorkerClosed,
 } from '../../scripts/lab/placement-deadline-policy.js';
 import {runPlacedTestFiles} from '../../scripts/lab/probe.js';
 import {
-  LIVE_PHASE_STATUS,
-  PREDECESSOR_PROGRESS_CAPABILITY,
-  PREDECESSOR_PROGRESS_FILES,
-  PREDECESSOR_PROGRESS_REFUSAL,
-  buildPredecessorProgressBinding,
-  computePredecessorPlanDigest,
-  loadPredecessorProgress,
-  persistPredecessorProgress,
-  updatePredecessorLivePhase,
+  LIVE_PHASE_STATUS, PREDECESSOR_PROGRESS_CAPABILITY, PREDECESSOR_PROGRESS_FILES,
+  PREDECESSOR_PROGRESS_REFUSAL, buildPredecessorProgressBinding, computePredecessorPlanDigest,
+  loadPredecessorProgress, persistPredecessorProgress, updatePredecessorLivePhase,
   validatePredecessorProgress,
 } from '../../scripts/predecessor-progress-retention.js';
 import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
-import {
-  EXECUTION_SECTIONS_ENV,
-  SECTION_KIND,
-  appendExecutionSection,
-  describeCheckout,
-} from '../../scripts/test-execution-report.js';
+import {EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout}
+  from '../../scripts/test-execution-report.js';
 
 const UTF8 = 'utf8';
 const POSTPUSH_MANIFEST_PATH = 'test/manifests/project-hardening-proof-postpush-manifest.json';
 
-function makeDisposableGitRepo(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-stage1-repo-'));
-  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const git = (args) => {
-    const out = spawnSync('git', args, {cwd: dir, encoding: UTF8});
-    assert.equal(out.status, 0, out.stderr);
-    return out.stdout.trim();
-  };
-  git(['init', '-q', '-b', 'main']);
-  git(['config', 'user.email', 'test@example.com']);
-  git(['config', 'user.name', 'Test']);
+let disposableRepoTemplate = null;
+
+function gitAt(dir, args) {
+  const out = spawnSync('git', args, {cwd: dir, encoding: UTF8});
+  assert.equal(out.status, 0, out.stderr);
+  return out.stdout.trim();
+}
+
+before(() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-stage1-template-'));
+  gitAt(dir, ['init', '-q', '-b', 'main']);
+  gitAt(dir, ['config', 'maintenance.auto', 'false']);
+  gitAt(dir, ['config', 'gc.auto', '0']);
+  gitAt(dir, ['config', 'user.email', 'test@example.com']);
+  gitAt(dir, ['config', 'user.name', 'Test']);
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: 'fixture', type: 'module'}));
   fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({lockfileVersion: 3}));
   fs.writeFileSync(path.join(dir, '.taprc'), 'timeout: 30\n');
@@ -111,16 +79,55 @@ function makeDisposableGitRepo(t) {
   fs.mkdirSync(path.join(dir, 'src'), {recursive: true});
   fs.writeFileSync(path.join(dir, 'scripts/helper.js'), 'export const v = 1;\n');
   fs.writeFileSync(path.join(dir, 'src/index.js'), 'export const x = 1;\n');
-  git(['add', '.']);
-  git(['commit', '-q', '-m', 'base']);
-  const baseSha = git(['rev-parse', 'HEAD']);
-
+  gitAt(dir, ['add', '.']);
+  gitAt(dir, ['commit', '-q', '-m', 'base']);
+  const baseSha = gitAt(dir, ['rev-parse', 'HEAD']);
   fs.writeFileSync(path.join(dir, 'scripts/helper.js'), 'export const v = 2;\n');
-  git(['add', '.']);
-  git(['commit', '-q', '-m', 'candidate']);
-  const candidateSha = git(['rev-parse', 'HEAD']);
-  const checkout = describeCheckout(dir);
-  return {dir, git, baseSha, candidateSha, checkout};
+  gitAt(dir, ['add', '.']);
+  gitAt(dir, ['commit', '-q', '-m', 'candidate']);
+  const candidateSha = gitAt(dir, ['rev-parse', 'HEAD']);
+  disposableRepoTemplate = {dir, baseSha, candidateSha, checkout: describeCheckout(dir)};
+});
+
+after(() => {
+  if (!disposableRepoTemplate) return;
+  try {
+    assert.equal(gitAt(disposableRepoTemplate.dir, ['rev-parse', 'HEAD']), disposableRepoTemplate.candidateSha);
+    assert.equal(gitAt(disposableRepoTemplate.dir, ['status', '--porcelain']), '');
+  } finally {
+    fs.rmSync(disposableRepoTemplate.dir, {recursive: true, force: true});
+    disposableRepoTemplate = null;
+  }
+});
+
+function makeDisposableGitRepo(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'step3-stage1-repo-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  fs.cpSync(disposableRepoTemplate.dir, dir, {recursive: true, verbatimSymlinks: true});
+  const git = (args) => gitAt(dir, args);
+  return {
+    dir, git, baseSha: disposableRepoTemplate.baseSha,
+    candidateSha: disposableRepoTemplate.candidateSha,
+    checkout: {...disposableRepoTemplate.checkout},
+  };
+}
+
+function spawnAsync(command, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe']});
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding(UTF8);
+    child.stderr.setEncoding(UTF8);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status, signal) => resolve({status, signal, stdout, stderr}));
+  });
 }
 
 function makeDisposableCliRepo(t) {
@@ -382,8 +389,9 @@ test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and
     markSiblingActive = resolve;
   });
   const siblingAllocations = [];
+  let siblingLoaded = null;
   const siblingTask = (async () => {
-    const siblingLoaded = await loadPredecessor({
+    siblingLoaded = await loadPredecessor({
       root: process.cwd(),
       base: headSha,
       changedPaths: ['scripts/checks/proof-machinery.js'],
@@ -403,13 +411,8 @@ test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and
     range: {base: headSha, source: 'environment'},
     records: [{status: 'M', path: 'scripts/checks/proof-machinery.js'}],
     plan: {
-      kind: SELECTION_PRECISE,
-      inert: false,
-      refusalCode: null,
-      refusals: [],
-      changedPaths: ['scripts/checks/proof-machinery.js'],
-      tests: [],
-      runLiveE2e: false,
+      kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+      changedPaths: ['scripts/checks/proof-machinery.js'], tests: [], runLiveE2e: false,
     },
     decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
   };
@@ -419,16 +422,24 @@ test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and
     assert.equal(siblingAllocations.length, 1);
     const siblingDir = siblingAllocations[0];
     assert.equal(fs.existsSync(siblingDir), true, 'sibling allocation is held live across check');
+    const clonePredecessorAllocation = (bucket, {leak = false} = {}) => async () => {
+      const copyDir = makeTrackedAllocator(bucket)();
+      fs.cpSync(siblingDir, copyDir, {recursive: true, verbatimSymlinks: true});
+      return {
+        predecessor: {
+          ...siblingLoaded.predecessor,
+          directory: copyDir,
+          remove: leak ? () => {} : () => fs.rmSync(copyDir, {recursive: true, force: true}),
+        },
+      };
+    };
 
-    // Normal machinery-changing plan: extracts >=1 owned dir, removes it, leaves sibling intact.
+    // Normal machinery-changing plan: clones real extracted dir, removes it, leaves sibling intact.
     const ownedAllocations = [];
     let output = '';
     const effective = await emitMachinePlan({
       ...machineryInput,
-      loadPredecessorFn: (args) => loadPredecessor({
-        ...args,
-        allocateDirectory: makeTrackedAllocator(ownedAllocations),
-      }),
+      loadPredecessorFn: clonePredecessorAllocation(ownedAllocations),
       write: (text) => {
         output += text;
       },
@@ -444,16 +455,7 @@ test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and
     try {
       await emitMachinePlan({
         ...machineryInput,
-        loadPredecessorFn: async (args) => {
-          const loaded = await loadPredecessor({
-            ...args,
-            allocateDirectory: makeTrackedAllocator(leakedAllocations),
-          });
-          return {
-            ...loaded,
-            predecessor: {...loaded.predecessor, remove: () => {}},
-          };
-        },
+        loadPredecessorFn: clonePredecessorAllocation(leakedAllocations, {leak: true}),
         write: () => {},
       });
       assert.equal(leakedAllocations.length, 1);
@@ -473,10 +475,7 @@ test('Step 3.1: push-gate-change-proof --plan-json keeps clean HEAD contract and
     await assert.rejects(
       () => emitMachinePlan({
         ...machineryInput,
-        loadPredecessorFn: (args) => loadPredecessor({
-          ...args,
-          allocateDirectory: makeTrackedAllocator(failingAllocations),
-        }),
+        loadPredecessorFn: clonePredecessorAllocation(failingAllocations),
         buildPlan: () => {
           throw new Error('controlled-plan-boom');
         },
@@ -596,12 +595,14 @@ test('Step 3.1: preview lists selected source requirements without preparing the
   assert.equal(fs.existsSync(path.join(repo.dir, dataset)), false);
 });
 
-test('Step 3.1: --plan-summary formats the CLI plan and exits before dispatch', () => {
+test('Step 3.1: --plan-summary formats the CLI plan and exits before dispatch', async () => {
   const env = {...process.env, LAGRANGE_CHECK_BASE: 'HEAD'};
   const script = 'scripts/checks/push-gate-change-proof.js';
   const options = {cwd: process.cwd(), env, encoding: UTF8};
-  const json = spawnSync(process.execPath, [script, '--plan-json'], options);
-  const summary = spawnSync(process.execPath, [script, '--plan-summary'], options);
+  const [json, summary] = await Promise.all([
+    spawnAsync(process.execPath, [script, '--plan-json'], options),
+    spawnAsync(process.execPath, [script, '--plan-summary'], options),
+  ]);
   assert.equal(summary.status, json.status, summary.stderr || summary.stdout);
   const effective = JSON.parse(json.stdout);
   assert.match(summary.stdout, /Publication proof preview \(read-only\)/u);
@@ -614,19 +615,21 @@ test('Step 3.1: --plan-summary formats the CLI plan and exits before dispatch', 
   assert.doesNotMatch(summary.stdout, /proof range:|^TAP version|^# Subtest:/mu);
 });
 
-test('Step 3.1: --plan-summary sees untracked files hidden by Git status config', (t) => {
+test('Step 3.1: --plan-summary sees untracked files hidden by Git status config', async (t) => {
   const {dir, git, head, cli, options} = makeDisposableCliRepo(t);
   git(['config', 'status.showUntrackedFiles', 'no']);
 
-  const clean = spawnSync(process.execPath, [...cli, '--plan-summary'], options);
+  const clean = await spawnAsync(process.execPath, [...cli, '--plan-summary'], options);
   assert.equal(clean.status, 0, clean.stderr || clean.stdout);
   assert.match(clean.stdout, /Checkout: clean/u);
 
   fs.mkdirSync(path.join(dir, 'docs'));
   fs.writeFileSync(path.join(dir, 'docs/untracked-fixture.md'), '# Untracked fixture\n');
   assert.equal(git(['status', '--porcelain']), '');
-  const json = spawnSync(process.execPath, [...cli, '--plan-json'], options);
-  const summary = spawnSync(process.execPath, [...cli, '--plan-summary'], options);
+  const [json, summary] = await Promise.all([
+    spawnAsync(process.execPath, [...cli, '--plan-json'], options),
+    spawnAsync(process.execPath, [...cli, '--plan-summary'], options),
+  ]);
   assert.equal(json.status, 0, json.stderr || json.stdout);
   assert.equal(summary.status, 0, summary.stderr || summary.stdout);
   assert.equal(JSON.parse(json.stdout).range.clean, true);

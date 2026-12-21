@@ -11,8 +11,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {main as runKnip} from 'knip';
-import {createOptions} from 'knip/session';
 
 import {printRatchetTighteningHint} from './metric-check-helpers.js';
 import {
@@ -69,6 +67,8 @@ const HEADER_TOP_FILES = '\nTop files by unused export count:';
  * }>>}
  */
 async function collectKnipExportIssues() {
+  const {main: runKnip} = await import('knip');
+  const {createOptions} = await import('knip/session');
   const options = await createOptions({
     args: {'include': [KNIP_EXPORT_INCLUDE], 'no-progress': true},
   });

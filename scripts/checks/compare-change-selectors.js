@@ -19,20 +19,17 @@ import {
 } from './change-selection-constants.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
 import {loadDailySelectionUniverse, selectDailyProofPlan} from './daily-change-selection.js';
-import {
-  contractsForChangedPath, evaluateCoupledPairGuards, expandContractTests,
-} from './impact-contract-registry.js';
+import {contractsForChangedPath, evaluateCoupledPairGuards, expandContractTests}
+  from './impact-contract-registry.js';
 import {observersOf} from './test-subsystem-classification.js';
 import {OBSERVATION_KIND_FILE} from './test-subsystem-classification-constants.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {isTestCensusPath} from './test-primary-classification.js';
-import {
-  PRIMARY_CLASS_CONVERGENCE_PROBE, PRIMARY_CLASS_PACKAGING,
-} from './test-primary-classification-constants.js';
-import {
-  estimateFileCosts, lastResultsRoots, planClassifiedTestFiles,
-} from '../run-classified-test-files.js';
+import {PRIMARY_CLASS_CONVERGENCE_PROBE, PRIMARY_CLASS_PACKAGING}
+  from './test-primary-classification-constants.js';
+import {estimateFileCosts, lastResultsRoots, planClassifiedTestFiles}
+  from '../run-classified-test-files.js';
 import {isDirectExecution} from '../entrypoint-identity.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -71,9 +68,7 @@ const MS_PER_SECOND = 1000;
 const DECIMAL_RADIX = 10;
 const RENAME_FIELD_COUNT = 3;
 const LEGACY_INERT_PATTERNS = Object.freeze([
-  /^docs\//u,
-  /^data\//u,
-  /^architecture\/(?!models\/|contracts\/invariants\.json$)/u,
+  /^docs\//u, /^data\//u, /^architecture\/(?!models\/|contracts\/invariants\.json$)/u,
 ]);
 const STATUS_DELETE = 'D';
 const STATUS_RENAME = 'R';
@@ -117,14 +112,13 @@ const RANGE_SOURCE = Object.freeze({
   ACTUAL_PUSH_RANGES: 'actual-push-ranges', FIRST_PARENT_COMMITS: 'first-parent-commits',
 });
 const RANGE_SOURCE_DETAIL = Object.freeze({
-  EXPLICIT_PUSH_RANGES: 'explicit-push-ranges',
-  LOCAL_PUBLISH_RECEIPTS: 'local-publish-receipts',
+  EXPLICIT_PUSH_RANGES: 'explicit-push-ranges', LOCAL_PUBLISH_RECEIPTS: 'local-publish-receipts',
   GIT_FIRST_PARENT_LOG: 'git-first-parent-log',
 });
 const MISSING_RANGE_REASON = Object.freeze({
   INVALID_SHA: 'invalid-sha', BASE_COMMIT_UNRESOLVABLE: 'base-commit-unresolvable',
-  HEAD_COMMIT_UNRESOLVABLE: 'head-commit-unresolvable',
-  GIT_DIFF_UNAVAILABLE: 'git-diff-unavailable', INSUFFICIENT_HISTORY: 'insufficient-history',
+  HEAD_COMMIT_UNRESOLVABLE: 'head-commit-unresolvable', GIT_DIFF_UNAVAILABLE: 'git-diff-unavailable',
+  INSUFFICIENT_HISTORY: 'insufficient-history',
   MALFORMED_PUBLISH_RECEIPT: 'malformed-publish-receipt',
 });
 const RECEIPT_STATUS = Object.freeze({VALID: 'valid', IGNORED: 'ignored', MALFORMED: 'malformed'});
@@ -137,15 +131,11 @@ function gitLines(root, args) {
 }
 
 function buildCostLookup(root, classes) {
-  const allTests = arraySort(objectKeys(classes));
   const costs = estimateFileCosts(
-    planClassifiedTestFiles(root, allTests),
-    lastResultsRoots(root),
+    planClassifiedTestFiles(root, arraySort(objectKeys(classes))), lastResultsRoots(root),
   );
   const byFile = new Map();
-  for (let index = 0; index < costs.length; index += 1) {
-    byFile.set(costs[index].file, costs[index].ms);
-  }
+  for (let i = 0; i < costs.length; i += 1) byFile.set(costs[i].file, costs[i].ms);
   return byFile;
 }
 
@@ -188,12 +178,37 @@ function addBaselineParentFallback(selected, changedPath, direct, importers, cla
   }
 }
 
-function addBaselineObservers(selected, observations, changedPath, classes) {
+function indexObservedFiles(index, testPath, files) {
+  for (let j = 0; j < files.length; j += 1) {
+    const observed = files[j];
+    const list = index.get(observed);
+    if (!list) index.set(observed, [testPath]);
+    else if (list[list.length - 1] !== testPath) list.push(testPath);
+  }
+}
+
+function buildFileObserverIndex(observations, classes) {
+  const index = new Map();
+  const testPaths = arraySort(objectKeys(observations || {}));
+  for (let i = 0; i < testPaths.length; i += 1) {
+    const testPath = testPaths[i];
+    if (!objectHasOwn(classes, testPath)) continue;
+    const files = observations[testPath]?.[OBSERVATION_KIND_FILE];
+    if (Array.isArray(files)) indexObservedFiles(index, testPath, files);
+  }
+  return index;
+}
+
+function addBaselineObservers(selected, observations, changedPath, classes, fileObserverIndex) {
+  if (fileObserverIndex) {
+    const tests = fileObserverIndex.get(changedPath);
+    if (!tests) return;
+    for (let index = 0; index < tests.length; index += 1) selected.add(tests[index]);
+    return;
+  }
   const observers = observersOf(observations, changedPath, classes);
   for (let index = 0; index < observers.length; index += 1) {
-    if (observers[index].kind === OBSERVATION_KIND_FILE) {
-      selected.add(observers[index].test);
-    }
+    if (observers[index].kind === OBSERVATION_KIND_FILE) selected.add(observers[index].test);
   }
 }
 
@@ -274,7 +289,7 @@ function addBaselineFixedObligations({
   return spineSet;
 }
 
-function evaluateBaselineDailyPlan({changedPaths, vanished, universe}) {
+function evaluateBaselineDailyPlan({changedPaths, vanished, universe, fileObserverIndex = null}) {
   const classes = universe.manifest?.classes || {};
   const observations = universe.manifest?.observations || {};
   const importers = universe.sealed?.importers || {};
@@ -283,7 +298,7 @@ function evaluateBaselineDailyPlan({changedPaths, vanished, universe}) {
   let hasNonInert = false;
   for (let index = 0; index < changedPaths.length; index += 1) {
     const changedPath = changedPaths[index];
-    addBaselineObservers(selected, observations, changedPath, classes);
+    addBaselineObservers(selected, observations, changedPath, classes, fileObserverIndex);
     if (isLegacyInert(changedPath)) continue;
     hasNonInert = true;
     const admitted = admitBaselineNonInertPath(changedPath, {
@@ -310,11 +325,7 @@ function diffSets(baselineSet, proposedSet) {
   for (const item of baselineSet) {
     if (!proposedSet.has(item)) removed.push(item);
   }
-  return {
-    added: arraySort(added),
-    removed: arraySort(removed),
-    unchanged: arraySort(unchanged),
-  };
+  return {added: arraySort(added), removed: arraySort(removed), unchanged: arraySort(unchanged)};
 }
 
 function parseRangeChanges(root, baseSha, headSha) {
@@ -342,8 +353,7 @@ function parseRangeChanges(root, baseSha, headSha) {
     }
   }
   return {
-    changedPaths: arraySort([...changed]),
-    vanished,
+    changedPaths: arraySort([...changed]), vanished,
     unavailableInCurrentTree: arraySort(unavailableInCurrentTree),
   };
 }
@@ -353,7 +363,9 @@ function isRuntimeOnlyEntry(entry) {
     !arraySome(entry.reasons, (reason) => !stringStartsWith(reason, RUNTIME_REASON_PREFIX));
 }
 
-function compareAllCurrentSources({root, universe, classes, importers, costByFile, primary}) {
+function compareAllCurrentSources({
+  root, universe, classes, importers, costByFile, primary, fileObserverIndex,
+}) {
   const sourcePaths = arraySort(arrayFilter(
     objectKeys(importers),
     (filePath) => !isTestCensusPath(filePath) &&
@@ -369,7 +381,7 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
   for (let index = 0; index < sourcePaths.length; index += 1) {
     const src = sourcePaths[index];
     const baseline = evaluateBaselineDailyPlan({
-      root, changedPaths: [src], vanished: new Set(), universe,
+      root, changedPaths: [src], vanished: new Set(), universe, fileObserverIndex,
     });
     const proposed = selectDailyProofPlan({root, changedPaths: [src], universe});
     if (proposed.kind === SELECTION_REFUSED || baseline.refused) {
@@ -377,10 +389,9 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
       continue;
     }
     const proposedSet = new Set(arrayMap(proposed.tests, (entry) => entry.path));
-    const runtimeOnlySet = new Set(arrayMap(
-      arrayFilter(proposed.tests, isRuntimeOnlyEntry),
-      (entry) => entry.path,
-    ));
+    const runtimeOnlySet = new Set(
+      arrayMap(arrayFilter(proposed.tests, isRuntimeOnlyEntry), (entry) => entry.path),
+    );
     const delta = diffSets(baseline.testSet, proposedSet);
     if (delta.added.length === 0 && delta.removed.length === 0) continue;
     const runtimeAdded = arrayFilter(delta.added, (item) => runtimeOnlySet.has(item));
@@ -394,11 +405,8 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
       const owner = verdict.category === CATEGORY_OWNED ?
         verdict.subsystem : (subsystemForSourcePath(src).subsystem || null);
       samples.push({
-        source: src,
-        owner,
-        addedStaticCount: staticAdded.length,
-        addedRuntimeCount: runtimeAdded.length,
-        removedCount: delta.removed.length,
+        source: src, owner, addedStaticCount: staticAdded.length,
+        addedRuntimeCount: runtimeAdded.length, removedCount: delta.removed.length,
         addedEstimatedMs: sumEstimatedMs(delta.added, costByFile),
       });
     }
@@ -408,13 +416,10 @@ function compareAllCurrentSources({root, universe, classes, importers, costByFil
     classifiedPackagingTests: arrayFilter(
       objectKeys(primary), (item) => primary[item] === PRIMARY_CLASS_PACKAGING,
     ).length,
-    sourcesWithDelta: changedCount,
-    sourcesRefused: refusedCount,
-    totalAddedStaticEdges: addedStaticTotal,
-    totalAddedRuntimeEdges: addedRuntimeTotal,
+    sourcesWithDelta: changedCount, sourcesRefused: refusedCount,
+    totalAddedStaticEdges: addedStaticTotal, totalAddedRuntimeEdges: addedRuntimeTotal,
     totalAddedDirectEdges: addedStaticTotal + addedRuntimeTotal,
-    totalRemovedDirectEdges: removedTotal,
-    samples,
+    totalRemovedDirectEdges: removedTotal, samples,
   };
 }
 
@@ -533,28 +538,24 @@ function resolveCandidateRanges({
 }) {
   if (Array.isArray(pushRanges)) {
     const limit = Number.isInteger(pushCount) && pushCount > 0 ? pushCount : pushRanges.length;
-    return rangeSelection(
-      RANGE_SOURCE.ACTUAL_PUSH_RANGES, RANGE_SOURCE_DETAIL.EXPLICIT_PUSH_RANGES,
-      limit, arraySlice(pushRanges, 0, limit),
-    );
+    return rangeSelection(RANGE_SOURCE.ACTUAL_PUSH_RANGES,
+      RANGE_SOURCE_DETAIL.EXPLICIT_PUSH_RANGES, limit, arraySlice(pushRanges, 0, limit));
   }
   const effectiveCount = Number.isInteger(pushCount) && pushCount > 0 ?
     pushCount : DEFAULT_PUSH_COUNT;
   if (!useFirstParentCommits) {
-    const receipts = loadLocalPublishPushRanges({
-      root, ref, pushCount: effectiveCount, publishReceiptsDir,
-    });
+    const receipts = loadLocalPublishPushRanges(
+      {root, ref, pushCount: effectiveCount, publishReceiptsDir},
+    );
     if (receipts.candidates.length > 0 || receipts.malformedReceipts.length > 0) {
-      return rangeSelection(
-        RANGE_SOURCE.ACTUAL_PUSH_RANGES, RANGE_SOURCE_DETAIL.LOCAL_PUBLISH_RECEIPTS,
-        effectiveCount, receipts.candidates, receipts.malformedReceipts,
-      );
+      return rangeSelection(RANGE_SOURCE.ACTUAL_PUSH_RANGES,
+        RANGE_SOURCE_DETAIL.LOCAL_PUBLISH_RECEIPTS,
+        effectiveCount, receipts.candidates, receipts.malformedReceipts);
     }
   }
-  return rangeSelection(
-    RANGE_SOURCE.FIRST_PARENT_COMMITS, RANGE_SOURCE_DETAIL.GIT_FIRST_PARENT_LOG,
-    effectiveCount, loadFirstParentCommitRanges({root, ref, pushCount: effectiveCount}),
-  );
+  return rangeSelection(RANGE_SOURCE.FIRST_PARENT_COMMITS,
+    RANGE_SOURCE_DETAIL.GIT_FIRST_PARENT_LOG, effectiveCount,
+    loadFirstParentCommitRanges({root, ref, pushCount: effectiveCount}));
 }
 
 function missingRangeRecord(index, candidate, reason) {
@@ -591,7 +592,7 @@ function validateAndParseRange(root, candidate, index) {
   return {ok: true, baseSha, headSha, subject, commitCount, parsed};
 }
 
-function evaluateSingleRange({root, universe, candidate, index, costByFile}) {
+function evaluateSingleRange({root, universe, candidate, index, costByFile, fileObserverIndex}) {
   const validated = validateAndParseRange(root, candidate, index);
   if (!validated.ok) return validated;
   const {baseSha, headSha, subject, commitCount, parsed} = validated;
@@ -600,7 +601,7 @@ function evaluateSingleRange({root, universe, candidate, index, costByFile}) {
     baseCommit: baseSha, universe,
   });
   const baseline = evaluateBaselineDailyPlan({
-    root, changedPaths: parsed.changedPaths, vanished: parsed.vanished, universe,
+    root, changedPaths: parsed.changedPaths, vanished: parsed.vanished, universe, fileObserverIndex,
   });
   const proposedSet = new Set(arrayMap(proposed.tests, (entry) => entry.path));
   const delta = diffSets(baseline.testSet, proposedSet);
@@ -618,9 +619,9 @@ function evaluateSingleRange({root, universe, candidate, index, costByFile}) {
       unavailableHistoricalPaths: parsed.unavailableInCurrentTree.length,
       baselineCount: baseline.testSet.size, proposedCount: proposedSet.size,
       addedCount: delta.added.length, removedCount: delta.removed.length,
-      unchangedCount: delta.unchanged.length,
-      baselineRefused: baseline.refused, refused: proposed.kind === SELECTION_REFUSED,
-      baselineLive: baseline.live, proposedLive: proposed.runLiveE2e,
+      unchangedCount: delta.unchanged.length, baselineRefused: baseline.refused,
+      refused: proposed.kind === SELECTION_REFUSED, baselineLive: baseline.live,
+      proposedLive: proposed.runLiveE2e,
       deferredBroadUtilities: proposed.deferredBroadUtilities || [],
       observedElsewhereCount: (proposed.observedElsewhere || []).length,
       unavailableTestsCount: (proposed.unavailableTests || []).length,
@@ -632,7 +633,7 @@ function evaluateSingleRange({root, universe, candidate, index, costByFile}) {
 
 function comparePushRanges({
   root, universe, pushCount, ref, pushRanges, publishReceiptsDir,
-  useFirstParentCommits, costByFile,
+  useFirstParentCommits, costByFile, fileObserverIndex,
 }) {
   const resolved = resolveCandidateRanges({
     root, ref, pushCount, pushRanges, publishReceiptsDir, useFirstParentCommits,
@@ -640,12 +641,10 @@ function comparePushRanges({
   const entries = [];
   const missingRanges = arrayMap(resolved.malformedReceipts, (file) =>
     missingRangeRecord(null, {label: file}, MISSING_RANGE_REASON.MALFORMED_PUBLISH_RECEIPT));
-  const totals = {
-    baseline: 0, proposed: 0, baselineMs: 0, proposedMs: 0, removed: 0, commits: 0,
-  };
+  const totals = {baseline: 0, proposed: 0, baselineMs: 0, proposedMs: 0, removed: 0, commits: 0};
   for (let index = 0; index < resolved.candidates.length; index += 1) {
     const outcome = evaluateSingleRange({
-      root, universe, candidate: resolved.candidates[index], index, costByFile,
+      root, universe, candidate: resolved.candidates[index], index, costByFile, fileObserverIndex,
     });
     if (!outcome.ok) {
       missingRanges.push(outcome.missing);
@@ -712,13 +711,14 @@ export function compareChangeSelectors({
   }
   const classes = universe.manifest?.classes || {};
   const importers = universe.sealed?.importers || {};
+  const fileObserverIndex = buildFileObserverIndex(universe.manifest?.observations || {}, classes);
   const costByFile = buildCostLookup(root, classes);
   const allCurrentSources = compareAllCurrentSources({
-    root, universe, classes, importers, costByFile, primary: universe.primary,
+    root, universe, classes, importers, costByFile, primary: universe.primary, fileObserverIndex,
   });
   const ranges = comparePushRanges({
     root, universe, pushCount, ref, pushRanges, publishReceiptsDir,
-    useFirstParentCommits, costByFile,
+    useFirstParentCommits, costByFile, fileObserverIndex,
   });
   return {
     generatedAt: new Date().toISOString(), executedTestSuites: 0,
@@ -752,9 +752,8 @@ function parseCliArgs(argv) {
   };
   for (let index = 2; index < argv.length; index += 1) {
     const flag = argv[index];
-    if (flag === FIRST_PARENT_FLAG) {
-      opts.useFirstParentCommits = true;
-    } else if (objectHasOwn(VALUE_CLI_FLAGS, flag) && argv[index + 1]) {
+    if (flag === FIRST_PARENT_FLAG) opts.useFirstParentCommits = true;
+    else if (objectHasOwn(VALUE_CLI_FLAGS, flag) && argv[index + 1]) {
       const [key, parse] = VALUE_CLI_FLAGS[flag];
       opts[key] = parse(argv[++index]);
     }
@@ -787,9 +786,7 @@ if (isDirectExecution(import.meta.url, process.argv[1])) {
   const {outFile, pushCount, ref, pushRangesFile, useFirstParentCommits} =
     parseCliArgs(process.argv);
   const pushRanges = pushRangesFile ? readPushRangesFile(pushRangesFile) : null;
-  const report = compareChangeSelectors({
-    root, pushCount, ref, pushRanges, useFirstParentCommits,
-  });
+  const report = compareChangeSelectors({root, pushCount, ref, pushRanges, useFirstParentCommits});
   if (outFile) {
     fs.mkdirSync(path.dirname(outFile), {recursive: true});
     fs.writeFileSync(outFile, `${jsonStringify(report, null, 2)}${NEWLINE}`, UTF8);
