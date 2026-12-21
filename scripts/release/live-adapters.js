@@ -429,7 +429,7 @@ function createLiveGitHubAdapter({
   const canonicalRepository = requireCanonicalRepository(repository);
   const runGh = (args) => {
     assertGhRepoMatchesCanonical(canonicalRepository, env);
-    return runTool(CFG.GH_BIN, args);
+    return runTool(CFG.GH_BIN, args, {env});
   };
   const downloadAssetBuffer = async (release, asset) => {
     assertGhRepoMatchesCanonical(canonicalRepository, env);
@@ -609,7 +609,7 @@ function createLiveReceiptStore({
         fs.writeFileSync(uploadPath, body, CFG.ENCODING);
         runTool(CFG.GH_BIN, [
           CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, canonicalRepository, uploadPath,
-        ]);
+        ], {env});
       } finally {
         fs.rmSync(tmpDir, {recursive: true, force: true});
       }
@@ -637,7 +637,7 @@ function createLiveArtifactStore({
       }
       args.push(CLI.NAME_OPT, String(artifactName), CLI.DIR_OPT, destDir);
       try {
-        runTool(CFG.GH_BIN, args);
+        runTool(CFG.GH_BIN, args, {env});
       } catch (error) {
         throw new CandidateBundleError(
           BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,

@@ -28,6 +28,7 @@ import {
   readCheckedOutPackageBinding,
   verifyPostTagIdentity,
 } from './post-tag-identity.js';
+import {assertReconcileOptionsSafe} from './publish-cli.js';
 import {
   assertPreMutationReceiptsConsistent,
   expectedGitHubAssets,
@@ -695,12 +696,17 @@ async function verifyPreMutationGate({
 }
 
 async function reconcileReleasePublication(options = {}) {
+  const env = options.env || process.env;
+  try {
+    assertReconcileOptionsSafe(options, env);
+  } catch (error) {
+    fail(error.code || RECONCILE_OUTCOME.INVALID_CLI_ARGUMENT, error.message);
+  }
   const authorizedVersion = options.authorizedVersion;
   if (!authorizedVersion) {
     fail(RECONCILE_OUTCOME.AUTHORIZATION_REFUSED, MSG.AUTHORIZE_VERSION_REQUIRED);
   }
   const root = options.root || process.cwd();
-  const env = options.env || process.env;
   const resolved = resolvePublicationAdapters(options.adapters);
   const checkedOutPackage = readCheckedOutPackageBinding(root, options.repository);
   const proofs = resolveRequiredProofs({

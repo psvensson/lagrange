@@ -21,6 +21,8 @@ const CFG = Object.freeze({
   HELP_KEY: 'help',
   GIT_HEAD_KEY: 'git-head',
   SHA_LEN: 40,
+  NPM_CONFIG_DRY_RUN: 'npm_config_dry_run',
+  NPM_CONFIG_OFFLINE: 'npm_config_offline',
 });
 
 const MSG = Object.freeze({
@@ -107,6 +109,13 @@ const REFUSED_FLAGS = new Set([
   '--tarball', '--integrity', '--git-head', '--tag', '--otp',
 ]);
 
+const TRUTHY_ENV_FLAGS = new Set(['true', '1', 'yes', 'on']);
+
+const REFUSED_RECONCILE_KEYS = new Set([
+  'dryRun', 'offline', 'preview', 'plan', 'explain',
+  'tarball', 'tarballPath', 'integrity', 'help', 'tag', 'otp', 'gitHead',
+]);
+
 const PREFLIGHT_SPECS = Object.freeze({
   [COMMAND.STATUS]: Object.freeze({
     booleans: Object.freeze({
@@ -179,7 +188,7 @@ const NPM_SPECS = Object.freeze({
 });
 
 const ALLOWED_PUBLISH_KEYS = new Set([
-  'authorizeVersion', 'sha', 'bundleDir', 'remote', 'json', CFG.HELP_KEY,
+  'authorizeVersion', 'sha', 'bundleDir', 'remote', 'json',
 ]);
 
 const KNOWN_PREFLIGHT_COMMANDS = new Set(Object.values(COMMAND));
@@ -348,8 +357,59 @@ function validateAuthorizeVersion(authorizeVersion, meta) {
   return authorizeVersion;
 }
 
-function validatePublishCommandOptions(options) {
+function isTruthyEnvFlag(value) {
+  return typeof value === 'string' && TRUTHY_ENV_FLAGS.has(value.trim().toLowerCase());
+}
+
+/**
+ * Refuse npm-stripped `--dry-run` / `--offline` flags propagated via
+ * `npm_config_dry_run` / `npm_config_offline` on mutating release commands.
+ * @param {string} commandName
+ * @param {Object} [env]
+ */
+function assertMutatingCommandEnvAllowed(commandName, env = process.env) {
+  if (!env || typeof env !== 'object') return;
+  const meta = {command: commandName, usage: PREFLIGHT_USAGE[commandName] || null};
+  if (isTruthyEnvFlag(env[CFG.NPM_CONFIG_DRY_RUN])) {
+    failCli(
+      CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
+      `npm_config_dry_run (--dry-run) is refused on mutating command "${commandName}"`,
+      meta,
+    );
+  }
+  if (isTruthyEnvFlag(env[CFG.NPM_CONFIG_OFFLINE])) {
+    failCli(
+      CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
+      `npm_config_offline (--offline) is refused on mutating command "${commandName}"`,
+      meta,
+    );
+  }
+}
+
+/**
+ * Reject refusal/legacy option keys or mutating npm_config env flags passed
+ * directly to `reconcileReleasePublication`.
+ * @param {Object} options
+ * @param {Object} [env]
+ */
+function assertReconcileOptionsSafe(options, env = process.env) {
   const meta = {command: COMMAND.PUBLISH, usage: PREFLIGHT_USAGE[COMMAND.PUBLISH]};
+  assertMutatingCommandEnvAllowed(COMMAND.PUBLISH, env);
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return;
+  for (const key of Object.keys(options)) {
+    if (options[key] !== undefined && REFUSED_RECONCILE_KEYS.has(key)) {
+      failCli(
+        CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
+        `disallowed refusal or legacy option "${key}" passed to release publication`,
+        meta,
+      );
+    }
+  }
+}
+
+function validatePublishCommandOptions(options, env = process.env) {
+  const meta = {command: COMMAND.PUBLISH, usage: PREFLIGHT_USAGE[COMMAND.PUBLISH]};
+  assertMutatingCommandEnvAllowed(COMMAND.PUBLISH, env);
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     failCli(CLI_ERROR_CODE.AUTHORIZATION_REFUSED, MSG.PUBLISH_OPTIONS_REQUIRED, meta);
   }
@@ -532,6 +592,8 @@ export {
   PREFLIGHT_USAGE,
   RETIRED_NPM_PUBLISH_MESSAGE,
   ReleaseCliError,
+  assertMutatingCommandEnvAllowed,
+  assertReconcileOptionsSafe,
   parseNpmPackageCli,
   parsePreflightCommand,
   parsePreflightStatusArguments,

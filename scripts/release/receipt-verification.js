@@ -373,7 +373,8 @@ function npmSectionMatchesLive(npmSection, candidate, liveNpm) {
 function dockerSectionMatchesLive(dockerSection, liveDocker) {
   return dockerSection?.published === true &&
     dockerSection.digest === liveDocker.digest &&
-    Boolean(dockerSection.latestIsThisRelease) === Boolean(liveDocker.latestIsThisRelease);
+    Boolean(dockerSection.latestIsThisRelease) === Boolean(liveDocker.latestIsThisRelease) &&
+    dockerSection.url === liveDocker.url;
 }
 
 function githubSectionMatchesLive(ghSection, candidate, liveGh) {

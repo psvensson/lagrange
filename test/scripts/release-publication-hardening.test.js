@@ -1413,20 +1413,56 @@ describe('Blocker 3: separated receipt confirmation, live final channel validati
     assert.match(retiredAlias.stderr + retiredAlias.stdout, /Missing script: "publish:npm"/u);
 
     const refusalCases = [
-      ['--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--dry-run'],
-      ['--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--offline'],
-      ['--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--tarball', '/tmp/x.tgz'],
-      ['--authorize-version', VERSION],
-      ['--authorize-version', VERSION, '--sha', 'not-a-sha', '--bundle-dir', fixture.stageDir],
+      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--dry-run'],
+      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--offline'],
+      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--tarball', '/tmp/x.tgz'],
+      ['run', '-s', 'release:publish', '--dry-run', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir],
+      ['run', '-s', 'release:publish', '--offline', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir],
+      ['run', '-s', 'release:preflight', '--dry-run', '--', 'prepare', '--record-proof'],
+      ['run', '-s', 'release:preflight', '--offline', '--', 'prepare', '--record-proof'],
+      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION],
+      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', 'not-a-sha', '--bundle-dir', fixture.stageDir],
     ];
-    for (const extraArgs of refusalCases) {
-      const res = spawnSync(
-        npmBin, ['run', '-s', 'release:publish', '--', ...extraArgs],
-        {encoding: 'utf8', env: npmEnv},
-      );
-      assert.equal(res.status, 1, `expected refusal for ${extraArgs.join(' ')}; got stdout=${res.stdout} stderr=${res.stderr}`);
-      assert.match(res.stderr + res.stdout, /error:|requires|not support|unknown|invalid/iu);
+    for (const npmArgs of refusalCases) {
+      const res = spawnSync(npmBin, npmArgs, {encoding: 'utf8', env: npmEnv});
+      assert.equal(res.status, 1, `expected refusal for ${npmArgs.join(' ')}; got stdout=${res.stdout} stderr=${res.stderr}`);
+      const parsed = JSON.parse(res.stderr);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
     }
+
+    // Programmatic runPublishCommand refuses help: true and npm_config_* env flags with 0 reads/writes.
+    const envWithValidProofs = createHardeningEnv(fixture);
+    const helpPub = await runPublishCommand(
+      {authorizeVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir, help: true},
+      {root: fixture.root, adapters: envWithValidProofs.adapters, log: () => {}},
+    );
+    assert.equal(helpPub.exitCode, 1);
+    assert.equal(helpPub.result.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
+    for (const badEnv of [{npm_config_dry_run: 'true'}, {npm_config_offline: 'true'}]) {
+      const envRefused = await runPublishCommand(
+        {authorizeVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir},
+        {root: fixture.root, adapters: envWithValidProofs.adapters, env: badEnv, log: () => {}},
+      );
+      assert.equal(envRefused.exitCode, 1);
+      assert.equal(envRefused.result.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
+    }
+    // Exported reconcileReleasePublication refuses refusal/legacy options and npm_config_* env.
+    for (const badOpt of [
+      {dryRun: true}, {offline: true}, {preview: true}, {tarball: '/tmp/other.tgz'},
+      {integrity: 'sha512-other'}, {help: true}, {env: {npm_config_dry_run: '1'}},
+      {env: {npm_config_offline: 'true'}},
+    ]) {
+      await assert.rejects(
+        () => reconcileReleasePublication({
+          ...envWithValidProofs.baseArgs, adapters: envWithValidProofs.adapters, ...badOpt,
+        }),
+        (err) => err instanceof ReconcileError &&
+          err.code === RECONCILE_OUTCOME.INVALID_CLI_ARGUMENT,
+      );
+    }
+    assert.equal(envWithValidProofs.totalExternalWrites(), 0);
+    assert.equal(envWithValidProofs.state.reads, 0);
 
     const helpRes = spawnSync(
       npmBin, ['run', '-s', 'release:publish', '--', '--help'],

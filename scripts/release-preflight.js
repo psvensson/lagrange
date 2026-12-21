@@ -44,6 +44,7 @@ import {
   CLI_ERROR_CODE,
   COMMAND,
   ReleaseCliError,
+  assertMutatingCommandEnvAllowed,
   parsePreflightCommand,
   parsePreflightStatusArguments,
   validatePublishCommandOptions,
@@ -560,12 +561,18 @@ function buildPrepareBundleOptions(options, deps, repository) {
 
 async function runPrepareCommand(options, deps = {}) {
   const root = deps.root || REPO_ROOT;
+  const env = deps.env || process.env;
   const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
+  try {
+    assertMutatingCommandEnvAllowed(COMMAND.PREPARE, env);
+  } catch (error) {
+    return logBlockedPayload(log, error, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
+  }
   const pkg = readJson(root, CFG.PKG_JSON);
   const repository = resolveRepository(pkg) || null;
   if (options.live) {
     const live = await runLivePublishabilityChecks({
-      packageName: pkg.name || CFG.DEFAULT_PKG, version: pkg.version, allowExisting: false,
+      packageName: pkg.name || CFG.DEFAULT_PKG, version: pkg.version, allowExisting: false, env,
     });
     if (!live.ok) {
       log(JSON.stringify({ok: false, live}, null, CFG.INDENT));
@@ -593,7 +600,7 @@ async function runPublishCommand(options, {
 } = {}) {
   let validated;
   try {
-    validated = validatePublishCommandOptions(options);
+    validated = validatePublishCommandOptions(options, env);
   } catch (error) {
     return logBlockedPayload(log, error, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
   }
@@ -624,9 +631,12 @@ async function runPublishCommand(options, {
 async function runCli(argv, deps = {}) {
   const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
   const errLog = deps.errLog || ((line) => process.stderr.write(`${line}${CFG.NL}`));
+  const env = deps.env || process.env;
   let parsed;
   try {
     parsed = parseCommand(argv);
+    const isMutating = parsed.command === COMMAND.PUBLISH || parsed.command === COMMAND.PREPARE;
+    if (!parsed.help && isMutating) assertMutatingCommandEnvAllowed(parsed.command, env);
   } catch (error) {
     const payload = {
       ok: false,
