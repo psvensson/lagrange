@@ -100,6 +100,7 @@ const MSG = Object.freeze({
   ARTIFACT_STORE_UNWIRED:
     'release-artifact-v1 is proven but no artifactStore.download is wired to verify retained bytes',
   PROBE_PREPARE: 'release candidate preparation',
+  PROBE_LOAD: 'release Docker image load',
 });
 
 const BUNDLE_FILE = Object.freeze({
@@ -766,8 +767,10 @@ function verifyCandidateBundleOnDisk({
  */
 function verifyAndLoadCandidateBundle({
   bundleDir, artifactProofReceipt, expectedSha = null, expectedVersion = null,
-  dockerLoader = defaultDockerLoader(),
+  dockerLoader = defaultDockerLoader(), env = process.env,
 }) {
+  if (env) refuseUnderProbe(MSG.PROBE_LOAD, env);
+  refuseUnderProbe(MSG.PROBE_LOAD);
   const verified = verifyCandidateBundleOnDisk({
     bundleDir, artifactProofReceipt, expectedSha, expectedVersion,
   });
@@ -778,18 +781,8 @@ function verifyAndLoadCandidateBundle({
 }
 
 export {
-  BUNDLE_ERROR,
-  BUNDLE_FILE,
-  CandidateBundleError,
-  PREPARE_OUTCOME,
-  artifactBundleName,
-  buildSha256SumsContent,
-  candidateAssetSpec,
-  computeRootFsDigest,
-  parseSha256Sums,
-  prepareCandidateBundle,
-  sha256File,
-  sha512IntegrityFile,
-  verifyAndLoadCandidateBundle,
+  BUNDLE_ERROR, BUNDLE_FILE, CandidateBundleError, PREPARE_OUTCOME, artifactBundleName,
+  buildSha256SumsContent, candidateAssetSpec, computeRootFsDigest, parseSha256Sums,
+  prepareCandidateBundle, sha256File, sha512IntegrityFile, verifyAndLoadCandidateBundle,
   verifyCandidateBundleOnDisk,
 };

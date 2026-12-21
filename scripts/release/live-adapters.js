@@ -128,8 +128,10 @@ function requireCanonicalRepository(repository) {
   return canonical;
 }
 
-async function fetchDockerBearerToken(dockerRepo, scope, auth, fetchImpl = globalThis.fetch) {
-  refuseReleaseProbe(CFG.PROBE_ACTION);
+async function fetchDockerBearerToken(
+  dockerRepo, scope, auth, fetchImpl = globalThis.fetch, env = process.env,
+) {
+  refuseReleaseProbe(CFG.PROBE_ACTION, env);
   const url = `${CFG.DOCKER_AUTH}?service=registry.docker.io&scope=repository:${dockerRepo}:${scope}`;
   const headers = {};
   if (auth.username && auth.token) {
@@ -269,7 +271,7 @@ async function checkLiveDocker({dockerRepo, env, fetchImpl}) {
   }
   try {
     const bearer = await fetchDockerBearerToken(
-      dockerRepo, CFG.SCOPE_PULL_PUSH, {username, token}, fetchImpl,
+      dockerRepo, CFG.SCOPE_PULL_PUSH, {username, token}, fetchImpl, env,
     );
     const payload = decodeJwtPayload(bearer);
     const entry = (payload.access || []).find(
@@ -332,21 +334,22 @@ function createLiveNpmAdapter({
   pollAttempts = CFG.NPM_POLL_ATTEMPTS,
   pollDelayMs = CFG.NPM_POLL_DELAY_MS,
   sleep = defaultSleep,
+  env = process.env,
 } = {}) {
   const readMetadata = (packageName) => readNpmRegistryMetadata(packageName, {
-    registryUrl, fetchImpl, timeoutMs, allowNotFound: true,
+    registryUrl, fetchImpl, timeoutMs, allowNotFound: true, env,
   });
   return {
     readMetadata,
     async publish({tarballPath, distTag}) {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       runTool(NPM_BIN, [
         CLI.PUBLISH, tarballPath, CLI.ACCESS, CLI.PUBLIC, CLI.PROVENANCE,
         CFG.NPM_REG_FLAG, registryUrl, CLI.TAG_OPT, distTag,
-      ]);
+      ], {env});
     },
     async observePublishedCandidate(candidate) {
-      refuseReleaseProbe(CFG.PROBE_NPM);
+      refuseReleaseProbe(CFG.PROBE_NPM, env);
       return pollNpmAttempt({
         readMetadata, candidate, remaining: Math.max(1, pollAttempts),
         delayMs: pollDelayMs, sleep,
@@ -361,8 +364,10 @@ function parseDockerRemoteConfig(manifestDigest, configDigest, config) {
   return {manifestDigest, configDigest, rootFsDiffIds, labels};
 }
 
-async function inspectDockerRemoteTag(dockerRepo, tag, auth, fetchImpl = fetch) {
-  const bearer = await fetchDockerBearerToken(dockerRepo, CFG.SCOPE_PULL, auth, fetchImpl);
+async function inspectDockerRemoteTag(
+  dockerRepo, tag, auth, fetchImpl = globalThis.fetch, env = process.env,
+) {
+  const bearer = await fetchDockerBearerToken(dockerRepo, CFG.SCOPE_PULL, auth, fetchImpl, env);
   const mRes = await fetchImpl(`${CFG.DOCKER_REG}/${dockerRepo}/manifests/${tag}`, {
     headers: {[CFG.HDR_AUTH]: `Bearer ${bearer}`, [CFG.HDR_ACCEPT]: CFG.MANIFEST_ACCEPT},
     cache: CFG.NO_STORE,
@@ -381,18 +386,18 @@ async function inspectDockerRemoteTag(dockerRepo, tag, auth, fetchImpl = fetch) 
 
 function createLiveReleaseTagsAdapter({
   root = process.cwd(), remote = CFG.DEFAULT_REMOTE, repository = CFG.DEFAULT_REPO,
-  gitExec = execGit,
+  gitExec = execGit, env = process.env,
 } = {}) {
   const canonicalRepository = requireCanonicalRepository(repository);
   return {
     async listReleaseTags() {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       return readCanonicalRemoteReleaseTags({
         root, remote, repository: canonicalRepository, gitExec,
       });
     },
     async inspectReleaseTag({tag, repository: requestedRepository = canonicalRepository}) {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       return inspectRemoteReleaseTagLive({
         root, remote, tag, repository: requestedRepository, gitExec,
       });
@@ -435,7 +440,7 @@ function readMonotonicReleaseTags({root, remote, repository, gitExec}) {
 function createLiveDockerAdapter({
   root = process.cwd(), remote = CFG.DEFAULT_REMOTE, repository = CFG.DEFAULT_REPO,
   username = CFG.EMPTY, token = CFG.EMPTY,
-  fetchImpl = fetch, runTool = runToolChecked, gitExec = execGit,
+  fetchImpl = globalThis.fetch, runTool = runToolChecked, gitExec = execGit, env = process.env,
 } = {}) {
   const canonicalRepository = requireCanonicalRepository(repository);
   let loggedIn = false;
@@ -446,21 +451,21 @@ function createLiveDockerAdapter({
   };
   return {
     inspectRemoteTag: (dockerRepo, tag) =>
-      inspectDockerRemoteTag(dockerRepo, tag, {username, token}, fetchImpl),
+      inspectDockerRemoteTag(dockerRepo, tag, {username, token}, fetchImpl, env),
     async pushTag(dockerRepo, tag) {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       ensureLogin();
       runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${CFG.DOCKER_HOST}/${dockerRepo}:${tag}`]);
     },
     async pushLatest(dockerRepo, version) {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       ensureLogin();
       const full = `${CFG.DOCKER_HOST}/${dockerRepo}`;
       runTool(CFG.DOCKER_BIN, [CLI.TAG, `${full}:${version}`, `${full}:${CFG.LATEST}`]);
       runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${full}:${CFG.LATEST}`]);
     },
     async assertLatestMonotonic(tag) {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       const candidate = typeof tag === 'string' && tag.startsWith(CFG.TAG_PREFIX) ?
         parseSemver(tag.slice(1)) : null;
       if (!candidate) {
@@ -481,7 +486,7 @@ function createLiveDockerAdapter({
       }
     },
     async updateDescription({dockerRepo, overviewPath}) {
-      refuseReleaseProbe(CFG.PROBE_ACTION);
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       if (!username || !token) return;
       const loginRes = await fetchImpl(`${CFG.DOCKERHUB_API}/users/login`, {
         method: CFG.POST, headers: {[CFG.HDR_CTYPE]: CFG.MIME_JSON},
@@ -744,13 +749,16 @@ function createLiveArtifactStore({
       }
       return {bundleDir: destDir};
     },
-    loadAndVerify: verifyAndLoadCandidateBundle,
+    loadAndVerify(opts) {
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
+      return verifyAndLoadCandidateBundle({...opts, env: opts?.env || env});
+    },
   };
 }
 
 function createLivePublishAdapters({
   root = process.cwd(), remote = CFG.DEFAULT_REMOTE, repository = CFG.DEFAULT_REPO,
-  npmOptions = {}, fetchImpl = fetch, runTool = runToolChecked, env = process.env,
+  npmOptions = {}, fetchImpl = globalThis.fetch, runTool = runToolChecked, env = process.env,
   gitExec = execGit,
 } = {}) {
   const canonicalRepository = requireCanonicalRepository(repository);
@@ -759,18 +767,13 @@ function createLivePublishAdapters({
   });
   return {
     releaseTags: createLiveReleaseTagsAdapter({
-      root, remote, repository: canonicalRepository, gitExec,
+      root, remote, repository: canonicalRepository, gitExec, env,
     }),
-    npm: createLiveNpmAdapter({fetchImpl, runTool, ...npmOptions}),
+    npm: createLiveNpmAdapter({fetchImpl, runTool, env, ...npmOptions}),
     docker: createLiveDockerAdapter({
-      root,
-      remote,
-      repository: canonicalRepository,
-      username: env.DOCKERHUB_USERNAME || CFG.EMPTY,
-      token: env.DOCKERHUB_TOKEN || CFG.EMPTY,
-      fetchImpl,
-      runTool,
-      gitExec,
+      root, remote, repository: canonicalRepository,
+      username: env.DOCKERHUB_USERNAME || CFG.EMPTY, token: env.DOCKERHUB_TOKEN || CFG.EMPTY,
+      fetchImpl, runTool, gitExec, env,
     }),
     github,
     receiptStore: createLiveReceiptStore({

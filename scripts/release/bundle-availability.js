@@ -302,10 +302,16 @@ function verifyDownloadedBundleDir({
   }
 }
 
+function guardProbeAccess(env) {
+  if (env) refuseUnderProbe(CFG.PROBE_ACTION, env);
+  refuseUnderProbe(CFG.PROBE_ACTION);
+}
+
 function downloadAndVerifyInTempDir({
   artifactProof, repository, runId, artifactName, expectedSha, expectedVersion,
   expiresAt, sizeInBytes, downloadBundle, runTool, env,
 }) {
+  guardProbeAccess(env);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_PREFIX));
   try {
     const downloader = downloadBundle ||
@@ -333,18 +339,11 @@ function downloadAndVerifyInTempDir({
  * @param {Object} options
  * @return {Object}
  */
-function guardProbeAccess(inspectMetadata, downloadBundle, runTool, env) {
-  if ((!inspectMetadata && !runTool) || (!downloadBundle && !runTool)) {
-    if (env) refuseUnderProbe(CFG.PROBE_ACTION, env);
-    refuseUnderProbe(CFG.PROBE_ACTION);
-  }
-}
-
 function verifyInspectedBundleMeta({
   artifactProof, repository, runId, artifactName, expectedSha, expectedVersion,
   now, inspectMetadata, downloadBundle, runTool, env,
 }) {
-  guardProbeAccess(inspectMetadata, downloadBundle, runTool, env);
+  guardProbeAccess(env);
   const meta = inspectMetadata ?
     inspectMetadata({repository, runId, artifactName, now}) :
     inspectActionsArtifactMetadata({repository, runId, artifactName, runTool, now, env});

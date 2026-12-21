@@ -13,7 +13,15 @@ import {fileURLToPath} from 'node:url';
 import {test} from '../../src/test-helpers/tap.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
+  ARTIFACT_REPORT_SCHEMA, computeBundleDigest,
+} from '../../scripts/release/artifact-proof-validator.js';
+import {
+  BUNDLE_FILE, artifactBundleName, buildSha256SumsContent, candidateAssetSpec,
+  computeRootFsDigest, sha256File, sha512IntegrityFile,
+} from '../../scripts/release/candidate-bundle.js';
+import {
   CHANNEL_OUTCOME, CHANNEL_STATE, ORDERING_OUTCOME, evaluateChannelOrdering, observeNpmState,
+  releaseChannel,
 } from '../../scripts/release/channel-ordering.js';
 import {RECONCILE_OUTCOME, reconcileNpmChannel} from '../../scripts/release/channel-reconciler.js';
 import {
@@ -1153,5 +1161,206 @@ test('CP7 npm repository ownership aligns across status, live prepare, and post-
   });
   t.equal(preStatus.result.ok, true, 'prerelease status remains ready');
   t.equal(preStatus.result.commands.length, 2);
+  t.end();
+});
+
+function createSyntheticBundleFixture(t) {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'release-preflight-cp8-'));
+  t.teardown(() => fs.rmSync(dest, {recursive: true, force: true}));
+  const sha = HEAD;
+  const tree = OTHER;
+  const version = '0.4.5';
+  const names = candidateAssetSpec(version);
+  const asset = (key, data = `Synthetic bytes for ${key}\n`) => {
+    const file = names[key];
+    const full = path.join(dest, file);
+    fs.mkdirSync(path.dirname(full), {recursive: true});
+    fs.writeFileSync(full, data, {flag: 'wx'});
+    return {file, sha256: sha256File(full)};
+  };
+  const npmTarball = asset('npmTarball');
+  npmTarball.sha512 = sha512IntegrityFile(path.join(dest, npmTarball.file));
+  const lagrange = asset('lagrange');
+  const lagrangeCli = asset('lagrangeCli');
+  const helmChart = asset('helmChart');
+  const sums = buildSha256SumsContent([lagrange, lagrangeCli, helmChart, npmTarball]);
+  const archive = asset('dockerArchive');
+  const release = asset('releaseNotes');
+  const overview = asset('dockerhubOverview');
+  const artifacts = {
+    npmTarball, seaBinaries: {lagrange, lagrangeCli}, helmChart,
+    sha256sums: asset('sha256sums', sums),
+    dockerImage: {
+      archiveFile: archive.file, archiveSha256: archive.sha256,
+      imageRef: `example.invalid/example/demo:${version}`,
+      imageId: `sha256:${'1'.repeat(64)}`,
+      rootFsDigest: computeRootFsDigest([`sha256:${'2'.repeat(64)}`]),
+    },
+    notes: {
+      releaseNotesFile: release.file, releaseNotesSha256: release.sha256,
+      dockerhubOverviewFile: overview.file, dockerhubOverviewSha256: overview.sha256,
+    },
+  };
+  const bundleSha256 = computeBundleDigest({sha, version, artifacts});
+  const bundle = {bundleSha256, artifactName: artifactBundleName(sha, bundleSha256), runId: '123'};
+  const summary = {sha, tree, version, ...releaseChannel(version), bundle, artifacts};
+  const manifest = {
+    schema: ARTIFACT_REPORT_SCHEMA, candidate: {sha, tree, clean: true},
+    version, ...releaseChannel(version), bundle, artifacts,
+  };
+  fs.writeFileSync(
+    path.join(dest, BUNDLE_FILE.MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, {flag: 'wx'},
+  );
+  fs.writeFileSync(
+    path.join(dest, 'fixture-receipt.json'),
+    `${JSON.stringify({execution: {summary}}, null, 2)}\n`, {flag: 'wx'},
+  );
+  return {bundleDir: dest, sha, version};
+}
+
+function buildCp8ActionBoundaryScript(repoRoot, bundleDir, sha, version) {
+  return `
+import assert from 'node:assert/strict';
+import cp from 'node:child_process';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import path from 'node:path';
+assert.ok(process.permission && !process.permission.has('child') && !process.permission.has('fs.write'));
+const calls = [];
+const block = (...ev) => { calls.push(ev); throw new Error('inert recorder'); };
+for (const name of ['spawnSync', 'execFileSync', 'spawn', 'execFile', 'exec', 'execSync', 'fork']) {
+  cp[name] = (cmd, args) => block(name, cmd, args?.[0]);
+}
+globalThis.fetch = async (url) => block('fetch', new URL(url).hostname);
+fs.mkdtempSync = () => block('mkdtempSync');
+syncBuiltinESMExports();
+const src = ${JSON.stringify(repoRoot)} + '/scripts/release/';
+const {verifyCandidateBundleOnDisk, verifyAndLoadCandidateBundle} =
+  await import(src + 'candidate-bundle.js');
+const {createLiveArtifactStore, createLivePublishAdapters} = await import(src + 'live-adapters.js');
+const {verifyCandidateBundleAvailability} = await import(src + 'bundle-availability.js');
+const bundleDir = ${JSON.stringify(bundleDir)};
+const receipt = JSON.parse(fs.readFileSync(path.join(bundleDir, 'fixture-receipt.json'), 'utf8'));
+const input = {
+  bundleDir, artifactProofReceipt: receipt,
+  expectedSha: ${JSON.stringify(sha)}, expectedVersion: ${JSON.stringify(version)},
+};
+const marked = {LAGRANGE_PROBE: '1'};
+const directRows = [];
+async function rec(mode, fn) {
+  calls.length = 0;
+  let outcome;
+  try {
+    const r = await fn();
+    outcome = r?.verifiedCandidate ? 'verified' : (r?.outcome ?? 'returned');
+  } catch (e) { outcome = e.message; }
+  directRows.push({mode, calls: [...calls], outcome});
+}
+for (const variant of ['ambient', 'ambient-empty-options', 'explicit-only', 'unmarked']) {
+  if (variant.startsWith('ambient')) process.env.LAGRANGE_PROBE = '1';
+  else delete process.env.LAGRANGE_PROBE;
+  const opts = variant === 'explicit-only' ? {env: marked} :
+    variant === 'ambient-empty-options' ? {env: {}} : {};
+  const store = createLiveArtifactStore(opts);
+  const adapters = createLivePublishAdapters(opts);
+  const loaderOpts = variant === 'explicit-only' ? {...input, env: marked} : input;
+  await rec(variant + '/disk', () => verifyCandidateBundleOnDisk(input));
+  await rec(variant + '/loader', () => verifyAndLoadCandidateBundle(loaderOpts));
+  await rec(variant + '/store', () => store.loadAndVerify(input));
+  await rec(variant + '/aggregate-store', () => adapters.artifactStore.loadAndVerify(input));
+  await rec(variant + '/aggregate-tags', () => adapters.releaseTags.listReleaseTags());
+  await rec(variant + '/aggregate-npm', () => adapters.npm.readMetadata('example'));
+  await rec(variant + '/aggregate-docker',
+    () => adapters.docker.inspectRemoteTag('example/demo', ${JSON.stringify(version)}));
+  await rec(variant + '/aggregate-github',
+    () => adapters.github.getRelease('v' + ${JSON.stringify(version)}));
+}
+const stagingRows = [];
+const availInput = {repository: 'psvensson/lagrange', artifactProof: {outcome: 'proven', receipt}};
+const runTool = () => JSON.stringify({
+  artifacts: [{name: receipt.execution.summary.bundle.artifactName, expired: false}],
+});
+const both = {inspectMetadata: () => ({ok: true}), downloadBundle: () => { throw Error('dl'); }};
+for (const variant of ['ambient-empty-options', 'explicit-only', 'unmarked']) {
+  if (variant === 'ambient-empty-options') process.env.LAGRANGE_PROBE = '1';
+  else delete process.env.LAGRANGE_PROBE;
+  const env = variant === 'explicit-only' ? marked : {};
+  const cases = [
+    ['offline', {offline: true}],
+    ['unproven', {artifactProof: {outcome: 'unproven'}}],
+    ['inert-runner', {runTool}],
+    ['inert-inspect-download', both],
+  ];
+  for (const [name, extra] of cases) {
+    calls.length = 0;
+    let outcome;
+    try { outcome = verifyCandidateBundleAvailability({...availInput, ...extra, env}).outcome; }
+    catch (e) { outcome = e.message; }
+    stagingRows.push({variant, name, outcome, calls: [...calls]});
+  }
+}
+process.stdout.write(JSON.stringify({directRows, stagingRows}));
+`;
+}
+
+test('CP8 closes R27 gaps on bundle loader, publish adapter env forwarding, and availability staging', (t) => {
+  const {bundleDir, sha, version} = createSyntheticBundleFixture(t);
+  const child = spawnSync(
+    process.execPath,
+    ['--permission', '--allow-fs-read=*', '--input-type=module', '-e',
+      buildCp8ActionBoundaryScript(REPO_ROOT_DIR, bundleDir, sha, version)],
+    {encoding: 'utf8', env: {...process.env, LAGRANGE_PROBE: '0'}},
+  );
+  t.equal(child.status, 0, child.stderr || 'CP8 disposable boundary process exited cleanly');
+  const {directRows, stagingRows} = JSON.parse(child.stdout);
+  const byDirect = new Map(directRows.map((r) => [r.mode, r]));
+  const liveTargets = [
+    'loader', 'store', 'aggregate-store', 'aggregate-tags',
+    'aggregate-npm', 'aggregate-docker', 'aggregate-github',
+  ];
+  for (const variant of ['ambient', 'ambient-empty-options', 'explicit-only', 'unmarked']) {
+    const disk = byDirect.get(`${variant}/disk`);
+    t.equal(disk.outcome, 'verified', `${variant}/disk stays usable`);
+    t.same(disk.calls, [], `${variant}/disk makes zero live calls`);
+  }
+  for (const variant of ['ambient', 'ambient-empty-options', 'explicit-only']) {
+    for (const target of liveTargets) {
+      const row = byDirect.get(`${variant}/${target}`);
+      t.same(row.calls, [], `${variant}/${target}: zero attempted actions`);
+      t.match(row.outcome, /refused under LAGRANGE_PROBE=1/u, `${variant}/${target}: loud refusal`);
+    }
+  }
+  const unmarkedExpected = [
+    ['loader', ['spawnSync', 'docker', 'load']],
+    ['store', ['spawnSync', 'docker', 'load']],
+    ['aggregate-store', ['spawnSync', 'docker', 'load']],
+    ['aggregate-tags', ['execFileSync', 'git', 'remote']],
+    ['aggregate-npm', ['fetch', 'registry.npmjs.org']],
+    ['aggregate-docker', ['fetch', 'auth.docker.io']],
+    ['aggregate-github', ['spawnSync', 'gh', 'release']],
+  ];
+  for (const [target, expectedCall] of unmarkedExpected) {
+    t.same(byDirect.get(`unmarked/${target}`).calls, [expectedCall],
+      `unmarked/${target}: reaches real action recorder`);
+  }
+
+  const byStaging = new Map(stagingRows.map((r) => [`${r.variant}/${r.name}`, r]));
+  for (const variant of ['ambient-empty-options', 'explicit-only', 'unmarked']) {
+    t.equal(byStaging.get(`${variant}/offline`).outcome, BUNDLE_AVAILABILITY.OFFLINE_UNVERIFIED);
+    t.same(byStaging.get(`${variant}/offline`).calls, []);
+    t.equal(byStaging.get(`${variant}/unproven`).outcome, BUNDLE_AVAILABILITY.PROOF_MISSING);
+    t.same(byStaging.get(`${variant}/unproven`).calls, []);
+  }
+  for (const variant of ['ambient-empty-options', 'explicit-only']) {
+    for (const name of ['inert-runner', 'inert-inspect-download']) {
+      const row = byStaging.get(`${variant}/${name}`);
+      t.same(row.calls, [], `${variant}/${name}: refuses before mkdtempSync`);
+      t.match(row.outcome, /refused under LAGRANGE_PROBE=1/u);
+    }
+  }
+  for (const name of ['inert-runner', 'inert-inspect-download']) {
+    t.same(byStaging.get(`unmarked/${name}`).calls, [['mkdtempSync']],
+      `unmarked/${name}: reaches mkdtempSync`);
+  }
   t.end();
 });
