@@ -39,6 +39,12 @@ const NO_ERROR = null;
 const NO_ACCESS = null;
 const NO_UID = null;
 const NO_UIDS = Object.freeze({admissionUid: NO_UID, observerUid: NO_UID, evidenceUid: NO_UID});
+const GETEUID_PROPERTY = 'geteuid';
+const GETUID_PROPERTY = 'getuid';
+const WRITER_UID_MISMATCH_CODE = 'nightly-catchup-writer-uid-mismatch';
+const WRITER_UID_MISMATCH_REQUIRE = ': nightly catch-up mutations require effective UID ';
+const WRITER_UID_MISMATCH_GOT = ' (got ';
+const WRITER_UID_MISMATCH_SUFFIX = '); refusing before any lock or admission write';
 const ACCESS_TEXT = Object.freeze({
   PRESENT: 'controller admission directory is present and readable',
   NOT_DIR: 'controller admission path is not a directory',
@@ -170,6 +176,40 @@ const CATCHUP_HELP_LINES = Object.freeze([
 
 function isValidUid(value) {
   return Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Resolve the running process's effective UID (`geteuid` when supported, else `getuid`).
+ * @return {number|null}
+ */
+export function resolveEffectiveUid() {
+  const getEuid = Reflect.get(process, GETEUID_PROPERTY);
+  if (getEuid instanceof Function) return getEuid.call(process);
+  const getUid = Reflect.get(process, GETUID_PROPERTY);
+  return getUid instanceof Function ? getUid.call(process) : NO_UID;
+}
+
+/**
+ * Refuse nightly catch-up mutations unless the running process's effective UID
+ * matches the expected admission directory owner UID, preventing privileged or
+ * mismatched callers from creating/unlinking locks or hard-linking admission
+ * files owned by the wrong account.
+ * @param {number} expectedOwnerUid
+ * @param {number} [effectiveUid]
+ */
+export function assertEffectiveAdmissionWriterUid(
+  expectedOwnerUid, effectiveUid = resolveEffectiveUid(),
+) {
+  if (!isValidUid(expectedOwnerUid) || !isValidUid(effectiveUid) ||
+      effectiveUid !== expectedOwnerUid) {
+    const err = new Error(
+      `${WRITER_UID_MISMATCH_CODE}${WRITER_UID_MISMATCH_REQUIRE}${String(expectedOwnerUid)}` +
+      `${WRITER_UID_MISMATCH_GOT}${String(effectiveUid)}${WRITER_UID_MISMATCH_SUFFIX}`,
+    );
+    throw Object.assign(err, {
+      code: WRITER_UID_MISMATCH_CODE, expectedOwnerUid, effectiveUid,
+    });
+  }
 }
 
 function defaultLookupServiceAccountUid(accountName) {

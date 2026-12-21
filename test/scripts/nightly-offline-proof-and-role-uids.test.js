@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,18 +22,21 @@ import {
 } from '../../scripts/release-proof-obligations.js';
 import {TAIL_PRODUCER_KIND} from '../../scripts/release-tail-evidence.js';
 import {
-  CONTROLLER_STATE, inspectNightlyControllerAccess, parseNightlyCoverageStatusArgs,
-  resolveNightlyRoleUids,
+  CONTROLLER_STATE, assertEffectiveAdmissionWriterUid, inspectNightlyControllerAccess,
+  parseNightlyCoverageStatusArgs, resolveNightlyRoleUids,
 } from '../../scripts/solve/nightly-controller-access.js';
 import {
   NIGHTLY_CATCHUP_DECISION, NIGHTLY_CATCHUP_REASON, NIGHTLY_CITATION_STATUS,
-  NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY, NIGHTLY_FRESHNESS_STATE, NIGHTLY_PROOF_OUTCOME_QUALIFIED,
+  NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY, NIGHTLY_FRESHNESS_STATE,
+  NIGHTLY_OUTSTANDING_CHANGES_REASON, NIGHTLY_PROOF_OUTCOME_QUALIFIED,
 } from '../../scripts/solve/nightly-coverage-constants.js';
 import {buildNightlyActionSummary} from '../../scripts/solve/nightly-coverage-guidance.js';
 import {
   readNightlyCoverageStatus, runNightlyCoverageStatusCli,
 } from '../../scripts/solve/nightly-coverage-status.js';
-import {summarizeProofFreshness} from '../../scripts/solve/nightly-proof-freshness.js';
+import {
+  summarizeOutstandingChanges, summarizeProofFreshness,
+} from '../../scripts/solve/nightly-proof-freshness.js';
 import {HISTORICAL_RECEIPT_TAGS} from './historical-receipt-fixtures.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -182,7 +186,7 @@ function seedV045Pair(repo) {
   return {corpusOid, releaseOid};
 }
 
-function buildV2ReleaseFixture(repo) {
+function buildV2ReleaseFixture(repo, {corpusCompletedAt = '2026-12-17T22:00:00.000Z'} = {}) {
   const focusedFile = 'test/unit/focused.test.js';
   const manifest = {
     commands: [{
@@ -199,7 +203,7 @@ function buildV2ReleaseFixture(repo) {
   }, '2026-12-17T00:00:00Z', 'v2 release subject');
   const tree = execGit(['-C', repo, 'rev-parse', `${sha}^{tree}`], {encoding: 'utf8'}).trim();
   const artifactDigest = sha256('focused-artifact-bytes');
-  const corpusReceipt = validV1CorpusReceipt(sha, '2026-12-17T22:00:00.000Z', {
+  const corpusReceipt = validV1CorpusReceipt(sha, corpusCompletedAt, {
     planned: 1, executed: 1, retryFiles: [focusedFile],
   });
   const corpusOid = writeRawTag(
@@ -877,4 +881,383 @@ test('duplicate and contended catch-up resolve distinct role UIDs from effective
       }),
       /nightly-admission-directory-untrusted/u,
     );
+  });
+
+test('cited future-dated proofs are rejected transitively across exact, identity, v2, and explicit receipts while preserving unrelated valid proofs',
+  (t) => {
+    // 1. Repo with valid past proof on commit A AND past release citing future corpus on commit B.
+    const mixedRepo = initTempRepo(t, 'nightly-future-cited-mixed-');
+    const commitA = commitFiles(mixedRepo, {'src/a.js': 'export const a = 1;\n'});
+    const commitB = commitFiles(mixedRepo, {'src/b.js': 'export const b = 2;\n'});
+    const validCorpusA = validV1CorpusReceipt(commitA, '2026-12-17T18:00:00.000Z');
+    writeRawTag(
+      mixedRepo,
+      `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${commitA}`,
+      buildTagBody({proofId: PROOF.CORPUS_FULL, sha: commitA, receipt: validCorpusA}),
+    );
+    const futureCorpusB = validV1CorpusReceipt(commitB, '2026-12-18T08:00:00.000Z');
+    const futureCorpusBOid = writeRawTag(
+      mixedRepo,
+      `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${commitB}`,
+      buildTagBody({proofId: PROOF.CORPUS_FULL, sha: commitB, receipt: futureCorpusB}),
+    );
+    const pastReleaseB = validV1ReleaseReceipt(commitB, '2026-12-18T02:00:00.000Z', {
+      citedCorpusOid: futureCorpusBOid, digest: IDENTITY_DIGEST,
+    });
+    const pastReleaseBOid = writeRawTag(
+      mixedRepo,
+      `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${commitB}`,
+      buildTagBody({proofId: PROOF.RELEASE_FULL, sha: commitB, receipt: pastReleaseB}),
+    );
+    execGit([
+      '-C', mixedRepo, 'update-ref',
+      `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/identity/${IDENTITY_DIGEST}`, pastReleaseBOid,
+    ]);
+    const mixedRes = summarizeProofFreshness({
+      now: NOW, repoRoot: mixedRepo, readGitProofs: true, git: makeNoNetworkGitSpy().git,
+    });
+    assert.equal(mixedRes.lastCleanProofSha, commitA);
+    assert.equal(mixedRes.lastQualifiedProofSha, commitA);
+    assert.equal(mixedRes.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(mixedRes.invalidProofs.length, 3);
+    assert.ok(mixedRes.invalidProofs.every((entry) => entry.reason === 'future-completion-time'));
+    assert.equal(mixedRes.incompleteCitations.length, 2);
+    const expectedDetail =
+      `cited proof ${PROOF.CORPUS_FULL} (${futureCorpusBOid}) completion time is in the future`;
+    for (const cited of mixedRes.incompleteCitations) {
+      assert.equal(cited.proofId, PROOF.RELEASE_FULL);
+      assert.equal(cited.reason, 'future-completion-time');
+      assert.equal(cited.detail, expectedDetail);
+    }
+
+    // 2. Repo with ONLY a past release citing a future corpus supplies NO clean or qualified SHA.
+    const onlyFutureRepo = initTempRepo(t, 'nightly-future-cited-only-');
+    const soloSha = commitFiles(onlyFutureRepo, {'src/solo.js': 'export const solo = 1;\n'});
+    const soloFutureCorpusOid = writeRawTag(
+      onlyFutureRepo,
+      `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${soloSha}`,
+      buildTagBody({
+        proofId: PROOF.CORPUS_FULL, sha: soloSha,
+        receipt: validV1CorpusReceipt(soloSha, '2026-12-18T09:00:00.000Z'),
+      }),
+    );
+    writeRawTag(
+      onlyFutureRepo,
+      `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${soloSha}`,
+      buildTagBody({
+        proofId: PROOF.RELEASE_FULL, sha: soloSha,
+        receipt: validV1ReleaseReceipt(soloSha, '2026-12-18T01:00:00.000Z', {
+          citedCorpusOid: soloFutureCorpusOid,
+        }),
+      }),
+    );
+    const soloRes = summarizeProofFreshness({
+      now: NOW, repoRoot: onlyFutureRepo, readGitProofs: true, git: makeNoNetworkGitSpy().git,
+    });
+    assert.equal(soloRes.lastCleanProofSha, null);
+    assert.equal(soloRes.lastCleanProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(soloRes.lastQualifiedProofSha, null);
+    assert.equal(soloRes.lastQualifiedProofStatus, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(soloRes.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(soloRes.incompleteCitations.length, 1);
+    assert.equal(soloRes.incompleteCitations[0].reason, 'future-completion-time');
+    assert.ok(soloRes.incompleteCitations[0].detail.includes(soloFutureCorpusOid));
+
+    // 3. Past-dated v2 qualified release citing a future-dated qualified corpus is rejected too.
+    const v2FutureRepo = initTempRepo(t, 'nightly-v2-future-cited-');
+    const {
+      sha: v2Sha, corpusOid: v2FutureCorpusOid, releaseReceipt: v2PastRelease,
+    } = buildV2ReleaseFixture(v2FutureRepo, {corpusCompletedAt: '2026-12-18T09:00:00.000Z'});
+    writeRawTag(
+      v2FutureRepo,
+      `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${v2Sha}`,
+      buildTagBody({proofId: PROOF.RELEASE_FULL, sha: v2Sha, receipt: v2PastRelease}),
+    );
+    const v2FutureRes = summarizeProofFreshness({
+      now: NOW, repoRoot: v2FutureRepo, readGitProofs: true, git: makeNoNetworkGitSpy().git,
+    });
+    assert.equal(v2FutureRes.lastCleanProofSha, null);
+    assert.equal(v2FutureRes.lastQualifiedProofSha, null);
+    assert.equal(v2FutureRes.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(v2FutureRes.incompleteCitations.length, 1);
+    assert.equal(v2FutureRes.incompleteCitations[0].reason, 'future-completion-time');
+    assert.ok(v2FutureRes.incompleteCitations[0].detail.includes(v2FutureCorpusOid));
+
+    // 4. Explicit proofReceipts (no repoRoot) also reject past release citing future corpus while
+    // preserving an unrelated valid past proof.
+    const explicitValidA = validV1CorpusReceipt(SHA_A, '2026-12-17T18:00:00.000Z');
+    const explicitFutureCorpusB = validV1CorpusReceipt(SHA_B, '2026-12-18T08:00:00.000Z');
+    const explicitFutureBody = buildTagBody({
+      proofId: PROOF.CORPUS_FULL, sha: SHA_B, receipt: explicitFutureCorpusB,
+    });
+    const explicitFutureOid = createHash('sha1')
+      .update(`tag ${Buffer.byteLength(explicitFutureBody, 'utf8')}\0`)
+      .update(explicitFutureBody, 'utf8').digest('hex');
+    const explicitPastReleaseB = validV1ReleaseReceipt(SHA_B, '2026-12-18T02:00:00.000Z', {
+      citedCorpusOid: explicitFutureOid,
+    });
+    const explicitRes = summarizeProofFreshness({
+      now: NOW,
+      proofReceipts: [
+        explicitValidA,
+        {objectSha: explicitFutureOid, objectBody: explicitFutureBody},
+        explicitPastReleaseB,
+      ],
+      git: makeNoNetworkGitSpy().git,
+    });
+    assert.equal(explicitRes.lastCleanProofSha, SHA_A);
+    assert.equal(explicitRes.lastQualifiedProofSha, SHA_A);
+    assert.equal(explicitRes.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(explicitRes.incompleteCitations.length, 1);
+    assert.equal(explicitRes.incompleteCitations[0].reason, 'future-completion-time');
+    assert.ok(explicitRes.incompleteCitations[0].detail.includes(explicitFutureOid));
+  });
+
+test('partial-clone missing-object reads stay strictly offline with zero lazy promisor fetches',
+  (t) => {
+    if (process.platform !== 'linux') return;
+    const root = makeTempDir(t, 'nightly-partial-clone-');
+    const bare = path.join(root, 'origin.git');
+    const work = path.join(root, 'work');
+    const partialBlob = path.join(root, 'partial-blob');
+    const partialTree = path.join(root, 'partial-tree');
+    const spyLog = path.join(root, 'uploadpack.log');
+    const spyBin = path.join(root, 'spy-upload-pack.sh');
+    fs.writeFileSync(
+      spyBin,
+      `#!/bin/sh\necho "CALLED $*" >> "${spyLog}"\nexec git-upload-pack "$@"\n`,
+      {mode: 0o755},
+    );
+
+    execGit(['init', '--bare', '-q', bare]);
+    execGit(['-C', bare, 'config', 'uploadpack.allowFilter', 'true']);
+    execGit(['init', '-q', '-b', 'main', work]);
+    const sha1 = commitFiles(work, {
+      'test/shards/convergence-probes.txt': 'test/unit/probe.test.js\n',
+      'test/unit/one.test.js': 'export const one = 1;\n',
+      'src/alpha.js': 'export const alpha = 1;\n',
+    }, '2026-12-17T00:00:00Z', 'base commit');
+    const sha2 = commitFiles(work, {
+      'src/beta.js': 'export const beta = 2;\n',
+    }, '2026-12-17T12:00:00Z', 'behavioral change');
+    const missingBlobOid = execGit(
+      ['-C', work, 'rev-parse', `${sha2}:src/beta.js`], {encoding: 'utf8'},
+    ).trim();
+    const proofRefName = `refs/lagrange-proofs/${PROOF.CORPUS_FULL}/${sha1}`;
+    writeRawTag(
+      work, proofRefName,
+      buildTagBody({
+        proofId: PROOF.CORPUS_FULL, sha: sha1,
+        receipt: validV1CorpusReceipt(sha1, '2026-12-17T20:00:00.000Z'),
+      }),
+    );
+    execGit(['-C', work, 'remote', 'add', 'origin', bare]);
+    execGit(['-C', work, 'push', '-q', 'origin', 'main', proofRefName]);
+
+    // Clone partial repos and materialize the proof ref BEFORE wiring the upload-pack spy.
+    execGit(['clone', '-q', '--filter=blob:none', '--no-checkout', `file://${bare}`, partialBlob]);
+    execGit(['-C', partialBlob, 'fetch', '-q', '--no-tags', 'origin',
+      `${proofRefName}:${proofRefName}`]);
+    execGit(['clone', '-q', '--filter=tree:0', '--no-checkout', `file://${bare}`, partialTree]);
+    execGit(['-C', partialBlob, 'config', 'remote.origin.uploadpack', spyBin]);
+    execGit(['-C', partialTree, 'config', 'remote.origin.uploadpack', spyBin]);
+
+    // 1. Proof freshness hits missing promisor blob (convergence-probes.txt): fails closed, 0 fetches.
+    const freshness = summarizeProofFreshness({
+      now: NOW, repoRoot: partialBlob, readGitProofs: true,
+    });
+    assert.equal(freshness.lastCleanProofSha, null);
+    assert.equal(freshness.lastQualifiedProofSha, null);
+    assert.equal(freshness.citationStatus, NIGHTLY_CITATION_STATUS.INCOMPLETE);
+    assert.equal(freshness.invalidProofs.length, 1);
+    assert.match(freshness.invalidProofs[0].detail, /subject-corpus-unreadable/u);
+    assert.equal(fs.existsSync(spyLog), false);
+
+    // 2. Outstanding changes on blob:none partial clone succeeds locally with 0 fetches.
+    const blobChanges = summarizeOutstandingChanges({
+      now: NOW, repoRoot: partialBlob, baseProofSha: sha1, headSha: sha2,
+    });
+    assert.equal(blobChanges.state, NIGHTLY_FRESHNESS_STATE.KNOWN);
+    assert.equal(blobChanges.hasBehavioralChanges, true);
+    assert.deepEqual(blobChanges.behavioralPaths, ['src/beta.js']);
+    assert.equal(fs.existsSync(spyLog), false);
+
+    // 3. Outstanding changes on tree:0 partial clone fails closed to unknown with 0 fetches.
+    const treeChanges = summarizeOutstandingChanges({
+      now: NOW, repoRoot: partialTree, baseProofSha: sha1, headSha: sha2,
+    });
+    assert.equal(treeChanges.state, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+    assert.equal(treeChanges.reason, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE);
+    assert.equal(fs.existsSync(spyLog), false);
+
+    // 4. Proof ref pointing directly to a missing promisor blob fails closed with 0 fetches.
+    const missingRefPath = path.join(
+      partialBlob, '.git', 'refs', 'lagrange-proofs', PROOF.CORPUS_FULL, sha2,
+    );
+    fs.mkdirSync(path.dirname(missingRefPath), {recursive: true});
+    fs.writeFileSync(missingRefPath, `${missingBlobOid}\n`);
+    const missingObjRes = summarizeProofFreshness({
+      now: NOW, repoRoot: partialBlob, readGitProofs: true,
+    });
+    assert.equal(missingObjRes.lastCleanProofSha, null);
+    assert.equal(missingObjRes.lastQualifiedProofSha, null);
+    assert.equal(fs.existsSync(spyLog), false);
+
+    // 5. Positive control: omitting GIT_NO_LAZY_FETCH/GIT_ALLOW_PROTOCOL WOULD invoke the spy!
+    const lazyControl = spawnGit(['show', `${sha1}:test/shards/convergence-probes.txt`], {
+      cwd: partialBlob, encoding: 'utf8',
+      env: {
+        PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+      },
+    });
+    assert.equal(lazyControl.status, 0);
+    assert.equal(fs.existsSync(spyLog), true);
+  });
+
+test('mismatched effective writer UID refuses before creating locks, unlinking stale locks, or linking admissions while preserving distinct role reads',
+  async (t) => {
+    if (process.platform !== 'linux') return;
+    const uid = process.getuid();
+    const mismatchedUid = uid === 0 ? 1 : 0;
+    const date = '2026-12-18';
+    const inWindow = () => new Date(`${date}T01:30:00.000Z`);
+    const workers = [{name: 'worker-a', roles: ['corpus', 'static', 'models']}];
+    const workerStates = {
+      'worker-a': {
+        reachable: true, busy: false,
+        telemetry: {state: 'ok', cpuCelsius: 45, nvmeCelsius: 35},
+      },
+    };
+
+    // Pure helper contract: throws typed error on mismatch or invalid UIDs.
+    assert.doesNotThrow(() => assertEffectiveAdmissionWriterUid(uid, uid));
+    for (const [expected, actual] of [[991, 0], [991, null], [991, -1], [null, 0]]) {
+      assert.throws(() => assertEffectiveAdmissionWriterUid(expected, actual), (err) => {
+        assert.equal(err.code, 'nightly-catchup-writer-uid-mismatch');
+        assert.equal(err.expectedOwnerUid, expected);
+        assert.equal(err.effectiveUid, actual);
+        return true;
+      });
+    }
+
+    // 1. Empty admission + lock dirs: mismatched effectiveUid refuses before any side effects.
+    const root = makeTempDir(t, 'nightly-writer-uid-');
+    const admissions = path.join(root, 'admissions');
+    const observations = path.join(root, 'observations');
+    const locks = path.join(root, 'locks');
+    for (const dir of [admissions, observations, locks]) fs.mkdirSync(dir, {mode: 0o700});
+    const approval = path.join(root, 'reviewed-main-sha');
+    fs.writeFileSync(approval, `${SHA_A}\n`, {mode: 0o600});
+    let mainShaCalls = 0;
+    let observeCalls = 0;
+
+    await assert.rejects(() => runNightlyCatchUp({
+      directory: admissions, observationsDirectory: observations, lockDirectory: locks,
+      approval, ownerUid: uid, approvalUid: uid, observerUid: uid, effectiveUid: mismatchedUid,
+      now: inWindow, workers, workerStates,
+      mainSha: () => {
+        mainShaCalls += 1;
+        return SHA_A;
+      },
+      observe: () => {
+        observeCalls += 1;
+        return null;
+      },
+    }), (error) => {
+      assert.equal(error.code, 'nightly-catchup-writer-uid-mismatch');
+      assert.equal(error.expectedOwnerUid, uid);
+      assert.equal(error.effectiveUid, mismatchedUid);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(locks), []);
+    assert.deepEqual(fs.readdirSync(admissions), []);
+    assert.equal(mainShaCalls, 0);
+    assert.equal(observeCalls, 0);
+
+    // Subsequent legitimate run with matching effectiveUid succeeds cleanly (unobstructed).
+    const admitted = await runNightlyCatchUp({
+      directory: admissions, observationsDirectory: observations, lockDirectory: locks,
+      approval, ownerUid: uid, approvalUid: uid, observerUid: uid, effectiveUid: uid,
+      now: inWindow, workers, workerStates, mainSha: () => SHA_A,
+    });
+    assert.equal(admitted.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
+    assert.equal(admitted.admitted, true);
+    assert.equal(admitted.sha, SHA_A);
+    assert.deepEqual(fs.readdirSync(admissions), [`${date}.json`]);
+    assert.deepEqual(fs.readdirSync(locks), []);
+
+    // 2. Dead-PID stale lock present: mismatched effectiveUid MUST NOT remove or modify it.
+    const admissions2 = path.join(root, 'admissions-stale');
+    const locks2 = path.join(root, 'locks-stale');
+    for (const dir of [admissions2, locks2]) fs.mkdirSync(dir, {mode: 0o700});
+    const exitedChild = spawnSync(process.execPath, ['-e', '']);
+    const deadPid = exitedChild.pid;
+    assert.ok(Number.isSafeInteger(deadPid) && deadPid > 1);
+    assert.throws(() => process.kill(deadPid, 0), {code: 'ESRCH'});
+    const staleLockPath = path.join(locks2, `${date}.catchup.lock`);
+    const stalePayload = JSON.stringify({
+      pid: deadPid, date, acquiredAt: `${date}T00:15:00.000Z`,
+    }) + '\n';
+    fs.writeFileSync(staleLockPath, stalePayload, {mode: 0o600});
+    const beforeStat = fs.lstatSync(staleLockPath, {bigint: true});
+
+    await assert.rejects(() => runNightlyCatchUp({
+      directory: admissions2, observationsDirectory: observations, lockDirectory: locks2,
+      approval, ownerUid: uid, approvalUid: uid, observerUid: uid, effectiveUid: mismatchedUid,
+      now: inWindow, workers, workerStates,
+      mainSha: () => assert.fail('mismatched writer must never query canonical main'),
+      observe: () => assert.fail('mismatched writer must never execute'),
+    }), (error) => {
+      assert.equal(error.code, 'nightly-catchup-writer-uid-mismatch');
+      assert.equal(error.expectedOwnerUid, uid);
+      assert.equal(error.effectiveUid, mismatchedUid);
+      return true;
+    });
+    const afterStat = fs.lstatSync(staleLockPath, {bigint: true});
+    assert.equal(afterStat.dev, beforeStat.dev);
+    assert.equal(afterStat.ino, beforeStat.ino);
+    assert.equal(fs.readFileSync(staleLockPath, 'utf8'), stalePayload);
+    assert.deepEqual(fs.readdirSync(admissions2), []);
+
+    // Matching effectiveUid cleans the dead-PID stale lock and admits cleanly.
+    const recovered = await runNightlyCatchUp({
+      directory: admissions2, observationsDirectory: observations, lockDirectory: locks2,
+      approval, ownerUid: uid, approvalUid: uid, observerUid: uid, effectiveUid: uid,
+      now: inWindow, workers, workerStates, mainSha: () => SHA_A,
+    });
+    assert.equal(recovered.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
+    assert.equal(recovered.admitted, true);
+    assert.deepEqual(fs.readdirSync(locks2), []);
+
+    // 3. Distinct role-aware reads (observerUid !== ownerUid) still succeed when effectiveUid === ownerUid.
+    const distinctObserverUid = uid === 992 ? 993 : 992;
+    const distinctObs = closeNightlyObservation({
+      directory: observations, admission: admitted.admission, ownerUid: uid,
+      observedAt: `${date}T01:40:00.000Z`,
+      phases: {
+        corpus: {outcome: 'complete', reason: 'validated-corpus-execution'},
+        static: {outcome: 'complete', reason: 'validated-static-evidence'},
+        models: {outcome: 'complete', reason: 'validated-model-evidence'},
+        physical: {outcome: 'complete', reason: 'validated-physical-evidence'},
+        cleanup: {outcome: 'complete', reason: 'resources-released'},
+      },
+    });
+    const obsCalls = [];
+    const distinctReplay = await runNightlyCatchUp({
+      directory: admissions, observationsDirectory: `${NIGHTLY_OBSERVATIONS_DIRECTORY}/`,
+      lockDirectory: locks, approval, approvalUid: uid, effectiveUid: uid, now: inWindow,
+      lookupUid: (account) => (account === 'lagrange-observer' ? distinctObserverUid : uid),
+      readObservation: (params) => {
+        obsCalls.push(params);
+        assert.equal(params.ownerUid, distinctObserverUid);
+        return distinctObs;
+      },
+      mainSha: () => assert.fail('replay must not query canonical main'),
+      observe: () => assert.fail('replay must not re-execute'),
+    });
+    assert.equal(distinctReplay.decision, NIGHTLY_CATCHUP_DECISION.VALID_REUSE);
+    assert.equal(distinctReplay.reason, NIGHTLY_CATCHUP_REASON.ALREADY_COMPLETED);
+    assert.equal(obsCalls.length, 1);
+    assert.equal(obsCalls[0].ownerUid, distinctObserverUid);
   });

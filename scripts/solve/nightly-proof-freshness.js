@@ -67,6 +67,7 @@ const GIT_ARGS = Object.freeze({
 const GIT_ENV = Object.freeze({
   PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+  GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '',
 });
 const BEHAVIORAL_PROOF_IDS = new Set([PROOF.CORPUS_FULL, PROOF.RELEASE_FULL]);
 const ALLOWED_PROOF_OUTCOMES = new Set([
@@ -85,6 +86,8 @@ const PROBLEM_DETAIL = Object.freeze({
   OBJECT_UNREADABLE: 'proof object unreadable in local git store',
   MISSING_IDENTITY_SUBJECT: 'identity proof receipt does not carry a valid subjectSha',
   FUTURE_TIME: 'receipt completion time is in the future',
+  CITED_FUTURE_TIME: 'completion time is in the future',
+  CITED_UNREADABLE: 'cited proof object unreadable in local git store',
   UNSUPPORTED_VERDICT: 'receipt effective verdict is not an accepted pass outcome',
   ABSENT_LOCALLY: 'proof ref absent locally',
   OFFLINE_REFUSED: 'offline git wrapper refused non-local command',
@@ -160,19 +163,15 @@ function parseCanonicalProofRef(refName) {
   const parts = typeof refName === 'string' && refName.startsWith(PROOF_REF_PREFIX) ?
     refName.split(CHAR.SLASH) : [];
   const proofId = parts[REF_LAYOUT.PROOF_ID_INDEX] ?? null;
-  let parsed = {kind: REF_KIND.IGNORED, proofId, sha: null, digest: null};
-  if (BEHAVIORAL_PROOF_IDS.has(proofId)) {
-    const segment = parts[REF_LAYOUT.SHA_INDEX] ?? '';
-    if (parts.length === REF_LAYOUT.EXACT_PARTS && isValidSha(segment)) {
-      parsed = {kind: REF_KIND.EXACT, proofId, sha: segment, digest: null};
-    } else if (isIdentityProofRef(parts, proofId)) {
-      const digest = parts[REF_LAYOUT.DIGEST_INDEX];
-      parsed = {kind: REF_KIND.IDENTITY, proofId, sha: null, digest};
-    } else {
-      parsed = {kind: REF_KIND.MALFORMED, proofId, sha: null, digest: null};
-    }
+  const segment = parts[REF_LAYOUT.SHA_INDEX] ?? '';
+  if (!BEHAVIORAL_PROOF_IDS.has(proofId)) {
+    return {kind: REF_KIND.IGNORED, proofId, sha: null, digest: null};
+  } else if (parts.length === REF_LAYOUT.EXACT_PARTS && isValidSha(segment)) {
+    return {kind: REF_KIND.EXACT, proofId, sha: segment, digest: null};
+  } else if (isIdentityProofRef(parts, proofId)) {
+    return {kind: REF_KIND.IDENTITY, proofId, sha: null, digest: parts[REF_LAYOUT.DIGEST_INDEX]};
   }
-  return parsed;
+  return {kind: REF_KIND.MALFORMED, proofId, sha: null, digest: null};
 }
 
 function hasRepoRoot(repoRoot) {
@@ -219,9 +218,8 @@ function resolveCatFileOffline(args, opts, {repoRoot, git, localObjects}) {
   const cached = localObjects.get(oid);
   const hit = cachedCatFileHit(flag, cached);
   let result;
-  if (hit !== null) {
-    result = {status: 0, stdout: hit, stderr: ''};
-  } else if (!hasRepoRoot(repoRoot)) {
+  if (hit !== null) result = {status: 0, stdout: hit, stderr: ''};
+  else if (!hasRepoRoot(repoRoot)) {
     result = {status: 1, stdout: '', stderr: PROBLEM_DETAIL.ABSENT_LOCALLY};
   } else {
     result = git(args, {cwd: opts?.cwd ?? repoRoot});
@@ -237,10 +235,8 @@ function offlineLsRemoteResult(args, findLocalRef) {
     const found = findLocalRef(refName);
     return found ? `${found.objectSha}${CHAR.TAB}${refName}` : '';
   }).filter(Boolean);
-  return {
-    status: 0, stdout: lines.length > 0 ? `${lines.join(CHAR.NEWLINE)}${CHAR.NEWLINE}` : '',
-    stderr: '',
-  };
+  const stdout = lines.length > 0 ? `${lines.join(CHAR.NEWLINE)}${CHAR.NEWLINE}` : '';
+  return {status: 0, stdout, stderr: ''};
 }
 
 function createOfflineProofGit({repoRoot, git, localRefs, localObjects, completeRefScan}) {
@@ -249,20 +245,19 @@ function createOfflineProofGit({repoRoot, git, localRefs, localObjects, complete
       lookupLocalRefInGit(refName, repoRoot, git)));
   return (args, opts = {}) => {
     const cmd = Array.isArray(args) ? args[0] : '';
-    let result;
-    if (cmd === GIT_CMD.LS_REMOTE) result = offlineLsRemoteResult(args, findLocalRef);
-    else if (cmd === GIT_CMD.FETCH) {
-      result = findLocalRef(positionalGitArgs(args).at(-1) ?? '') ?
+    if (cmd === GIT_CMD.LS_REMOTE) return offlineLsRemoteResult(args, findLocalRef);
+    if (cmd === GIT_CMD.FETCH) {
+      return findLocalRef(positionalGitArgs(args).at(-1) ?? '') ?
         {status: 0, stdout: '', stderr: ''} :
         {status: 1, stdout: '', stderr: PROBLEM_DETAIL.ABSENT_LOCALLY};
-    } else if (cmd === GIT_CMD.CAT_FILE) {
-      result = resolveCatFileOffline(args, opts, {repoRoot, git, localObjects});
-    } else if (ALLOWED_OFFLINE_GIT_CMDS.has(cmd) && hasRepoRoot(repoRoot)) {
-      result = git(args, {cwd: opts?.cwd ?? repoRoot});
-    } else {
-      result = {status: 1, stdout: '', stderr: PROBLEM_DETAIL.OFFLINE_REFUSED};
     }
-    return result;
+    if (cmd === GIT_CMD.CAT_FILE) {
+      return resolveCatFileOffline(args, opts, {repoRoot, git, localObjects});
+    }
+    if (ALLOWED_OFFLINE_GIT_CMDS.has(cmd) && hasRepoRoot(repoRoot)) {
+      return git(args, {cwd: opts?.cwd ?? repoRoot});
+    }
+    return {status: 1, stdout: '', stderr: PROBLEM_DETAIL.OFFLINE_REFUSED};
   };
 }
 
@@ -284,7 +279,7 @@ function buildFailureRecord(candidate, {reason, isCitation, detail}) {
 }
 
 function readCandidateObject(candidate, offlineGit, cwd) {
-  let objectType = candidate.objectType;
+  let {objectType} = candidate;
   if (!objectType) {
     const typed = offlineGit([GIT_CMD.CAT_FILE, CAT_FILE_FLAG.TYPE, candidate.objectSha], {cwd});
     if (typed.status !== 0 || typeof typed.stdout !== 'string') return {ok: false};
@@ -294,11 +289,9 @@ function readCandidateObject(candidate, offlineGit, cwd) {
   if (typeof candidate.objectBody === 'string') {
     return {ok: true, objectType, objectBody: candidate.objectBody};
   }
-  const bodyRead = offlineGit(
-    [GIT_CMD.CAT_FILE, CAT_FILE_FLAG.PRETTY, candidate.objectSha], {cwd},
-  );
-  return bodyRead.status === 0 && typeof bodyRead.stdout === 'string' ?
-    {ok: true, objectType, objectBody: bodyRead.stdout} : {ok: false};
+  const read = offlineGit([GIT_CMD.CAT_FILE, CAT_FILE_FLAG.PRETTY, candidate.objectSha], {cwd});
+  return read.status === 0 && typeof read.stdout === 'string' ?
+    {ok: true, objectType, objectBody: read.stdout} : {ok: false};
 }
 
 function runAuthorityEvaluation(candidate, objectType, objectBody, {offlineGit, cwd}) {
@@ -326,23 +319,53 @@ function failReceipt(reason, detail) {
 function normalizeProvenReceipt(evaluated, refName, nowMs) {
   const completedMs = Date.parse(evaluated.receipt.completedAt);
   const effectiveVerdict = evaluated.verdict?.effectiveVerdict;
-  let outcome;
   if (!Number.isFinite(completedMs) || completedMs > nowMs) {
-    outcome = failReceipt(PROOF_PROBLEM.FUTURE_TIME, PROBLEM_DETAIL.FUTURE_TIME);
-  } else if (!ALLOWED_PROOF_OUTCOMES.has(effectiveVerdict) || !isValidSha(evaluated.provenBy)) {
-    outcome = failReceipt(PROOF_PROBLEM.INVALID_RECEIPT, PROBLEM_DETAIL.UNSUPPORTED_VERDICT);
-  } else {
-    outcome = {
-      ok: true,
-      normalized: {
-        proofId: evaluated.proofId, sha: evaluated.provenBy, refName, outcome: effectiveVerdict,
-        completedAt: new Date(completedMs).toISOString(), completedMs,
-        ownPassedOnRetry: evaluated.verdict?.ownPassedOnRetry ?? 0,
-        inheritedPassedOnRetry: evaluated.verdict?.inheritedPassedOnRetry ?? 0,
-      },
-    };
+    return failReceipt(PROOF_PROBLEM.FUTURE_TIME, PROBLEM_DETAIL.FUTURE_TIME);
   }
-  return outcome;
+  if (!ALLOWED_PROOF_OUTCOMES.has(effectiveVerdict) || !isValidSha(evaluated.provenBy)) {
+    return failReceipt(PROOF_PROBLEM.INVALID_RECEIPT, PROBLEM_DETAIL.UNSUPPORTED_VERDICT);
+  }
+  return {
+    ok: true,
+    normalized: {
+      proofId: evaluated.proofId, sha: evaluated.provenBy, refName, outcome: effectiveVerdict,
+      completedAt: new Date(completedMs).toISOString(), completedMs,
+      ownPassedOnRetry: evaluated.verdict?.ownPassedOnRetry ?? 0,
+      inheritedPassedOnRetry: evaluated.verdict?.inheritedPassedOnRetry ?? 0,
+    },
+  };
+}
+
+function failCitedProof(reason, detail) {
+  return {reason, isCitation: true, detail};
+}
+
+function validateCitedProofTimes(receipt, {offlineGit, cwd, nowMs, visited}) {
+  const reused = receipt?.execution?.summary?.reusedProofs;
+  if (!Array.isArray(reused) || reused.length === 0) return null;
+  for (const entry of reused) {
+    const objectSha = entry?.objectSha;
+    const label = `${entry?.proofId ?? ''} (${objectSha ?? ''})`;
+    const unreadable = () => failCitedProof(
+      PROOF_PROBLEM.UNAVAILABLE, `cited proof ${label}: ${PROBLEM_DETAIL.CITED_UNREADABLE}`,
+    );
+    if (!isValidSha(objectSha)) return unreadable();
+    if (visited.has(objectSha)) continue;
+    visited.add(objectSha);
+    const bodyRead = offlineGit([GIT_CMD.CAT_FILE, CAT_FILE_FLAG.PRETTY, objectSha], {cwd});
+    const parsed = bodyRead.status === 0 && typeof bodyRead.stdout === 'string' ?
+      parseAnnotatedTag(bodyRead.stdout) : null;
+    if (!parsed?.ok) return unreadable();
+    const citedMs = Date.parse(parsed.receipt?.completedAt);
+    if (!Number.isFinite(citedMs) || citedMs > nowMs) {
+      return failCitedProof(
+        PROOF_PROBLEM.FUTURE_TIME, `cited proof ${label} ${PROBLEM_DETAIL.CITED_FUTURE_TIME}`,
+      );
+    }
+    const nested = validateCitedProofTimes(parsed.receipt, {offlineGit, cwd, nowMs, visited});
+    if (nested) return nested;
+  }
+  return null;
 }
 
 function evaluateProofCandidate(candidate, {offlineGit, resolveCwd, nowMs}) {
@@ -355,10 +378,9 @@ function evaluateProofCandidate(candidate, {offlineGit, resolveCwd, nowMs}) {
   const cwd = resolveCwd(candidate);
   const loaded = readCandidateObject(candidate, offlineGit, cwd);
   if (!loaded.ok) {
-    return buildFailureRecord(candidate, {
-      reason: PROOF_PROBLEM.INVALID_RECEIPT, isCitation: false,
-      detail: PROBLEM_DETAIL.OBJECT_UNREADABLE,
-    });
+    return buildFailureRecord(candidate, failReceipt(
+      PROOF_PROBLEM.INVALID_RECEIPT, PROBLEM_DETAIL.OBJECT_UNREADABLE,
+    ).failure);
   }
   const evaluated = runAuthorityEvaluation(
     candidate, loaded.objectType, loaded.objectBody, {offlineGit, cwd},
@@ -367,7 +389,10 @@ function evaluateProofCandidate(candidate, {offlineGit, resolveCwd, nowMs}) {
     return buildFailureRecord(candidate, classifyReceiptFailure(evaluated.because));
   }
   const checked = normalizeProvenReceipt(evaluated, candidate.refName, nowMs);
-  return checked.ok ? checked : buildFailureRecord(candidate, checked.failure);
+  if (!checked.ok) return buildFailureRecord(candidate, checked.failure);
+  const visited = new Set(isValidSha(candidate.objectSha) ? [candidate.objectSha] : []);
+  const cited = validateCitedProofTimes(evaluated.receipt, {offlineGit, cwd, nowMs, visited});
+  return cited ? buildFailureRecord(candidate, cited) : checked;
 }
 
 function resolveCitationStatus(incompleteCount, invalidCount, verifiedCount) {
@@ -387,12 +412,10 @@ function evaluateCandidates(candidates, context) {
       if (result.isCitation) incompleteCitations.push(result.record);
     }
   }
-  return {
-    receipts, incompleteCitations, invalidProofs,
-    citationStatus: resolveCitationStatus(
-      incompleteCitations.length, invalidProofs.length, receipts.length,
-    ),
-  };
+  const citationStatus = resolveCitationStatus(
+    incompleteCitations.length, invalidProofs.length, receipts.length,
+  );
+  return {receipts, incompleteCitations, invalidProofs, citationStatus};
 }
 
 function readGitProofRefIndex(repoRoot, git) {
@@ -424,21 +447,15 @@ function readGitProofRefIndex(repoRoot, git) {
 }
 
 function explicitCandidateTarget(explicitRefName, receipt) {
-  let target;
-  if (explicitRefName.length > 0) {
-    target = parseCanonicalProofRef(explicitRefName);
-  } else {
-    const proofId = typeof receipt?.proofId === 'string' ? receipt.proofId : null;
-    if (proofId && Object.hasOwn(CONTRACTS, proofId) && !BEHAVIORAL_PROOF_IDS.has(proofId)) {
-      target = {kind: REF_KIND.IGNORED, proofId, sha: null, digest: null};
-    } else if (BEHAVIORAL_PROOF_IDS.has(proofId)) {
-      const sha = typeof receipt?.subjectSha === 'string' ? receipt.subjectSha : '';
-      target = {kind: REF_KIND.EXACT, proofId, sha, digest: null};
-    } else {
-      target = {kind: REF_KIND.MALFORMED, proofId, sha: null, digest: null};
-    }
+  const proofId = typeof receipt?.proofId === 'string' ? receipt.proofId : null;
+  if (explicitRefName.length > 0) return parseCanonicalProofRef(explicitRefName);
+  else if (proofId && Object.hasOwn(CONTRACTS, proofId) && !BEHAVIORAL_PROOF_IDS.has(proofId)) {
+    return {kind: REF_KIND.IGNORED, proofId, sha: null, digest: null};
+  } else if (BEHAVIORAL_PROOF_IDS.has(proofId)) {
+    const sha = typeof receipt?.subjectSha === 'string' ? receipt.subjectSha : '';
+    return {kind: REF_KIND.EXACT, proofId, sha, digest: null};
   }
-  return target;
+  return {kind: REF_KIND.MALFORMED, proofId, sha: null, digest: null};
 }
 
 function explicitReceiptBody(entry) {
@@ -527,9 +544,8 @@ function loadValidatedReceipts(opts, nowMs) {
     const offlineGit = createOfflineProofGit({
       repoRoot: opts.repoRoot, git: opts.git, localRefs, localObjects, completeRefScan: false,
     });
-    const evaluated = evaluateCandidates(candidates, {
-      offlineGit, resolveCwd: explicitCandidateCwdResolver(opts.repoRoot, opts.git), nowMs,
-    });
+    const resolveCwd = explicitCandidateCwdResolver(opts.repoRoot, opts.git);
+    const evaluated = evaluateCandidates(candidates, {offlineGit, resolveCwd, nowMs});
     return {
       ...evaluated, proofSource: NIGHTLY_PROOF_SOURCE.EXPLICIT_RECEIPTS,
       proofRefCount: opts.proofReceipts.length,
@@ -538,9 +554,7 @@ function loadValidatedReceipts(opts, nowMs) {
   if (opts.readGitProofs && hasRepoRoot(opts.repoRoot)) {
     const indexed = readGitProofRefIndex(opts.repoRoot, opts.git);
     if (indexed.candidates === null) {
-      return emptyProofInventory(
-        NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS, REF_LAYOUT.UNKNOWN_REF_COUNT,
-      );
+      return emptyProofInventory(NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS, REF_LAYOUT.UNKNOWN_REF_COUNT);
     }
     const offlineGit = createOfflineProofGit({
       repoRoot: opts.repoRoot, git: opts.git, localRefs: indexed.localRefs,
@@ -590,10 +604,8 @@ function formatProofWindow(receipt, nowMs) {
 
 function mergeDefined(defaults, options) {
   const merged = {...defaults};
-  if (options) {
-    for (const [key, value] of Object.entries(options)) {
-      if (value !== undefined) merged[key] = value;
-    }
+  for (const [key, value] of Object.entries(options ?? {})) {
+    if (value !== undefined) merged[key] = value;
   }
   return merged;
 }
@@ -672,26 +684,19 @@ function parseGitCommitRecord(chunk) {
 function gitRangeFailure(result) {
   const timedOut = result?.error?.code === GIT_ARGS.TIMEOUT_CODE ||
     result?.signal === GIT_ARGS.TIMEOUT_SIGNAL;
-  return {
-    ok: false,
-    reason: timedOut ? NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_TIMEOUT :
-      NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE,
-  };
+  const reason = timedOut ? NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_TIMEOUT :
+    NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE;
+  return {ok: false, reason};
 }
 
 function readGitOutstandingData({repoRoot, baseProofSha, headSha, git}) {
-  const diffResult = git([...GIT_ARGS.DIFF, baseProofSha, headSha], {cwd: repoRoot});
-  if (diffResult.status !== 0 || typeof diffResult.stdout !== 'string') {
-    return gitRangeFailure(diffResult);
-  }
-  const paths = diffResult.stdout.split(CHAR.NEWLINE).map((line) => line.trim()).filter(Boolean);
-  const logResult = git(
-    [...GIT_ARGS.LOG, `${baseProofSha}${CHAR.RANGE_DOTS}${headSha}`], {cwd: repoRoot},
-  );
-  if (logResult.status !== 0 || typeof logResult.stdout !== 'string') {
-    return gitRangeFailure(logResult);
-  }
-  const commits = logResult.stdout.split(CHAR.RECORD_SEP)
+  const diffRes = git([...GIT_ARGS.DIFF, baseProofSha, headSha], {cwd: repoRoot});
+  if (diffRes.status !== 0 || typeof diffRes.stdout !== 'string') return gitRangeFailure(diffRes);
+  const paths = diffRes.stdout.split(CHAR.NEWLINE).map((line) => line.trim()).filter(Boolean);
+  const range = `${baseProofSha}${CHAR.RANGE_DOTS}${headSha}`;
+  const logRes = git([...GIT_ARGS.LOG, range], {cwd: repoRoot});
+  if (logRes.status !== 0 || typeof logRes.stdout !== 'string') return gitRangeFailure(logRes);
+  const commits = logRes.stdout.split(CHAR.RECORD_SEP)
     .map((chunk) => (chunk.trim() ? parseGitCommitRecord(chunk) : null)).filter(Boolean);
   return {ok: true, commits, paths};
 }
@@ -733,23 +738,18 @@ export function summarizeOutstandingChanges(options = {}) {
   const opts = mergeDefined(OUTSTANDING_CHANGES_DEFAULTS, options);
   const nowMs = toInstantDate(opts.now).getTime();
   const base = {baseProofSha: opts.baseProofSha, headSha: opts.headSha};
+  const reasons = NIGHTLY_OUTSTANDING_CHANGES_REASON;
   const unknown = (reason) => unknownOutstandingChanges(opts.baseProofSha, opts.headSha, reason);
   if (Array.isArray(opts.changedCommits) || Array.isArray(opts.changedPaths)) {
     const data = explicitOutstandingData(opts.changedCommits, opts.changedPaths);
     return assembleOutstandingChanges({...base, commits: data.commits, paths: data.paths, nowMs});
   }
-  if (!isValidSha(opts.baseProofSha)) {
-    return unknown(NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_BASE_PROOF);
-  }
-  if (!isValidSha(opts.headSha)) {
-    return unknown(NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_HEAD_SHA);
-  }
+  if (!isValidSha(opts.baseProofSha)) return unknown(reasons.MISSING_BASE_PROOF);
+  if (!isValidSha(opts.headSha)) return unknown(reasons.MISSING_HEAD_SHA);
   if (opts.baseProofSha === opts.headSha) {
     return assembleOutstandingChanges({...base, commits: [], paths: [], nowMs});
   }
-  if (!hasRepoRoot(opts.repoRoot)) {
-    return unknown(NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_REPO_ROOT);
-  }
+  if (!hasRepoRoot(opts.repoRoot)) return unknown(reasons.MISSING_REPO_ROOT);
   const observed = readGitOutstandingData(opts);
   return observed.ok ?
     assembleOutstandingChanges({...base, commits: observed.commits, paths: observed.paths, nowMs}) :
@@ -763,8 +763,8 @@ function summarizeCoupledPairObligations(repoRoot, behavioralPaths, corpusComple
   const loaded = loadImpactContractRegistry(repoRoot);
   if (loaded.problems.length > 0) return {coupledPairs: [], registryProblems: loaded.problems};
   const evaluated = evaluateCoupledPairGuards(loaded.registry, behavioralPaths);
-  const state = corpusComplete ? NIGHTLY_WITNESS_STATE.SATISFIED :
-    NIGHTLY_WITNESS_STATE.OUTSTANDING;
+  const state = corpusComplete ?
+    NIGHTLY_WITNESS_STATE.SATISFIED : NIGHTLY_WITNESS_STATE.OUTSTANDING;
   const coupledPairs = evaluated.touchedPairs.map((pair) => ({
     id: pair.id,
     changedPaths: [...new Set(Object.values(pair.matchedPaths).flat())].sort(),
@@ -783,15 +783,16 @@ export function summarizeDeferredWitnesses({
   const {coupledPairs, registryProblems} = summarizeCoupledPairObligations(
     repoRoot, outstandingChanges.behavioralPaths, corpusComplete,
   );
-  const outstandingProbeCount = convergenceProbes.probes
+  const probes = convergenceProbes.probes.map(({path: probePath, disposition, reason}) => (
+    {path: probePath, disposition, reason}
+  ));
+  const outstandingProbeCount = probes
     .filter((probe) => probe.disposition !== CONVERGENCE_PROBE_DISPOSITION.PASSED).length;
   const outstandingCoupledPairCount = coupledPairs
     .filter((pair) => pair.state !== NIGHTLY_WITNESS_STATE.SATISFIED).length;
+  const outstandingCount = outstandingProbeCount + outstandingCoupledPairCount;
   return {
-    convergenceProbes: convergenceProbes.probes.map(({path: probePath, disposition, reason}) => ({
-      path: probePath, disposition, reason,
-    })),
-    coupledPairs, registryProblems, outstandingProbeCount, outstandingCoupledPairCount,
-    outstandingCount: outstandingProbeCount + outstandingCoupledPairCount,
+    convergenceProbes: probes, coupledPairs, registryProblems, outstandingProbeCount,
+    outstandingCoupledPairCount, outstandingCount,
   };
 }

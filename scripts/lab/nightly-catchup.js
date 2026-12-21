@@ -37,7 +37,8 @@ import {
   NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_WINDOW_CLOSE_HOUR,
 } from '../solve/nightly-coverage-constants.js';
 import {
-  formatNightlyCatchUpHelp, parseNightlyCatchUpArgs, resolveNightlyRoleUids,
+  assertEffectiveAdmissionWriterUid, formatNightlyCatchUpHelp, parseNightlyCatchUpArgs,
+  resolveEffectiveUid, resolveNightlyRoleUids,
 } from '../solve/nightly-controller-access.js';
 
 const APPROVAL_PATH = '/etc/lagrange-nightly/reviewed-main-sha';
@@ -67,17 +68,10 @@ const EXIT_SUCCESS = 0;
 const EXIT_REFUSED = 1;
 const NO_CATCHUP_RESULT = null;
 const SSH_PROBE = Object.freeze({
-  BIN: '/usr/bin/ssh',
-  ENV: Object.freeze({PATH: '/usr/bin:/bin', HOME: '/nonexistent'}),
-  CWD: '/',
-  STDIO: Object.freeze(['pipe', 'pipe', 'ignore']),
-  OPERATION: 'inspect',
-  PHASES: Object.freeze(['corpus', 'static', 'models']),
-  TIMEOUT_MS: 15_000,
-  OUTPUT_LIMIT: 65_536,
-  KILL: 'SIGKILL',
-  BUSY_REASON: 'worker-busy',
-  THERMAL_REASON: 'worker-thermal',
+  BIN: '/usr/bin/ssh', ENV: Object.freeze({PATH: '/usr/bin:/bin', HOME: '/nonexistent'}), CWD: '/',
+  STDIO: Object.freeze(['pipe', 'pipe', 'ignore']), OPERATION: 'inspect',
+  PHASES: Object.freeze(['corpus', 'static', 'models']), TIMEOUT_MS: 15_000, OUTPUT_LIMIT: 65_536,
+  KILL: 'SIGKILL', BUSY_REASON: 'worker-busy', THERMAL_REASON: 'worker-thermal',
   DATA: 'data', ERROR: 'error', CLOSE: 'close',
 });
 const EMPTY_STRING = '';
@@ -563,6 +557,7 @@ function catchUpRunnerOptions(options) {
   return {
     ...merged, directory, observationsDirectory, lockDirectory, approval,
     ownerUid: roles.resolvedUids.admissionUid, observerUid: roles.resolvedUids.observerUid,
+    effectiveUid: options.effectiveUid === undefined ? resolveEffectiveUid() : options.effectiveUid,
   };
 }
 
@@ -729,6 +724,7 @@ export async function runNightlyCatchUp(options = {}) {
 
   assertNightlyDirectory(opts.directory, opts.ownerUid);
   assertNightlyDirectory(opts.lockDirectory, opts.ownerUid);
+  assertEffectiveAdmissionWriterUid(opts.ownerUid, opts.effectiveUid);
   const lockPath = path.join(opts.lockDirectory, `${date}${NIGHTLY_CATCHUP_LOCK_SUFFIX}`);
   const lock = acquireSingleAdmissionLock(lockPath, date, current.toISOString());
   if (lock.kind === ABSENT_KIND) return contendedLockResult(opts, date);
