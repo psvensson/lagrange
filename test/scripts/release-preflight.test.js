@@ -857,6 +857,9 @@ for (const probe of ['1', '0']) {
       () => pre.defaultNpmVersionChecker({packageName: pkg, version: ver, offline: true, env})],
     ['direct:read-npm', () => pre.readNpmRegistryMetadata(pkg, {env})],
     ['direct:live-npm-read', () => pre.createLiveNpmAdapter().readMetadata(pkg)],
+    ['direct:live-npm-poll', () => pre.createLiveNpmAdapter({
+      pollAttempts: 3, pollDelayMs: 1, sleep: async () => { calls.push(['sleep']); },
+    }).observePublishedCandidate({packageName: pkg, version: ver, sha, distTag: 'latest'})],
     ['direct:live-publishability',
       () => pre.runLivePublishabilityChecks({packageName: pkg, version: ver, env})],
     ['direct:gather-facts', () => pre.gatherReleaseFacts({root, env})],
@@ -871,6 +874,16 @@ for (const probe of ['1', '0']) {
         adapters: pre.createLivePublishAdapters({root, env}),
       })],
     ['direct:release-tags', () => pre.createLiveReleaseTagsAdapter({root}).listReleaseTags()],
+    ['direct:gh-release', () => pre.createLiveGitHubAdapter({env}).getRelease('v' + ver)],
+    ['direct:receipt-read', () => pre.createLiveReceiptStore({
+      root, github: pre.createLiveGitHubAdapter({env}), env,
+    }).readRemoteReceipt('v' + ver)],
+    ['direct:receipt-upload', () => pre.createLiveReceiptStore({
+      root, github: pre.createLiveGitHubAdapter({env}), env,
+    }).uploadRemoteReceipt('v' + ver, {ok: true})],
+    ['direct:artifact-download', () => pre.createLiveArtifactStore({
+      repository: 'psvensson/lagrange', env,
+    }).download({runId: '123', artifactName: 'a', destDir: '/tmp/never-created'})],
   ];
   for (const [mode, fn] of entries) {
     calls = [];
@@ -900,10 +913,10 @@ test('CP7 R27 probe guards refuse before first live action across CLI and direct
   const byKey = new Map(rows.map((r) => [`${r.probe}:${r.mode}`, r]));
   const liveModes = [
     'cli:status', 'cli:status-offline', 'cli:prepare-live', 'cli:prepare', 'cli:publish',
-    'direct:npm-checker', 'direct:read-npm', 'direct:live-npm-read',
+    'direct:npm-checker', 'direct:read-npm', 'direct:live-npm-read', 'direct:live-npm-poll',
     'direct:live-publishability', 'direct:gather-facts', 'direct:run-preflight',
     'direct:run-prepare', 'direct:run-publish', 'direct:prepare-bundle',
-    'direct:reconcile-pub', 'direct:release-tags',
+    'direct:reconcile-pub', 'direct:release-tags', 'direct:gh-release', 'direct:receipt-read',
   ];
   for (const mode of liveModes) {
     const marked = byKey.get(`1:${mode}`);
@@ -912,6 +925,15 @@ test('CP7 R27 probe guards refuse before first live action across CLI and direct
     t.match(marked.outcome.error || '', /refused under LAGRANGE_PROBE=1/u,
       `${mode} (probe=1): refuses loudly`);
     t.ok(unmarked.calls.length > 0, `${mode} (probe=0): unmarked control reaches live action`);
+  }
+  for (const mode of ['direct:receipt-upload', 'direct:artifact-download']) {
+    const marked = byKey.get(`1:${mode}`);
+    const unmarked = byKey.get(`0:${mode}`);
+    t.same(marked.calls, [], `${mode} (probe=1): zero live actions or disk writes`);
+    t.match(marked.outcome.error || '', /refused under LAGRANGE_PROBE=1/u,
+      `${mode} (probe=1): refuses before temp dir or mkdir`);
+    t.match(unmarked.outcome.error || '', /Access to this API has been restricted/u,
+      `${mode} (probe=0): unmarked control reaches filesystem staging`);
   }
   t.equal(byKey.get('1:cli:status-help').outcome.exitCode, 0);
   t.same(byKey.get('1:cli:status-help').calls, []);

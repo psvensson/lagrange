@@ -345,7 +345,8 @@ function createLiveNpmAdapter({
         CFG.NPM_REG_FLAG, registryUrl, CLI.TAG_OPT, distTag,
       ]);
     },
-    observePublishedCandidate(candidate) {
+    async observePublishedCandidate(candidate) {
+      refuseReleaseProbe(CFG.PROBE_NPM);
       return pollNpmAttempt({
         readMetadata, candidate, remaining: Math.max(1, pollAttempts),
         delayMs: pollDelayMs, sleep,
@@ -517,8 +518,10 @@ function createLiveGitHubAdapter({
 } = {}) {
   const canonicalRepository = requireCanonicalRepository(repository);
   const qualifiedRepository = formatQualifiedGitHubRepo(canonicalRepository);
-  const runGh = (args) =>
-    runTool(CFG.GH_BIN, args, {env: buildCanonicalGhEnv(canonicalRepository, env)});
+  const runGh = (args) => {
+    refuseReleaseProbe(CFG.PROBE_ACTION, env);
+    return runTool(CFG.GH_BIN, args, {env: buildCanonicalGhEnv(canonicalRepository, env)});
+  };
   const downloadAssetBuffer = async (release, asset) => {
     refuseReleaseProbe(CFG.PROBE_ACTION, env);
     assertGhRepoMatchesCanonical(canonicalRepository, env);
@@ -685,6 +688,7 @@ function createLiveReceiptStore({
   const qualifiedRepository = formatQualifiedGitHubRepo(canonicalRepository);
   return {
     async readRemoteReceipt(tag) {
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       assertGhRepoMatchesCanonical(canonicalRepository, env);
       return readRemoteReleaseReceiptState(tag, github);
     },
@@ -692,6 +696,7 @@ function createLiveReceiptStore({
       return readLocalReleaseReceiptState(root, tag);
     },
     async uploadRemoteReceipt(tag, receipt) {
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       const ghEnv = buildCanonicalGhEnv(canonicalRepository, env);
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_RECEIPT_PREFIX));
       const uploadPath = path.join(tmpDir, CFG.RECEIPT_ASSET);
@@ -720,6 +725,7 @@ function createLiveArtifactStore({
 } = {}) {
   return {
     download({runId, artifactName, destDir, repository: requestRepository = repository}) {
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       const canonical = requireCanonicalRepository(requestRepository);
       const ghEnv = buildCanonicalGhEnv(canonical, env);
       fs.mkdirSync(destDir, {recursive: true});
