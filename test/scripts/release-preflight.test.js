@@ -432,12 +432,7 @@ test('gatherReleaseFacts reads git and asks the proof authority once', async (t)
   t.end();
 });
 
-test('CP6 status, prepare, and post-tag share one raw npm registry record', async (t) => {
-  const pkgName = 'lagrange-server';
-  const candVer = '0.4.5';
-  const prevVer = '0.4.4';
-  const repo = 'psvensson/lagrange';
-  const repoUrl = `https://github.com/${repo}`;
+function createCp6FixtureRoot(t, pkgName, candVer, repoUrl) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-preflight-cp6-'));
   t.teardown(() => fs.rmSync(root, {recursive: true, force: true}));
   fs.mkdirSync(path.join(root, 'charts/lagrange-node'), {recursive: true});
@@ -455,6 +450,16 @@ test('CP6 status, prepare, and post-tag share one raw npm registry record', asyn
     path.join(root, 'CHANGELOG.md'),
     `# Changelog\n\n## [Unreleased]\n\n## [${candVer}] — 2026-12-21\n\n### Added\n- test\n`,
   );
+  return root;
+}
+
+test('CP6 status, prepare, and post-tag share one raw npm registry record', async (t) => {
+  const pkgName = 'lagrange-server';
+  const candVer = '0.4.5';
+  const prevVer = '0.4.4';
+  const repo = 'psvensson/lagrange';
+  const repoUrl = `https://github.com/${repo}`;
+  const root = createCp6FixtureRoot(t, pkgName, candVer, repoUrl);
 
   const makeJwt = (payload) =>
     `hdr.${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}.sig`;
@@ -689,9 +694,31 @@ test('CP6 status, prepare, and post-tag share one raw npm registry record', asyn
   });
   t.equal(resumeResult.outcome, RECONCILE_OUTCOME.ALREADY_PUBLISHED_MATCH);
   t.equal(resumePublishes, 0, 'verified post-tag match resumes with zero npm publishes');
+  t.end();
+});
 
-  // Distinct HTTP errors (404/500/503), HTTP 200 non-object JSON, bounded timeout, probe guard,
-  // offline zero reads, publish-phase 404 null, and zero fallback for projected fixtures.
+test('CP6 preserves HTTP errors, timeout, probe guard, offline zero reads, and zero projected fallback', async (t) => {
+  const pkgName = 'lagrange-server';
+  const candVer = '0.4.5';
+  const prevVer = '0.4.4';
+  const repo = 'psvensson/lagrange';
+  const repoUrl = `https://github.com/${repo}`;
+  const root = createCp6FixtureRoot(t, pkgName, candVer, repoUrl);
+  const baseDoc = {
+    'name': pkgName, 'repository': repoUrl,
+    'versions': {[prevVer]: {'name': pkgName, 'version': prevVer}},
+    'dist-tags': {latest: prevVer},
+  };
+  const controls = {
+    root,
+    log: () => {},
+    errLog: () => {},
+    sourceVersions: {cli: candVer, entrypoint: candVer},
+    git: ([verb]) => (['rev-parse', 'merge-base'].includes(verb) ? HEAD : ''),
+    proofResolver: () => ({outcome: PROOF_OUTCOME.PROVEN, objectSha: RECEIPT_OBJECT}),
+    bundleAvailabilityChecker: () => verifiedBundle(),
+  };
+
   for (const statusCode of [404, 500, 503]) {
     const httpFetch = async () => ({ok: false, status: statusCode, json: async () => ({})});
     const statusErr = await defaultNpmVersionChecker({

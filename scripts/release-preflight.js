@@ -398,31 +398,25 @@ function buildBundleAvailabilityCheck(facts) {
   };
 }
 
+function unavailableNpmOrdering(npmAvailability, fallbackBecause) {
+  return {
+    available: false,
+    because: fallbackBecause || CFG.UNKNOWN_NPM,
+    outcome: npmAvailability?.outcome || CFG.ABSENT,
+  };
+}
+
 function npmMetaForOrderingCheck(npmAvailability) {
   if (!npmAvailability || npmAvailability.outcome === NPM_AVAILABILITY.OFFLINE_UNVERIFIED) {
-    return {
-      available: false,
-      because: npmAvailability?.because || CFG.UNKNOWN_NPM,
-      outcome: npmAvailability?.outcome || CFG.ABSENT,
-    };
+    return unavailableNpmOrdering(npmAvailability, npmAvailability?.because);
   }
   const hasRawDoc = npmAvailability.npmMeta !== undefined && npmAvailability.npmMeta !== null;
-  if (npmAvailability.outcome === NPM_AVAILABILITY.UNAVAILABLE) {
-    return hasRawDoc && npmAvailability.code ?
-      {available: true, npmMeta: npmAvailability.npmMeta} :
-      {
-        available: false,
-        because: npmAvailability.because || CFG.UNKNOWN_NPM,
-        outcome: npmAvailability.outcome,
-      };
+  if (npmAvailability.outcome === NPM_AVAILABILITY.UNAVAILABLE && !npmAvailability.code) {
+    return unavailableNpmOrdering(npmAvailability, npmAvailability.because);
   }
   return hasRawDoc ?
     {available: true, npmMeta: npmAvailability.npmMeta} :
-    {
-      available: false,
-      because: CFG.UNKNOWN_NPM,
-      outcome: npmAvailability.outcome || CFG.ABSENT,
-    };
+    unavailableNpmOrdering(npmAvailability, CFG.UNKNOWN_NPM);
 }
 
 function buildNpmAvailabilityCheck(facts) {
