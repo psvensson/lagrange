@@ -28,7 +28,7 @@
   "censusSize": 3155,
   "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-56a1b992",
+  "observationDigest": "fnv1a32-e03a9bdb",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -37034,6 +37034,7 @@
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
+        "src/boot/node-runtime-support.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [

@@ -1,7 +1,7 @@
 /**
  * Canonical Node.js runtime support contract and semver range evaluator.
  *
- * Pure, zero-external-dependency, SEA-safe (no `import.meta.url`). Enforces
+ * Pure, zero-external-dependency, safe for single-executable builds. Enforces
  * both the supported Node.js 22 LTS range (`>=22.20.0 <23.0.0`) and presence
  * of required runtime worker CPU-accounting APIs (`process.threadCpuUsage` and
  * `Worker.prototype.cpuUsage`).

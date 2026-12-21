@@ -3,10 +3,10 @@
   "quest": "proof-authority-integrity",
   "status": "pass",
   "testFileDigests": {
-    "test/scripts/proof-authority-falsifiers.test.js": "6143900c08287bf1ca9042620ca7ee390e328c71f1526f0941ff033ba811df9f",
-    "test/scripts/pre-push-hook-control-flow.test.js": "2523b4d90ddf7153b693ba45ca48815ff2d795abae5123ad9326f0b70bc63663"
+    "test/scripts/proof-authority-falsifiers.test.js": "f59625477bb4793759e0547b512386de541286787c40d488662497b8e08e0cc9",
+    "test/scripts/pre-push-hook-control-flow.test.js": "a6dc511cd5e9b07aa485c97706c44df4bfe628c77fb6bb89e3a74acd714ec693"
   },
-  "generatedAt": "2026-11-02T13:57:06.824Z",
+  "generatedAt": "2026-12-21T19:41:12.405Z",
   "receipts": [
     {
       "id": "observed-file",

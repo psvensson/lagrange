@@ -42,6 +42,7 @@ const RUNNER = 'scripts/run-test-files.js';
 const MATERIALIZER = 'scripts/checks/push-gate-corpus-worktree.js';
 const GRAPH_PRODUCER = 'scripts/generate-global-owner-debt-inventory.js';
 const GRAPH_PRODUCER_FLAG = '--refresh-import-graph-only';
+const NODE_RUNTIME_SUPPORT = 'src/boot/node-runtime-support.js';
 const SOURCE_MODULE = 'src/partition/falsifier-source.js';
 const SPAWNED_SCRIPT = 'scripts/falsifier-script.js';
 const OBSERVED_FILE = 'test/partition/fixtures/falsifier-observed.json';
@@ -94,6 +95,9 @@ function buildFixtureRepo() {
   fs.mkdirSync(path.join(repo, 'test'), {recursive: true});
   fs.cpSync(path.join(root, 'scripts'), path.join(repo, 'scripts'),
     {recursive: true});
+  const runtimeSupportDest = path.join(repo, NODE_RUNTIME_SUPPORT);
+  fs.mkdirSync(path.dirname(runtimeSupportDest), {recursive: true});
+  fs.copyFileSync(path.join(root, NODE_RUNTIME_SUPPORT), runtimeSupportDest);
   fs.cpSync(path.join(root, 'test/shards'), path.join(repo, 'test/shards'),
     {recursive: true});
   // The curated shards name this repository's tests; the disposable one has
