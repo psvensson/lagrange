@@ -1,9 +1,9 @@
 /**
  * Unified release CLI (`status` [default], `prepare`, `publish`).
  *
- *   node scripts/release-preflight.js [status] [--live] [--json] [--remote <name>] [--offline]
- *   node scripts/release-preflight.js prepare [--stage-dir <dir>] [--run-id <id>] [--live] [--record-proof] [--github-output <file>] [--json]
- *   node scripts/release-preflight.js publish --authorize-version <v> [--bundle-dir <dir>] [--remote <name>] [--json]
+ *   node scripts/release-preflight.js [status] [--json] [--remote <name>] [--offline]
+ *   node scripts/release-preflight.js prepare [--stage-dir <dir>] [--run-id <id>] [--artifact-name <name>] [--remote <name>] [--live] [--record-proof] [--github-output <file>] [--json]
+ *   node scripts/release-preflight.js publish --authorize-version <semver> --sha <40-char-sha> --bundle-dir <dir> [--remote <name>] [--json]
  */
 
 import {execFileSync} from 'node:child_process';
@@ -24,7 +24,7 @@ import {
   BUNDLE_AVAILABILITY, verifyCandidateBundleAvailability,
 } from './release/bundle-availability.js';
 import {prepareCandidateBundle} from './release/candidate-bundle.js';
-import {evaluateChannelOrdering} from './release/channel-ordering.js';
+import {ORDERING_OUTCOME, evaluateChannelOrdering} from './release/channel-ordering.js';
 import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
 import {
   createLiveArtifactStore,
@@ -36,6 +36,18 @@ import {
   createLiveReleaseTagsAdapter,
   runLivePublishabilityChecks,
 } from './release/live-adapters.js';
+import {
+  parseGitHubRepositorySlug,
+  readCheckedOutPackageBinding,
+} from './release/post-tag-identity.js';
+import {
+  CLI_ERROR_CODE,
+  COMMAND,
+  ReleaseCliError,
+  parsePreflightCommand,
+  parsePreflightStatusArguments,
+  validatePublishCommandOptions,
+} from './release/publish-cli.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CFG = Object.freeze({
@@ -56,7 +68,6 @@ const CFG = Object.freeze({
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
   NPM_VIEW_FAIL: 'npm view failed', NPM_PROBE: 'npm version availability check',
   DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
-  DEFAULT_STAGE: 'dist/release-candidate',
   GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
   GIT_TAG_GLOB: 'v[0-9]*',
 });
@@ -70,17 +81,17 @@ const NPM_VIEW_STDIO = Object.freeze(['ignore', 'pipe', 'pipe']);
 const PATTERNS = Object.freeze({
   CHART_VER: /^version:\s*"?([^"\s]+)"?\s*$/mu,
   CHART_APP: /^appVersion:\s*"?([^"\s]+)"?\s*$/mu,
-  REPO_URL: /github\.com[/:]([^/]+\/[^/.]+)/u,
   REMOTE_TAG_LINE: /^[0-9a-f]{40}\s+refs\/tags\/(.+)$/u,
 });
 
-const COMMAND = Object.freeze({STATUS: 'status', PREPARE: 'prepare', PUBLISH: 'publish'});
-const ARG = Object.freeze({
-  JSON: '--json', REMOTE: '--remote', OFFLINE: '--offline', LIVE: '--live',
-  STAGE_DIR: '--stage-dir', BUNDLE_DIR: '--bundle-dir', RUN_ID: '--run-id',
-  ARTIFACT_NAME: '--artifact-name', RECORD_PROOF: '--record-proof',
-  AUTHORIZE_VERSION: '--authorize-version', SHA: '--sha', GITHUB_OUTPUT: '--github-output',
+const PRE_TAG_ORDERING_SCOPE = Object.freeze({
+  checked: Object.freeze(['git_tags', 'npm']),
+  deferredToPublish: Object.freeze(['docker_latest', 'github_latest']),
+  deferredNote: 'Docker Hub :latest and GitHub Releases latest are verified post-tag during publish',
+  note: 'pre-tag status checks Git tags and npm ordering only; ' +
+    'Docker Hub :latest and GitHub Releases latest are verified post-tag during publish',
 });
+
 const NPM_AVAILABILITY = Object.freeze({
   AVAILABLE: 'available', ALREADY_PUBLISHED: 'already_published',
   UNAVAILABLE: 'unavailable', OFFLINE_UNVERIFIED: 'offline_unverified',
@@ -96,50 +107,13 @@ const CHECK = Object.freeze({
   CANDIDATE_BUNDLE_VERIFIED: 'candidate_bundle_available_and_verified',
   VERSION_ORDERING: 'release_version_ordering',
 });
-const BOOLEAN_FLAGS = Object.freeze({
-  [ARG.JSON]: 'json', [ARG.OFFLINE]: 'offline',
-  [ARG.LIVE]: 'live', [ARG.RECORD_PROOF]: 'recordProof',
-});
-const VALUED_FLAGS = Object.freeze({
-  [ARG.REMOTE]: 'remote', [ARG.STAGE_DIR]: 'stageDir', [ARG.BUNDLE_DIR]: 'bundleDir',
-  [ARG.RUN_ID]: 'runId', [ARG.ARTIFACT_NAME]: 'artifactName',
-  [ARG.AUTHORIZE_VERSION]: 'authorizeVersion', [ARG.SHA]: 'sha',
-  [ARG.GITHUB_OUTPUT]: 'githubOutput',
-});
 
 function parseArguments(argv) {
-  const options = {json: false, remote: CFG.REMOTE, offline: false};
-  for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] === ARG.JSON) options.json = true;
-    else if (argv[index] === ARG.OFFLINE) options.offline = true;
-    else if (argv[index] === ARG.REMOTE) {
-      options.remote = argv[index + 1] || CFG.REMOTE;
-      index += 1;
-    }
-  }
-  return options;
+  return parsePreflightStatusArguments(argv);
 }
 
 function parseCommand(argv) {
-  const first = argv[0];
-  const isKnown = Object.values(COMMAND).includes(first);
-  const command = isKnown ? first : COMMAND.STATUS;
-  const tokens = isKnown ? argv.slice(1) : argv;
-  const options = {
-    json: false, remote: CFG.REMOTE, offline: false, live: false, recordProof: false,
-    stageDir: null, bundleDir: null, runId: null, artifactName: null,
-    authorizeVersion: null, sha: null, githubOutput: null,
-  };
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (Object.hasOwn(BOOLEAN_FLAGS, token)) options[BOOLEAN_FLAGS[token]] = true;
-    else if (Object.hasOwn(VALUED_FLAGS, token)) {
-      options[VALUED_FLAGS[token]] = tokens[index + 1] || null;
-      index += 1;
-    }
-  }
-  options.remote = options.remote || CFG.REMOTE;
-  return {command, options};
+  return parsePreflightCommand(argv);
 }
 
 function readChartVersion(chartText, pattern) {
@@ -148,9 +122,7 @@ function readChartVersion(chartText, pattern) {
 }
 
 function resolveRepository(packageJson) {
-  const url = String(packageJson?.repository?.url || packageJson?.repository || CFG.EMPTY);
-  const match = PATTERNS.REPO_URL.exec(url);
-  return match ? match[1] : CFG.EMPTY;
+  return parseGitHubRepositorySlug(packageJson?.repository) || CFG.EMPTY;
 }
 
 function readJson(root, relativePath) {
@@ -431,20 +403,47 @@ function buildBundleAvailabilityCheck(facts) {
 }
 
 function npmMetaForOrderingCheck(npmAvailability) {
-  if (!npmAvailability) return null;
-  if (npmAvailability.npmMeta !== undefined) return npmAvailability.npmMeta;
-  if (npmAvailability.versions !== undefined || npmAvailability.distTags !== undefined) {
-    return buildNpmMetaFromFields(npmAvailability.versions, npmAvailability.distTags);
+  if (!npmAvailability ||
+      npmAvailability.outcome === NPM_AVAILABILITY.OFFLINE_UNVERIFIED ||
+      npmAvailability.outcome === NPM_AVAILABILITY.UNAVAILABLE) {
+    return {
+      available: false,
+      because: npmAvailability?.because || CFG.UNKNOWN_NPM,
+      outcome: npmAvailability?.outcome || CFG.ABSENT,
+    };
   }
-  return npmAvailability.outcome === NPM_AVAILABILITY.AVAILABLE ? undefined : null;
+  if (npmAvailability.npmMeta !== undefined) {
+    return {available: true, npmMeta: npmAvailability.npmMeta};
+  }
+  if (npmAvailability.versions !== undefined || npmAvailability.distTags !== undefined) {
+    return {
+      available: true,
+      npmMeta: buildNpmMetaFromFields(npmAvailability.versions, npmAvailability.distTags),
+    };
+  }
+  return {
+    available: false,
+    because: CFG.UNKNOWN_NPM,
+    outcome: npmAvailability.outcome || CFG.ABSENT,
+  };
 }
 
 function buildVersionOrderingCheck(facts) {
-  const npmMeta = npmMetaForOrderingCheck(facts.npmAvailability);
+  const npmCheck = npmMetaForOrderingCheck(facts.npmAvailability);
+  if (!npmCheck.available) {
+    return {
+      id: CHECK.VERSION_ORDERING,
+      ok: false,
+      code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      orderingScope: PRE_TAG_ORDERING_SCOPE,
+      detail: `${ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN}: npm metadata ${npmCheck.outcome} ` +
+        `(${npmCheck.because}); cannot verify npm version ordering (${PRE_TAG_ORDERING_SCOPE.note})`,
+    };
+  }
   const ordering = evaluateChannelOrdering({
     candidate: {version: facts.version},
     releaseTags: facts.releaseTags,
-    npmMeta,
+    npmMeta: npmCheck.npmMeta,
     dockerLatestInfo: null,
     githubLatestTag: null,
   });
@@ -454,13 +453,17 @@ function buildVersionOrderingCheck(facts) {
     return {
       id: CHECK.VERSION_ORDERING,
       ok: true,
-      detail: `${facts.version} ordered against git (${gitHead}) and npm (${npmHead})`,
+      orderingScope: PRE_TAG_ORDERING_SCOPE,
+      detail: `${facts.version} ordered against Git tags (${gitHead}) and npm (${npmHead}) only; ` +
+        PRE_TAG_ORDERING_SCOPE.deferredNote,
     };
   }
   return {
     id: CHECK.VERSION_ORDERING,
     ok: false,
-    detail: `${ordering.code}: ${ordering.detail}`,
+    code: ordering.code,
+    orderingScope: PRE_TAG_ORDERING_SCOPE,
+    detail: `${ordering.code}: ${ordering.detail} (${PRE_TAG_ORDERING_SCOPE.note})`,
   };
 }
 
@@ -498,7 +501,11 @@ function evaluateReleasePreflight(facts) {
   ];
   const allOk = checks.every((check) => check.ok);
   return {
-    ok: allOk, version: facts.version, headSha: facts.headSha, checks,
+    ok: allOk,
+    version: facts.version,
+    headSha: facts.headSha,
+    orderingScope: PRE_TAG_ORDERING_SCOPE,
+    checks,
     commands: allOk ? [
       `git tag -a ${facts.tag} -m "lagrange-server ${facts.version}" ${facts.headSha}`,
       `git push ${facts.remote} ${facts.tag}`,
@@ -510,6 +517,7 @@ function renderPreflight(result) {
   const lines = [
     `release preflight for ${result.version} at ${result.headSha}: ` +
       `${result.ok ? 'READY' : 'BLOCKED'}`,
+    `  scope: ${PRE_TAG_ORDERING_SCOPE.note}`,
   ];
   for (const check of result.checks) {
     lines.push(`  ${check.ok ? CFG.OK_MARK : CFG.FAIL_MARK} ${check.id}: ${check.detail}`);
@@ -534,7 +542,7 @@ function writeGitHubOutputs(outputPath, values) {
   fs.appendFileSync(outputPath, `${lines.join(CFG.NL)}${CFG.NL}`, CFG.ENCODING);
 }
 
-function buildPrepareBundleOptions(options, deps) {
+function buildPrepareBundleOptions(options, deps, repository) {
   const root = deps.root || REPO_ROOT;
   const stageDir = options.stageDir ? path.resolve(root, options.stageDir) : undefined;
   const bundleOpts = {
@@ -542,7 +550,7 @@ function buildPrepareBundleOptions(options, deps) {
     runId: options.runId || undefined,
     artifactName: options.artifactName || undefined,
     recordProofAfter: options.recordProof === true,
-    artifactStore: deps.artifactStore || createLiveArtifactStore(),
+    artifactStore: deps.artifactStore || createLiveArtifactStore({repository}),
   };
   if (deps.proofAuthority) bundleOpts.proofAuthority = deps.proofAuthority;
   if (deps.steps) bundleOpts.steps = deps.steps;
@@ -554,6 +562,7 @@ async function runPrepareCommand(options, deps = {}) {
   const root = deps.root || REPO_ROOT;
   const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
   const pkg = readJson(root, CFG.PKG_JSON);
+  const repository = resolveRepository(pkg) || null;
   if (options.live) {
     const live = await runLivePublishabilityChecks({
       packageName: pkg.name || CFG.DEFAULT_PKG, version: pkg.version, allowExisting: false,
@@ -563,7 +572,7 @@ async function runPrepareCommand(options, deps = {}) {
       return {exitCode: CFG.EXIT_BLOCKED, result: {ok: false, live}};
     }
   }
-  const result = await prepareCandidateBundle(buildPrepareBundleOptions(options, deps));
+  const result = await prepareCandidateBundle(buildPrepareBundleOptions(options, deps, repository));
   writeGitHubOutputs(options.githubOutput, {
     reused: result.reused, artifact_name: result.artifactName,
     bundle_sha256: result.bundleSha256, version: result.version,
@@ -572,38 +581,76 @@ async function runPrepareCommand(options, deps = {}) {
   return {exitCode: CFG.EXIT_OK, result};
 }
 
+function logBlockedPayload(log, error, fallbackCode) {
+  const payload = {ok: false, code: error.code || fallbackCode, message: error.message};
+  log(JSON.stringify(payload, null, CFG.INDENT));
+  return {exitCode: CFG.EXIT_BLOCKED, result: payload};
+}
+
 async function runPublishCommand(options, {
-  root = REPO_ROOT, adapters = null, log = (line) => process.stdout.write(`${line}${CFG.NL}`),
+  root = REPO_ROOT, adapters = null, repository = undefined, env = process.env,
+  log = (line) => process.stdout.write(`${line}${CFG.NL}`),
 } = {}) {
-  const pkg = readJson(root, CFG.PKG_JSON);
-  const repository = resolveRepository(pkg) || CFG.DEFAULT_REPO;
-  const sha = options.sha || gitViaChild(root)([CFG.GIT_REV_PARSE, CFG.GIT_HEAD]);
-  const bundleDir = path.resolve(root, options.bundleDir || CFG.DEFAULT_STAGE);
+  let validated;
   try {
+    validated = validatePublishCommandOptions(options);
+  } catch (error) {
+    return logBlockedPayload(log, error, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
+  }
+  try {
+    const binding = readCheckedOutPackageBinding(root, repository);
+    const resolvedAdapters = adapters || createLivePublishAdapters({
+      root, remote: validated.remote, repository: binding.canonicalRepository, env,
+    });
     const result = await reconcileReleasePublication({
-      authorizedVersion: options.authorizeVersion, sha, bundleDir, remote: options.remote,
-      root, packageName: pkg.name || CFG.DEFAULT_PKG, repository,
+      authorizedVersion: validated.authorizeVersion,
+      sha: validated.sha,
+      bundleDir: path.resolve(root, validated.bundleDir),
+      remote: validated.remote,
+      root,
+      env,
+      packageName: binding.packageName || CFG.DEFAULT_PKG,
+      repository: binding.canonicalRepository,
       dockerRepo: CFG.DEFAULT_REPO,
-      adapters: adapters || createLivePublishAdapters({
-        root, remote: options.remote, repository,
-      }),
+      adapters: resolvedAdapters,
     });
     log(JSON.stringify(result, null, CFG.INDENT));
     return {exitCode: CFG.EXIT_OK, result};
   } catch (error) {
-    const payload = {
-      ok: false, code: error.code || RECONCILE_OUTCOME.PUBLISH_FAILED, message: error.message,
-    };
-    log(JSON.stringify(payload, null, CFG.INDENT));
-    return {exitCode: CFG.EXIT_BLOCKED, result: payload};
+    return logBlockedPayload(log, error, RECONCILE_OUTCOME.PUBLISH_FAILED);
   }
 }
 
-async function main(argv) {
-  const {command, options} = parseCommand(argv);
-  if (command === COMMAND.PREPARE) return (await runPrepareCommand(options)).exitCode;
-  if (command === COMMAND.PUBLISH) return (await runPublishCommand(options)).exitCode;
-  return runReleasePreflight(options).exitCode;
+async function runCli(argv, deps = {}) {
+  const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
+  const errLog = deps.errLog || ((line) => process.stderr.write(`${line}${CFG.NL}`));
+  let parsed;
+  try {
+    parsed = parseCommand(argv);
+  } catch (error) {
+    const payload = {
+      ok: false,
+      code: error.code || CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
+      message: error.message,
+      ...(error.usage ? {usage: error.usage} : {}),
+    };
+    errLog(JSON.stringify(payload, null, CFG.INDENT));
+    return {exitCode: CFG.EXIT_BLOCKED, result: payload};
+  }
+  if (parsed.help) {
+    log(parsed.usage);
+    return {
+      exitCode: CFG.EXIT_OK,
+      result: {ok: true, help: true, command: parsed.command, usage: parsed.usage},
+    };
+  }
+  if (parsed.command === COMMAND.PREPARE) return runPrepareCommand(parsed.options, deps);
+  if (parsed.command === COMMAND.PUBLISH) return runPublishCommand(parsed.options, deps);
+  return runReleasePreflight({...deps, ...parsed.options});
+}
+
+async function main(argv, deps = {}) {
+  return (await runCli(argv, deps)).exitCode;
 }
 
 const isMainModule = process.argv[1] &&
@@ -619,10 +666,12 @@ if (isMainModule) {
 }
 
 export {
-  BUNDLE_AVAILABILITY, CHECK, COMMAND, NPM_AVAILABILITY,
+  BUNDLE_AVAILABILITY, CHECK, CLI_ERROR_CODE, COMMAND, NPM_AVAILABILITY,
+  PRE_TAG_ORDERING_SCOPE, ReleaseCliError,
   createLiveArtifactStore, createLiveDockerAdapter, createLiveGitHubAdapter,
   createLiveNpmAdapter, createLivePublishAdapters, createLiveReceiptStore,
   createLiveReleaseTagsAdapter, defaultNpmVersionChecker, evaluateReleasePreflight,
-  gatherReleaseFacts, parseArguments, parseCommand, renderPreflight,
-  runLivePublishabilityChecks, runPrepareCommand, runPublishCommand, runReleasePreflight,
+  gatherReleaseFacts, main, parseArguments, parseCommand, renderPreflight,
+  runCli, runLivePublishabilityChecks, runPrepareCommand, runPublishCommand,
+  runReleasePreflight,
 };

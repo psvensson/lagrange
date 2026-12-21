@@ -10,9 +10,10 @@ import {
 import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 
 import {spawnGit} from './checks/git-invocation.js';
-import {normalizeRepositoryUrl, releaseChannel} from './release/channel-ordering.js';
-import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
-import {createLivePublishAdapters} from './release/live-adapters.js';
+import {CHANNEL_OUTCOME, normalizeRepositoryUrl, releaseChannel} from './release/channel-ordering.js';
+import {
+  CLI_ERROR_CODE, NPM_COMMAND_NAME, RETIRED_NPM_PUBLISH_MESSAGE, parseNpmPackageCli,
+} from './release/publish-cli.js';
 import {scaleByMachineFactor} from './test-machine-factor.js';
 import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
@@ -37,9 +38,6 @@ const NPM_COMMAND = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const TEXT_ENCODING = 'utf8';
 const ARGUMENT_SEPARATOR = ' ';
 const RELEASE_ERROR_NAME = 'NpmReleaseError';
-const DEFAULT_REMOTE = 'origin';
-const DEFAULT_REPOSITORY = 'psvensson/lagrange';
-const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
 const PACKAGE_ROOT_EXPORT = '.';
 const PUBLIC_API_MAIN = 'src/public-api.js';
 const PUBLIC_API_EXPORT = './src/public-api.js';
@@ -55,37 +53,17 @@ const PACKAGE_JSON_FILENAME = 'package.json';
 const CONSUMER_PACKAGE_NAME = 'lagrange-server-install-smoke';
 const MODULE_PACKAGE_TYPE = 'module';
 const TAR_COMMAND = 'tar';
-const AUTHORIZE_OPTION = 'authorize-version';
-const SHA_OPTION = 'sha';
-const BUNDLE_DIR_OPTION = 'bundle-dir';
-const REMOTE_OPTION = 'remote';
-const TARBALL_OPTION = 'tarball';
-const NOTHING_AUTHORIZED_ERROR =
-  'publish requires --authorize-version naming the version to publish';
-const LEGACY_TARBALL_BYPASS_ERROR =
-  'direct --tarball or positional-string npm publish bypass is retired; ' +
-  'publish through release-preflight.js publish / reconcileReleasePublication ' +
-  'with --authorize-version, --sha, and --bundle-dir';
-const PUBLISH_SHA_REQUIRED_ERROR =
-  'publish requires --sha naming the full 40-character commit SHA';
-const PUBLISH_BUNDLE_REQUIRED_ERROR =
-  'publish requires --bundle-dir pointing to the verified release candidate bundle';
 const NPM_OUTPUT_EXCERPT_CHARS = 2000;
 const NPM_OUTPUT_LABEL = '; npm said: ';
 const NPM_OUTPUT_EMPTY = '(npm printed nothing)';
-const RELEASE_COMMAND = Object.freeze({
-  VERIFY: 'verify', PUBLISH: 'publish', CHANNEL: 'channel',
-});
 const VERSION_OPTION = 'version';
 const RECEIPT_FILE_OPTION = 'receipt-file';
 const COMMAND_ARGUMENT = Object.freeze({
   TAR_EXTRACT_GZIP: '-xzf', TAR_DIRECTORY: '-C', NPM_INSTALL: 'install',
   NPM_NO_AUDIT: '--no-audit', NPM_NO_FUND: '--no-fund',
   NPM_NO_PACKAGE_LOCK: '--package-lock=false', NPM_CACHE: '--cache',
-  NODE_MODULE_INPUT: '--input-type=module', NODE_EVAL: '--eval', OPTION_PREFIX: '--',
   DRY_RUN: '--dry-run', DATA_DIR: '--data-dir',
-  SERVICE_SUBCOMMAND: 'service', SERVICE_INIT: 'init', SERVICE_GENERATE: 'generate',
-  SERVICE_BUILD: 'build', SERVICE_SMOKE_DIR: 'service-smoke',
+  SERVICE_SMOKE_DIR: 'service-smoke',
 });
 const MANIFEST_ERROR = Object.freeze({
   LOCK_VERSION: 'package-lock.json root version must match package.json',
@@ -114,10 +92,7 @@ const AMBIENT_HOST_ID_ENV_VARS = Object.freeze(['NODE_HOST_ID', 'LAGRANGE_HOST_I
 const EMBEDDED_DATA_DIRECTORY = 'embedded-data';
 const EMBEDDED_LOG_SUFFIX = '.runtime-smoke.log';
 const PACKAGE_PROBE_ACTION = 'npm packaging or installed consumer verification';
-const CLI_USAGE =
-  'usage: release-npm-package.js verify [--output DIR] [--git-head SHA] [--receipt-file FILE] ' +
-  'or publish --authorize-version VERSION --sha SHA --bundle-dir DIR [--remote REMOTE] ' +
-  'or channel --version VERSION';
+const HELP_OUTCOME = 'HELP';
 
 const RELEASE_OUTCOME = Object.freeze({
   PACKAGE_VERIFIED: 'PACKAGE_VERIFIED', NAME_AVAILABLE: 'NAME_AVAILABLE',
@@ -131,7 +106,9 @@ const RELEASE_OUTCOME = Object.freeze({
   AUTH_UNAVAILABLE: 'AUTH_UNAVAILABLE', OWNERSHIP_DENIED: 'OWNERSHIP_DENIED',
   REGISTRY_UNAVAILABLE: 'REGISTRY_UNAVAILABLE', PUBLISH_FAILED: 'PUBLISH_FAILED',
   PARTIAL_RELEASE_CONFLICT: 'PARTIAL_RELEASE_CONFLICT',
-  AUTHORIZATION_REFUSED: RECONCILE_OUTCOME.AUTHORIZATION_REFUSED,
+  AUTHORIZATION_REFUSED: CHANNEL_OUTCOME.AUTHORIZATION_REFUSED,
+  RETIRED_PUBLISH_ENTRY: CLI_ERROR_CODE.RETIRED_PUBLISH_ENTRY,
+  INVALID_CLI_ARGUMENT: CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
   PUBLISH_EXITED_WITHOUT_VERSION: 'PUBLISH_EXITED_WITHOUT_VERSION',
   PUBLISH_ACCEPTED_PENDING_AVAILABILITY: 'PUBLISH_ACCEPTED_PENDING_AVAILABILITY',
 });
@@ -531,83 +508,43 @@ function describePublishMismatch(classification, publishResult = {}) {
 }
 
 /**
- * Consolidated release publication entry point. Rejects legacy direct-tarball
- * and positional-string bypass attempts and delegates strictly through
- * `reconcileReleasePublication` (durable proofs, verified bundle, channel
- * ordering, and ActionAuthority across all channels).
- * @param {Object} options
- * @return {Promise<Object>}
+ * Retired direct npm publication entry. Always refuses BEFORE any git,
+ * filesystem, network, or adapter work and points operators to the sole
+ * explicit full-release entrypoint (`npm run release:publish` /
+ * `node scripts/release-preflight.js publish`).
+ * @return {Promise<never>}
  */
-function validatePublishOptions(options) {
-  if (typeof options === 'string') {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, LEGACY_TARBALL_BYPASS_ERROR,
-    );
-  }
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.AUTHORIZATION_REFUSED, NOTHING_AUTHORIZED_ERROR);
-  }
-  if (options.tarball || options.tarballPath) {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, LEGACY_TARBALL_BYPASS_ERROR,
-    );
-  }
-  if (!options.authorizedVersion) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.AUTHORIZATION_REFUSED, NOTHING_AUTHORIZED_ERROR);
-  }
-  if (!options.sha || !FULL_SHA_PATTERN.test(String(options.sha))) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, PUBLISH_SHA_REQUIRED_ERROR);
-  }
-  if (!options.bundleDir) {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, PUBLISH_BUNDLE_REQUIRED_ERROR,
-    );
-  }
-}
-
-async function publishNpmPackage(options) {
-  validatePublishOptions(options);
-  const root = options.root || REPOSITORY_ROOT;
-  const remote = options.remote || DEFAULT_REMOTE;
-  const repository = options.repository || DEFAULT_REPOSITORY;
-  const adapters = options.adapters || createLivePublishAdapters({root, remote, repository});
-  return reconcileReleasePublication({
-    authorizedVersion: options.authorizedVersion,
-    sha: options.sha,
-    bundleDir: resolve(root, options.bundleDir),
-    remote,
-    root,
-    packageName: options.packageName || PACKAGE_NAME,
-    repository,
-    dockerRepo: options.dockerRepo || DEFAULT_REPOSITORY,
-    adapters,
-  });
+async function publishNpmPackage() {
+  throw new NpmReleaseError(
+    RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY,
+    RETIRED_NPM_PUBLISH_MESSAGE,
+  );
 }
 
 function parseArguments(argv) {
-  const [providedCommand, ...tokens] = argv;
-  const command = providedCommand || RELEASE_COMMAND.VERIFY;
-  const options = {};
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (!token.startsWith(COMMAND_ARGUMENT.OPTION_PREFIX) ||
-      index + 1 >= tokens.length) {
-      throw new NpmReleaseError(
-        RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-        `invalid argument ${token}`,
-      );
-    }
-    options[token.slice(2)] = tokens[index + 1];
-    index += 1;
+  try {
+    return parseNpmPackageCli(argv);
+  } catch (error) {
+    throw new NpmReleaseError(
+      error.code || RELEASE_OUTCOME.INVALID_CLI_ARGUMENT,
+      error.message,
+      error,
+    );
   }
-  return {command, options};
 }
 
-async function main() {
-  const {command, options} = parseArguments(process.argv.slice(2));
-  if (command === RELEASE_COMMAND.VERIFY) {
-    const packed = await buildAndVerifyNpmPackage({
-      gitHead: options['git-head'], outputDirectory: options.output});
+async function runCli(argv, deps = {}) {
+  const writeOut = deps.writeOut || ((chunk) => process.stdout.write(chunk));
+  const verifyFn = deps.buildAndVerify || buildAndVerifyNpmPackage;
+  const {command, help, usage, options} = parseArguments(argv);
+  if (help) {
+    writeOut(`${usage}\n`);
+    return {outcome: HELP_OUTCOME, command, usage};
+  }
+  if (command === NPM_COMMAND_NAME.VERIFY) {
+    const packed = await verifyFn({
+      gitHead: options['git-head'], outputDirectory: options.output,
+    });
     const receipt = {
       outcome: RELEASE_OUTCOME.PACKAGE_VERIFIED, name: packed.name, version: packed.version,
       filename: packed.filename, tarballPath: packed.tarballPath, size: packed.size,
@@ -620,29 +557,19 @@ async function main() {
       await mkdir(dirname(resolve(options[RECEIPT_FILE_OPTION])), {recursive: true});
       await writeFile(resolve(options[RECEIPT_FILE_OPTION]), serialized, TEXT_ENCODING);
     }
-    process.stdout.write(serialized);
-    return;
+    writeOut(serialized);
+    return receipt;
   }
-  if (command === RELEASE_COMMAND.CHANNEL && options[VERSION_OPTION]) {
-    console.log(JSON.stringify(releaseChannel(options[VERSION_OPTION]), null, 2));
-    return;
+  if (command === NPM_COMMAND_NAME.CHANNEL) {
+    const result = releaseChannel(options[VERSION_OPTION]);
+    writeOut(`${JSON.stringify(result, null, 2)}\n`);
+    return result;
   }
-  if (command === RELEASE_COMMAND.PUBLISH) {
-    if (options[TARBALL_OPTION]) {
-      throw new NpmReleaseError(
-        RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, LEGACY_TARBALL_BYPASS_ERROR,
-      );
-    }
-    const result = await publishNpmPackage({
-      authorizedVersion: options[AUTHORIZE_OPTION],
-      sha: options[SHA_OPTION],
-      bundleDir: options[BUNDLE_DIR_OPTION],
-      remote: options[REMOTE_OPTION],
-    });
-    console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-  throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, CLI_USAGE);
+  throw new NpmReleaseError(RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY, RETIRED_NPM_PUBLISH_MESSAGE);
+}
+
+async function main() {
+  await runCli(process.argv.slice(2));
 }
 
 const isMainModule = process.argv[1] &&
@@ -662,7 +589,7 @@ export {
   buildAndVerifyNpmPackage, buildInstalledDryRunInvocation, buildIsolatedConsumerEnv,
   buildNpmPackage, classifyRegistryState, describePublishMismatch, inspectTarball,
   launchInstalledRuntimeWithoutAmbientHostIdentity, normalizeRepositoryUrl,
-  publishNpmPackage, releaseChannel, validatePackageStructure,
-  validateWorkspaceManifest, verifyInstalledPackage, verifyTarballIdentity,
-  withoutAmbientHostIdentity,
+  parseArguments, publishNpmPackage, releaseChannel, runCli,
+  validatePackageStructure, validateWorkspaceManifest, verifyInstalledPackage,
+  verifyTarballIdentity, withoutAmbientHostIdentity,
 };

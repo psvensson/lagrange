@@ -41,8 +41,9 @@ import {
   parseSemver, releaseChannel,
 } from '../../scripts/release/channel-ordering.js';
 import {
-  BOUNDARY, RECONCILE_OUTCOME, ReconcileError, reconcileReleasePublication,
+  BOUNDARY, RECEIPT_READ_STATE, RECONCILE_OUTCOME, ReconcileError, reconcileReleasePublication,
 } from '../../scripts/release/channel-reconciler.js';
+import {TAG_INSPECTION_STATE} from '../../scripts/release/post-tag-identity.js';
 import {
   createLiveDockerAdapter, createLiveReleaseTagsAdapter,
 } from '../../scripts/release/live-adapters.js';
@@ -51,7 +52,7 @@ import {
 } from '../../scripts/release-npm-package.js';
 import {
   CHECK, NPM_AVAILABILITY, createLiveReleaseTagsAdapter as preflightLiveReleaseTagsAdapter,
-  defaultNpmVersionChecker, evaluateReleasePreflight, renderPreflight,
+  defaultNpmVersionChecker, evaluateReleasePreflight, renderPreflight, runPublishCommand,
 } from '../../scripts/release-preflight.js';
 
 const VERSION = '0.4.5';
@@ -93,6 +94,11 @@ async function createBundleFixture(t, {
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-safety-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: PACKAGE_NAME,
+    version,
+    repository: {url: `git+${REPO_URL}.git`},
+  }));
   const stageDir = path.join(root, 'dist', 'release-candidate');
   const imageRef = `docker.io/${DOCKER_REPO}:${version}`;
 
@@ -165,7 +171,9 @@ function createRecordingEnv(fixture, overrides = {}) {
   const npmSha512 = artifactReceipt.execution.summary.artifacts.npmTarball.sha512;
 
   const state = {
-    releaseTags: ['v0.4.4'],
+    releaseTags: ['v0.4.4', `v${version}`],
+    tagObjectSha: '5'.repeat(40),
+    remoteMainSha: sha,
     npmMeta: {
       'name': PACKAGE_NAME,
       'repository': {url: `git+${REPO_URL}.git`},
@@ -177,7 +185,8 @@ function createRecordingEnv(fixture, overrides = {}) {
     ]),
     githubRelease: null,
     githubLatestTag: 'v0.4.4',
-    receiptFile: null,
+    remoteReceipt: null,
+    localReceipt: null,
     writes: {
       npmPublish: 0,
       dockerPushVersion: 0,
@@ -187,6 +196,7 @@ function createRecordingEnv(fixture, overrides = {}) {
       ghUploads: [],
       ghFinalize: 0,
       receiptWrites: 0,
+      localReceiptWrites: 0,
     },
     faults: {...overrides},
   };
@@ -215,11 +225,15 @@ function createRecordingEnv(fixture, overrides = {}) {
     proofAuthority: {
       resolve({proofId}) {
         if (proofId === PROOF.RELEASE_FULL) {
-          return {outcome: PROOF_OUTCOME.PROVEN, objectSha: FULL_PROOF_OBJ, receipt: {}};
+          return {
+            outcome: PROOF_OUTCOME.PROVEN, proofId, subjectSha: sha, provenBy: sha,
+            resolution: 'exact-sha', objectSha: FULL_PROOF_OBJ, receipt: {subjectSha: sha},
+          };
         }
         if (proofId === PROOF.RELEASE_ARTIFACT) {
           return {
-            outcome: PROOF_OUTCOME.PROVEN, objectSha: ARTIFACT_PROOF_OBJ, receipt: artifactReceipt,
+            outcome: PROOF_OUTCOME.PROVEN, proofId, subjectSha: sha, provenBy: sha,
+            resolution: 'exact-sha', objectSha: ARTIFACT_PROOF_OBJ, receipt: artifactReceipt,
           };
         }
         return {outcome: PROOF_OUTCOME.UNPROVEN};
@@ -241,6 +255,16 @@ function createRecordingEnv(fixture, overrides = {}) {
     releaseTags: {
       async listReleaseTags() {
         return [...state.releaseTags];
+      },
+      async inspectReleaseTag({tag, repository}) {
+        return {
+          state: TAG_INSPECTION_STATE.ANNOTATED_ON_MAIN,
+          tag,
+          repository: repository || REPO,
+          tagObjectSha: state.tagObjectSha,
+          peeledCommitSha: sha,
+          remoteMainSha: state.remoteMainSha,
+        };
       },
     },
     npm: {
@@ -321,12 +345,23 @@ function createRecordingEnv(fixture, overrides = {}) {
       },
     },
     receiptStore: {
-      async readExisting() {
-        return state.receiptFile ? structuredClone(state.receiptFile) : null;
+      async readRemoteReceipt() {
+        return state.remoteReceipt ?
+          {state: RECEIPT_READ_STATE.PRESENT, receipt: structuredClone(state.remoteReceipt)} :
+          {state: RECEIPT_READ_STATE.ABSENT};
       },
-      async writeReceipt(_tag, receipt) {
+      async readLocalReceipt() {
+        return state.localReceipt ?
+          {state: RECEIPT_READ_STATE.PRESENT, receipt: structuredClone(state.localReceipt)} :
+          {state: RECEIPT_READ_STATE.ABSENT};
+      },
+      async uploadRemoteReceipt(_tag, receipt) {
         state.writes.receiptWrites += 1;
-        state.receiptFile = structuredClone(receipt);
+        state.remoteReceipt = structuredClone(receipt);
+      },
+      async materializeLocal(_tag, receipt) {
+        state.writes.localReceiptWrites += 1;
+        state.localReceipt = structuredClone(receipt);
       },
     },
   };
@@ -605,7 +640,7 @@ describe('reconciler Phase 0 pre-mutation gate and cross-channel conflict zero-w
         };
       }],
       [RECONCILE_OUTCOME.RECEIPT_CONFLICT, (env) => {
-        env.state.receiptFile = {
+        env.state.remoteReceipt = {
           schema: 'release-publication-receipt/1', tag: TAG, sha: '9'.repeat(40),
           version: VERSION, verifiedCandidate: {npmTarballSha512: 'sha512-other'},
         };
@@ -722,7 +757,7 @@ describe('mid-flight TOCTOU rechecks at every mutation boundary', () => {
           ...receiptRace.adapters,
           onBoundary(name) {
             if (name === BOUNDARY.BEFORE_RECEIPT) {
-              receiptRace.state.receiptFile = {
+              receiptRace.state.remoteReceipt = {
                 schema: 'release-publication-receipt/1', tag: TAG, sha: '9'.repeat(40),
                 version: VERSION, verifiedCandidate: {npmTarballSha512: 'sha512-raced'},
               };
@@ -785,10 +820,13 @@ describe('partial resume, prerelease overview skip, ambiguous responses, and liv
     );
     assert.equal(staleRcEnv.totalWrites(), 0, 'older missing prerelease when next lags');
 
-    // Live releaseTags adapter merges remote + local tags and assertLatestMonotonic checks remote.
+    // Live releaseTags adapter reads canonical remote tags and assertLatestMonotonic checks remote.
     const calls = [];
     const fakeGit = (args) => {
       calls.push(args.join(' '));
+      if (args[0] === 'remote' && args[1] === 'get-url') {
+        return Buffer.from(`https://github.com/${REPO}.git\n`, 'utf8');
+      }
       if (args[0] === 'ls-remote') {
         return Buffer.from(`${'a'.repeat(40)}\trefs/tags/v0.4.6\n`, 'utf8');
       }
@@ -796,41 +834,44 @@ describe('partial resume, prerelease overview skip, ambiguous responses, and liv
     };
     assert.equal(preflightLiveReleaseTagsAdapter, createLiveReleaseTagsAdapter);
     const tagsAdapter = createLiveReleaseTagsAdapter({
-      root: stableFixture.root, remote: 'origin', gitExec: fakeGit,
+      root: stableFixture.root, remote: 'origin', repository: REPO, gitExec: fakeGit,
     });
-    const merged = await tagsAdapter.listReleaseTags();
-    assert.deepEqual(merged.sort(), ['v0.4.4', 'v0.4.5', 'v0.4.6']);
+    const remoteTags = await tagsAdapter.listReleaseTags();
+    assert.deepEqual(remoteTags, ['v0.4.6']);
+    assert.ok(calls.some((c) => c.includes('remote get-url origin')));
     assert.ok(calls.some((c) => c.includes('ls-remote --tags --refs origin v[0-9]*')));
-    assert.ok(calls.some((c) => c.includes('versionsort.suffix=- tag --list v[0-9]*')));
 
     const dockerAdapter = createLiveDockerAdapter({
-      root: stableFixture.root, remote: 'origin', gitExec: fakeGit,
+      root: stableFixture.root, remote: 'origin', repository: REPO, gitExec: fakeGit,
     });
     await assert.rejects(
       () => dockerAdapter.assertLatestMonotonic('v0.4.5'),
       (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT &&
         /Refusing to move latest backward from v0\.4\.6 to v0\.4\.5/u.test(e.message),
     );
+    assert.ok(calls.some((c) => c.includes('versionsort.suffix=- tag --list v[0-9]*')));
   });
 });
 
-describe('consolidated publishNpmPackage API & CLI refusal with 0 external writes', () => {
-  it('refuses legacy bypasses in API and CLI and routes valid options through reconciler', async (t) => {
+describe('retired direct publishNpmPackage API & CLI refusal with 0 external writes', () => {
+  it('unconditionally refuses direct publishNpmPackage API and CLI and routes valid full publish through release-preflight', async (t) => {
     const fixture = await createBundleFixture(t);
     const env = createRecordingEnv(fixture);
 
-    await assert.rejects(
-      () => publishNpmPackage('/tmp/fake.tgz', SHA, VERSION),
-      (e) => e.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-    );
-    await assert.rejects(
-      () => publishNpmPackage({tarball: '/tmp/fake.tgz', authorizedVersion: VERSION}),
-      (e) => e.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-    );
-    await assert.rejects(
-      () => publishNpmPackage({sha: SHA, bundleDir: fixture.stageDir}),
-      (e) => e.code === RELEASE_OUTCOME.AUTHORIZATION_REFUSED,
-    );
+    for (const args of [
+      ['/tmp/fake.tgz', SHA, VERSION],
+      [{tarball: '/tmp/fake.tgz', authorizedVersion: VERSION}],
+      [{sha: SHA, bundleDir: fixture.stageDir}],
+      [{authorizedVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir, root: fixture.root,
+        adapters: env.adapters}],
+    ]) {
+      await assert.rejects(
+        () => publishNpmPackage(...args),
+        (e) => e.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY &&
+          /release:publish/u.test(e.message),
+      );
+    }
+    assert.equal(env.totalWrites(), 0);
 
     const cliTarball = spawnSync(
       process.execPath,
@@ -839,25 +880,26 @@ describe('consolidated publishNpmPackage API & CLI refusal with 0 external write
       {encoding: 'utf8'},
     );
     assert.equal(cliTarball.status, 1);
-    assert.equal(JSON.parse(cliTarball.stderr).outcome, RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID);
+    assert.equal(JSON.parse(cliTarball.stderr).outcome, RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY);
 
-    const cliMissingAuth = spawnSync(
+    const cliValidLooking = spawnSync(
       process.execPath,
-      ['scripts/release-npm-package.js', 'publish'],
+      ['scripts/release-npm-package.js', 'publish', '--authorize-version', VERSION,
+        '--sha', SHA, '--bundle-dir', fixture.stageDir],
       {encoding: 'utf8'},
     );
-    assert.equal(cliMissingAuth.status, 1);
-    assert.equal(JSON.parse(cliMissingAuth.stderr).outcome, RELEASE_OUTCOME.AUTHORIZATION_REFUSED);
+    assert.equal(cliValidLooking.status, 1);
+    assert.equal(JSON.parse(cliValidLooking.stderr).outcome, RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY);
 
-    // Valid options delegate through reconcileReleasePublication and respect ordering guard.
+    // Sole full-release publish command respects ordering guard with 0 writes.
     env.state.releaseTags.push('v0.4.6');
-    await assert.rejects(
-      () => publishNpmPackage({
-        authorizedVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir,
-        root: fixture.root, adapters: env.adapters,
-      }),
-      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.STALE_RELEASE_VERSION,
+    const logs = [];
+    const pub = await runPublishCommand(
+      {authorizeVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir, remote: 'origin'},
+      {root: fixture.root, adapters: env.adapters, log: (line) => logs.push(line)},
     );
+    assert.equal(pub.exitCode, 1);
+    assert.equal(pub.result.code, RECONCILE_OUTCOME.STALE_RELEASE_VERSION);
     assert.equal(env.totalWrites(), 0);
   });
 });

@@ -209,7 +209,7 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
       }),
       Object.freeze({
         command: 'npm run release:preflight',
-        description: 'Evaluate the five release-exit checks (clean release content, HEAD is origin/main, ci gate green on the exact sha, versions and changelog agree, tag absent) and print the exact tag commands; never tags.',
+        description: 'Evaluate the nine pre-tag release-exit checks (clean release content, HEAD is origin/main, durable release/artifact proofs, versions and changelog agree, tag absent, npm availability, verified candidate bundle, pre-tag Git+npm ordering) and print exact tag commands; never tags.',
       }),
       Object.freeze({
         command: 'npm run check:formation',

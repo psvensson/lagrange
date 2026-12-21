@@ -1,7 +1,8 @@
 /**
  * Live CLI and HTTP adapters for release publishability checks, pre-tag
- * candidate bundle reuse, and post-tag channel reconciliation (npm, Docker
- * Hub, GitHub Releases, and publication receipt custody).
+ * candidate bundle reuse, and post-tag channel reconciliation (remote git
+ * release tag identity, npm, Docker Hub, GitHub Releases, and separated
+ * remote/local publication receipt custody).
  */
 
 import {spawnSync} from 'node:child_process';
@@ -17,12 +18,22 @@ import {
   verifyAndLoadCandidateBundle,
 } from './candidate-bundle.js';
 import {
-  RECONCILE_OUTCOME,
-  RECONCILE_STATE,
+  CHANNEL_OUTCOME,
+  CHANNEL_STATE,
+  ORDERING_OUTCOME,
+  POST_TAG_OUTCOME,
+  RECEIPT_READ_STATE,
   ReconcileError,
+  compareSemver,
   observeNpmState,
-} from './channel-reconciler.js';
-import {compareSemver, parseSemver} from './channel-ordering.js';
+  parseSemver,
+} from './channel-ordering.js';
+import {
+  assertGhRepoMatchesCanonical,
+  inspectRemoteReleaseTagLive,
+  parseGitHubRepositorySlug,
+  readCanonicalRemoteReleaseTags,
+} from './post-tag-identity.js';
 
 const CFG = Object.freeze({
   ENCODING: 'utf8', INDENT: 2, NL: '\n', EMPTY: '', DOT: '.', SPACE: ' ', TRUE_STR: 'true',
@@ -36,7 +47,7 @@ const CFG = Object.freeze({
   GITHUB_HOSTED: 'github-hosted', MAX_BUF: 16 * 1024 * 1024, HTTP_404: 404,
   RELEASES_DIR: 'data/releases', RECEIPT_ASSET: 'release-receipt.json',
   SHA256: 'sha256', HEX: 'hex', BASE64: 'base64', BASE64URL: 'base64url',
-  SHA256_PREFIX: 'sha256:', LATEST: 'latest', PRE_MARK: '-',
+  SHA256_PREFIX: 'sha256:', LATEST: 'latest', ENOENT: 'ENOENT',
   HDR_AUTH: 'authorization', HDR_ACCEPT: 'accept', HDR_CACHE: 'cache-control',
   HDR_CTYPE: 'content-type', HDR_DIGEST: 'docker-content-digest',
   MIME_JSON: 'application/json', MIME_OCTET: 'application/octet-stream',
@@ -52,10 +63,11 @@ const CFG = Object.freeze({
   ERR_OIDC_MISMATCH: 'OIDC claims mismatch',
   ERR_DOCKER_CREDS: 'Docker Hub credentials missing',
   ERR_DOCKER_SCOPE: 'Docker scope lacks pull+push',
-  ERR_LOCAL_REMOTE_DISAGREE: 'local and remote release receipts disagree',
   ERR_REMOTE_RECEIPT_MALFORMED: 'remote release-receipt.json is malformed JSON',
-  ERR_REMOTE_RECEIPT_CONFLICT: 'remote release-receipt.json disagrees with candidate receipt',
+  ERR_LOCAL_RECEIPT_MALFORMED: 'local release receipt is malformed JSON',
+  ERR_GITHUB_ADAPTER_REQUIRED: 'remote receipt inspection requires a GitHub adapter',
   TMP_ASSET_PREFIX: 'lagrange-gh-asset-',
+  TMP_RECEIPT_PREFIX: 'lagrange-receipt-upload-',
   NPM_POLL_ATTEMPTS: 40,
   NPM_POLL_DELAY_MS: 15000,
 });
@@ -65,20 +77,19 @@ const CLI = Object.freeze({
   TAG_OPT: '--tag', LOGIN: 'login', USERNAME: '--username', PASS_STDIN: '--password-stdin',
   PUSH: 'push', TAG: 'tag', RELEASE: 'release', VIEW: 'view', CREATE: 'create',
   UPLOAD: 'upload', EDIT: 'edit', API: 'api', DOWNLOAD: 'download', RUN: 'run',
-  JSON_OPT: '--json', DRAFT: '--draft', DRAFT_FALSE: '--draft=false', VERIFY_TAG: '--verify-tag',
-  TITLE: '--title', NOTES_FILE: '--notes-file', PRERELEASE: '--prerelease',
-  LATEST_OPT: '--latest', LATEST_FALSE: '--latest=false', JQ: '--jq', JQ_TAG: '.tag_name',
-  PATTERN_OPT: '--pattern', OUTPUT_OPT: '--output', NAME_OPT: '-n', DIR_OPT: '-D',
+  REPO_OPT: '-R', JSON_OPT: '--json', DRAFT: '--draft', DRAFT_FALSE: '--draft=false',
+  VERIFY_TAG: '--verify-tag', TITLE: '--title', NOTES_FILE: '--notes-file',
+  PRERELEASE: '--prerelease', LATEST_OPT: '--latest', LATEST_FALSE: '--latest=false',
+  JQ: '--jq', JQ_TAG: '.tag_name', PATTERN_OPT: '--pattern', OUTPUT_OPT: '--output',
+  NAME_OPT: '-n', DIR_OPT: '-D',
   GH_FIELDS: 'isDraft,isPrerelease,url,assets,targetCommitish',
   GIT_C: '-c', GIT_VERSORT: 'versionsort.suffix=-', GIT_LIST: '--list',
   GIT_TAG_GLOB: 'v[0-9]*', GIT_SORT: '--sort=-version:refname',
-  GIT_LS_REMOTE: 'ls-remote', GIT_TAGS: '--tags', GIT_REFS: '--refs',
 });
 
 const PATTERNS = Object.freeze({
   FULL_SHA: /^[0-9a-f]{40}$/u,
   GH_NOT_FOUND: /release not found|404|Not Found/iu,
-  REMOTE_TAG_LINE: /^[0-9a-f]{40}\s+refs\/tags\/(.+)$/u,
 });
 
 const NPM_BIN = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
@@ -101,6 +112,17 @@ function runToolChecked(bin, args, {cwd, env, input} = {}) {
     throw err;
   }
   return res.stdout || CFG.EMPTY;
+}
+
+function requireCanonicalRepository(repository) {
+  const canonical = parseGitHubRepositorySlug(repository);
+  if (!canonical) {
+    throw new ReconcileError(
+      POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
+      `invalid GitHub repository slug: ${String(repository)}`,
+    );
+  }
+  return canonical;
 }
 
 async function fetchDockerBearerToken(dockerRepo, scope, auth, fetchImpl = fetch) {
@@ -195,8 +217,8 @@ async function runLivePublishabilityChecks({
 function pollNpmAttempt({readMetadata, candidate, remaining, delayMs, sleep}) {
   return readMetadata(candidate.packageName).then((meta) => {
     const state = observeNpmState(candidate, meta);
-    if (state.state === RECONCILE_STATE.MATCHES_CANDIDATE ||
-        state.state === RECONCILE_STATE.CONFLICT) {
+    if (state.state === CHANNEL_STATE.MATCHES_CANDIDATE ||
+        state.state === CHANNEL_STATE.CONFLICT) {
       return meta;
     }
     if (remaining <= 1) return meta;
@@ -206,7 +228,7 @@ function pollNpmAttempt({readMetadata, candidate, remaining, delayMs, sleep}) {
   }, (error) => {
     if (remaining <= 1) {
       throw new ReconcileError(
-        RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, `npm propagation poll failed: ${error.message}`,
+        CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, `npm propagation poll failed: ${error.message}`,
       );
     }
     return sleep(delayMs).then(() => pollNpmAttempt({
@@ -273,41 +295,21 @@ async function inspectDockerRemoteTag(dockerRepo, tag, auth, fetchImpl = fetch) 
   return parseDockerRemoteConfig(manifestDigest, configDigest, await cRes.json());
 }
 
-function parseRemoteTagLines(raw) {
-  const tags = [];
-  for (const line of String(raw || CFG.EMPTY).split(CFG.NL)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = PATTERNS.REMOTE_TAG_LINE.exec(trimmed);
-    if (!match) {
-      throw new ReconcileError(
-        RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
-        `malformed git ls-remote tag line: ${trimmed}`,
-      );
-    }
-    tags.push(match[1]);
-  }
-  return tags;
-}
-
-function readMergedReleaseTags({root, remote, gitExec}) {
-  const remoteRaw = gitExec([
-    CLI.GIT_LS_REMOTE, CLI.GIT_TAGS, CLI.GIT_REFS, remote, CLI.GIT_TAG_GLOB,
-  ], {cwd: root}).toString(CFG.ENCODING);
-  const localRaw = gitExec([
-    CLI.GIT_C, CLI.GIT_VERSORT, CLI.TAG, CLI.GIT_LIST, CLI.GIT_TAG_GLOB, CLI.GIT_SORT,
-  ], {cwd: root}).toString(CFG.ENCODING);
-  const remoteTags = parseRemoteTagLines(remoteRaw);
-  const localTags = localRaw.split(CFG.NL).map((line) => line.trim()).filter(Boolean);
-  return [...new Set([...remoteTags, ...localTags])];
-}
-
 function createLiveReleaseTagsAdapter({
-  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, gitExec = execGit,
+  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, repository = CFG.DEFAULT_REPO,
+  gitExec = execGit,
 } = {}) {
+  const canonicalRepository = requireCanonicalRepository(repository);
   return {
     async listReleaseTags() {
-      return readMergedReleaseTags({root, remote, gitExec});
+      return readCanonicalRemoteReleaseTags({
+        root, remote, repository: canonicalRepository, gitExec,
+      });
+    },
+    async inspectReleaseTag({tag, repository: requestedRepository = canonicalRepository}) {
+      return inspectRemoteReleaseTagLive({
+        root, remote, tag, repository: requestedRepository, gitExec,
+      });
     },
   };
 }
@@ -317,14 +319,14 @@ function highestStableReleaseTag(tags) {
   for (const entry of tags) {
     if (typeof entry !== 'string' || !entry.startsWith(CFG.TAG_PREFIX)) {
       throw new ReconcileError(
-        RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
         `malformed release tag: ${String(entry)}`,
       );
     }
     const parsed = parseSemver(entry.slice(1));
     if (!parsed) {
       throw new ReconcileError(
-        RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
         `malformed release tag semver: ${entry}`,
       );
     }
@@ -335,10 +337,21 @@ function highestStableReleaseTag(tags) {
   return highest;
 }
 
+function readMonotonicReleaseTags({root, remote, repository, gitExec}) {
+  const remoteTags = readCanonicalRemoteReleaseTags({root, remote, repository, gitExec});
+  const localRaw = gitExec([
+    CLI.GIT_C, CLI.GIT_VERSORT, CLI.TAG, CLI.GIT_LIST, CLI.GIT_TAG_GLOB, CLI.GIT_SORT,
+  ], {cwd: root}).toString(CFG.ENCODING);
+  const localTags = localRaw.split(CFG.NL).map((line) => line.trim()).filter(Boolean);
+  return [...new Set([...remoteTags, ...localTags])];
+}
+
 function createLiveDockerAdapter({
-  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, username = CFG.EMPTY, token = CFG.EMPTY,
+  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, repository = CFG.DEFAULT_REPO,
+  username = CFG.EMPTY, token = CFG.EMPTY,
   fetchImpl = fetch, runTool = runToolChecked, gitExec = execGit,
 } = {}) {
+  const canonicalRepository = requireCanonicalRepository(repository);
   let loggedIn = false;
   const ensureLogin = () => {
     if (loggedIn || !username || !token) return;
@@ -363,15 +376,17 @@ function createLiveDockerAdapter({
         parseSemver(tag.slice(1)) : null;
       if (!candidate) {
         throw new ReconcileError(
-          RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+          ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
           `invalid candidate release tag: ${String(tag)}`,
         );
       }
-      const tags = readMergedReleaseTags({root, remote, gitExec});
+      const tags = readMonotonicReleaseTags({
+        root, remote, repository: canonicalRepository, gitExec,
+      });
       const highestStable = highestStableReleaseTag(tags);
       if (highestStable && compareSemver(highestStable, candidate) > 0) {
         throw new ReconcileError(
-          RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
+          CHANNEL_OUTCOME.DOCKER_TAG_CONFLICT,
           `Refusing to move latest backward from ${CFG.TAG_PREFIX}${highestStable.raw} to ${tag}`,
         );
       }
@@ -394,12 +409,13 @@ function createLiveDockerAdapter({
   };
 }
 
-function downloadAssetViaCli(tag, assetName, runTool) {
+function downloadAssetViaCli(tag, assetName, canonicalRepository, runGh) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_ASSET_PREFIX));
   const outPath = path.join(tmpDir, assetName);
   try {
-    runTool(CFG.GH_BIN, [
-      CLI.RELEASE, CLI.DOWNLOAD, tag, CLI.PATTERN_OPT, assetName, CLI.OUTPUT_OPT, outPath,
+    runGh([
+      CLI.RELEASE, CLI.DOWNLOAD, tag, CLI.REPO_OPT, canonicalRepository,
+      CLI.PATTERN_OPT, assetName, CLI.OUTPUT_OPT, outPath,
     ]);
     return fs.readFileSync(outPath);
   } finally {
@@ -410,7 +426,13 @@ function downloadAssetViaCli(tag, assetName, runTool) {
 function createLiveGitHubAdapter({
   repository = CFG.DEFAULT_REPO, fetchImpl = fetch, runTool = runToolChecked, env = process.env,
 } = {}) {
+  const canonicalRepository = requireCanonicalRepository(repository);
+  const runGh = (args) => {
+    assertGhRepoMatchesCanonical(canonicalRepository, env);
+    return runTool(CFG.GH_BIN, args);
+  };
   const downloadAssetBuffer = async (release, asset) => {
+    assertGhRepoMatchesCanonical(canonicalRepository, env);
     if (asset.apiUrl) {
       const headers = {[CFG.HDR_ACCEPT]: CFG.MIME_OCTET};
       if (env.GH_TOKEN) headers[CFG.HDR_AUTH] = `Bearer ${env.GH_TOKEN}`;
@@ -418,14 +440,16 @@ function createLiveGitHubAdapter({
       if (!res.ok) throw new Error(`download asset ${asset.name} HTTP ${res.status}`);
       return Buffer.from(await res.arrayBuffer());
     }
-    return downloadAssetViaCli(release.tag, asset.name, runTool);
+    return downloadAssetViaCli(release.tag, asset.name, canonicalRepository, runGh);
   };
   return {
+    repository: canonicalRepository,
     downloadAssetBuffer,
     async getRelease(tag) {
       try {
-        const parsed = JSON.parse(runTool(CFG.GH_BIN, [
-          CLI.RELEASE, CLI.VIEW, tag, CLI.JSON_OPT, CLI.GH_FIELDS,
+        const parsed = JSON.parse(runGh([
+          CLI.RELEASE, CLI.VIEW, tag, CLI.REPO_OPT, canonicalRepository,
+          CLI.JSON_OPT, CLI.GH_FIELDS,
         ]));
         const sha = PATTERNS.FULL_SHA.test(parsed.targetCommitish || CFG.EMPTY) ?
           parsed.targetCommitish : null;
@@ -439,6 +463,7 @@ function createLiveGitHubAdapter({
           })),
         };
       } catch (error) {
+        if (error instanceof ReconcileError) throw error;
         if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
         throw error;
       }
@@ -450,28 +475,29 @@ function createLiveGitHubAdapter({
     },
     async createDraftRelease({tag, title, notesPath, prerelease}) {
       const args = [
-        CLI.RELEASE, CLI.CREATE, tag, CLI.DRAFT, CLI.VERIFY_TAG,
-        CLI.TITLE, title, CLI.NOTES_FILE, notesPath,
+        CLI.RELEASE, CLI.CREATE, tag, CLI.REPO_OPT, canonicalRepository,
+        CLI.DRAFT, CLI.VERIFY_TAG, CLI.TITLE, title, CLI.NOTES_FILE, notesPath,
       ];
       if (prerelease) args.push(CLI.PRERELEASE);
-      runTool(CFG.GH_BIN, args);
+      runGh(args);
     },
     async uploadAsset({tag, filePath}) {
-      runTool(CFG.GH_BIN, [CLI.RELEASE, CLI.UPLOAD, tag, filePath]);
+      runGh([CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, canonicalRepository, filePath]);
     },
     async finalizeRelease({tag, title, notesPath, prerelease}) {
       const flags = prerelease ? [CLI.PRERELEASE, CLI.LATEST_FALSE] : [CLI.LATEST_OPT];
-      runTool(CFG.GH_BIN, [
-        CLI.RELEASE, CLI.EDIT, tag, CLI.DRAFT_FALSE,
+      runGh([
+        CLI.RELEASE, CLI.EDIT, tag, CLI.REPO_OPT, canonicalRepository, CLI.DRAFT_FALSE,
         CLI.TITLE, title, CLI.NOTES_FILE, notesPath, ...flags,
       ]);
     },
     async getLatestTag() {
       try {
-        return runTool(CFG.GH_BIN, [
-          CLI.API, `repos/${repository}/releases/latest`, CLI.JQ, CLI.JQ_TAG,
+        return runGh([
+          CLI.API, `repos/${canonicalRepository}/releases/latest`, CLI.JQ, CLI.JQ_TAG,
         ]).trim();
       } catch (error) {
+        if (error instanceof ReconcileError) throw error;
         if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
         throw error;
       }
@@ -479,86 +505,139 @@ function createLiveGitHubAdapter({
   };
 }
 
-const RECEIPT_IDENTITY_FIELDS = Object.freeze(['sha', 'version', 'tag']);
-const CANDIDATE_DIGEST_FIELDS = Object.freeze([
-  'npmTarballSha512', 'dockerImageId', 'dockerRootFsDigest', 'sha256sumsDigest',
-]);
-
-function receiptsEqualIdentity(left, right) {
-  if (!left || !right) return false;
-  const topMatch = RECEIPT_IDENTITY_FIELDS.every((key) => left[key] === right[key]);
-  const lvc = left.verifiedCandidate || {};
-  const rvc = right.verifiedCandidate || {};
-  return topMatch && CANDIDATE_DIGEST_FIELDS.every((key) => lvc[key] === rvc[key]);
-}
-
-async function readRemoteReleaseReceipt(tag, github) {
-  const release = await github.getRelease(tag);
-  if (!release) return null;
-  const asset = (release.assets || []).find((entry) => entry.name === CFG.RECEIPT_ASSET);
-  if (!asset) return null;
-  const raw = (await github.downloadAssetBuffer(release, asset)).toString(CFG.ENCODING);
+function parseReceiptObjectJson(raw, malformedMessage) {
+  let parsed;
   try {
-    return JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch (error) {
     throw new ReconcileError(
-      RECONCILE_OUTCOME.RECEIPT_CONFLICT,
-      `${CFG.ERR_REMOTE_RECEIPT_MALFORMED}: ${error.message}`,
+      CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+      `${malformedMessage}: ${error.message}`,
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ReconcileError(CHANNEL_OUTCOME.RECEIPT_CONFLICT, malformedMessage);
+  }
+  return parsed;
+}
+
+async function fetchRemoteReleaseForReceipt(tag, github) {
+  if (!github) {
+    throw new ReconcileError(CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, CFG.ERR_GITHUB_ADAPTER_REQUIRED);
+  }
+  try {
+    return await github.getRelease(tag);
+  } catch (error) {
+    if (error instanceof ReconcileError) throw error;
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE,
+      `remote GitHub release lookup failed for ${tag}: ${error.message}`,
+      undefined,
+      error,
     );
   }
 }
 
-function createLiveReceiptStore({root = process.cwd(), github, runTool = runToolChecked} = {}) {
-  const materializeLocal = async (tag, receipt) => {
-    const dir = path.join(root, CFG.RELEASES_DIR);
-    fs.mkdirSync(dir, {recursive: true});
-    const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
-    fs.writeFileSync(path.join(dir, `${tag}.json`), body, CFG.ENCODING);
-  };
+async function downloadRemoteReceiptRaw(tag, release, asset, github) {
+  try {
+    return (await github.downloadAssetBuffer(release, asset)).toString(CFG.ENCODING);
+  } catch (error) {
+    if (error instanceof ReconcileError) throw error;
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE,
+      `remote ${CFG.RECEIPT_ASSET} download failed for ${tag}: ${error.message}`,
+      undefined,
+      error,
+    );
+  }
+}
+
+async function readRemoteReleaseReceiptState(tag, github) {
+  const release = await fetchRemoteReleaseForReceipt(tag, github);
+  const asset = release ?
+    (release.assets || []).find((entry) => entry.name === CFG.RECEIPT_ASSET) : null;
+  if (!release || !asset) {
+    return {state: RECEIPT_READ_STATE.ABSENT};
+  }
+  const raw = await downloadRemoteReceiptRaw(tag, release, asset, github);
   return {
-    materializeLocal,
-    async readExisting(tag) {
-      const localPath = path.join(root, CFG.RELEASES_DIR, `${tag}.json`);
-      const local = fs.existsSync(localPath) ?
-        JSON.parse(fs.readFileSync(localPath, CFG.ENCODING)) : null;
-      const remote = github ? await readRemoteReleaseReceipt(tag, github) : null;
-      if (local && remote && !receiptsEqualIdentity(local, remote)) {
-        throw new ReconcileError(RECONCILE_OUTCOME.RECEIPT_CONFLICT, CFG.ERR_LOCAL_REMOTE_DISAGREE);
-      }
-      return local || remote;
+    state: RECEIPT_READ_STATE.PRESENT,
+    receipt: parseReceiptObjectJson(raw, CFG.ERR_REMOTE_RECEIPT_MALFORMED),
+  };
+}
+
+function readLocalReleaseReceiptState(root, tag) {
+  const localPath = path.join(root, CFG.RELEASES_DIR, `${tag}.json`);
+  let raw;
+  try {
+    raw = fs.readFileSync(localPath, CFG.ENCODING);
+  } catch (error) {
+    if (error?.code === CFG.ENOENT) return {state: RECEIPT_READ_STATE.ABSENT};
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE,
+      `local receipt read failed for ${tag}: ${error.message}`,
+      undefined,
+      error,
+    );
+  }
+  return {
+    state: RECEIPT_READ_STATE.PRESENT,
+    receipt: parseReceiptObjectJson(raw, CFG.ERR_LOCAL_RECEIPT_MALFORMED),
+  };
+}
+
+function createLiveReceiptStore({
+  root = process.cwd(), github, repository = null, runTool = runToolChecked, env = process.env,
+} = {}) {
+  const canonicalRepository = requireCanonicalRepository(
+    repository || github?.repository || CFG.DEFAULT_REPO,
+  );
+  return {
+    async readRemoteReceipt(tag) {
+      assertGhRepoMatchesCanonical(canonicalRepository, env);
+      return readRemoteReleaseReceiptState(tag, github);
     },
-    async writeReceipt(tag, receipt) {
-      await materializeLocal(tag, receipt);
-      const remote = github ? await readRemoteReleaseReceipt(tag, github) : null;
-      if (remote) {
-        if (!receiptsEqualIdentity(remote, receipt)) {
-          throw new ReconcileError(
-            RECONCILE_OUTCOME.RECEIPT_CONFLICT, CFG.ERR_REMOTE_RECEIPT_CONFLICT,
-          );
-        }
-        return;
-      }
-      const uploadPath = path.join(root, CFG.RECEIPT_ASSET);
+    async readLocalReceipt(tag) {
+      return readLocalReleaseReceiptState(root, tag);
+    },
+    async uploadRemoteReceipt(tag, receipt) {
+      assertGhRepoMatchesCanonical(canonicalRepository, env);
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_RECEIPT_PREFIX));
+      const uploadPath = path.join(tmpDir, CFG.RECEIPT_ASSET);
       const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
-      fs.writeFileSync(uploadPath, body, CFG.ENCODING);
       try {
-        runTool(CFG.GH_BIN, [CLI.RELEASE, CLI.UPLOAD, tag, uploadPath]);
+        fs.writeFileSync(uploadPath, body, CFG.ENCODING);
+        runTool(CFG.GH_BIN, [
+          CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, canonicalRepository, uploadPath,
+        ]);
       } finally {
-        fs.rmSync(uploadPath, {force: true});
+        fs.rmSync(tmpDir, {recursive: true, force: true});
       }
+    },
+    async materializeLocal(tag, receipt) {
+      const dir = path.join(root, CFG.RELEASES_DIR);
+      fs.mkdirSync(dir, {recursive: true});
+      const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
+      fs.writeFileSync(path.join(dir, `${tag}.json`), body, CFG.ENCODING);
     },
   };
 }
 
-function createLiveArtifactStore({runTool = runToolChecked} = {}) {
+function createLiveArtifactStore({
+  repository = null, runTool = runToolChecked, env = process.env,
+} = {}) {
   return {
-    download({runId, artifactName, destDir}) {
+    download({runId, artifactName, destDir, repository: requestRepository = repository}) {
       fs.mkdirSync(destDir, {recursive: true});
+      const args = [CLI.RUN, CLI.DOWNLOAD, String(runId)];
+      if (requestRepository) {
+        const canonical = requireCanonicalRepository(requestRepository);
+        assertGhRepoMatchesCanonical(canonical, env);
+        args.push(CLI.REPO_OPT, canonical);
+      }
+      args.push(CLI.NAME_OPT, String(artifactName), CLI.DIR_OPT, destDir);
       try {
-        runTool(CFG.GH_BIN, [
-          CLI.RUN, CLI.DOWNLOAD, String(runId), CLI.NAME_OPT, String(artifactName),
-          CLI.DIR_OPT, destDir,
-        ]);
+        runTool(CFG.GH_BIN, args);
       } catch (error) {
         throw new CandidateBundleError(
           BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,
@@ -576,13 +655,19 @@ function createLivePublishAdapters({
   npmOptions = {}, fetchImpl = fetch, runTool = runToolChecked, env = process.env,
   gitExec = execGit,
 } = {}) {
-  const github = createLiveGitHubAdapter({repository, fetchImpl, runTool, env});
+  const canonicalRepository = requireCanonicalRepository(repository);
+  const github = createLiveGitHubAdapter({
+    repository: canonicalRepository, fetchImpl, runTool, env,
+  });
   return {
-    releaseTags: createLiveReleaseTagsAdapter({root, remote, gitExec}),
+    releaseTags: createLiveReleaseTagsAdapter({
+      root, remote, repository: canonicalRepository, gitExec,
+    }),
     npm: createLiveNpmAdapter({fetchImpl, runTool, ...npmOptions}),
     docker: createLiveDockerAdapter({
       root,
       remote,
+      repository: canonicalRepository,
       username: env.DOCKERHUB_USERNAME || CFG.EMPTY,
       token: env.DOCKERHUB_TOKEN || CFG.EMPTY,
       fetchImpl,
@@ -590,8 +675,12 @@ function createLivePublishAdapters({
       gitExec,
     }),
     github,
-    receiptStore: createLiveReceiptStore({root, github, runTool}),
-    artifactStore: createLiveArtifactStore({runTool}),
+    receiptStore: createLiveReceiptStore({
+      root, github, repository: canonicalRepository, runTool, env,
+    }),
+    artifactStore: createLiveArtifactStore({
+      repository: canonicalRepository, runTool, env,
+    }),
   };
 }
 

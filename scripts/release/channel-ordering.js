@@ -16,6 +16,7 @@ const CFG = Object.freeze({
   DIST_TAGS_KEY: 'dist-tags',
   OCI_VERSION_LABEL: 'org.opencontainers.image.version',
   ERR_MANIFEST_INVALID: 'PACKAGE_MANIFEST_INVALID',
+  ERR_NAME: 'ReconcileError',
   COMMA_SPACE: ', ',
 });
 
@@ -62,10 +63,38 @@ const CHANNEL_OUTCOME = Object.freeze({
   GITHUB_RELEASE_COMMIT_CONFLICT: 'GITHUB_RELEASE_COMMIT_CONFLICT',
   GITHUB_RELEASE_FAILED: 'GITHUB_RELEASE_FAILED',
   RECEIPT_CONFLICT: 'RECEIPT_CONFLICT',
+  RECEIPT_UPLOAD_FAILED: 'RECEIPT_UPLOAD_FAILED',
+  FINAL_CHANNEL_DRIFT: 'FINAL_CHANNEL_DRIFT',
   AUTHORIZATION_REFUSED: 'AUTHORIZATION_REFUSED',
   PROOF_UNPROVEN: 'PROOF_UNPROVEN',
   CHANNEL_UNAVAILABLE: 'CHANNEL_UNAVAILABLE',
 });
+
+const POST_TAG_OUTCOME = Object.freeze({
+  REPOSITORY_MISMATCH: 'REPOSITORY_MISMATCH',
+  PACKAGE_VERSION_MISMATCH: 'PACKAGE_VERSION_MISMATCH',
+  PROOF_SUBJECT_MISMATCH: 'PROOF_SUBJECT_MISMATCH',
+  TAG_IDENTITY_ABSENT: 'TAG_IDENTITY_ABSENT',
+  TAG_IDENTITY_NOT_ANNOTATED: 'TAG_IDENTITY_NOT_ANNOTATED',
+  TAG_IDENTITY_MISMATCH: 'TAG_IDENTITY_MISMATCH',
+  TAG_IDENTITY_OFF_MAIN: 'TAG_IDENTITY_OFF_MAIN',
+  TAG_IDENTITY_MOVED: 'TAG_IDENTITY_MOVED',
+  TAG_IDENTITY_UNAVAILABLE: 'TAG_IDENTITY_UNAVAILABLE',
+});
+
+const RECEIPT_READ_STATE = Object.freeze({
+  ABSENT: 'ABSENT',
+  PRESENT: 'PRESENT',
+});
+
+class ReconcileError extends Error {
+  constructor(code, message, details = undefined, cause = undefined) {
+    super(message, cause !== undefined ? {cause} : undefined);
+    this.name = CFG.ERR_NAME;
+    this.code = code;
+    if (details !== undefined) this.details = details;
+  }
+}
 
 const RECEIPT_CHANNELS = Object.freeze(['npm', 'docker', 'helm', 'github']);
 
@@ -112,6 +141,11 @@ const MSG = Object.freeze({
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasMethod(target, name) {
+  return Boolean(target) && typeof target === 'object' &&
+    Reflect.get(target, name) instanceof Function;
 }
 
 function normalizeRepositoryUrl(repository) {
@@ -544,9 +578,13 @@ export {
   CHANNEL_STATE,
   DETERMINISTIC_NPM_CODES,
   ORDERING_OUTCOME,
+  POST_TAG_OUTCOME,
+  RECEIPT_READ_STATE,
+  ReconcileError,
   classifyNpmPublishError,
   compareSemver,
   evaluateChannelOrdering,
+  hasMethod,
   normalizeRepositoryUrl,
   observeNpmState,
   parseSemver,

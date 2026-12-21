@@ -42,6 +42,7 @@ import {
 } from '../../scripts/release/candidate-bundle.js';
 import {
   BOUNDARY,
+  RECEIPT_READ_STATE,
   RECONCILE_OUTCOME,
   RECONCILE_STATE,
   ReconcileError,
@@ -49,6 +50,7 @@ import {
   observeNpmState,
   reconcileReleasePublication,
 } from '../../scripts/release/channel-reconciler.js';
+import {TAG_INSPECTION_STATE} from '../../scripts/release/post-tag-identity.js';
 import {
   COMMAND,
   createLiveGitHubAdapter,
@@ -87,6 +89,11 @@ function sha256(content) {
 async function createPreparedFixture(t, {version = VERSION, sha = SHA, tree = TREE} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-reconcile-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: PACKAGE_NAME,
+    version,
+    repository: {url: `git+${REPO_URL}.git`},
+  }));
   const stageDir = path.join(root, 'dist', 'release-candidate');
   const imageRef = `docker.io/${DOCKER_REPO}:${version}`;
 
@@ -164,7 +171,9 @@ function createMemoryRegistries(fixture, overrides = {}) {
   const npmSha512 = artifactReceipt.execution.summary.artifacts.npmTarball.sha512;
 
   const state = {
-    releaseTags: ['v0.4.4'],
+    releaseTags: ['v0.4.4', `v${version}`],
+    tagObjectSha: '5'.repeat(40),
+    remoteMainSha: sha,
     npmMeta: {
       'name': PACKAGE_NAME,
       'repository': {url: `git+${REPO_URL}.git`},
@@ -174,7 +183,8 @@ function createMemoryRegistries(fixture, overrides = {}) {
     dockerTags: new Map(),
     githubRelease: null,
     githubLatestTag: 'v0.4.4',
-    receiptFile: null,
+    remoteReceipt: null,
+    localReceipt: null,
     calls: {
       npmPublish: 0,
       dockerPushVersion: 0,
@@ -183,6 +193,7 @@ function createMemoryRegistries(fixture, overrides = {}) {
       ghUploads: [],
       ghFinalize: 0,
       receiptWrites: 0,
+      localReceiptWrites: 0,
     },
     faults: {...overrides},
   };
@@ -217,15 +228,37 @@ function createMemoryRegistries(fixture, overrides = {}) {
       async listReleaseTags() {
         return [...state.releaseTags];
       },
+      async inspectReleaseTag({tag, repository}) {
+        return {
+          state: TAG_INSPECTION_STATE.ANNOTATED_ON_MAIN,
+          tag,
+          repository: repository || REPO,
+          tagObjectSha: state.tagObjectSha,
+          peeledCommitSha: sha,
+          remoteMainSha: state.remoteMainSha,
+        };
+      },
     },
     proofAuthority: {
       resolve({proofId}) {
         if (proofId === PROOF.RELEASE_FULL) {
-          return {outcome: PROOF_OUTCOME.PROVEN, objectSha: FULL_PROOF_OBJ, receipt: {}};
+          return {
+            outcome: PROOF_OUTCOME.PROVEN,
+            proofId,
+            subjectSha: sha,
+            provenBy: sha,
+            resolution: 'exact-sha',
+            objectSha: FULL_PROOF_OBJ,
+            receipt: {subjectSha: sha},
+          };
         }
         if (proofId === PROOF.RELEASE_ARTIFACT) {
           return {
             outcome: PROOF_OUTCOME.PROVEN,
+            proofId,
+            subjectSha: sha,
+            provenBy: sha,
+            resolution: 'exact-sha',
             objectSha: ARTIFACT_PROOF_OBJ,
             receipt: artifactReceipt,
           };
@@ -338,12 +371,23 @@ function createMemoryRegistries(fixture, overrides = {}) {
       },
     },
     receiptStore: {
-      async readExisting() {
-        return state.receiptFile ? structuredClone(state.receiptFile) : null;
+      async readRemoteReceipt() {
+        return state.remoteReceipt ?
+          {state: RECEIPT_READ_STATE.PRESENT, receipt: structuredClone(state.remoteReceipt)} :
+          {state: RECEIPT_READ_STATE.ABSENT};
       },
-      async writeReceipt(_tag, receipt) {
+      async readLocalReceipt() {
+        return state.localReceipt ?
+          {state: RECEIPT_READ_STATE.PRESENT, receipt: structuredClone(state.localReceipt)} :
+          {state: RECEIPT_READ_STATE.ABSENT};
+      },
+      async uploadRemoteReceipt(_tag, receipt) {
         state.calls.receiptWrites += 1;
-        state.receiptFile = structuredClone(receipt);
+        state.remoteReceipt = structuredClone(receipt);
+      },
+      async materializeLocal(_tag, receipt) {
+        state.calls.localReceiptWrites += 1;
+        state.localReceipt = structuredClone(receipt);
       },
     },
   };
@@ -647,7 +691,7 @@ describe('v0.4.5 release reconciliation boundary matrix (B0 - B4c)', () => {
   it('B4c: existing receipt disagreeing on sha or verifiedCandidate fails closed (RECEIPT_CONFLICT)', async (t) => {
     const fixture = await createPreparedFixture(t);
     const env = createMemoryRegistries(fixture);
-    env.state.receiptFile = {
+    env.state.remoteReceipt = {
       schema: 'release-publication-receipt/1',
       tag: TAG,
       sha: '9'.repeat(40),
@@ -1169,8 +1213,12 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
     // Fresh runner (no local data/releases/<tag>.json) with matching remote receipt
     const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-fresh-'));
     t.after(() => fs.rmSync(freshRoot, {recursive: true, force: true}));
+    fs.writeFileSync(path.join(freshRoot, 'package.json'), JSON.stringify({
+      name: PACKAGE_NAME, version: VERSION, repository: {url: `git+${REPO_URL}.git`},
+    }));
     const ghCalls = [];
     const remoteGithub = {
+      repository: REPO,
       async getRelease() {
         return {
           tag: TAG, isDraft: false, isPrerelease: false, commitSha: SHA,
@@ -1193,6 +1241,7 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
     };
     const liveReceiptStore = createLiveReceiptStore({
       root: freshRoot,
+      repository: REPO,
       github: remoteGithub,
       runTool: (bin, args) => {
         ghCalls.push([bin, ...args]);
@@ -1214,6 +1263,9 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
     // Remote-only conflicting receipt fails closed with RECEIPT_CONFLICT
     const conflictRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-conflict-'));
     t.after(() => fs.rmSync(conflictRoot, {recursive: true, force: true}));
+    fs.writeFileSync(path.join(conflictRoot, 'package.json'), JSON.stringify({
+      name: PACKAGE_NAME, version: VERSION, repository: {url: `git+${REPO_URL}.git`},
+    }));
     const badRemote = {...validReceipt, sha: '9'.repeat(40)};
     const conflictGithub = {
       ...remoteGithub,
@@ -1222,7 +1274,7 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
       },
     };
     const conflictStore = createLiveReceiptStore({
-      root: conflictRoot, github: conflictGithub, runTool: () => '',
+      root: conflictRoot, repository: REPO, github: conflictGithub, runTool: () => '',
     });
     await assert.rejects(
       () => reconcileReleasePublication({
@@ -1233,13 +1285,15 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
       (err) => err instanceof ReconcileError && err.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
     );
 
-    // Fresh upload never passes --clobber
+    // Fresh upload passes -R <repo>, never passes --clobber, and never writes local copy first
     const uploadRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-upload-'));
     t.after(() => fs.rmSync(uploadRoot, {recursive: true, force: true}));
     const uploadCalls = [];
     const uploadStore = createLiveReceiptStore({
       root: uploadRoot,
+      repository: REPO,
       github: {
+        repository: REPO,
         async getRelease() {
           return {tag: TAG, assets: []};
         },
@@ -1249,9 +1303,15 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
         return '';
       },
     });
-    await uploadStore.writeReceipt(TAG, validReceipt);
+    await uploadStore.uploadRemoteReceipt(TAG, validReceipt);
     assert.equal(uploadCalls.length, 1);
-    assert.equal(uploadCalls[0].includes('--clobber'), false, 'writeReceipt must never use --clobber');
+    assert.equal(uploadCalls[0].includes('--clobber'), false, 'upload must never use --clobber');
+    assert.ok(uploadCalls[0].includes('-R') && uploadCalls[0].includes(REPO));
+    assert.equal(
+      fs.existsSync(path.join(uploadRoot, 'data', 'releases', `${TAG}.json`)),
+      false,
+      'uploadRemoteReceipt must not materialize local receipt before remote confirmation',
+    );
   });
 
   it('draft GitHub asset downloads use apiUrl + application/octet-stream and transient GH errors normalize to CHANNEL_UNAVAILABLE', async (t) => {

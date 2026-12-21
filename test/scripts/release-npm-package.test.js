@@ -344,31 +344,21 @@ describe('workspace manifest and Dockerfile hardening (Q06/Q07/Q15)', () => {
       () => verifyTarballIdentity(goodTgz, {integrity: 'sha512-wrong'}),
       /does not match sha512-wrong/u,
     );
-    await assert.rejects(
-      () => publishNpmPackage(goodTgz, GIT_HEAD, VERSION, 'sha512-tampered'),
-      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
-        /retired/u.test(error.message),
-    );
-    await assert.rejects(
-      () => publishNpmPackage({tarball: goodTgz, authorizedVersion: VERSION}),
-      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
-        /retired/u.test(error.message),
-    );
-    await assert.rejects(
-      () => publishNpmPackage({sha: GIT_HEAD, bundleDir: tmpRoot}),
-      (error) => error.code === RELEASE_OUTCOME.AUTHORIZATION_REFUSED &&
-        /requires --authorize-version/u.test(error.message),
-    );
-    await assert.rejects(
-      () => publishNpmPackage({authorizedVersion: VERSION, bundleDir: tmpRoot}),
-      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
-        /requires --sha/u.test(error.message),
-    );
-    await assert.rejects(
-      () => publishNpmPackage({authorizedVersion: VERSION, sha: GIT_HEAD}),
-      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
-        /requires --bundle-dir/u.test(error.message),
-    );
+    for (const args of [
+      [goodTgz, GIT_HEAD, VERSION, 'sha512-tampered'],
+      [{tarball: goodTgz, authorizedVersion: VERSION}],
+      [{sha: GIT_HEAD, bundleDir: tmpRoot}],
+      [{authorizedVersion: VERSION, bundleDir: tmpRoot}],
+      [{authorizedVersion: VERSION, sha: GIT_HEAD}],
+      [{authorizedVersion: VERSION, sha: GIT_HEAD, bundleDir: tmpRoot}],
+    ]) {
+      await assert.rejects(
+        () => publishNpmPackage(...args),
+        (error) => error.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY &&
+          /retired/u.test(error.message) &&
+          /release:publish/u.test(error.message),
+      );
+    }
 
     const missingWitFiles = {...fullFiles};
     delete missingWitFiles['package/wit/world.wit'];

@@ -1,37 +1,76 @@
 /**
  * Uniform 4-state release channel reconciler (`ABSENT`, `MATCHES_CANDIDATE`,
- * `CONFLICT`, `UNAVAILABLE`) across npm, Docker Hub, GitHub Releases, and
- * observed publication receipts. Enforces `ActionAuthority`, Phase 0
- * cross-channel pre-mutation checks, point-of-mutation ordering rechecks,
- * forbids blind overwrite / `--clobber`, and reconciles ambiguous responses.
+ * `CONFLICT`, `UNAVAILABLE`) across npm, Docker Hub, GitHub Releases, Helm,
+ * and remote-confirmed publication receipts. Enforces `ActionAuthority`,
+ * post-tag canonical repository + annotated remote tag + main-ancestry binding,
+ * Phase 0 cross-channel pre-mutation checks, point-of-mutation ordering and
+ * tag-identity rechecks, forbids blind overwrite / `--clobber`, and reconciles
+ * ambiguous responses.
  */
 
-import path from 'node:path';
-
 import {ACTION, authorizeAction, isAuthorized} from '../action-authority.js';
-import {nextLagsLatest} from '../checks/release-publication-receipt.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF, resolveProof} from '../proof-authority.js';
+import {BUNDLE_ERROR, verifyAndLoadCandidateBundle} from './candidate-bundle.js';
 import {
-  BUNDLE_ERROR, computeRootFsDigest, verifyAndLoadCandidateBundle,
-} from './candidate-bundle.js';
-import {
-  CHANNEL_OUTCOME, CHANNEL_STATE, DETERMINISTIC_NPM_CODES, ORDERING_OUTCOME,
-  classifyNpmPublishError, evaluateChannelOrdering, observeNpmState,
-  receiptShowsAllFourPublished, receiptsMatchCandidate,
+  CHANNEL_OUTCOME,
+  CHANNEL_STATE,
+  DETERMINISTIC_NPM_CODES,
+  ORDERING_OUTCOME,
+  POST_TAG_OUTCOME,
+  RECEIPT_READ_STATE,
+  ReconcileError,
+  classifyNpmPublishError,
+  evaluateChannelOrdering,
+  hasMethod,
+  observeNpmState,
 } from './channel-ordering.js';
+import {
+  readCheckedOutPackageBinding,
+  verifyPostTagIdentity,
+} from './post-tag-identity.js';
+import {
+  assertPreMutationReceiptsConsistent,
+  expectedGitHubAssets,
+  observeAndValidateFinalReleaseState,
+  observeDockerTag,
+  readLocalReceiptChecked,
+  readRemoteReceiptChecked,
+  reconcileReceiptChannelVerified,
+  verifyRemoteGitHubAssets,
+} from './receipt-verification.js';
 
 const CFG = Object.freeze({
-  SHA256_PREFIX: 'sha256:', EMPTY: '', DEFAULT_PKG: 'lagrange-server',
-  DEFAULT_REPO: 'psvensson/lagrange', DEFAULT_REMOTE: 'origin', LATEST: 'latest',
-  TAG_PREFIX: 'v', RECEIPT_SCHEMA: 'release-publication-receipt/1', ERR_NAME: 'ReconcileError',
-  OCI_VER: 'org.opencontainers.image.version', OCI_REV: 'org.opencontainers.image.revision',
-  UNKNOWN: 'unknown', COMMA_SPACE: ', ', DIST_TAGS_KEY: 'dist-tags',
-  VERSION_FIELD: 'version', TAG_FIELD: 'tag',
+  EMPTY: '',
+  DEFAULT_PKG: 'lagrange-server',
+  DEFAULT_REPO: 'psvensson/lagrange',
+  DEFAULT_REMOTE: 'origin',
+  LATEST: 'latest',
+  TAG_PREFIX: 'v',
+  OCI_VER: 'org.opencontainers.image.version',
+  UNKNOWN: 'unknown',
+  COMMA_SPACE: ', ',
+  VERSION_FIELD: 'version',
+  TAG_FIELD: 'tag',
+});
+
+const METHOD = Object.freeze({
+  LIST_RELEASE_TAGS: 'listReleaseTags',
+  INSPECT_RELEASE_TAG: 'inspectReleaseTag',
+  GET_LATEST_TAG: 'getLatestTag',
+  OBSERVE_PUBLISHED_CANDIDATE: 'observePublishedCandidate',
+  ASSERT_LATEST_MONOTONIC: 'assertLatestMonotonic',
+  UPDATE_DESCRIPTION: 'updateDescription',
+  READ_REMOTE_RECEIPT: 'readRemoteReceipt',
+  READ_LOCAL_RECEIPT: 'readLocalReceipt',
+  UPLOAD_REMOTE_RECEIPT: 'uploadRemoteReceipt',
 });
 
 const ADAPTER_NAME = Object.freeze({
-  RELEASE_TAGS: 'releaseTags', NPM: 'npm', DOCKER: 'docker',
-  GITHUB: 'github', RECEIPT_STORE: 'receiptStore',
+  RELEASE_TAGS: 'releaseTags',
+  NPM: 'npm',
+  DOCKER: 'docker',
+  GITHUB: 'github',
+  RECEIPT_STORE: 'receiptStore',
 });
 
 const MSG = Object.freeze({
@@ -39,20 +78,26 @@ const MSG = Object.freeze({
   DOCKER_LATEST_CONFLICT: 'Docker :latest claims candidate version with conflicting identity',
   AUTHORIZE_VERSION_REQUIRED: 'publish requires --authorize-version naming the version to publish',
   RELEASE_TAGS_METHOD_MISSING: 'releaseTags adapter missing listReleaseTags()',
+  RELEASE_TAGS_INSPECT_MISSING: 'releaseTags adapter missing inspectReleaseTag()',
   GITHUB_LATEST_METHOD_MISSING: 'github adapter missing getLatestTag()',
+  RECEIPT_STORE_METHOD_MISSING:
+    'receiptStore adapter must provide readRemoteReceipt(), readLocalReceipt(), and uploadRemoteReceipt()',
 });
 
 const RECONCILE_STATE = CHANNEL_STATE;
 
 const RECONCILE_OUTCOME = Object.freeze({
-  ...CHANNEL_OUTCOME, ...ORDERING_OUTCOME,
+  ...CHANNEL_OUTCOME,
+  ...ORDERING_OUTCOME,
+  ...POST_TAG_OUTCOME,
   ARTIFACT_BYTES_UNAVAILABLE: BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,
   ARTIFACT_DIGEST_MISMATCH: BUNDLE_ERROR.ARTIFACT_DIGEST_MISMATCH,
   DOCKER_IDENTITY_MISMATCH: BUNDLE_ERROR.DOCKER_IDENTITY_MISMATCH,
 });
 
 const BOUNDARY = Object.freeze({
-  BEFORE_NPM_PUBLISH: 'before-npm-publish', AFTER_NPM_PUBLISH: 'after-npm-publish',
+  BEFORE_NPM_PUBLISH: 'before-npm-publish',
+  AFTER_NPM_PUBLISH: 'after-npm-publish',
   BEFORE_DOCKER_VERSION_PUSH: 'before-docker-version-push',
   AFTER_DOCKER_VERSION_PUSH: 'after-docker-version-push',
   BEFORE_DOCKER_LATEST_PUSH: 'before-docker-latest-push',
@@ -61,18 +106,11 @@ const BOUNDARY = Object.freeze({
   BEFORE_GITHUB_DRAFT_CREATE: 'before-github-draft-create',
   BEFORE_GITHUB_ASSET_UPLOAD: 'before-github-asset-upload',
   AFTER_GITHUB_ASSET_UPLOAD: 'after-github-asset-upload',
-  BEFORE_GITHUB_FINALIZE: 'before-github-finalize', AFTER_GITHUB_FINALIZE: 'after-github-finalize',
-  BEFORE_RECEIPT: 'before-receipt', AFTER_RECEIPT: 'after-receipt',
+  BEFORE_GITHUB_FINALIZE: 'before-github-finalize',
+  AFTER_GITHUB_FINALIZE: 'after-github-finalize',
+  BEFORE_RECEIPT: 'before-receipt',
+  AFTER_RECEIPT: 'after-receipt',
 });
-
-class ReconcileError extends Error {
-  constructor(code, message, details = undefined) {
-    super(message);
-    this.name = CFG.ERR_NAME;
-    this.code = code;
-    if (details !== undefined) this.details = details;
-  }
-}
 
 function fail(code, message, details = undefined) {
   throw new ReconcileError(code, message, details);
@@ -116,23 +154,24 @@ async function captureError(fn) {
 }
 
 function readReleaseTagsChecked(releaseTags) {
-  if (typeof releaseTags?.listReleaseTags !== 'function') {
+  if (!hasMethod(releaseTags, METHOD.LIST_RELEASE_TAGS)) {
     fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RELEASE_TAGS_METHOD_MISSING);
   }
   return readChannel(() => releaseTags.listReleaseTags(), ADAPTER_NAME.RELEASE_TAGS);
 }
+
 const readNpmMetadataChecked = (npm, pkg) =>
   readChannel(() => npm.readMetadata(pkg), ADAPTER_NAME.NPM);
+
 const inspectDockerTagChecked = (docker, repo, tag) =>
   readChannel(() => docker.inspectRemoteTag(repo, tag), `Docker inspect ${repo}:${tag}`);
+
 function readGitHubLatestChecked(github) {
-  if (typeof github?.getLatestTag !== 'function') {
+  if (!hasMethod(github, METHOD.GET_LATEST_TAG)) {
     fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.GITHUB_LATEST_METHOD_MISSING);
   }
   return readChannel(() => github.getLatestTag(), `GitHub ${CFG.LATEST}`);
 }
-const readExistingReceiptChecked = (store, tag) =>
-  readChannel(() => store.readExisting(tag), ADAPTER_NAME.RECEIPT_STORE);
 
 function assertOrderingAllowed(candidate, snapshot) {
   const ordering = evaluateChannelOrdering({
@@ -143,7 +182,10 @@ function assertOrderingAllowed(candidate, snapshot) {
   return ordering;
 }
 
-async function recheckOrderingBeforeMutation({candidate, releaseTags, npm, docker, github}) {
+async function recheckOrderingBeforeMutation({
+  candidate, releaseTags, npm, docker, github, recheckPostTagIdentity,
+}) {
+  if (recheckPostTagIdentity) await recheckPostTagIdentity();
   const tags = await readReleaseTagsChecked(releaseTags);
   const npmMeta = await readNpmMetadataChecked(npm, candidate.packageName);
   const dockerLatestInfo = await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
@@ -155,7 +197,7 @@ async function recheckOrderingBeforeMutation({candidate, releaseTags, npm, docke
 }
 
 async function observeNpmPostPublish(npm, candidate, context) {
-  return npm.observePublishedCandidate ?
+  return hasMethod(npm, METHOD.OBSERVE_PUBLISHED_CANDIDATE) ?
     npm.observePublishedCandidate(candidate, context) :
     readNpmMetadataChecked(npm, candidate.packageName);
 }
@@ -234,26 +276,6 @@ async function reconcileNpmChannel({
   return result;
 }
 
-function observeDockerTag(candidate, remoteInfo) {
-  if (!remoteInfo) return {state: RECONCILE_STATE.ABSENT};
-  const labels = remoteInfo.labels || {};
-  const expectedRootFs = candidate.verifiedCandidate.dockerRootFsDigest;
-  let rootFsMatches = false;
-  if (Array.isArray(remoteInfo.rootFsDiffIds) && remoteInfo.rootFsDiffIds.length > 0) {
-    rootFsMatches = computeRootFsDigest(remoteInfo.rootFsDiffIds) === expectedRootFs;
-  } else if (typeof remoteInfo.rootFsDigest === 'string') {
-    rootFsMatches = remoteInfo.rootFsDigest === expectedRootFs;
-  }
-  const matches = remoteInfo.configDigest === candidate.verifiedCandidate.dockerImageId &&
-    rootFsMatches && labels[CFG.OCI_VER] === candidate.version &&
-    labels[CFG.OCI_REV] === candidate.sha &&
-    typeof remoteInfo.manifestDigest === 'string' &&
-    remoteInfo.manifestDigest.startsWith(CFG.SHA256_PREFIX);
-  return matches ?
-    {state: RECONCILE_STATE.MATCHES_CANDIDATE, manifestDigest: remoteInfo.manifestDigest} :
-    {state: RECONCILE_STATE.CONFLICT, code: RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT};
-}
-
 function assertDockerLatestNoConflict(candidate, dockerVerObs, dockerLatestInfo) {
   if (!dockerLatestInfo || dockerLatestInfo.labels?.[CFG.OCI_VER] !== candidate.version) return;
   const obs = observeDockerTag(candidate, dockerLatestInfo);
@@ -316,7 +338,9 @@ async function recheckDockerLatestBeforePush({
   candidate, versionDigest, docker, recheckOrdering,
 }) {
   const fresh = recheckOrdering ? await recheckOrdering() : null;
-  if (docker.assertLatestMonotonic) await docker.assertLatestMonotonic(candidate.tag);
+  if (hasMethod(docker, METHOD.ASSERT_LATEST_MONOTONIC)) {
+    await docker.assertLatestMonotonic(candidate.tag);
+  }
   const freshLatest = fresh ? fresh.dockerLatestInfo :
     await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
   if (freshLatest?.manifestDigest === versionDigest) return true;
@@ -331,7 +355,9 @@ async function reconcileDockerLatestTag({
   candidate, authorizedTag, versionDigest, docker, actionAuthority, onBoundary, recheckOrdering,
 }) {
   if (candidate.prerelease) return {mutated: false, latestDigest: null};
-  if (docker.assertLatestMonotonic) await docker.assertLatestMonotonic(candidate.tag);
+  if (hasMethod(docker, METHOD.ASSERT_LATEST_MONOTONIC)) {
+    await docker.assertLatestMonotonic(candidate.tag);
+  }
   const current = await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
   if (current?.manifestDigest === versionDigest) {
     return {mutated: false, latestDigest: versionDigest};
@@ -365,8 +391,9 @@ async function reconcileDockerChannel({
     docker, actionAuthority, onBoundary, recheckOrdering,
   });
   await onBoundary?.(BOUNDARY.AFTER_DOCKER_LATEST_PUSH, {candidate, latestResult});
+  const dockerMutated = versionResult.mutated || latestResult.mutated;
   let descError = null;
-  if (!candidate.prerelease && docker.updateDescription) {
+  if (!candidate.prerelease && dockerMutated && hasMethod(docker, METHOD.UPDATE_DESCRIPTION)) {
     await onBoundary?.(BOUNDARY.BEFORE_DOCKER_OVERVIEW_PATCH, {candidate});
     await recheckOrdering?.();
     descError = await captureError(() => docker.updateDescription({
@@ -375,50 +402,17 @@ async function reconcileDockerChannel({
   }
   return {
     state: RECONCILE_STATE.MATCHES_CANDIDATE,
-    mutated: versionResult.mutated || latestResult.mutated,
+    mutated: dockerMutated,
     versionDigest: versionResult.manifestDigest,
     latestDigest: latestResult.latestDigest,
     ...(descError ? {descriptionWarning: descError.message} : {}),
   };
 }
 
-function expectedGitHubAssets(candidate) {
-  const {artifacts} = candidate.summary;
-  return [
-    [artifacts.seaBinaries.lagrange, candidate.paths.lagrange],
-    [artifacts.seaBinaries.lagrangeCli, candidate.paths.lagrangeCli],
-    [artifacts.helmChart, candidate.paths.helmChart],
-    [artifacts.npmTarball, candidate.paths.npmTarball],
-    [artifacts.sha256sums, candidate.paths.sha256sums],
-  ].map(([meta, filePath]) => ({name: path.basename(meta.file), filePath, sha256: meta.sha256}));
-}
-
-async function verifyRemoteGitHubAssets(release, expected, github) {
-  const remoteByName = new Map((release.assets || []).map((asset) => [asset.name, asset]));
-  const missingAssets = [];
-  for (const asset of expected) {
-    const remote = remoteByName.get(asset.name);
-    if (!remote) {
-      missingAssets.push(asset);
-      continue;
-    }
-    const remoteSha = remote.sha256 ||
-      await readChannel(() => github.getAssetSha256(release, remote), `GitHub ${asset.name}`);
-    if (remoteSha !== asset.sha256) {
-      return {
-        conflict: {
-          code: RECONCILE_OUTCOME.GITHUB_RELEASE_ASSET_CONFLICT,
-          detail: `asset ${asset.name} sha256 mismatch: expected ${asset.sha256}, got ${remoteSha}`,
-        },
-        missingAssets,
-      };
-    }
-  }
-  return {conflict: null, missingAssets};
-}
-
 async function classifyGitHubReleaseAssets(release, expected, candidate, github) {
-  const {conflict, missingAssets} = await verifyRemoteGitHubAssets(release, expected, github);
+  const {conflict, missingAssets} = await verifyRemoteGitHubAssets(
+    release, expected, github, readChannel,
+  );
   const complete = missingAssets.length === 0 && !release.isDraft &&
     Boolean(release.isPrerelease) === Boolean(candidate.prerelease);
   return conflict ?
@@ -546,97 +540,24 @@ async function reconcileGitHubChannel({
   return {state: RECONCILE_STATE.MATCHES_CANDIDATE, mutated: mutated || needsFinalize, release};
 }
 
-function buildNpmPublishedEntry(candidate, npmMeta) {
-  const distTags = (npmMeta && npmMeta[CFG.DIST_TAGS_KEY]) || {};
-  const npmTagsAtVersion = Object.entries(distTags)
-    .filter(([, ver]) => ver === candidate.version).map(([tag]) => tag).sort();
-  return {
-    published: npmTagsAtVersion.length > 0, distTags: npmTagsAtVersion,
-    latest: distTags.latest || null, next: distTags.next || null,
-    nextLagging: nextLagsLatest(distTags.next, distTags.latest),
-    url: `https://www.npmjs.com/package/${candidate.packageName}/v/${candidate.version}`,
-  };
+/**
+ * Observe and validate live release state across npm, docker, helm, and github,
+ * returning the canonical observed publication receipt.
+ */
+function buildObservedReceipt({candidate, proofs, npm, docker, github, recheckPostTagIdentity}) {
+  return observeAndValidateFinalReleaseState({
+    candidate, proofs, npm, docker, github, recheckPostTagIdentity, readChannel,
+  });
 }
 
-function buildDockerPublishedEntry(candidate, dockerVer, dockerLatest) {
-  const versionDigest = dockerVer ? (dockerVer.manifestDigest || CFG.EMPTY) : CFG.EMPTY;
-  const latestDigest = dockerLatest ? (dockerLatest.manifestDigest || null) : null;
-  return {
-    published: versionDigest !== CFG.EMPTY, digest: versionDigest, latestDigest,
-    latestIsThisRelease: versionDigest !== CFG.EMPTY && latestDigest === versionDigest,
-    url: `https://hub.docker.com/r/${candidate.dockerRepo}/tags?name=${candidate.version}`,
-  };
-}
-
-function buildGitHubAndHelmEntries(candidate, ghRelease, ghLatestTag) {
-  const assetNames = (ghRelease && Array.isArray(ghRelease.assets) ? ghRelease.assets : [])
-    .map((asset) => asset.name);
-  const helmAsset = path.basename(candidate.summary.artifacts.helmChart.file);
-  return {
-    helm: {
-      published: assetNames.includes(helmAsset),
-      url: `https://github.com/${candidate.repository}/releases/download/${candidate.tag}/${helmAsset}`,
-    },
-    github: {
-      published: Boolean(ghRelease && ghRelease.url && !ghRelease.isDraft),
-      prerelease: Boolean(ghRelease && ghRelease.isPrerelease === true),
-      latest: ghLatestTag === candidate.tag, assets: assetNames,
-      url: (ghRelease && ghRelease.url) || null,
-    },
-  };
-}
-
-async function buildObservedReceipt({candidate, proofs, npm, docker, github}) {
-  const npmMeta = await readNpmMetadataChecked(npm, candidate.packageName);
-  const dockerVer = await inspectDockerTagChecked(docker, candidate.dockerRepo, candidate.version);
-  const dockerLatest = await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
-  const ghRelease = await readChannel(
-    () => github.getRelease(candidate.tag), `GitHub ${candidate.tag}`,
-  );
-  const ghLatestTag = await readGitHubLatestChecked(github);
-  const {helm, github: ghEntry} = buildGitHubAndHelmEntries(candidate, ghRelease, ghLatestTag);
-  return {
-    schema: CFG.RECEIPT_SCHEMA, tag: candidate.tag, sha: candidate.sha, version: candidate.version,
-    prerelease: candidate.prerelease, intended: {distTag: candidate.distTag},
-    verifiedCandidate: {...candidate.verifiedCandidate},
-    proofs: {
-      releaseFullObject: proofs.releaseFullObject,
-      releaseArtifactObject: proofs.releaseArtifactObject,
-    },
-    observedAt: new Date().toISOString(),
-    published: {
-      npm: buildNpmPublishedEntry(candidate, npmMeta),
-      docker: buildDockerPublishedEntry(candidate, dockerVer, dockerLatest),
-      helm, github: ghEntry,
-    },
-  };
-}
-
-async function reconcileReceiptChannel({
+function reconcileReceiptChannel({
   candidate, proofs, anyChannelMutated, npm, docker, github, receiptStore, onBoundary,
-  recheckOrdering,
+  recheckOrdering, recheckPostTagIdentity,
 }) {
-  await onBoundary?.(BOUNDARY.BEFORE_RECEIPT, {candidate});
-  await recheckOrdering?.();
-  const existing = await readExistingReceiptChecked(receiptStore, candidate.tag);
-  if (existing && !receiptsMatchCandidate(existing, candidate)) {
-    fail(RECONCILE_OUTCOME.RECEIPT_CONFLICT,
-      `existing receipt for ${candidate.tag} disagrees on sha or verifiedCandidate`);
-  }
-  if (existing && !anyChannelMutated && receiptShowsAllFourPublished(existing)) {
-    if (receiptStore.materializeLocal) await receiptStore.materializeLocal(candidate.tag, existing);
-    return {
-      state: RECONCILE_STATE.MATCHES_CANDIDATE, mutated: false,
-      outcome: RECONCILE_OUTCOME.ALREADY_PUBLISHED_COMPLETE, receipt: existing,
-    };
-  }
-  const receipt = await buildObservedReceipt({candidate, proofs, npm, docker, github});
-  await receiptStore.writeReceipt(candidate.tag, receipt);
-  await onBoundary?.(BOUNDARY.AFTER_RECEIPT, {candidate, receipt});
-  return {
-    state: RECONCILE_STATE.MATCHES_CANDIDATE, mutated: true,
-    outcome: RECONCILE_OUTCOME.PUBLISHED_COMPLETE, receipt,
-  };
+  return reconcileReceiptChannelVerified({
+    candidate, proofs, anyChannelMutated, npm, docker, github, receiptStore,
+    onBoundary, recheckOrdering, recheckPostTagIdentity, readChannel, boundaryNames: BOUNDARY,
+  });
 }
 
 function resolveRequiredProofs({sha, remote, root, proofAuthority}) {
@@ -654,7 +575,12 @@ function resolveRequiredProofs({sha, remote, root, proofAuthority}) {
   }
   return {
     releaseFullObject: full.objectSha,
+    releaseFullSubjectSha: full.subjectSha,
+    releaseFullResolution: full.resolution || null,
+    releaseFullProvenBy: full.provenBy || null,
     releaseArtifactObject: artifact.objectSha,
+    releaseArtifactSubjectSha: artifact.subjectSha,
+    releaseArtifactResolution: artifact.resolution || null,
     artifactReceipt: artifact.receipt,
   };
 }
@@ -673,39 +599,56 @@ function loadVerifiedCandidate({bundleDir, artifactReceipt, expectedSha, artifac
 function resolvePublicationAdapters(adapters) {
   const safe = adapters || {};
   const releaseTags = requireAdapter(safe.releaseTags, ADAPTER_NAME.RELEASE_TAGS);
-  if (typeof releaseTags.listReleaseTags !== 'function') {
+  if (!hasMethod(releaseTags, METHOD.LIST_RELEASE_TAGS)) {
     fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RELEASE_TAGS_METHOD_MISSING);
   }
+  if (!hasMethod(releaseTags, METHOD.INSPECT_RELEASE_TAG)) {
+    fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RELEASE_TAGS_INSPECT_MISSING);
+  }
   const github = requireAdapter(safe.github, ADAPTER_NAME.GITHUB);
-  if (typeof github.getLatestTag !== 'function') {
+  if (!hasMethod(github, METHOD.GET_LATEST_TAG)) {
     fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.GITHUB_LATEST_METHOD_MISSING);
+  }
+  const receiptStore = requireAdapter(safe.receiptStore, ADAPTER_NAME.RECEIPT_STORE);
+  if (!hasMethod(receiptStore, METHOD.READ_REMOTE_RECEIPT) ||
+      !hasMethod(receiptStore, METHOD.READ_LOCAL_RECEIPT) ||
+      !hasMethod(receiptStore, METHOD.UPLOAD_REMOTE_RECEIPT)) {
+    fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RECEIPT_STORE_METHOD_MISSING);
   }
   return {
     proofAuthority: safe.proofAuthority || {resolve: resolveProof},
     artifactStore: safe.artifactStore || {loadAndVerify: verifyAndLoadCandidateBundle},
     actionAuthority: safe.actionAuthority || {authorizeAction, isAuthorized},
-    releaseTags, github,
+    releaseTags,
+    github,
+    receiptStore,
     npm: requireAdapter(safe.npm, ADAPTER_NAME.NPM),
     docker: requireAdapter(safe.docker, ADAPTER_NAME.DOCKER),
-    receiptStore: requireAdapter(safe.receiptStore, ADAPTER_NAME.RECEIPT_STORE),
     onBoundary: safe.onBoundary || null,
   };
 }
 
-function buildCandidateContext(loaded, options) {
-  const repository = options.repository || CFG.DEFAULT_REPO;
+function buildCandidateContext(loaded, options, checkedOutPackage) {
+  const repository = checkedOutPackage.canonicalRepository;
   return {
-    sha: loaded.summary.sha, version: loaded.summary.version,
-    tag: `${CFG.TAG_PREFIX}${loaded.summary.version}`, distTag: loaded.summary.distTag,
-    prerelease: loaded.summary.prerelease, packageName: options.packageName || CFG.DEFAULT_PKG,
-    repository, repositoryUrl: `https://github.com/${repository}`,
+    sha: loaded.summary.sha,
+    version: loaded.summary.version,
+    tag: `${CFG.TAG_PREFIX}${loaded.summary.version}`,
+    distTag: loaded.summary.distTag,
+    prerelease: loaded.summary.prerelease,
+    packageName: options.packageName || checkedOutPackage.packageName || CFG.DEFAULT_PKG,
+    repository,
+    repositoryUrl: `https://github.com/${repository}`,
     dockerRepo: options.dockerRepo || CFG.DEFAULT_REPO,
-    summary: loaded.summary, paths: loaded.paths, verifiedCandidate: loaded.verifiedCandidate,
+    summary: loaded.summary,
+    paths: loaded.paths,
+    verifiedCandidate: loaded.verifiedCandidate,
   };
 }
 
 async function verifyPreMutationGate({
-  candidate, expectedSha, authorizedVersion, authorizedTag, resolved,
+  candidate, expectedSha, authorizedVersion, authorizedTag, checkedOutPackage, proofs,
+  resolved, env,
 }) {
   if (!expectedSha || candidate.sha !== expectedSha) {
     fail(RECONCILE_OUTCOME.ARTIFACT_DIGEST_MISMATCH,
@@ -717,15 +660,26 @@ async function verifyPreMutationGate({
     authorizedTag, candidate.tag);
   authorizeChannel(resolved.actionAuthority, ACTION.CREATE_PUBLIC_RELEASE, CFG.TAG_FIELD,
     authorizedTag, candidate.tag);
+  const tagBaseline = await verifyPostTagIdentity({
+    candidate, expectedSha, authorizedVersion, checkedOutPackage, proofs,
+    releaseTags: resolved.releaseTags, env,
+  });
   const releaseTags = await readReleaseTagsChecked(resolved.releaseTags);
   const npmMeta = await readNpmMetadataChecked(resolved.npm, candidate.packageName);
   const dockerVerInfo = await inspectDockerTagChecked(
-    resolved.docker, candidate.dockerRepo, candidate.version);
+    resolved.docker, candidate.dockerRepo, candidate.version,
+  );
   const dockerLatestInfo = await inspectDockerTagChecked(
-    resolved.docker, candidate.dockerRepo, CFG.LATEST);
+    resolved.docker, candidate.dockerRepo, CFG.LATEST,
+  );
   const ghState = await inspectGitHubReleaseState({candidate, github: resolved.github});
   const githubLatestTag = await readGitHubLatestChecked(resolved.github);
-  const existingReceipt = await readExistingReceiptChecked(resolved.receiptStore, candidate.tag);
+  const remoteReceipt = await readRemoteReceiptChecked(
+    resolved.receiptStore, candidate.tag, readChannel,
+  );
+  const localReceipt = await readLocalReceiptChecked(
+    resolved.receiptStore, candidate.tag, readChannel,
+  );
   assertOrderingAllowed(candidate, {releaseTags, npmMeta, dockerLatestInfo, githubLatestTag});
   const npmObs = observeNpmState(candidate, npmMeta);
   if (npmObs.state === RECONCILE_STATE.CONFLICT) fail(npmObs.code, `npm conflict: ${npmObs.code}`);
@@ -736,10 +690,8 @@ async function verifyPreMutationGate({
   }
   assertDockerLatestNoConflict(candidate, dockerVerObs, dockerLatestInfo);
   if (ghState.state === RECONCILE_STATE.CONFLICT) fail(ghState.code, ghState.detail);
-  if (existingReceipt && !receiptsMatchCandidate(existingReceipt, candidate)) {
-    fail(RECONCILE_OUTCOME.RECEIPT_CONFLICT,
-      `existing receipt for ${candidate.tag} disagrees on sha or verifiedCandidate`);
-  }
+  assertPreMutationReceiptsConsistent({remoteReceipt, localReceipt, candidate, proofs});
+  return tagBaseline;
 }
 
 async function reconcileReleasePublication(options = {}) {
@@ -747,23 +699,32 @@ async function reconcileReleasePublication(options = {}) {
   if (!authorizedVersion) {
     fail(RECONCILE_OUTCOME.AUTHORIZATION_REFUSED, MSG.AUTHORIZE_VERSION_REQUIRED);
   }
+  const root = options.root || process.cwd();
+  const env = options.env || process.env;
   const resolved = resolvePublicationAdapters(options.adapters);
+  const checkedOutPackage = readCheckedOutPackageBinding(root, options.repository);
   const proofs = resolveRequiredProofs({
     sha: options.sha, remote: options.remote || CFG.DEFAULT_REMOTE,
-    root: options.root || process.cwd(), proofAuthority: resolved.proofAuthority,
+    root, proofAuthority: resolved.proofAuthority,
   });
   const loaded = loadVerifiedCandidate({
     bundleDir: options.bundleDir, artifactReceipt: proofs.artifactReceipt,
     expectedSha: options.sha, artifactStore: resolved.artifactStore,
   });
-  const candidate = buildCandidateContext(loaded, options);
+  const candidate = buildCandidateContext(loaded, options, checkedOutPackage);
   const authorizedTag = `${CFG.TAG_PREFIX}${authorizedVersion}`;
-  await verifyPreMutationGate({
-    candidate, expectedSha: options.sha, authorizedVersion, authorizedTag, resolved,
+  const tagBaseline = await verifyPreMutationGate({
+    candidate, expectedSha: options.sha, authorizedVersion, authorizedTag,
+    checkedOutPackage, proofs, resolved, env,
+  });
+  const recheckPostTagIdentity = () => verifyPostTagIdentity({
+    candidate, expectedSha: options.sha, authorizedVersion, checkedOutPackage, proofs,
+    releaseTags: resolved.releaseTags, baseline: tagBaseline, env,
   });
   const recheckOrdering = () => recheckOrderingBeforeMutation({
     candidate, releaseTags: resolved.releaseTags,
     npm: resolved.npm, docker: resolved.docker, github: resolved.github,
+    recheckPostTagIdentity,
   });
   const shared = {
     candidate, actionAuthority: resolved.actionAuthority,
@@ -782,17 +743,18 @@ async function reconcileReleasePublication(options = {}) {
   const receiptResult = await reconcileReceiptChannel({
     candidate, proofs, anyChannelMutated, npm: resolved.npm, docker: resolved.docker,
     github: resolved.github, receiptStore: resolved.receiptStore,
-    onBoundary: resolved.onBoundary, recheckOrdering,
+    onBoundary: resolved.onBoundary, recheckOrdering, recheckPostTagIdentity,
   });
   return {
     ok: true, outcome: receiptResult.outcome, version: candidate.version,
-    tag: candidate.tag, sha: candidate.sha, receipt: receiptResult.receipt,
+    tag: candidate.tag, sha: candidate.sha, tagIdentity: tagBaseline,
+    receipt: receiptResult.receipt,
     channels: {npm: npmResult, docker: dockerResult, github: githubResult, receipt: receiptResult},
   };
 }
 
 export {
-  BOUNDARY, RECONCILE_OUTCOME, RECONCILE_STATE, ReconcileError,
+  BOUNDARY, RECEIPT_READ_STATE, RECONCILE_OUTCOME, RECONCILE_STATE, ReconcileError,
   buildObservedReceipt, observeDockerTag, observeNpmState,
   reconcileDockerChannel, reconcileGitHubChannel, reconcileNpmChannel,
   reconcileReceiptChannel, reconcileReleasePublication,

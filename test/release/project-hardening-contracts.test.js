@@ -661,10 +661,12 @@ describe('project hardening contracts', () => {
       readFile('package.json', UTF8),
     ]);
     const pkgJson = JSON.parse(pkgJsonText);
-    assert.match(pkgJson.scripts['publish:npm'], /release-preflight\.js publish/u,
-      'publish:npm must route through release-preflight.js publish');
-    assert.match(npmPkgText, /reconcileReleasePublication/u,
-      'release-npm-package.js must delegate publish through reconcileReleasePublication');
+    assert.equal(pkgJson.scripts['publish:npm'], undefined,
+      'misleading publish:npm alias must be retired');
+    assert.match(pkgJson.scripts['release:publish'], /release-preflight\.js publish/u,
+      'sole explicit full-release entry must route through release-preflight.js publish');
+    assert.match(npmPkgText, /RETIRED_PUBLISH_ENTRY/u,
+      'release-npm-package.js must unconditionally refuse direct publish');
     assert.doesNotMatch(npmPkgText, /run\(NPM_COMMAND,\s*\[\s*'publish'/u,
       'release-npm-package.js must not retain an unguarded direct npm publish path');
     assert.match(reconcilerText, /evaluateChannelOrdering/u,

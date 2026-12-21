@@ -15,6 +15,10 @@ import path from 'node:path';
 
 import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {BUNDLE_ERROR, verifyCandidateBundleOnDisk} from './candidate-bundle.js';
+import {
+  assertGhRepoMatchesCanonical,
+  parseGitHubRepositorySlug,
+} from './post-tag-identity.js';
 
 const CFG = Object.freeze({
   ENCODING: 'utf8',
@@ -24,6 +28,7 @@ const CFG = Object.freeze({
   API_CMD: 'api',
   RUN_CMD: 'run',
   DOWNLOAD_CMD: 'download',
+  REPO_OPT: '-R',
   NAME_OPT: '-n',
   DIR_OPT: '-D',
   PER_PAGE_QUERY: 'per_page=100',
@@ -122,10 +127,11 @@ function parseArtifactsList(raw) {
   return {ok: false, because: MSG.METADATA_MALFORMED};
 }
 
-function fetchActionsArtifacts({repository, runId, runTool}) {
+function fetchActionsArtifacts({repository, runId, runTool, env}) {
   if (!runTool) refuseUnderProbe(CFG.PROBE_ACTION);
   const runner = runTool || defaultRunGh;
   try {
+    assertGhRepoMatchesCanonical(repository, env);
     const endpoint =
       `repos/${repository}/actions/runs/${runId}/artifacts?${CFG.PER_PAGE_QUERY}`;
     return parseArtifactsList(runner([CFG.API_CMD, endpoint]));
@@ -169,8 +175,8 @@ function evaluateArtifactMatch({artifacts, runId, artifactName, now}) {
  *   artifactId?: number|null, expiresAt?: string|null, sizeInBytes?: number|null,
  *   because?: string}}
  */
-function evaluateFetchedActionsArtifacts({repository, runId, artifactName, runTool, now}) {
-  const fetched = fetchActionsArtifacts({repository, runId, runTool});
+function evaluateFetchedActionsArtifacts({repository, runId, artifactName, runTool, now, env}) {
+  const fetched = fetchActionsArtifacts({repository, runId, runTool, env});
   return fetched.ok ?
     evaluateArtifactMatch({artifacts: fetched.artifacts, runId, artifactName, now}) :
     {
@@ -180,11 +186,12 @@ function evaluateFetchedActionsArtifacts({repository, runId, artifactName, runTo
 }
 
 function inspectActionsArtifactMetadata({
-  repository, runId, artifactName, runTool = null, now = Date.now(),
+  repository, runId, artifactName, runTool = null, now = Date.now(), env = process.env,
 } = {}) {
   const normalizedRunId = String(runId ?? CFG.EMPTY).trim();
   const normalizedName = String(artifactName ?? CFG.EMPTY).trim();
-  if (!repository) {
+  const canonicalRepo = parseGitHubRepositorySlug(repository);
+  if (!canonicalRepo) {
     return {
       ok: false, outcome: BUNDLE_AVAILABILITY.UNAVAILABLE,
       runId: normalizedRunId, artifactName: normalizedName, because: MSG.REPOSITORY_MISSING,
@@ -198,14 +205,18 @@ function inspectActionsArtifactMetadata({
     };
   } else {
     return evaluateFetchedActionsArtifacts({
-      repository, runId: normalizedRunId, artifactName: normalizedName, runTool, now,
+      repository: canonicalRepo, runId: normalizedRunId,
+      artifactName: normalizedName, runTool, now, env,
     });
   }
 }
 
-function defaultDownloadBundle({runId, artifactName, destDir}, runTool) {
+function defaultDownloadBundle({repository, runId, artifactName, destDir}, runTool, env) {
+  const canonicalRepo = parseGitHubRepositorySlug(repository);
+  if (!canonicalRepo) throw new Error(MSG.REPOSITORY_MISSING);
+  assertGhRepoMatchesCanonical(canonicalRepo, env);
   runTool([
-    CFG.RUN_CMD, CFG.DOWNLOAD_CMD, String(runId),
+    CFG.RUN_CMD, CFG.DOWNLOAD_CMD, String(runId), CFG.REPO_OPT, canonicalRepo,
     CFG.NAME_OPT, String(artifactName), CFG.DIR_OPT, destDir,
   ]);
   return {bundleDir: destDir};
@@ -278,12 +289,12 @@ function verifyDownloadedBundleDir({
 
 function downloadAndVerifyInTempDir({
   artifactProof, repository, runId, artifactName, expectedSha, expectedVersion,
-  expiresAt, sizeInBytes, downloadBundle, runTool,
+  expiresAt, sizeInBytes, downloadBundle, runTool, env,
 }) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_PREFIX));
   try {
     const downloader = downloadBundle ||
-      ((req) => defaultDownloadBundle(req, runTool || defaultRunGh));
+      ((req) => defaultDownloadBundle(req, runTool || defaultRunGh, env));
     let downloaded;
     try {
       downloaded = downloader({repository, runId, artifactName, destDir: tmpDir});
@@ -315,12 +326,12 @@ function guardProbeAccess(inspectMetadata, downloadBundle, runTool) {
 
 function verifyInspectedBundleMeta({
   artifactProof, repository, runId, artifactName, expectedSha, expectedVersion,
-  now, inspectMetadata, downloadBundle, runTool,
+  now, inspectMetadata, downloadBundle, runTool, env,
 }) {
   guardProbeAccess(inspectMetadata, downloadBundle, runTool);
   const meta = inspectMetadata ?
     inspectMetadata({repository, runId, artifactName, now}) :
-    inspectActionsArtifactMetadata({repository, runId, artifactName, runTool, now});
+    inspectActionsArtifactMetadata({repository, runId, artifactName, runTool, now, env});
   const expiresAt = meta?.expiresAt ?? meta?.expires_at ?? null;
   if (!meta || meta.ok !== true) {
     return {
@@ -338,7 +349,7 @@ function verifyInspectedBundleMeta({
     return downloadAndVerifyInTempDir({
       artifactProof, repository, runId, artifactName, expectedSha, expectedVersion,
       expiresAt, sizeInBytes: meta.sizeInBytes ?? meta.size_in_bytes ?? null,
-      downloadBundle, runTool,
+      downloadBundle, runTool, env,
     });
   }
 }
@@ -346,7 +357,7 @@ function verifyInspectedBundleMeta({
 function verifyCandidateBundleAvailability({
   artifactProof, repository, expectedSha = null, expectedVersion = null,
   offline = false, now = Date.now(), inspectMetadata = null,
-  downloadBundle = null, runTool = null,
+  downloadBundle = null, runTool = null, env = process.env,
 } = {}) {
   const target = extractProofBundleTarget(artifactProof);
   if (!target.ok) {
@@ -359,7 +370,7 @@ function verifyCandidateBundleAvailability({
   } else {
     return verifyInspectedBundleMeta({
       artifactProof, repository, runId: target.runId, artifactName: target.artifactName,
-      expectedSha, expectedVersion, now, inspectMetadata, downloadBundle, runTool,
+      expectedSha, expectedVersion, now, inspectMetadata, downloadBundle, runTool, env,
     });
   }
 }

@@ -12,12 +12,17 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
 
 import {
   ACTION, OUTCOME, authorizeAction, isAuthorized, registeredActions,
 } from '../../scripts/action-authority.js';
 import {RELEASE_OUTCOME, publishNpmPackage} from '../../scripts/release-npm-package.js';
+import {
+  RECONCILE_OUTCOME, reconcileReleasePublication,
+} from '../../scripts/release/channel-reconciler.js';
 import {uploadAndVerify} from '../../scripts/solve/evidence-store.js';
 import {validatePublishRequest} from '../../scripts/publish-head.js';
 import {
@@ -52,7 +57,15 @@ function stubPublishAdapters(version, writeLog) {
   };
   return {
     proofAuthority: {
-      resolve: () => ({outcome: 'proven', objectSha: FIXTURE_HEAD, receipt: {}}),
+      resolve: ({proofId}) => ({
+        outcome: 'proven',
+        proofId,
+        subjectSha: FIXTURE_HEAD,
+        provenBy: FIXTURE_HEAD,
+        resolution: 'exact-sha',
+        objectSha: FIXTURE_HEAD,
+        receipt: {subjectSha: FIXTURE_HEAD, execution: {summary}},
+      }),
     },
     artifactStore: {
       loadAndVerify: () => ({
@@ -70,6 +83,10 @@ function stubPublishAdapters(version, writeLog) {
     releaseTags: {
       listReleaseTags: async () => {
         writeLog.push('read-tags');
+        throw new Error('offline stub');
+      },
+      inspectReleaseTag: async () => {
+        writeLog.push('inspect-tag');
         throw new Error('offline stub');
       },
     },
@@ -90,8 +107,10 @@ function stubPublishAdapters(version, writeLog) {
       finalizeRelease: async () => writeLog.push('gh-finalize'),
     },
     receiptStore: {
-      readExisting: async () => null,
-      writeReceipt: async () => writeLog.push('receipt-write'),
+      readRemoteReceipt: async () => ({state: 'ABSENT'}),
+      readLocalReceipt: async () => ({state: 'ABSENT'}),
+      uploadRemoteReceipt: async () => writeLog.push('receipt-write'),
+      materializeLocal: async () => writeLog.push('receipt-local'),
     },
   };
 }
@@ -214,37 +233,53 @@ test('evidence replacement consumes the authority', () => {
     'an unauthorized upload still clobbered');
 });
 
-test('package release consumes the authority', async () => {
-  // Naming nothing is refused before any adapter or registry is reached.
+test('package release consumes the authority', async (t) => {
+  // Direct npm publish entry is retired unconditionally before any adapter work.
   await assert.rejects(
     () => publishNpmPackage({}),
-    /requires --authorize-version/u,
-    'publishing proceeded with no authorized version');
-  // Legacy positional-string bypass is refused fail-closed.
+    (error) => error.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY,
+    'retired direct npm publisher must refuse unconditionally');
   await assert.rejects(
     () => publishNpmPackage(MISSING_TARBALL, null, PACKAGED_VERSION),
-    (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
+    (error) => error.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY,
     'legacy positional tarball bypass must be refused');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'action-auth-release-'));
+  t.after(() => fs.rmSync(tmpRoot, {recursive: true, force: true}));
+  fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({
+    name: 'lagrange-server',
+    version: PACKAGED_VERSION,
+    repository: {url: 'git+https://github.com/psvensson/lagrange.git'},
+  }));
+
+  // Naming nothing is refused before any adapter or registry is reached.
+  await assert.rejects(
+    () => reconcileReleasePublication({root: tmpRoot}),
+    (error) => error.code === RECONCILE_OUTCOME.AUTHORIZATION_REFUSED &&
+      /requires --authorize-version/u.test(error.message),
+    'publishing proceeded with no authorized version');
   // Mismatched authorizedVersion refuses in Phase 0 before reading or writing channels.
   const refusedLog = [];
   await assert.rejects(
-    () => publishNpmPackage({
+    () => reconcileReleasePublication({
       authorizedVersion: OTHER_VERSION, sha: FIXTURE_HEAD, bundleDir: 'dist/release-candidate',
-      adapters: stubPublishAdapters(PACKAGED_VERSION, refusedLog),
+      root: tmpRoot, adapters: stubPublishAdapters(PACKAGED_VERSION, refusedLog),
     }),
-    /refused/u,
+    (error) => error.code === RECONCILE_OUTCOME.AUTHORIZATION_REFUSED &&
+      /refused/u.test(error.message),
     'a version the operator did not authorize was published');
   assert.deepEqual(refusedLog, [], 'refused authorization must not read or mutate channels');
-  // Matching authorizedVersion passes ActionAuthority and reaches live channel checks.
+  // Matching authorizedVersion passes ActionAuthority and reaches post-tag identity checks.
   const authorizedLog = [];
   await assert.rejects(
-    () => publishNpmPackage({
+    () => reconcileReleasePublication({
       authorizedVersion: PACKAGED_VERSION, sha: FIXTURE_HEAD, bundleDir: 'dist/release-candidate',
-      adapters: stubPublishAdapters(PACKAGED_VERSION, authorizedLog),
+      root: tmpRoot, adapters: stubPublishAdapters(PACKAGED_VERSION, authorizedLog),
     }),
-    (error) => !/refused/u.test(error.message),
+    (error) => error.code !== RECONCILE_OUTCOME.AUTHORIZATION_REFUSED &&
+      !/refused/u.test(error.message),
     'the authority refused the version it was given');
-  assert.deepEqual(authorizedLog, ['read-tags']);
+  assert.deepEqual(authorizedLog, ['inspect-tag']);
 });
 
 test('cloud provisioning consumes the authority', async () => {

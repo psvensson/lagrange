@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3123,
+    "ordinary": 3124,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3151,
-  "digest": "fnv1a32-9433831a",
+  "censusSize": 3152,
+  "digest": "fnv1a32-a3a4ba62",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2799,6 +2799,7 @@
     "test/scripts/release-npm-package.test.js": "ordinary",
     "test/scripts/release-preflight.test.js": "ordinary",
     "test/scripts/release-proof-identity.test.js": "ordinary",
+    "test/scripts/release-publication-hardening.test.js": "ordinary",
     "test/scripts/release-publication-receipt.test.js": "ordinary",
     "test/scripts/release-publish-reconcile.test.js": "ordinary",
     "test/scripts/release-safety-guards.test.js": "ordinary",

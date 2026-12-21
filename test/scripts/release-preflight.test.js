@@ -104,12 +104,15 @@ test('all six facts green is READY with the exact tag commands', (t) => {
   const result = evaluateReleasePreflight(facts());
   t.equal(result.ok, true);
   t.same(failing(result), []);
+  t.same(result.orderingScope.checked, ['git_tags', 'npm']);
+  t.same(result.orderingScope.deferredToPublish, ['docker_latest', 'github_latest']);
   t.same(result.commands, [
     `git tag -a v${VERSION} -m "lagrange-server ${VERSION}" ${HEAD}`,
     `git push origin v${VERSION}`,
   ]);
   const rendered = renderPreflight(result);
   t.match(rendered, /READY/);
+  t.match(rendered, /pre-tag status checks Git tags and npm ordering only/);
   t.match(rendered, /release-full-v1 receipt/);
   t.match(rendered, /expiresAt=2027-01-01T00:00:00Z/);
   t.match(rendered, /git push origin v0\.2\.0/);
@@ -215,19 +218,30 @@ test('each fact blocks on its own', (t) => {
   t.same(failing(evaluateReleasePreflight(facts({
     npmAvailability: availableNpm({outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED}),
   }))), [CHECK.NPM_VERSION_AVAILABLE]);
-  t.same(failing(evaluateReleasePreflight(facts({
+  const npmUnavailableRes = evaluateReleasePreflight(facts({
     npmAvailability: availableNpm({outcome: NPM_AVAILABILITY.UNAVAILABLE, because: 'network down'}),
-  }))), [CHECK.NPM_VERSION_AVAILABLE]);
-  t.same(failing(evaluateReleasePreflight(facts({
+  }));
+  t.same(failing(npmUnavailableRes), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING],
+    'unavailable npm fails both availability and version ordering closed');
+  t.match(
+    npmUnavailableRes.checks.find((c) => c.id === CHECK.VERSION_ORDERING).detail,
+    /CHANNEL_STATE_UNKNOWN/u,
+  );
+  const npmOfflineRes = evaluateReleasePreflight(facts({
     npmAvailability: defaultNpmVersionChecker({
       packageName: 'lagrange-server', version: VERSION, offline: true,
     }),
-  }))), [CHECK.NPM_VERSION_AVAILABLE],
-  'offline mode never fabricates npm version availability');
+  }));
+  t.same(failing(npmOfflineRes), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING],
+    'offline mode never fabricates npm availability or npm version ordering');
+  t.match(
+    npmOfflineRes.checks.find((c) => c.id === CHECK.VERSION_ORDERING).detail,
+    /CHANNEL_STATE_UNKNOWN.*offline_unverified/u,
+  );
   t.same(failing(evaluateReleasePreflight(facts({
     npmAvailability: undefined,
-  }))), [CHECK.NPM_VERSION_AVAILABLE],
-  'absent npm availability fails closed');
+  }))), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING],
+  'absent npm availability fails closed on both availability and ordering');
   t.same(failing(evaluateReleasePreflight(facts({
     artifactProof: {outcome: PROOF_OUTCOME.UNPROVEN},
   }))), [CHECK.ARTIFACT_PROOF],
