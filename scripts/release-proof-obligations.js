@@ -54,6 +54,12 @@ const TAG_BODY_SEPARATOR = '\n\n';
 const NEWLINE = '\n';
 const SPACE = ' ';
 const MS_PER_SECOND = 1000;
+const FIRST_FAILURE_LABEL = 'first-failure';
+const FIRST_FAILURE_INDENT = '  ';
+const FIRST_FAILURE_DETAIL_SEP = '; ';
+const ORIGIN_OWN = 'own';
+const ORIGIN_INHERITED = 'inherited';
+const HISTORICAL_INCOMPLETE_TAG = 'historicalDetailIncomplete=true';
 const MANIFEST_ERROR = Object.freeze({
   COMMANDS_MISSING: 'commands missing',
   COMMAND_ID_MISSING: 'command id missing',
@@ -480,9 +486,15 @@ export function qualificationStructureProblems({
   return problems;
 }
 
+function producerUrlOfReceipt(receipt) {
+  const url = receipt?.producer?.url ?? receipt?.execution?.producer?.url ?? null;
+  return isNonEmptyString(url) ? url : null;
+}
+
 function appendOwnInheritedEntries(item, seen, inherited) {
   const ownEntries = Array.isArray(item?.receipt?.execution?.qualification) ?
     item.receipt.execution.qualification : [];
+  const sourceProducerUrl = producerUrlOfReceipt(item?.receipt);
   for (const entry of ownEntries) {
     const key = `${item.objectSha}:${entry.file}`;
     if (seen.has(key)) continue;
@@ -493,6 +505,7 @@ function appendOwnInheritedEntries(item, seen, inherited) {
       sourceProofId: item.proofId,
       sourceObjectSha: item.objectSha,
       sourceSubjectSha: item.subjectSha ?? item.receipt?.subjectSha ?? null,
+      sourceProducerUrl,
       file: entry.file,
       attempts,
       historicalDetailIncomplete: attempts.some(isHistoricalAttemptIncomplete),
@@ -507,7 +520,11 @@ function appendNestedInheritedEntries(item, seen, inherited) {
     const key = `${entry.sourceObjectSha}:${entry.file}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    inherited.push({...entry});
+    inherited.push({
+      ...entry,
+      sourceProducerUrl: isNonEmptyString(entry.sourceProducerUrl) ?
+        entry.sourceProducerUrl : null,
+    });
   }
 }
 
@@ -635,6 +652,67 @@ export function summarizeEffectiveReceiptVerdict(receipt, cited = []) {
     historicalDetailIncomplete: ownQualification.some(entryHasIncompleteDetail) ||
       inheritedFindings.some(entryHasIncompleteDetail),
   };
+}
+
+function inheritedEntryProvenance(entry, origin) {
+  return origin !== ORIGIN_INHERITED ?
+    {sourceProofId: null, sourceObjectSha: null, sourceSubjectSha: null, sourceProducerUrl: null} :
+    {
+      sourceProofId: entry.sourceProofId ?? null,
+      sourceObjectSha: entry.sourceObjectSha ?? null,
+      sourceSubjectSha: entry.sourceSubjectSha ?? null,
+      sourceProducerUrl: entry.sourceProducerUrl ?? null,
+    };
+}
+
+function summarizeFirstFailureEntry(entry, origin) {
+  const attempts = Array.isArray(entry?.attempts) ? entry.attempts : [];
+  const firstFailed = attempts.find((attempt) => attempt?.ok !== true) ?? null;
+  const reasons = Array.isArray(firstFailed?.reasons) ? firstFailed.reasons.map(String) : [];
+  const rawLine = firstFailed?.firstFailureLine;
+  const rawClass = firstFailed?.failureClass;
+  return {
+    origin, file: entry.file, ...inheritedEntryProvenance(entry, origin),
+    failureClass: isNonEmptyString(rawClass) ? rawClass : null,
+    firstFailureLine: isNonEmptyString(rawLine) ? rawLine : (reasons[0] ?? null),
+    reasons, signal: firstFailed?.signal ?? null, status: firstFailed?.status ?? null,
+    historicalDetailIncomplete: entryHasIncompleteDetail(entry),
+  };
+}
+
+export function summarizeVerdictFirstFailures(verdict) {
+  const valid = isPlainObject(verdict);
+  const own = valid && Array.isArray(verdict.ownQualification) ? verdict.ownQualification : [];
+  const inherited = valid && Array.isArray(verdict.inheritedFindings) ?
+    verdict.inheritedFindings : [];
+  return [
+    ...own.map((entry) => summarizeFirstFailureEntry(entry, ORIGIN_OWN)),
+    ...inherited.map((entry) => summarizeFirstFailureEntry(entry, ORIGIN_INHERITED)),
+  ];
+}
+
+function formatSingleFirstFailureLine(item, prefix) {
+  const source = item.origin === ORIGIN_INHERITED ?
+    `${ORIGIN_INHERITED} ${item.sourceProofId}@${item.sourceObjectSha}` +
+      `${item.sourceProducerUrl ? ` (${item.sourceProducerUrl})` : ''}` :
+    ORIGIN_OWN;
+  const details = [];
+  if (item.failureClass) details.push(item.failureClass);
+  if (item.firstFailureLine) details.push(item.firstFailureLine);
+  if (item.historicalDetailIncomplete) details.push(HISTORICAL_INCOMPLETE_TAG);
+  const suffix = details.length > 0 ? `: ${details.join(FIRST_FAILURE_DETAIL_SEP)}` : '';
+  return `${prefix}${FIRST_FAILURE_LABEL} [${source}] ${item.file}${suffix}`;
+}
+
+export function formatQualifiedVerdictLines(verdict, prefix = FIRST_FAILURE_INDENT) {
+  const isQualified = isPlainObject(verdict) && (
+    verdict.effectiveVerdict === VERDICT_PASSED_QUALIFIED ||
+    (verdict.ownPassedOnRetry ?? 0) > 0 || (verdict.inheritedPassedOnRetry ?? 0) > 0
+  );
+  return isQualified ?
+    summarizeVerdictFirstFailures(verdict)
+      .map((item) => formatSingleFirstFailureLine(item, prefix)) :
+    [];
 }
 
 export function parseAnnotatedTag(body) {

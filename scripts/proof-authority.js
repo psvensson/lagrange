@@ -16,9 +16,9 @@ import {isDirectExecution} from './entrypoint-identity.js';
 import {computeReleaseProofIdentity} from './release-proof-identity.js';
 import {
   RELEASE_COMMAND_LABEL, RELEASE_EXECUTION_SEMANTICS_VERSION, buildTagBody,
-  collectInheritedQualifications, defaultProducer, deriveReleaseTailObligations, parseAnnotatedTag,
-  releaseCommandObligationProblems, releaseModeOfCitations, releaseReceiptV2Problems,
-  summarizeEffectiveReceiptVerdict,
+  collectInheritedQualifications, defaultProducer, deriveReleaseTailObligations,
+  formatQualifiedVerdictLines, parseAnnotatedTag, releaseCommandObligationProblems,
+  releaseModeOfCitations, releaseReceiptV2Problems, summarizeEffectiveReceiptVerdict,
 } from './release-proof-obligations.js';
 import {evaluateReleaseRecordTail} from './release-tail-evidence.js';
 import {
@@ -177,17 +177,13 @@ function contractFor(proofId) {
 }
 
 function proofRef(proofId, sha) {
-  if (!PROOF_ID.test(text(proofId))) {
-    throw new Error(`invalid proof id: ${proofId}`);
-  }
+  if (!PROOF_ID.test(text(proofId))) throw new Error(`invalid proof id: ${proofId}`);
   if (!validSha(sha)) throw new Error(`invalid full commit SHA: ${sha}`);
   return `${RECEIPT_REF_ROOT}/${proofId}/${sha}`;
 }
 
 function identityRef(proofId, digest) {
-  if (!PROOF_ID.test(text(proofId))) {
-    throw new Error(`invalid proof id: ${proofId}`);
-  }
+  if (!PROOF_ID.test(text(proofId))) throw new Error(`invalid proof id: ${proofId}`);
   if (!/^[0-9a-f]{64}$/u.test(text(digest))) {
     throw new Error(`invalid release proof identity digest: ${digest}`);
   }
@@ -796,7 +792,6 @@ function registeredProofs() {
   return Object.keys(CONTRACTS);
 }
 
-// Valued flags: where each value lands, and what an absent value becomes.
 // Valued flags: target property path and default when value is absent.
 const VALUED_FLAGS = Object.freeze({
   [FLAG_REMOTE]: (options, value) => Object.assign(options, {remote: value || DEFAULT_REMOTE}),
@@ -828,7 +823,9 @@ function render(result, json) {
   const v = result.verdict;
   const qual = v && (v.ownPassedOnRetry > 0 || v.inheritedPassedOnRetry > 0) ?
     ` [${v.effectiveVerdict}: own=${v.ownPassedOnRetry} inherited=${v.inheritedPassedOnRetry}]` : '';
-  return `PROVEN ${result.proofId} ${result.subjectSha} ${result.objectSha}${via}${qual}\n`;
+  const head = `PROVEN ${result.proofId} ${result.subjectSha} ${result.objectSha}${via}${qual}`;
+  const extra = qual ? formatQualifiedVerdictLines(v) : [];
+  return `${[head, ...extra].join(RECEIPT_MESSAGE_NEWLINE)}${RECEIPT_MESSAGE_NEWLINE}`;
 }
 
 // A refused record is a typed answer, not a crash: its problems on stderr.
@@ -846,10 +843,11 @@ function runRecord(options, write) {
   }
 }
 
-function runCli(argv = process.argv.slice(2), write = (value) => process.stdout.write(value)) {
+function runCli(argv = process.argv.slice(2), write = (value) => process.stdout.write(value),
+  {resolve = resolveProof} = {}) {
   const options = parseCli(argv);
   if (options.command === COMMAND_CHECK) {
-    const result = resolveProof(options);
+    const result = resolve(options);
     write(render(result, options.json));
     if (result.outcome === OUTCOME.PROVEN) return 0;
     if (result.outcome === OUTCOME.UNPROVEN) return 1;

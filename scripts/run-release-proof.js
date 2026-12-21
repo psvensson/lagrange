@@ -21,7 +21,7 @@ import {
   OUTCOME, PROOF, RESOLUTION, defaultProducer, describeCandidate, proofRef, resolveProof,
 } from './proof-authority.js';
 import {
-  RELEASE_COMMAND_LABEL, RELEASE_TAIL_MANIFEST_PATH,
+  RELEASE_COMMAND_LABEL, RELEASE_TAIL_MANIFEST_PATH, formatQualifiedVerdictLines,
 } from './release-proof-obligations.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
 import {
@@ -60,6 +60,7 @@ const VERDICT_LABEL = Object.freeze({
   REUSE: '[release-proof] verdict:',
   CITED_CORPUS: '[release-proof] cited corpus verdict:',
   ANCESTOR_CORPUS: '[release-proof] ancestor corpus verdict:',
+  FIRST_FAILURE_PREFIX: '[release-proof]   ',
   HISTORICAL_INCOMPLETE_SUFFIX: ' historicalDetailIncomplete=true',
 });
 const RELEASE_PROOF_MODE = Object.freeze({
@@ -294,6 +295,14 @@ function formatVerdictLine(prefix, verdict) {
     `${verdict.historicalDetailIncomplete ? VERDICT_LABEL.HISTORICAL_INCOMPLETE_SUFFIX : ''}`;
 }
 
+function logVerdict(prefix, verdict) {
+  const line = formatVerdictLine(prefix, verdict);
+  if (line) console.log(line);
+  for (const detail of formatQualifiedVerdictLines(verdict, VERDICT_LABEL.FIRST_FAILURE_PREFIX)) {
+    console.log(detail);
+  }
+}
+
 function logPlanDecision(headSha, plan) {
   if (plan.existing?.outcome === OUTCOME.UNAVAILABLE) {
     console.log(
@@ -308,16 +317,14 @@ function logPlanDecision(headSha, plan) {
       `[release-proof] reuse ${PROOF.CORPUS_FULL} for ${headSha} ` +
       `(${plan.corpusProof.objectSha})`,
     );
-    const line = formatVerdictLine(VERDICT_LABEL.CITED_CORPUS, plan.corpusProof.verdict);
-    if (line) console.log(line);
+    logVerdict(VERDICT_LABEL.CITED_CORPUS, plan.corpusProof.verdict);
   } else if (plan.mode === RELEASE_PROOF_MODE.INCREMENTAL_CORPUS) {
     console.log(
       `[release-proof] incremental reuse ${PROOF.CORPUS_FULL} from ancestor ` +
       `${plan.baseSha} (${plan.baseProof.objectSha}); ` +
       `running ${plan.planned.length} affected/tail test(s)`,
     );
-    const line = formatVerdictLine(VERDICT_LABEL.ANCESTOR_CORPUS, plan.baseProof.verdict);
-    if (line) console.log(line);
+    logVerdict(VERDICT_LABEL.ANCESTOR_CORPUS, plan.baseProof.verdict);
   } else if (plan.baseSha && plan.incrementalReasons?.length > 0) {
     console.log(
       `[release-proof] ancestor ${plan.baseSha} incremental plan not admitted ` +
@@ -364,8 +371,7 @@ function main() {
       `[release-proof] reuse ${PROOF.RELEASE_FULL} for ${headSha} ` +
       `(${plan.existing.objectSha})`,
     );
-    const line = formatVerdictLine(VERDICT_LABEL.REUSE, plan.existing.verdict);
-    if (line) console.log(line);
+    logVerdict(VERDICT_LABEL.REUSE, plan.existing.verdict);
     process.exit(0);
   }
 

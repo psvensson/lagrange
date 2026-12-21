@@ -21,7 +21,8 @@ import {
 import {computeReleaseProofIdentity} from '../../scripts/release-proof-identity.js';
 import {
   RELEASE_COMMAND_LABEL, RELEASE_MODE_EXACT_CORPUS, RELEASE_MODE_FULL,
-  RELEASE_OBLIGATION_PROBLEM, summarizeEffectiveReceiptVerdict,
+  RELEASE_OBLIGATION_PROBLEM, formatQualifiedVerdictLines,
+  summarizeEffectiveReceiptVerdict, summarizeVerdictFirstFailures,
 } from '../../scripts/release-proof-obligations.js';
 import {RELEASE_TAIL_PROBLEM} from '../../scripts/release-tail-evidence.js';
 import {retryFailedOnce} from '../../scripts/run-test-files.js';
@@ -432,9 +433,10 @@ test('2B: release acceptance validates all modes and refuses every omitted stage
       {attempt: 2, ok: true, assertions: 3, reasons: []},
     ],
   };
+  const corpusUrl = 'https://github.com/psvensson/lagrange/actions/runs/555';
   const corpus = recordProof({
     proofId: PROOF.CORPUS_FULL, sha: repo.sha, cwd: repo.source, report: qualifiedCorpusReport,
-    completedAt: RECORDED_AT, now: NOW, producer: {kind: 'test-fixture', id: 'corpus'},
+    completedAt: RECORDED_AT, now: NOW, producer: {kind: 'test-fixture', id: 'corpus', url: corpusUrl},
   });
   assert.equal(corpus.outcome, OUTCOME.PROVEN);
   assert.equal(corpus.receipt.outcome, 'passed-qualified');
@@ -447,28 +449,22 @@ test('2B: release acceptance validates all modes and refuses every omitted stage
 
   // 1. Omit each required non-corpus stage separately.
   for (const label of [
-    RELEASE_COMMAND_LABEL.STATIC,
-    RELEASE_COMMAND_LABEL.MODELS,
-    RELEASE_COMMAND_LABEL.CHART_SYNC,
-    RELEASE_COMMAND_LABEL.HARDENING_TAIL,
+    RELEASE_COMMAND_LABEL.STATIC, RELEASE_COMMAND_LABEL.MODELS,
+    RELEASE_COMMAND_LABEL.CHART_SYNC, RELEASE_COMMAND_LABEL.HARDENING_TAIL,
   ]) {
     const broken = validCitedReport();
     broken.commands = broken.commands.filter((cmd) => cmd.label !== label);
     assertReleaseRefused(repo, broken, RELEASE_OBLIGATION_PROBLEM.REQUIRED_COMMAND_MISSING);
   }
-
   // 2. Omit each release-tail child separately.
   for (const childId of [
-    'focused-contracts',
-    'owner-debt-report-inputs',
-    'golden-capability-guard-scenarios',
+    'focused-contracts', 'owner-debt-report-inputs', 'golden-capability-guard-scenarios',
   ]) {
     const broken = validCitedReport();
     const tail = broken.commands.find((cmd) => cmd.label === RELEASE_COMMAND_LABEL.HARDENING_TAIL);
     tail.children = tail.children.filter((child) => child.id !== childId);
     assertReleaseRefused(repo, broken, RELEASE_OBLIGATION_PROBLEM.TAIL_CHILD_MISSING);
   }
-
   // 3. Green outer wrapper with failed child.
   {
     const broken = validCitedReport();
@@ -476,7 +472,6 @@ test('2B: release acceptance validates all modes and refuses every omitted stage
     tail.children[2].exitStatus = 1;
     assertReleaseRefused(repo, broken, RELEASE_OBLIGATION_PROBLEM.TAIL_CHILD_FAILED);
   }
-
   // 4. Missing or invalid artifact digest on a child.
   {
     const broken = validCitedReport();
@@ -540,6 +535,9 @@ test('2B: release acceptance validates all modes and refuses every omitted stage
   assert.equal(recorded.receipt.execution.inheritedQualification.length, 1);
   assert.equal(recorded.verdict.effectiveVerdict, 'passed-qualified');
   assert.equal(recorded.verdict.inheritedPassedOnRetry, 1);
+  assert.equal(recorded.verdict.inheritedFindings[0].sourceProducerUrl, corpusUrl);
+  assert.equal(summarizeVerdictFirstFailures(recorded.verdict)[0].sourceProducerUrl, corpusUrl);
+  assert.match(formatQualifiedVerdictLines(recorded.verdict)[0], new RegExp(corpusUrl, 'u'));
 
   // 10. Mode 1 reuse via release-content-identity on a version-bump commit
   // preserves inherited findings.
