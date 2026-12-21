@@ -801,4 +801,80 @@ test('duplicate and contended catch-up resolve distinct role UIDs from effective
     fs.unlinkSync(lockFile);
     assert.equal(realContended.decision, NIGHTLY_CATCHUP_DECISION.VALID_REUSE);
     assert.equal(realContended.reason, NIGHTLY_CATCHUP_REASON.ALREADY_COMPLETED);
+
+    // Trailing slashes on real existing directories normalize cleanly without tripping assertNightlyDirectory.
+    const custody = path.join(root, 'custody');
+    fs.mkdirSync(custody, {mode: 0o700});
+    const canonicalStatus = readNightlyCoverageStatus({
+      now: inWindow,
+      lookbackNights: 1,
+      admissionDirectory: admissions,
+      observationsDirectory: observations,
+      custodyDirectory: custody,
+      checkCustody: false,
+      repoRoot: REPO_ROOT,
+      readGitProofs: false,
+      proofReceipts: [],
+    });
+    const trailingSlashStatus = readNightlyCoverageStatus({
+      now: inWindow,
+      lookbackNights: 1,
+      admissionDirectory: `${admissions}/`,
+      observationsDirectory: `${observations}/`,
+      custodyDirectory: `${custody}/`,
+      checkCustody: false,
+      repoRoot: REPO_ROOT,
+      readGitProofs: false,
+      proofReceipts: [],
+    });
+    assert.equal(trailingSlashStatus.controllerState, CONTROLLER_STATE.COMMISSIONED);
+    assert.equal(trailingSlashStatus.controllerAccess.admissionDirectory, admissions);
+    assert.equal(trailingSlashStatus.controllerAccess.observationsDirectory, observations);
+    assert.equal(trailingSlashStatus.controllerAccess.custodyDirectory, custody);
+    assert.equal(trailingSlashStatus.nights[0].sha, SHA_A);
+    assert.equal(trailingSlashStatus.nights[0].admittedAt, admission.admittedAt);
+    assert.equal(trailingSlashStatus.nights[0].observedAt, closedObservation.observedAt);
+    assert.equal(trailingSlashStatus.nights[0].cleanup.confirmed, true);
+    assert.deepEqual(trailingSlashStatus.nights[0], canonicalStatus.nights[0]);
+
+    const trailingSlashReplay = await runNightlyCatchUp({
+      directory: `${admissions}/`, observationsDirectory: `${observations}/`,
+      lockDirectory: `${locks}/`, approval, ownerUid: uid, approvalUid: uid,
+      observerUid: uid, now: inWindow,
+    });
+    assert.equal(trailingSlashReplay.decision, NIGHTLY_CATCHUP_DECISION.VALID_REUSE);
+    assert.equal(trailingSlashReplay.reason, NIGHTLY_CATCHUP_REASON.ALREADY_COMPLETED);
+
+    // Symlinked directory passed with a trailing slash MUST still fail closed (never dereferenced!).
+    const symlinkAdmissions = path.join(root, 'admissions-link');
+    fs.symlinkSync(admissions, symlinkAdmissions);
+    const symlinkAccess = inspectNightlyControllerAccess({
+      admissionDirectory: `${symlinkAdmissions}/`,
+      observationsDirectory: `${observations}/`,
+      custodyDirectory: `${custody}/`,
+    });
+    assert.equal(symlinkAccess.state, CONTROLLER_STATE.UNREADABLE);
+    assert.equal(symlinkAccess.reason, 'controller-directory-unreadable');
+
+    const symlinkStatus = readNightlyCoverageStatus({
+      now: inWindow,
+      lookbackNights: 1,
+      admissionDirectory: `${symlinkAdmissions}/`,
+      observationsDirectory: `${observations}/`,
+      custodyDirectory: `${custody}/`,
+      checkCustody: false,
+      repoRoot: REPO_ROOT,
+      readGitProofs: false,
+      proofReceipts: [],
+    });
+    assert.equal(symlinkStatus.controllerState, CONTROLLER_STATE.UNREADABLE);
+
+    await assert.rejects(
+      () => runNightlyCatchUp({
+        directory: `${symlinkAdmissions}/`, observationsDirectory: `${observations}/`,
+        lockDirectory: `${locks}/`, approval, ownerUid: uid, approvalUid: uid,
+        observerUid: uid, now: inWindow,
+      }),
+      /nightly-admission-directory-untrusted/u,
+    );
   });

@@ -214,20 +214,28 @@ function probeAdmissionDirectory(admissionDirectory, statFn, accessFn) {
   return {ok: true};
 }
 
+function normalizeDirectoryPath(candidatePath) {
+  return typeof candidatePath === 'string' && candidatePath.length > 0 ?
+    path.resolve(candidatePath) : candidatePath;
+}
+
 function isCanonicalDefaultPath(candidatePath, canonicalDir) {
   return typeof candidatePath === 'string' && candidatePath.length > 0 &&
     path.resolve(candidatePath) === canonicalDir;
 }
 
 function resolveEffectiveDirectories(options) {
+  const rawAdmission = options.admissionDirectory === undefined ?
+    NIGHTLY_ADMISSIONS_DIRECTORY : options.admissionDirectory;
+  const rawObservations = options.observationsDirectory === undefined ?
+    (options.observationDirectory ?? NIGHTLY_OBSERVATIONS_DIRECTORY) :
+    options.observationsDirectory;
+  const rawCustody = options.custodyDirectory === undefined ?
+    NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY : options.custodyDirectory;
   return {
-    admissionDirectory: options.admissionDirectory === undefined ?
-      NIGHTLY_ADMISSIONS_DIRECTORY : options.admissionDirectory,
-    observationsDirectory: options.observationsDirectory === undefined ?
-      (options.observationDirectory ?? NIGHTLY_OBSERVATIONS_DIRECTORY) :
-      options.observationsDirectory,
-    custodyDirectory: options.custodyDirectory === undefined ?
-      NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY : options.custodyDirectory,
+    admissionDirectory: normalizeDirectoryPath(rawAdmission),
+    observationsDirectory: normalizeDirectoryPath(rawObservations),
+    custodyDirectory: normalizeDirectoryPath(rawCustody),
   };
 }
 
@@ -295,10 +303,16 @@ function buildAccessRecord(base, state, reason, detail, resolvedUids) {
 
 function resolveInspectDirectories(options) {
   return {
-    admissionDirectory: options.admissionDirectory ?? NIGHTLY_ADMISSIONS_DIRECTORY,
-    observationsDirectory: options.observationsDirectory ??
-      options.observationDirectory ?? NIGHTLY_OBSERVATIONS_DIRECTORY,
-    custodyDirectory: options.custodyDirectory ?? NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
+    admissionDirectory: normalizeDirectoryPath(
+      options.admissionDirectory ?? NIGHTLY_ADMISSIONS_DIRECTORY,
+    ),
+    observationsDirectory: normalizeDirectoryPath(
+      options.observationsDirectory ?? options.observationDirectory ??
+        NIGHTLY_OBSERVATIONS_DIRECTORY,
+    ),
+    custodyDirectory: normalizeDirectoryPath(
+      options.custodyDirectory ?? NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
+    ),
   };
 }
 
@@ -330,11 +344,10 @@ export function inspectNightlyControllerAccess(options = {}) {
 }
 
 export function applyControllerAccessOptions(options, merged, skipWhenAdmissionProvided = false) {
+  const dirs = resolveInspectDirectories(merged);
   const controllerAccess = options.controllerAccess ?? (
     skipWhenAdmissionProvided && merged.admission ? NO_ACCESS : inspectNightlyControllerAccess({
-      admissionDirectory: merged.admissionDirectory,
-      observationsDirectory: merged.observationsDirectory,
-      custodyDirectory: merged.custodyDirectory,
+      ...dirs,
       checkCustody: merged.checkCustody,
       admissionUid: options.admissionUid, observerUid: options.observerUid,
       evidenceUid: options.evidenceUid,
@@ -343,14 +356,15 @@ export function applyControllerAccessOptions(options, merged, skipWhenAdmissionP
   const uids = controllerAccess?.state === NIGHTLY_CONTROLLER_STATE.COMMISSIONED ?
     controllerAccess.resolvedUids :
     resolveNightlyRoleUids({
-      admissionDirectory: merged.admissionDirectory,
-      observationsDirectory: merged.observationsDirectory,
-      custodyDirectory: merged.checkCustody === false ? null : merged.custodyDirectory,
+      admissionDirectory: dirs.admissionDirectory,
+      observationsDirectory: dirs.observationsDirectory,
+      custodyDirectory: merged.checkCustody === false ? null : dirs.custodyDirectory,
       admissionUid: options.admissionUid, observerUid: options.observerUid,
       evidenceUid: options.evidenceUid, lookupUid: options.lookupUid,
     }).resolvedUids;
   return {
     ...merged,
+    ...dirs,
     admissionUid: options.admissionUid ?? uids.admissionUid,
     observerUid: options.observerUid ?? uids.observerUid,
     evidenceUid: options.evidenceUid ?? uids.evidenceUid,

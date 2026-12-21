@@ -548,20 +548,21 @@ const CATCHUP_RUNNER_DEFAULTS = Object.freeze({
 
 function catchUpRunnerOptions(options) {
   const merged = {...CATCHUP_RUNNER_DEFAULTS, ...options};
+  const directory = path.resolve(merged.directory);
+  const observationsDirectory = path.resolve(merged.observationsDirectory);
+  const lockDirectory = path.resolve(merged.lockDirectory ?? directory);
+  const approval = merged.approval ? path.resolve(merged.approval) : merged.approval;
   const roles = resolveNightlyRoleUids({
-    admissionDirectory: merged.directory, observationsDirectory: merged.observationsDirectory,
-    custodyDirectory: null, admissionUid: options.ownerUid, observerUid: options.observerUid,
-    lookupUid: options.lookupUid,
+    admissionDirectory: directory, observationsDirectory, custodyDirectory: null,
+    admissionUid: options.ownerUid, observerUid: options.observerUid, lookupUid: options.lookupUid,
   });
   if (!roles.ok) {
-    throw Object.assign(new Error(roles.detail), {
-      code: ACCOUNT_UNAVAILABLE_ERROR, accounts: roles.missingAccounts,
-    });
+    const err = new Error(roles.detail);
+    throw Object.assign(err, {code: ACCOUNT_UNAVAILABLE_ERROR, accounts: roles.missingAccounts});
   }
   return {
-    ...merged, ownerUid: roles.resolvedUids.admissionUid,
-    observerUid: roles.resolvedUids.observerUid,
-    lockDirectory: merged.lockDirectory ?? merged.directory,
+    ...merged, directory, observationsDirectory, lockDirectory, approval,
+    ownerUid: roles.resolvedUids.admissionUid, observerUid: roles.resolvedUids.observerUid,
   };
 }
 
