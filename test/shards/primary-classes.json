@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2762,
+    "unit": 2763,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3150,
-  "digest": "fnv1a32-c947b6a6",
+  "censusSize": 3151,
+  "digest": "fnv1a32-736f7176",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -86,6 +86,7 @@
     "test/admin/wasm-meta-serviceized-routing.test.js": "unit",
     "test/authoring/authoring-descriptors.test.js": "unit",
     "test/boot/load-env.test.js": "unit",
+    "test/boot/node-runtime-support.test.js": "unit",
     "test/bootstrap/_min-test.test.js": "bootstrap",
     "test/bootstrap/address-takeover-live-ab.test.js": "bootstrap",
     "test/bootstrap/address-takeover-workflow.test.js": "bootstrap",

@@ -99,7 +99,7 @@ function temporary(t, prefix) {
 // says what they need. It holds no generated classification of needs at all.
 function checkout(t, files = [NEEDS_DATASET, NEEDS_USERNS, ORDINARY], {lockfile = true} = {}) {
   const directory = temporary(t, 'lagrange-prerequisites-');
-  put(directory, 'package.json', JSON.stringify({engines: {node: '>=22.12.0'}}));
+  put(directory, 'package.json', JSON.stringify({engines: {node: '>=22.20.0 <23.0.0'}}));
   if (lockfile) {
     put(directory, 'package-lock.json',
       JSON.stringify({lockfileVersion: 3, packages: {'': {name: 'fixture', version: '1.0.0'}}}));
@@ -484,8 +484,13 @@ test('docker, a missing executable, an old node and an unreadable lock file each
   const old = await runEntry(t, {files: [ORDINARY], nodeVersion: 'v20.11.0'});
   assert.deepEqual(batches(old), []);
   assert.equal(old.status, PREREQUISITE_REFUSAL_EXIT);
-  assert.ok(old.text.includes('prerequisite-missing: node>=22.12.0'));
+  assert.ok(old.text.includes('prerequisite-missing: node>=22.20.0 <23.0.0'));
   assert.ok(old.text.includes(ORDINARY), 'the whole selection is named: the machine as a whole lacks it');
+
+  const tooNew = await runEntry(t, {files: [ORDINARY], nodeVersion: 'v23.0.0'});
+  assert.deepEqual(batches(tooNew), []);
+  assert.equal(tooNew.status, PREREQUISITE_REFUSAL_EXIT);
+  assert.ok(tooNew.text.includes('prerequisite-missing: node>=22.20.0 <23.0.0'));
 
   const unlocked = await runEntry(t, {files: [ORDINARY], lockfile: false});
   assert.deepEqual(batches(unlocked), []);
@@ -923,7 +928,7 @@ test('through the entry, a machine-wide refusal is final: no lab machine is even
   });
   assert.equal(run.status, PREREQUISITE_REFUSAL_EXIT);
   assert.equal(discovered, false);
-  assert.match(run.text, /prerequisite-missing: node>=22\.12\.0: 150 file\(s\)/u);
+  assert.match(run.text, /prerequisite-missing: node>=22\.20\.0 <23\.0\.0: 150 file\(s\)/u);
 
   const unlocked = await runEntry(t, {
     ...placedSelection(t, []),

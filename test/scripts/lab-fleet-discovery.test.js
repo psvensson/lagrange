@@ -48,7 +48,11 @@ const FULL = [
   `movielens_sha256=${MOVIELENS_SHA256}`,
   'cpu_sample_ms=208',
 ].join('\n');
-const REQUIREMENT = Object.freeze({lockGraphSha256: LOCK, nodeMinimum: '22.12.0'});
+const REQUIREMENT = Object.freeze({
+  lockGraphSha256: LOCK,
+  nodeMinimum: '22.20.0',
+  nodeRange: '>=22.20.0 <23.0.0',
+});
 // A path with a single quote in it, and how the remote shell must receive it.
 const QUOTED_PATH = '/srv/o\'brien/repo';
 const QUOTED_PATH_REMOTE = 'sh -s -- \'/srv/o\'\\\'\'brien/repo\' \'22\'';
@@ -107,13 +111,22 @@ test('readiness names every reason a machine cannot run the corpus', () => {
   }, 'tools only some files need are gaps, not disqualifications');
   assert.deepEqual(corpusReadiness(null, REQUIREMENT),
     {ready: false, missing: [READINESS.NOT_PROBED], gaps: []});
-  for (const [version, ok] of [['v18.16.1', false], ['v22.11.9', false],
-    ['v22.12.0', true], ['v22.23.2', true], ['v23.0.0', true], ['', false],
-    ['nonsense', false], ['v23-garbage', false], ['v22.12x', false],
-    ['v 22.12.0', false], ['v22.12', false], ['v22.12.0x', false]]) {
+  for (const [version, ok] of [['v18.16.1', false], ['v22.19.9', false],
+    ['v22.20.0', true], ['v22.23.2', true], ['v23.0.0', false], ['v24.12.0', false],
+    ['v25.0.0', false], ['', false], ['nonsense', false], ['v23-garbage', false],
+    ['v22.20x', false], ['v 22.20.0', false], ['v22.20', false], ['v22.20.0x', false]]) {
     const verdict = readiness(FULL.replace('v22.22.3', version));
     assert.equal(verdict.missing.includes(READINESS.NODE_TOO_OLD), !ok, `node ${version}`);
     assert.equal(verdict.ready, ok, `node ${version} decides readiness`);
+  }
+  const openFloorOnly = readiness(FULL.replace('v22.22.3', 'v23.0.0'),
+    {lockGraphSha256: LOCK, nodeMinimum: '22.20.0'});
+  assert.equal(openFloorOnly.ready, true, 'bare floor without nodeRange allows >=22.20.0');
+  for (const nodeRange of ['22', '', '<23.0.0']) {
+    const invalidRange = readiness(FULL, {...REQUIREMENT, nodeRange});
+    assert.deepEqual(invalidRange.missing, [READINESS.NO_NODE_FLOOR],
+      `an invalid nodeRange ${JSON.stringify(nodeRange)} fails closed as no-node-floor`);
+    assert.equal(invalidRange.ready, false);
   }
   // Each disqualifier alone, and each one alone makes the machine not ready.
   const disqualifiers = [
@@ -149,7 +162,7 @@ test('readiness names every reason a machine cannot run the corpus', () => {
       `a requirement of ${JSON.stringify(lockGraphSha256)} is no requirement`);
     assert.equal(verdict.ready, false, 'nothing to compare is never a match');
   }
-  for (const nodeMinimum of ['22', '>=22.12.0', '', null]) {
+  for (const nodeMinimum of ['22', '>=22.20.0', '', null]) {
     const verdict = readiness(FULL, {...REQUIREMENT, nodeMinimum});
     assert.deepEqual(verdict.missing, [READINESS.NO_NODE_FLOOR],
       `an engines floor of ${JSON.stringify(nodeMinimum)} is named, not blamed on the node`);
@@ -181,13 +194,13 @@ const GRAPH_LOCK = Object.freeze({
   requires: true,
   packages: {
     '': {name: 'fixture', version: '0.2.5', license: 'MIT',
-      dependencies: {a: '^1.0.0'}, engines: {node: '>=22.12.0'}},
+      dependencies: {a: '^1.0.0'}, engines: {node: '>=22.20.0 <23.0.0'}},
     'node_modules/a': {version: '1.0.0',
       resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz',
       integrity: 'sha512-AAAA', license: 'MIT', os: ['darwin', 'linux']},
   },
 });
-const GRAPH_MANIFEST = '{"name":"fixture","engines":{"node":">=22.12.0"}}\n';
+const GRAPH_MANIFEST = '{"name":"fixture","engines":{"node":">=22.20.0 <23.0.0"}}\n';
 
 function lockVariant(mutate = () => {}, space = 2) {
   const lock = JSON.parse(JSON.stringify(GRAPH_LOCK));
@@ -278,7 +291,7 @@ test('a real dependency change is a different dependency graph, one change at a 
   (t) => {
     const root = tempDir(t, 'fleet-graph-');
     const requirement = {lockGraphSha256: controllerGraphDigest(root, lockVariant()),
-      nodeMinimum: '22.12.0'};
+      nodeMinimum: '22.20.0', nodeRange: '>=22.20.0 <23.0.0'};
     const transcript = (digest) => FULL.replace(`lock_graph_sha256=${LOCK}`,
       `lock_graph_sha256=${digest ?? ''}`);
     const changes = [
@@ -493,11 +506,13 @@ test('a placed commit is measured against its own lockfile and engines floor', a
   });
   installedCheckout(repo, moved);
   const commit = fleetRequirement(repo, placed);
-  assert.equal(commit.nodeMinimum, '22.12.0', 'the placed commit\'s engines floor');
+  assert.equal(commit.nodeMinimum, '22.20.0', 'the placed commit\'s engines floor');
+  assert.equal(commit.nodeRange, '>=22.20.0 <23.0.0', 'the placed commit\'s engines range');
   assert.equal(commit.lockGraphSha256, placedDigest, 'the placed commit\'s graph');
   assert.equal(commit.source, placed, 'and it says which commit it describes');
   const tree = fleetRequirement(repo);
   assert.equal(tree.nodeMinimum, '99.0.0', 'with no commit: the working tree');
+  assert.equal(tree.nodeRange, '>=99.0.0', 'with no commit: the working tree range');
   assert.notEqual(tree.lockGraphSha256, placedDigest);
   assert.equal(tree.source, labProbe.REQUIREMENT_SOURCE.WORKING_TREE, 'and it says so');
   assert.throws(() => fleetRequirement(repo, UNREADABLE_SHA),
@@ -518,7 +533,7 @@ test('a placed commit is measured against its own lockfile and engines floor', a
     const controller = fleet.find((machine) => machine.controller);
     assert.ok(controller, `${what}: the controller is measured`);
     assert.ok(!controller.readiness.missing.includes(READINESS.NODE_TOO_OLD),
-      `${what}: the floor is the placed commit's 22.12.0, not the tree's 99.0.0 ` +
+      `${what}: the floor is the placed commit's 22.20.0, not the tree's 99.0.0 ` +
       `(${controller.readiness.missing})`);
     assert.ok(controller.readiness.missing.includes(READINESS.DEPENDENCY_GRAPH_DIFFERS),
       `${what}: the graph is the placed commit's, not the tree's ` +

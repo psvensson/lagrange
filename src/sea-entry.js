@@ -6,6 +6,7 @@
  * allowing the SEA to respond to basic commands without requiring native modules.
  */
 
+import {assertSupportedNodeRuntime} from './boot/node-runtime-support.js';
 import {
   ENTRYPOINT_TEXT,
   ENTRYPOINT_VERSION,
@@ -16,6 +17,12 @@ import {runServiceCommand} from './cli/service-command-router.js';
 const LOCAL_STR_OPTIONS = 'Options:';
 const LOCAL_STR_ENVIRONMENT_VARIABLES = 'Environment Variables:';
 const LOCAL_STR_ERR_UNKNOWN_BUILTIN_MODULE = 'ERR_UNKNOWN_BUILTIN_MODULE';
+const SERVICE_COMMAND_NAME = 'service';
+const SERVICE_HELP_FLAGS = Object.freeze(new Set([
+  ENTRYPOINT_FLAG.HELP_LONG,
+  ENTRYPOINT_FLAG.HELP_SHORT,
+]));
+const SERVICE_HELP_MAX_ARGS = 2;
 
 const VERSION = ENTRYPOINT_VERSION;
 
@@ -47,11 +54,30 @@ function checkVersionFlag(args) {
   return false;
 }
 
+function isServiceHelpRequest(serviceArgs) {
+  if (serviceArgs.length === 0) return true;
+  if (serviceArgs.length > SERVICE_HELP_MAX_ARGS) return false;
+  return SERVICE_HELP_FLAGS.has(serviceArgs[serviceArgs.length - 1]);
+}
+
+function requireSupportedNodeOrExit() {
+  try {
+    assertSupportedNodeRuntime();
+  } catch (error) {
+    console.error(`${ENTRYPOINT_TEXT.FATAL_ERROR_PREFIX}`, error);
+    process.exit(1);
+  }
+}
+
 const entrypointArgs = process.argv.slice(2);
-const isServiceCommand = entrypointArgs[0] === 'service';
+const isServiceCommand = entrypointArgs[0] === SERVICE_COMMAND_NAME;
 
 if (isServiceCommand) {
-  runServiceCommand(entrypointArgs.slice(1)).then(
+  const serviceArgs = entrypointArgs.slice(1);
+  if (!isServiceHelpRequest(serviceArgs)) {
+    requireSupportedNodeOrExit();
+  }
+  runServiceCommand(serviceArgs).then(
     (exitCode) => process.exit(exitCode),
     (error) => {
       console.error(`${ENTRYPOINT_TEXT.FATAL_ERROR_PREFIX}`, error);
@@ -61,6 +87,7 @@ if (isServiceCommand) {
 } else if (checkVersionFlag(entrypointArgs)) {
   process.exit(0);
 } else {
+  requireSupportedNodeOrExit();
   // Load the main module (this will fail if native modules are not available).
   // The specifier must be a string LITERAL: esbuild only statically resolves and
   // bundles literal dynamic imports. With a const-variable specifier the import

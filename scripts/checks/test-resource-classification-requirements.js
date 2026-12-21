@@ -13,6 +13,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  nodeVersionSatisfiesRange, parseNodeEngineRange, parseSemverTriplet,
+} from '../../src/boot/node-runtime-support.js';
+
+import {
   REQUIRED_DATASETS,
   REQUIREMENT_DEFAULT_EXPORT,
   REQUIREMENT_MEMBER_EXEC,
@@ -63,7 +67,6 @@ const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const arrayPop = Function.call.bind(Array.prototype.pop);
-const arraySlice = Function.call.bind(Array.prototype.slice);
 const regExpExec = Function.call.bind(RegExp.prototype.exec);
 const objectHasOwn = Object.hasOwn;
 
@@ -110,9 +113,10 @@ const IF_STATEMENT = /^if\s*\(/u;
 const ENTRY_QUESTION = /process\.argv|import\.meta\.url/u;
 const NODE_PROGRAM = /^(?:process\.execPath|(['"])node\1)$/u;
 const EXECUTED_MODULE = /(['"`])((?:test|scripts|examples|src)\/[\w./-]+\.[mc]?js)\1/gu;
-const STRICT_VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/u;
 const SPECIFIER_QUERY_OR_HASH = /[?#].*$/u;
 const NODE_WORD = 'node';
+const GTE_RANGE_PREFIX = '>=';
+const VERSION_DOT = '.';
 
 const DATASET_ENTRIES = Object.entries(REQUIRED_DATASETS);
 const PROGRAM_OR_SHELL_WORD = new RegExp(
@@ -718,27 +722,18 @@ export function deriveTestRequirements(root, files) {
  * @return {number[]|null}
  */
 export function parseVersion(text) {
-  const match = regExpExec(STRICT_VERSION, stringTrim(String(text || EMPTY)));
-  return match ? arrayMap(arraySlice(match, 1), Number) : null;
+  const parsed = parseSemverTriplet(text);
+  return parsed ? [...parsed] : null;
 }
 
-/**
- * Whether a node version meets a minimum; an unreadable one never does.
- * @param {*} version
- * @param {*} minimum
- * @return {boolean}
- */
 export function nodeAtLeast(version, minimum) {
-  const have = parseVersion(version);
-  const need = parseVersion(minimum);
-  if (!have || !need) return false;
-  for (let index = 0; index < need.length; index += 1) {
-    const a = have[index] ?? 0;
-    const b = need[index] ?? 0;
-    if (a !== b) return a > b;
-  }
-  return true;
+  const need = parseSemverTriplet(minimum);
+  if (!need) return false;
+  const floor = `${GTE_RANGE_PREFIX}${need[0]}${VERSION_DOT}${need[1]}${VERSION_DOT}${need[2]}`;
+  return nodeVersionSatisfiesRange(version, floor);
 }
+
+export {nodeVersionSatisfiesRange as nodeSatisfiesEngineRange, parseNodeEngineRange};
 
 function requirementMet(capability, requirement) {
   if (requirement === REQUIRES_USERNS) return capability?.usernsAvailable === true;

@@ -1,3 +1,4 @@
+import {assertSupportedNodeRuntime} from './boot/node-runtime-support.js';
 import {ConfigurationManager} from './config/configuration-manager.js';
 import {CONFIG_KEY, DEFAULT_CONFIG} from './config/config-constants.js';
 import {LoggingService} from './logging/logging-service.js';
@@ -22,9 +23,7 @@ import {
   ENTRYPOINT_ERROR_MSG, ENTRYPOINT_LOG_MSG,
   ENTRYPOINT_RUNTIME_VALUE, ENTRYPOINT_SUBSYSTEM,
 } from './constants/entrypoint.js';
-import {
-  applyRuntimeNetworkTimingProfile,
-} from './entrypoint-runtime-options.js';
+import {applyRuntimeNetworkTimingProfile} from './entrypoint-runtime-options.js';
 import {VERSION} from './public-api.js';
 import {assertCritical} from './utils/assert.js';
 import {attachSqlRuntimeToStartupOwner} from './bootstrap/shared/startup-sql-runtime-handoff.js';
@@ -60,8 +59,7 @@ import {
   acquireStartupOwner,
   createStartupAcquisitionLedger,
   runStartupWithCleanup,
-} from
-  './entrypoint-startup-acquisition-ledger.js';
+} from './entrypoint-startup-acquisition-ledger.js';
 import {
   claimProcessRuntime,
   ownsProcessRuntimeClaim,
@@ -780,6 +778,7 @@ async function acquireLagrangeRuntime(options, cleanupLedger) {
 }
 
 async function startLagrangeRuntime(options) {
+  assertSupportedNodeRuntime();
   const claimAccepted = options.processClaim ?
     ownsProcessRuntimeClaim(options.processClaim) :
     claimProcessRuntime();

@@ -1,5 +1,4 @@
 export {
-  checkVersionFlag,
   parseCommandLineArgs,
   parsePositiveTimeoutMs,
   resolveRuntimeAddresses,

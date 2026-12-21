@@ -3,20 +3,13 @@
  * `lagrange-runtime-startup.js` and owns no process lifecycle policy.
  */
 import './boot/load-env.js';
+import {assertSupportedNodeRuntime} from './boot/node-runtime-support.js';
 import {EventLoopGapWatchdog} from './diagnostics/event-loop-gap-watchdog.js';
+import {checkVersionFlag} from './entrypoint-runtime-options.js';
 import {
-  checkVersionFlag,
-  createShutdownSignalHandler,
-  parseCommandLineArgs,
-  registerProcessLifecycleDiagnostics,
-  registerShutdownSignalHandlers,
-  scheduleStartupLivenessPulse,
-} from './entrypoint-runtime-helpers.js';
-import {ENTRYPOINT_TEXT} from './constants/entrypoint.js';
-import {VERSION} from './public-api.js';
-import {startLagrangeRuntime} from './lagrange-runtime-startup.js';
-
-export * from './public-api.js';
+  ENTRYPOINT_TEXT,
+  ENTRYPOINT_VERSION,
+} from './constants/entrypoint.js';
 
 function snapshotProcessEnvironment() {
   const snapshot = Object.create(null);
@@ -27,10 +20,30 @@ function snapshotProcessEnvironment() {
 }
 
 const COORDINATOR_MERGE_WORKER_FLAG = '--lagrange-coordinator-merge-worker';
+const SHUTDOWN_FAILURE_MESSAGE = 'Failed to shutdown Lagrange runtime cleanly';
 
 async function main() {
-  if (process.argv.includes(COORDINATOR_MERGE_WORKER_FLAG)) return;
-  if (checkVersionFlag(VERSION)) return;
+  if (process.argv.includes(COORDINATOR_MERGE_WORKER_FLAG)) {
+    assertSupportedNodeRuntime();
+    await import('./query/distributed/coordinator-merge-process.js');
+    return;
+  }
+  if (checkVersionFlag(ENTRYPOINT_VERSION)) return;
+  assertSupportedNodeRuntime();
+
+  const [
+    {
+      createShutdownSignalHandler,
+      parseCommandLineArgs,
+      registerProcessLifecycleDiagnostics,
+      registerShutdownSignalHandlers,
+      scheduleStartupLivenessPulse,
+    },
+    {startLagrangeRuntime},
+  ] = await Promise.all([
+    import('./entrypoint-runtime-helpers.js'),
+    import('./lagrange-runtime-startup.js'),
+  ]);
 
   const cliArgs = parseCommandLineArgs();
   const environment = snapshotProcessEnvironment();
@@ -54,7 +67,7 @@ async function main() {
   }));
   scheduleStartupLivenessPulse(runtime);
   const handleShutdownSignal = createShutdownSignalHandler({
-    failureMessage: 'Failed to shutdown Lagrange runtime cleanly',
+    failureMessage: SHUTDOWN_FAILURE_MESSAGE,
     logger: runtime.logger,
     shutdownRuntime: runtime.shutdownRuntime,
   });

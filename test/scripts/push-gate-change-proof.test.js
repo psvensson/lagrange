@@ -73,6 +73,7 @@ const MACHINERY_FILES = Object.freeze([
   'scripts/checks/change-selection-runtime-coverage.js', 'scripts/checks/daily-change-selection.js',
   'scripts/checks/changed-paths.js', 'scripts/checks/change-proof-string-collections.js',
   'scripts/checks/helper-import-closure.js', 'scripts/checks/impact-contract-registry.js',
+  'src/boot/node-runtime-support.js',
   'src/utils/canonical-json-data.js', 'scripts/checks/push-gate-change-proof.js',
   'scripts/checks/push-gate-plan-summary.js', 'scripts/checks/push-gate-selection-summary.js',
   'scripts/checks/proof-machinery.js', 'scripts/checks/test-primary-classification.js',

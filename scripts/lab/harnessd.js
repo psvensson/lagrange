@@ -8,7 +8,7 @@ import {randomUUID, createHash} from 'node:crypto';
 import {spawnGit} from '../checks/git-invocation.js';
 import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {
-  nodeAtLeast, parseVersion, unmetRequirements,
+  nodeAtLeast, nodeSatisfiesEngineRange, parseNodeEngineRange, parseVersion, unmetRequirements,
 } from '../checks/test-resource-classification-requirements.js';
 import {THERMAL_SOURCE} from '../checks/wait-for-thermal-headroom.js';
 import {
@@ -49,7 +49,6 @@ const DIGEST_FORMAT = 'hex';
 const NEWLINE = '\n';
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
 const PACKAGE_MANIFEST = 'package.json';
-const ENGINE_FLOOR_PREFIX = /^>=\s*/u;
 const GIT_ANCESTOR_ARGS = Object.freeze(['merge-base', '--is-ancestor']);
 const VALID_THERMAL_SOURCES = new Set([THERMAL_SOURCE.MEASURED, THERMAL_SOURCE.UNMEASURABLE]);
 
@@ -147,6 +146,7 @@ async function discoverNative({state, root, requirement, discoverFleet, localPro
   const fleetByName = new Map(fleet.map((entry) => [entry.name, entry]));
   const pinnedRequirement = requirement ? {
     nodeMinimum: requirement.nodeMinimum ?? null,
+    nodeRange: requirement.nodeRange ?? null,
     lockGraphSha256: requirement.lockGraphSha256 ?? null,
   } : null;
   return {fleet, machines: eligible.map((machine) => ({
@@ -211,30 +211,46 @@ function nonEmptyText(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-function readRepoNodeMinimum(root) {
+function readRepoNodeRequirement(root) {
   if (!nonEmptyText(root)) return null;
   const manifestPath = path.join(root, PACKAGE_MANIFEST);
   if (!fs.existsSync(manifestPath)) return null;
   try {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, CODE));
-    return String(manifest?.engines?.node || EMPTY).replace(ENGINE_FLOOR_PREFIX, EMPTY) || null;
+    const parsed = parseNodeEngineRange(String(manifest?.engines?.node || EMPTY));
+    return parsed.valid ? {nodeMinimum: parsed.floor, nodeRange: parsed.range} : null;
   } catch {
     return null;
   }
+}
+
+function resolveNodeRequirement(machine, options, root) {
+  const nodeRange = options.nodeRange ?? machine?.requirement?.nodeRange ?? null;
+  const nodeMinimum = options.nodeMinimum ?? machine?.requirement?.nodeMinimum ?? null;
+  if (nonEmptyText(nodeRange) || nonEmptyText(nodeMinimum)) {
+    return {nodeRange, nodeMinimum};
+  }
+  return readRepoNodeRequirement(root) ?? {nodeRange: null, nodeMinimum: null};
+}
+
+function satisfiesNodeRequirement(capVersion, requirement) {
+  if (nonEmptyText(requirement.nodeRange)) {
+    return parseNodeEngineRange(requirement.nodeRange).valid &&
+      nodeSatisfiesEngineRange(capVersion, requirement.nodeRange);
+  }
+  return Boolean(parseVersion(requirement.nodeMinimum)) &&
+    nodeAtLeast(capVersion, requirement.nodeMinimum);
 }
 
 function isNodeCompatible(machine, options, root) {
   const capVersion = machine?.capability?.nodeVersion;
   const parsedCap = parseVersion(capVersion);
   if (!parsedCap) return false;
-  const nodeMinimum = options.nodeMinimum ?? machine?.requirement?.nodeMinimum ??
-    readRepoNodeMinimum(root);
-  if (!parseVersion(nodeMinimum) || !nodeAtLeast(capVersion, nodeMinimum)) return false;
-  if (nonEmptyText(machine?.nodeMajor) &&
-      String(parsedCap[0]) !== String(machine.nodeMajor).trim()) {
+  if (!satisfiesNodeRequirement(capVersion, resolveNodeRequirement(machine, options, root))) {
     return false;
   }
-  return true;
+  return !nonEmptyText(machine?.nodeMajor) ||
+    String(parsedCap[0]) === String(machine.nodeMajor).trim();
 }
 
 function areObjectsReachable(machine, options, {root, sha, bundleBytes}) {

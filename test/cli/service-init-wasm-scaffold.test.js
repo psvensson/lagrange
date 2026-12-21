@@ -115,7 +115,7 @@ test('the WASM scaffold vendors the authoring library and authors a ' +
     ['summarizeAmounts']);
 
   const pkg = JSON.parse(await readFile(path.join(target, 'package.json'), 'utf8'));
-  assert.equal(pkg.engines?.node, '>=22.12.0');
+  assert.equal(pkg.engines?.node, '>=22.20.0 <23.0.0');
   assert.deepEqual(pkg.scripts, {
     build: 'lagrange service generate . && lagrange service build .',
     deploy: 'lagrange service deploy .',

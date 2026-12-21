@@ -39,7 +39,7 @@ function validMachine(overrides = {}) {
       {ready: true, missing: [], gaps: []},
     requirement: overrides.requirement !== undefined ?
       overrides.requirement :
-      {nodeMinimum: '22.12.0'},
+      {nodeMinimum: '22.20.0', nodeRange: '>=22.20.0 <23.0.0'},
     factor: 1,
     target: overrides.target !== undefined ? overrides.target : target,
     repoPath: overrides.repoPath !== undefined ? overrides.repoPath : '/repo',
@@ -90,14 +90,15 @@ test('empty placement still measures the controller without contacting an unconf
     controller.capability.bootId = 'local';
     const calls = [];
     const input = {
-      placementMachines, requirement: {nodeMinimum: '22.12.0'},
+      placementMachines, requirement: {nodeMinimum: '22.20.0', nodeRange: '>=22.20.0 <23.0.0'},
       call: async (request) => {
         calls.push(request.op); return [];
       },
       localProbe: () => controller.capability,
-      discoverFleet: async ({nodes, probe, nodeMinimum}) => {
+      discoverFleet: async ({nodes, probe, nodeMinimum, nodeRange}) => {
         assert.deepEqual(nodes, []);
-        assert.equal(nodeMinimum, '22.12.0');
+        assert.equal(nodeMinimum, '22.20.0');
+        assert.equal(nodeRange, '>=22.20.0 <23.0.0');
         assert.equal(await probe({sshTarget: null}), controller.capability);
         return [controller];
       },
@@ -178,6 +179,16 @@ test('native preflight refuses missing, stale, or incompatible discovery facts b
       {
         label: 'incompatible Node semver below nodeMinimum',
         machine: validMachine({capability: {nodeVersion: 'v20.11.0'}, nodeMajor: '20'}),
+        expectedReason: PREFLIGHT_REASON.NODE_INCOMPATIBLE,
+      },
+      {
+        label: 'incompatible Node 22 patch below 22.20.0 floor',
+        machine: validMachine({capability: {nodeVersion: 'v22.19.0'}, nodeMajor: '22'}),
+        expectedReason: PREFLIGHT_REASON.NODE_INCOMPATIBLE,
+      },
+      {
+        label: 'incompatible Node 23 major outside >=22.20.0 <23.0.0 range',
+        machine: validMachine({capability: {nodeVersion: 'v23.0.0'}, nodeMajor: '23'}),
         expectedReason: PREFLIGHT_REASON.NODE_INCOMPATIBLE,
       },
       {

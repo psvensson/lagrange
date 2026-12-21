@@ -25,8 +25,8 @@ import {
   LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES, REQUIRES_DOCKER,
 } from '../checks/test-resource-classification-constants.js';
 import {
-  PlacementRefusal, nodeAtLeast, parseVersion, shardDroppable, unmetRequirements,
-  unplaceableRefusals,
+  PlacementRefusal, nodeAtLeast, nodeSatisfiesEngineRange, parseNodeEngineRange,
+  parseVersion, shardDroppable, unmetRequirements, unplaceableRefusals,
 } from '../checks/test-resource-classification-requirements.js';
 import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
@@ -612,7 +612,6 @@ export async function probeTestCapability({sshTarget = null, repoPath,
   return parseCapability(text);
 }
 
-
 const READINESS = Object.freeze({
   NOT_PROBED: 'not-probed',
   NODE_TOO_OLD: 'node-too-old',
@@ -634,21 +633,18 @@ const REQUIREMENT_SOURCE = Object.freeze({WORKING_TREE: 'working-tree'});
 
 /**
  * Whether a probed machine can run the whole corpus for a given dependency
- * graph, and if not, every reason. Its packages are the required ones when
- * they match its own lockfile AND that lockfile is the required graph. A tool
- * that only some files need (helm, wasm-tools, psql, java, rg, jq) is reported
- * as a gap rather than a disqualification, because placement may still give
- * the machine the files that do not need it.
+ * graph, and if not, every reason. Tools only some files need are gaps rather
+ * than disqualifications so placement can still send other files there.
  * @param {Object|null} capability
- * @param {{lockGraphSha256: string, nodeMinimum: string}} requirement
+ * @param {{lockGraphSha256: string, nodeMinimum: string, nodeRange?: string}} requirement
  * @return {{ready: boolean, missing: string[], gaps: string[]}}
  */
-export function corpusReadiness(capability, {lockGraphSha256, nodeMinimum}) {
+export function corpusReadiness(capability, {lockGraphSha256, nodeMinimum, nodeRange}) {
   if (!capability || typeof capability !== 'object') {
     return {ready: false, missing: [READINESS.NOT_PROBED], gaps: []};
   }
   const missing = [
-    ...requirementProblems(capability, {lockGraphSha256, nodeMinimum}),
+    ...requirementProblems(capability, {lockGraphSha256, nodeMinimum, nodeRange}),
     ...repositoryProblems(capability.repo, lockGraphSha256),
   ];
   const gaps = [];
@@ -660,18 +656,17 @@ export function corpusReadiness(capability, {lockGraphSha256, nodeMinimum}) {
   return {ready: missing.length === 0, missing, gaps};
 }
 
-// What the requirement itself lacks, then whether the machine's node meets it.
-// No requirement is no match: without a graph digest to compare, a machine
-// with no lockfile would otherwise read as matching; and an engines floor
-// that is not a version is named as such, not blamed on every machine's node.
-function requirementProblems(capability, {lockGraphSha256, nodeMinimum}) {
+// Validate requirement fields first, then check capability against the floor/range.
+function requirementProblems(capability, {lockGraphSha256, nodeMinimum, nodeRange}) {
   const problems = [];
   if (!HEX_SHA256.test(String(lockGraphSha256 || EMPTY))) {
     problems.push(READINESS.NO_REQUIREMENT);
   }
-  if (!parseVersion(nodeMinimum)) {
+  const hasRange = nodeRange !== undefined && nodeRange !== null;
+  if (!parseVersion(nodeMinimum) || (hasRange && !parseNodeEngineRange(nodeRange).valid)) {
     problems.push(READINESS.NO_NODE_FLOOR);
-  } else if (!nodeAtLeast(capability.nodeVersion, nodeMinimum)) {
+  } else if (hasRange ? !nodeSatisfiesEngineRange(capability.nodeVersion, nodeRange) :
+    !nodeAtLeast(capability.nodeVersion, nodeMinimum)) {
     problems.push(READINESS.NODE_TOO_OLD);
   }
   return problems;
@@ -1013,7 +1008,7 @@ async function settleProbe(probe, input) {
  * @return {Promise<Array<Object>>}
  */
 export async function discoverFleet({nodes, controllerRepoPath, lockGraphSha256,
-  nodeMinimum, probe = probeTestCapability}) {
+  nodeMinimum, nodeRange, probe = probeTestCapability}) {
   // The node major a run activates, taken from the engines floor rather than
   // written down a second time.
   const nodeMajor = String(nodeMinimum || EMPTY).split(PLACEMENT_VERSION_SEPARATOR)[0];
@@ -1040,7 +1035,7 @@ export async function discoverFleet({nodes, controllerRepoPath, lockGraphSha256,
       capability,
       error,
       sameMachineAs,
-      readiness: corpusReadiness(capability, {lockGraphSha256, nodeMinimum}),
+      readiness: corpusReadiness(capability, {lockGraphSha256, nodeMinimum, nodeRange}),
     };
   });
 }
@@ -2254,15 +2249,13 @@ function holdEnded(code, lines, errors) {
 }
 
 /**
- * The requirement a machine must meet to run a commit's corpus: the
- * dependency graph its lockfile describes and its engines floor. With a sha
- * both are read from that commit - the one a run places - and a commit that
- * cannot be read throws rather than falling back; with none they are the
- * working tree's, and `source` says which. A commit's file larger than
- * GIT_OUTPUT_BOUND.COMMAND throws its own failure (REQUIREMENT_TOO_LARGE).
+ * Requirement a machine must meet for a commit's corpus: lockfile dependency
+ * graph, engines floor (`nodeMinimum`), and full range (`nodeRange`). With a
+ * sha both files come from that commit (failing closed if unreadable or larger
+ * than GIT_OUTPUT_BOUND.COMMAND); without one they come from the working tree.
  * @param {string} root
  * @param {string|null} [sha]
- * @return {{source: string, lockGraphSha256: string|null, nodeMinimum: string}}
+ * @return {{source: string, lockGraphSha256: string|null, nodeMinimum: string, nodeRange: string}}
  */
 export function fleetRequirement(root, sha = null) {
   const read = (file) => {
@@ -2283,10 +2276,13 @@ export function fleetRequirement(root, sha = null) {
     return shown.stdout;
   };
   const manifest = JSON.parse(read(REQUIREMENT_FILE.PACKAGE));
+  const rawNodeRange = String(manifest.engines?.node || EMPTY).trim();
+  const parsedNode = parseNodeEngineRange(rawNodeRange);
   return {
     source: sha || REQUIREMENT_SOURCE.WORKING_TREE,
     lockGraphSha256: lockfileGraphDigest(read(REQUIREMENT_FILE.LOCK), graphDigestOf),
-    nodeMinimum: String(manifest.engines?.node || EMPTY).replace(/^>=\s*/u, EMPTY),
+    nodeMinimum: parsedNode.valid ? parsedNode.floor : EMPTY,
+    nodeRange: parsedNode.valid ? parsedNode.range : rawNodeRange,
   };
 }
 

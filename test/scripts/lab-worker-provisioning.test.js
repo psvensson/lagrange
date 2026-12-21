@@ -21,7 +21,7 @@ import {spawnGit} from '../../scripts/checks/git-invocation.js';
 const CANARY = '.github/workflows/full-corpus-canary.yml';
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTheWitness controller@lab';
 const INPUT = Object.freeze({
-  nodeMinimum: '22.12.0',
+  nodeMinimum: '22.20.0',
   repoUrl: 'https://example.invalid/lagrange.git',
   authorizedKeys: [KEY],
 });

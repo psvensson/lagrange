@@ -34,7 +34,7 @@ import {
   UNRESOLVABLE_REQUIREMENT_PREFIX,
 } from './test-resource-classification-constants.js';
 import {
-  deriveTestRequirements, nodeAtLeast, unmetRequirements,
+  deriveTestRequirements, nodeAtLeast, nodeSatisfiesEngineRange, unmetRequirements,
 } from './test-resource-classification-requirements.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -49,6 +49,7 @@ const objectHasOwn = Object.hasOwn;
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringSplit = Function.call.bind(String.prototype.split);
+const stringTrim = Function.call.bind(String.prototype.trim);
 
 const PROBE_TIMEOUT_MS = 10000;
 const USERNS_PROGRAM = '/usr/bin/unshare';
@@ -69,6 +70,7 @@ const LIST_SEPARATOR = ' ';
 const NEWLINE = '\n';
 const MORE_FILES = ' ...';
 const EMPTY = '';
+const GTE_PREFIX = '>=';
 const CURRENT_DIRECTORY = '.';
 const MACHINE_WIDE_PREFIXES = Object.freeze([
   NODE_CAPABILITY_PREFIX,
@@ -155,19 +157,29 @@ function observe(needs, {root, env, probes, provision}) {
   return capability;
 }
 
+function nodeCapabilityLabel(requirement) {
+  const range = requirement.nodeRange;
+  if (typeof range === 'string' && stringStartsWith(range, GTE_PREFIX)) {
+    return `${NODE_CAPABILITY_PREFIX}${stringTrim(stringSlice(range, GTE_PREFIX.length))}`;
+  }
+  return `${NODE_CAPABILITY_PREFIX}${requirement.nodeMinimum}`;
+}
+
 // The node version the package requires, from its package and lock files; a
 // file that cannot be read is itself a refusal, named, never an exception.
 function nodeRefusal(root, files, nodeVersion) {
-  let minimum;
+  let requirement;
   try {
-    minimum = fleetRequirement(root).nodeMinimum;
+    requirement = fleetRequirement(root);
   } catch (error) {
     const unreadable = typeof error.path === 'string' ?
       path.relative(root, error.path) : REQUIREMENT_FILES;
     return [{capability: `${UNREADABLE_REQUIREMENT_PREFIX}${unreadable}`, files}];
   }
-  return nodeAtLeast(nodeVersion, minimum) ?
-    [] : [{capability: `${NODE_CAPABILITY_PREFIX}${minimum}`, files}];
+  const satisfied = requirement.nodeRange ?
+    nodeSatisfiesEngineRange(nodeVersion, requirement.nodeRange) :
+    nodeAtLeast(nodeVersion, requirement.nodeMinimum);
+  return satisfied ? [] : [{capability: nodeCapabilityLabel(requirement), files}];
 }
 
 /**

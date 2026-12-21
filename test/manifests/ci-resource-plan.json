@@ -11,6 +11,10 @@
       "runsOn": "ubuntu-24.04",
       "timeoutMinutes": 360
     },
+    "ci.yml/node-floor": {
+      "runsOn": "ubuntu-24.04",
+      "timeoutMinutes": 30
+    },
     "formation-health.yml/wake-runner": {
       "runsOn": "ubuntu-24.04",
       "timeoutMinutes": 10

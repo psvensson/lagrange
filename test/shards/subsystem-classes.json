@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 22,
-    "bootstrap-membership": 385,
+    "bootstrap-membership": 386,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 253,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3150,
-  "digest": "fnv1a32-9a6e1d92",
+  "censusSize": 3151,
+  "digest": "fnv1a32-e54345e5",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-df08d84f",
+  "observationDigest": "fnv1a32-93c5236b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -105,6 +105,7 @@
     "test/admin/wasm-meta-serviceized-routing.test.js": "admin-diagnostics",
     "test/authoring/authoring-descriptors.test.js": "architecture-governance",
     "test/boot/load-env.test.js": "bootstrap-membership",
+    "test/boot/node-runtime-support.test.js": "bootstrap-membership",
     "test/bootstrap/_min-test.test.js": "bootstrap-membership",
     "test/bootstrap/address-takeover-live-ab.test.js": "bootstrap-membership",
     "test/bootstrap/address-takeover-workflow.test.js": "bootstrap-membership",
@@ -3581,6 +3582,17 @@
       "env": [
         "LOAD_ENV_TEST_VALUE",
         "PATH"
+      ]
+    },
+    "test/boot/node-runtime-support.test.js": {
+      "files": [
+        "package.json",
+        "src/cli/bin/lagrange-admin.js",
+        "src/index.js",
+        "src/sea-entry.js"
+      ],
+      "env": [
+        "NVM_DIR"
       ]
     },
     "test/bootstrap/address-takeover-live-ab.test.js": {
@@ -37315,6 +37327,7 @@
         "scripts/test-execution-thermal.js",
         "scripts/test-machine-factor.js",
         "scripts/test-retry-policy.js",
+        "src/boot/node-runtime-support.js",
         "src/cli/admin-cli-render-methods.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",

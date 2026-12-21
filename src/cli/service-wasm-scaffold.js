@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+import {SUPPORTED_NODE_ENGINE} from '../boot/node-runtime-support.js';
 import {honoReadme, honoTestSource} from './service-hono-scaffold-content.js';
 import {createScaffoldProject} from './service-scaffold-writer.js';
 import {typingsSource} from '../service/service-typings-generator.js';
@@ -52,7 +53,7 @@ const HONO_PUBLISH_RECEIPT_PATH = '.lagrange/publish-receipt.json';
 const HONO_DEPLOY_SCRIPT = `lagrange service deploy ${HONO_PUBLISH_RECEIPT_PATH}`;
 const SERVICE_GENERATE_SCRIPT = 'lagrange service generate .';
 const SERVICE_TEST_SCRIPT = 'node --test';
-const SERVICE_NODE_ENGINE = '>=22.12.0';
+const SERVICE_NODE_ENGINE = SUPPORTED_NODE_ENGINE;
 const TEXT_NEWLINE = '\n';
 
 const WASM_PROJECT_ERROR_NAME = 'ServiceWasmScaffoldError';
