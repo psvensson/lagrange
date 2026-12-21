@@ -169,7 +169,7 @@ jobs:
           ARTIFACT_NAME="$(node -e 'const fs=require("fs");const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(x.receipt?.execution?.summary?.bundle?.artifactName||""))' "$ARTIFACT_PROOF")"
           test -n "$RUN_ID" && test -n "$ARTIFACT_NAME"
           BUNDLE_DIR="$RUNNER_TEMP/release-candidate"
-          gh run download "$RUN_ID" -n "$ARTIFACT_NAME" -D "$BUNDLE_DIR"
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT_NAME" -D "$BUNDLE_DIR"
           node scripts/release-preflight.js publish \
             --authorize-version "$VERSION" \
             --sha "$TAGGED_COMMIT" \
