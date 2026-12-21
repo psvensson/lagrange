@@ -58,7 +58,7 @@ const CFG = Object.freeze({
   ERR_NPM_META_NON_OBJECT: 'npm registry returned malformed non-object metadata',
   ERR_NPM_PKG_INVALID: 'npm package name must be a non-empty string',
   PROBE_NPM: 'npm registry metadata read',
-  PROBE_ACTION: 'live release action',
+  PROBE_ACTION: 'live release action', PROBE_ENV: 'LAGRANGE_PROBE', PROBE_ON: '1',
   ERR_REMOTE_RECEIPT_MALFORMED: 'remote release-receipt.json is malformed JSON',
   ERR_LOCAL_RECEIPT_MALFORMED: 'local release receipt is malformed JSON',
   ERR_GITHUB_ADAPTER_REQUIRED: 'remote receipt inspection requires a GitHub adapter',
@@ -98,6 +98,15 @@ function defaultSleep(ms) {
 function refuseReleaseProbe(action, env = process.env) {
   if (env) refuseUnderProbe(action, env);
   refuseUnderProbe(action, process.env);
+}
+
+function mergeAdapterEnv(outerEnv, innerEnv) {
+  if (!innerEnv || typeof innerEnv !== 'object') return outerEnv;
+  const merged = {...outerEnv, ...innerEnv};
+  if (outerEnv?.[CFG.PROBE_ENV] === CFG.PROBE_ON || innerEnv[CFG.PROBE_ENV] === CFG.PROBE_ON) {
+    merged[CFG.PROBE_ENV] = CFG.PROBE_ON;
+  }
+  return merged;
 }
 
 function runToolChecked(bin, args, {cwd, env, input} = {}) {
@@ -446,7 +455,8 @@ function createLiveDockerAdapter({
   let loggedIn = false;
   const ensureLogin = () => {
     if (loggedIn || !username || !token) return;
-    runTool(CFG.DOCKER_BIN, [CLI.LOGIN, CLI.USERNAME, username, CLI.PASS_STDIN], {input: token});
+    runTool(CFG.DOCKER_BIN, [CLI.LOGIN, CLI.USERNAME, username, CLI.PASS_STDIN],
+      {env, input: token});
     loggedIn = true;
   };
   return {
@@ -455,14 +465,14 @@ function createLiveDockerAdapter({
     async pushTag(dockerRepo, tag) {
       refuseReleaseProbe(CFG.PROBE_ACTION, env);
       ensureLogin();
-      runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${CFG.DOCKER_HOST}/${dockerRepo}:${tag}`]);
+      runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${CFG.DOCKER_HOST}/${dockerRepo}:${tag}`], {env});
     },
     async pushLatest(dockerRepo, version) {
       refuseReleaseProbe(CFG.PROBE_ACTION, env);
       ensureLogin();
       const full = `${CFG.DOCKER_HOST}/${dockerRepo}`;
-      runTool(CFG.DOCKER_BIN, [CLI.TAG, `${full}:${version}`, `${full}:${CFG.LATEST}`]);
-      runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${full}:${CFG.LATEST}`]);
+      runTool(CFG.DOCKER_BIN, [CLI.TAG, `${full}:${version}`, `${full}:${CFG.LATEST}`], {env});
+      runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${full}:${CFG.LATEST}`], {env});
     },
     async assertLatestMonotonic(tag) {
       refuseReleaseProbe(CFG.PROBE_ACTION, env);
@@ -761,27 +771,19 @@ function createLivePublishAdapters({
   npmOptions = {}, fetchImpl = globalThis.fetch, runTool = runToolChecked, env = process.env,
   gitExec = execGit,
 } = {}) {
-  const canonicalRepository = requireCanonicalRepository(repository);
-  const github = createLiveGitHubAdapter({
-    repository: canonicalRepository, fetchImpl, runTool, env,
-  });
+  const repo = requireCanonicalRepository(repository);
+  const github = createLiveGitHubAdapter({repository: repo, fetchImpl, runTool, env});
+  const npmEnv = mergeAdapterEnv(env, npmOptions?.env);
   return {
-    releaseTags: createLiveReleaseTagsAdapter({
-      root, remote, repository: canonicalRepository, gitExec, env,
-    }),
-    npm: createLiveNpmAdapter({fetchImpl, runTool, env, ...npmOptions}),
+    releaseTags: createLiveReleaseTagsAdapter({root, remote, repository: repo, gitExec, env}),
+    npm: createLiveNpmAdapter({fetchImpl, runTool, ...npmOptions, env: npmEnv}),
     docker: createLiveDockerAdapter({
-      root, remote, repository: canonicalRepository,
+      root, remote, repository: repo, fetchImpl, runTool, gitExec, env,
       username: env.DOCKERHUB_USERNAME || CFG.EMPTY, token: env.DOCKERHUB_TOKEN || CFG.EMPTY,
-      fetchImpl, runTool, gitExec, env,
     }),
     github,
-    receiptStore: createLiveReceiptStore({
-      root, github, repository: canonicalRepository, runTool, env,
-    }),
-    artifactStore: createLiveArtifactStore({
-      repository: canonicalRepository, runTool, env,
-    }),
+    receiptStore: createLiveReceiptStore({root, github, repository: repo, runTool, env}),
+    artifactStore: createLiveArtifactStore({repository: repo, runTool, env}),
   };
 }
 

@@ -1275,6 +1275,18 @@ for (const variant of ['ambient', 'ambient-empty-options', 'explicit-only', 'unm
   await rec(variant + '/aggregate-github',
     () => adapters.github.getRelease('v' + ${JSON.stringify(version)}));
 }
+delete process.env.LAGRANGE_PROBE;
+for (const [label, aggOpts] of [
+  ['npm-strip-empty', {env: marked, npmOptions: {env: {}}}],
+  ['npm-strip-zero', {env: marked, npmOptions: {env: {LAGRANGE_PROBE: '0'}}}],
+  ['npm-strip-undef', {env: marked, npmOptions: {env: undefined}}],
+  ['npm-inner-mark', {env: {}, npmOptions: {env: marked}}],
+]) {
+  const agg = createLivePublishAdapters(aggOpts);
+  await rec(label + '/read', () => agg.npm.readMetadata('example'));
+  await rec(label + '/publish', () => agg.npm.publish({tarballPath: '/tmp/a.tgz', distTag: 'latest'}));
+  await rec(label + '/poll', () => agg.npm.observePublishedCandidate({packageName: 'example'}));
+}
 const stagingRows = [];
 const availInput = {repository: 'psvensson/lagrange', artifactProof: {outcome: 'proven', receipt}};
 const runTool = () => JSON.stringify({
@@ -1342,6 +1354,13 @@ test('CP8 closes R27 gaps on bundle loader, publish adapter env forwarding, and 
   for (const [target, expectedCall] of unmarkedExpected) {
     t.same(byDirect.get(`unmarked/${target}`).calls, [expectedCall],
       `unmarked/${target}: reaches real action recorder`);
+  }
+  for (const label of ['npm-strip-empty', 'npm-strip-zero', 'npm-strip-undef', 'npm-inner-mark']) {
+    for (const op of ['read', 'publish', 'poll']) {
+      const row = byDirect.get(`${label}/${op}`);
+      t.same(row.calls, [], `${label}/${op}: zero attempted actions`);
+      t.match(row.outcome, /refused under LAGRANGE_PROBE=1/u, `${label}/${op}: loud refusal`);
+    }
   }
 
   const byStaging = new Map(stagingRows.map((r) => [`${r.variant}/${r.name}`, r]));
