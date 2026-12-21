@@ -130,6 +130,7 @@ const PATTERNS = Object.freeze({
   OWNERSHIP_ERR: /E403|forbidden|permission/iu,
   GH_CLI_PREFIX: /^gh\s+[^\n]*?\bexited\s+\d+:\s*/u,
   GH_CLI_EMPTY: /^gh\s+[^\n]*?\bexited\s+\d+\s*$/u,
+  SHA256_DIGEST: /^sha256:[0-9a-f]{64}$/u,
 });
 
 const GH_NOT_FOUND_PATTERNS = Object.freeze([
@@ -157,6 +158,7 @@ const MSG = Object.freeze({
   NPM_DIST_TAGS_MALFORMED: 'npm package metadata is missing a valid dist-tags map',
   NPM_STABLE_WITHOUT_LATEST: 'npm has published stable versions without a valid dist-tags.latest',
   DOCKER_LATEST_UNREADABLE: 'Docker :latest inspection result is missing or malformed',
+  DOCKER_LATEST_DIGEST_INVALID: 'Docker :latest is missing a valid sha256 manifest digest',
   DOCKER_LATEST_LABEL_INVALID:
     'Docker :latest is missing a valid org.opencontainers.image.version label',
   GITHUB_LATEST_UNREADABLE: 'GitHub latest release tag is unreadable or malformed',
@@ -164,6 +166,10 @@ const MSG = Object.freeze({
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidSha256Digest(value) {
+  return typeof value === 'string' && PATTERNS.SHA256_DIGEST.test(value);
 }
 
 function hasMethod(target, name) {
@@ -321,6 +327,12 @@ function inspectNpmVersionsMap(versions) {
         `malformed npm version key: ${versionKey}`,
       );
     }
+    if (!isPlainObject(versions[versionKey])) {
+      return failOrdering(
+        ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `malformed npm version entry for ${versionKey}`,
+      );
+    }
     npmHighestAny = highestSemver(npmHighestAny, parsed);
     if (!parsed.isPrerelease) npmHighestStable = highestSemver(npmHighestStable, parsed);
   }
@@ -424,6 +436,9 @@ function inspectDockerLatest(dockerLatestInfo) {
   if (dockerLatestInfo === null) return {ok: true, dockerLatest: null};
   if (!isPlainObject(dockerLatestInfo)) {
     return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.DOCKER_LATEST_UNREADABLE);
+  }
+  if (!isValidSha256Digest(dockerLatestInfo.manifestDigest)) {
+    return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.DOCKER_LATEST_DIGEST_INVALID);
   }
   const labels = isPlainObject(dockerLatestInfo.labels) ? dockerLatestInfo.labels : null;
   const rawVersion = labels ? labels[CFG.OCI_VERSION_LABEL] : null;
@@ -567,29 +582,41 @@ function observeNpmVersionMatch(entry, candidate, metadata) {
   }
 }
 
+function hasValidNpmMetadataName(metadata) {
+  return typeof metadata.name === 'string' && metadata.name.trim().length > 0;
+}
+
+function npmMetadataOwnedByCandidate(candidate, metadata) {
+  const expectedRepo = normalizeRepositoryUrl(candidate.repositoryUrl);
+  const actualRepo = normalizeRepositoryUrl(metadata.repository);
+  return metadata.name === CANONICAL_PACKAGE_NAME &&
+    (!candidate?.packageName || metadata.name === candidate.packageName) &&
+    Boolean(expectedRepo) && expectedRepo === actualRepo;
+}
+
+function observeNpmVersionEntry(candidate, metadata) {
+  if (!Object.hasOwn(metadata.versions, candidate.version)) {
+    return {state: CHANNEL_STATE.ABSENT};
+  } else if (!isPlainObject(metadata.versions[candidate.version])) {
+    return {state: CHANNEL_STATE.CONFLICT, code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN};
+  } else {
+    return observeNpmVersionMatch(metadata.versions[candidate.version], candidate, metadata);
+  }
+}
+
 function observeNpmState(candidate, metadata) {
-  const expectedRepo = isPlainObject(metadata) ?
-    normalizeRepositoryUrl(candidate.repositoryUrl) : null;
-  const actualRepo = isPlainObject(metadata) ?
-    normalizeRepositoryUrl(metadata.repository) : null;
-  const entry = isPlainObject(metadata) && isPlainObject(metadata.versions) ?
-    metadata.versions[candidate.version] : undefined;
   if (metadata === null) {
     return {state: CHANNEL_STATE.ABSENT};
   } else if (!isPlainObject(metadata)) {
     return {state: CHANNEL_STATE.UNAVAILABLE, code: CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE};
-  } else if (typeof metadata.name !== 'string' || metadata.name.trim().length === 0) {
+  } else if (!hasValidNpmMetadataName(metadata)) {
     return {state: CHANNEL_STATE.CONFLICT, code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN};
-  } else if (metadata.name !== CANONICAL_PACKAGE_NAME ||
-      (candidate?.packageName && metadata.name !== candidate.packageName) ||
-      !expectedRepo || expectedRepo !== actualRepo) {
+  } else if (!npmMetadataOwnedByCandidate(candidate, metadata)) {
     return {state: CHANNEL_STATE.CONFLICT, code: CHANNEL_OUTCOME.OCCUPIED_FOREIGN};
   } else if (!isPlainObject(metadata.versions)) {
     return {state: CHANNEL_STATE.CONFLICT, code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN};
-  } else if (!entry) {
-    return {state: CHANNEL_STATE.ABSENT};
   } else {
-    return observeNpmVersionMatch(entry, candidate, metadata);
+    return observeNpmVersionEntry(candidate, metadata);
   }
 }
 
@@ -654,6 +681,7 @@ export {
   extractGhDiagnosticText,
   hasMethod,
   isAuthoritativeGitHubNotFoundError,
+  isValidSha256Digest,
   normalizeRepositoryUrl,
   observeNpmState,
   parseSemver,

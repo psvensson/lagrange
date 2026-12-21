@@ -1065,10 +1065,10 @@ describe('on-disk manifest hardening, bundle availability, and preflight checks'
   });
 
   it('refuses preflight tag commands on corrupt bundle or stale npm/git ordering', () => {
-    const npmAvail = defaultNpmVersionChecker({
-      packageName: PACKAGE_NAME, version: VERSION,
-      queryNpm: () => ({versions: ['0.4.4', '0.4.6'], distTags: {latest: '0.4.6'}}),
-    });
+    const npmAvail = defaultNpmVersionChecker({packageName: PACKAGE_NAME, version: VERSION,
+      queryNpm: () => ({
+        name: PACKAGE_NAME, versions: ['0.4.4', '0.4.6'], distTags: {latest: '0.4.6'},
+      })});
     assert.equal(npmAvail.outcome, NPM_AVAILABILITY.AVAILABLE);
     const res = evaluateReleasePreflight({
       packageName: PACKAGE_NAME, version: VERSION, tag: TAG, remote: 'origin',

@@ -25,6 +25,7 @@ import {
   RECEIPT_READ_STATE,
   ReconcileError,
   hasMethod,
+  isValidSha256Digest,
   observeNpmState,
   receiptsMatchCandidate,
 } from './channel-ordering.js';
@@ -38,8 +39,6 @@ const CFG = Object.freeze({
   METHOD_READ_REMOTE: 'readRemoteReceipt', METHOD_READ_LOCAL: 'readLocalReceipt',
   METHOD_UPLOAD_REMOTE: 'uploadRemoteReceipt', METHOD_MATERIALIZE_LOCAL: 'materializeLocal',
 });
-
-const PATTERNS = Object.freeze({SHA256_DIGEST: /^sha256:[0-9a-f]{64}$/u});
 
 const MSG = Object.freeze({
   RECEIPT_READ_REMOTE_MISSING: 'receiptStore adapter missing readRemoteReceipt()',
@@ -68,8 +67,6 @@ const expectedDockerUrl = (c) =>
 const expectedHelmUrl = (c) =>
   `https://github.com/${c.repository}/releases/download/${c.tag}/${path.basename(c.summary.artifacts.helmChart.file)}`;
 const expectedGitHubUrl = (c) => `https://github.com/${c.repository}/releases/tag/${c.tag}`;
-const isValidSha256Digest = (value) =>
-  typeof value === 'string' && PATTERNS.SHA256_DIGEST.test(value);
 
 function expectedGitHubAssets(candidate) {
   const {artifacts} = candidate.summary;
@@ -446,11 +443,11 @@ function validateLiveDockerFinal(candidate, dockerVer, dockerLatest) {
       CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
       `prerelease ${candidate.version} unexpectedly occupies Docker :latest`,
     );
-  } else if (dockerLatest?.manifestDigest != null &&
-      !isValidSha256Digest(dockerLatest.manifestDigest)) {
+  } else if (dockerLatest !== null &&
+      !isValidSha256Digest(dockerLatest?.manifestDigest)) {
     throw new ReconcileError(
       CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
-      `final live Docker :latest has malformed digest (${String(dockerLatest.manifestDigest)})`,
+      `final live Docker :latest has malformed digest (${String(dockerLatest?.manifestDigest)})`,
     );
   }
 }

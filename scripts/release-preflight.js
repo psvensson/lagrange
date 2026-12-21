@@ -67,10 +67,11 @@ const CFG = Object.freeze({
     'release with (the tag workflow consumes this proof and publishes the rest):',
   BLOCKED_HINT: 'fix the failing checks; nothing was tagged',
   WIN32: 'win32', NPM_WIN: 'npm.cmd', NPM_POSIX: 'npm', NPM_VIEW: 'view',
-  NPM_VERSIONS: 'versions', NPM_DIST_TAGS: 'dist-tags', NPM_JSON: '--json',
+  NPM_NAME: 'name', NPM_VERSIONS: 'versions', NPM_DIST_TAGS: 'dist-tags', NPM_JSON: '--json',
   NPM_REG_FLAG: '--registry', NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
   NPM_VIEW_FAIL: 'npm view failed', NPM_PROBE: 'npm version availability check',
+  NPM_VIEW_MALFORMED: 'npm view returned malformed metadata payload',
   DEFAULT_REPO: 'psvensson/lagrange',
   GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
   GIT_TAG_GLOB: 'v[0-9]*',
@@ -145,38 +146,63 @@ function defaultProofResolver({proofId, sha, remote, root}) {
   return resolveProof({proofId, sha, remote, cwd: root});
 }
 
-function parseNpmVersionsJson(stdout) {
-  const parsed = JSON.parse(stdout);
-  if (Array.isArray(parsed)) return parsed.map(String);
-  return parsed ? [String(parsed)] : [];
+function normalizeNpmViewVersions(rawVersions) {
+  if (Array.isArray(rawVersions)) return rawVersions.map(String);
+  if (typeof rawVersions === 'string') return [rawVersions];
+  return rawVersions;
 }
 
-function runNpmViewField(packageName, field) {
+function runNpmViewMetadata(packageName) {
+  refuseUnderProbe(CFG.NPM_PROBE);
   return execFileSync(
     NPM_COMMAND,
-    [CFG.NPM_VIEW, packageName, field, CFG.NPM_JSON, CFG.NPM_REG_FLAG, CFG.NPM_REG],
+    [
+      CFG.NPM_VIEW, packageName, CFG.NPM_NAME, CFG.NPM_VERSIONS, CFG.NPM_DIST_TAGS,
+      CFG.NPM_JSON, CFG.NPM_REG_FLAG, CFG.NPM_REG,
+    ],
     {encoding: CFG.ENCODING, timeout: CFG.NPM_TIMEOUT, stdio: [...NPM_VIEW_STDIO]},
   );
 }
 
-function queryNpmPublishedMetadata(packageName) {
-  const versions = parseNpmVersionsJson(runNpmViewField(packageName, CFG.NPM_VERSIONS));
-  const distTags = JSON.parse(runNpmViewField(packageName, CFG.NPM_DIST_TAGS));
-  return {versions, distTags};
+function queryNpmPublishedMetadata(packageName, {runNpmView = runNpmViewMetadata} = {}) {
+  const parsed = JSON.parse(runNpmView(packageName));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(CFG.NPM_VIEW_MALFORMED);
+  }
+  const name = Object.hasOwn(parsed, CFG.NPM_NAME) ? parsed.name : undefined;
+  const versions = normalizeNpmViewVersions(parsed.versions);
+  const distTags = Object.hasOwn(parsed, CFG.NPM_DIST_TAGS) ?
+    parsed[CFG.NPM_DIST_TAGS] : parsed.distTags;
+  return {name, versions, distTags};
 }
 
-function buildNpmMetaFromFields(versions, distTags, packageName = null) {
+function buildNpmMetaFromFields(versions, distTags, observedName = undefined) {
   const versionsMap = Array.isArray(versions) ?
     Object.fromEntries(versions.map((ver) => [String(ver), {}])) : versions;
   return {
-    ...(typeof packageName === 'string' && packageName.length > 0 ? {name: packageName} : {}),
+    ...(observedName !== undefined ? {name: observedName} : {}),
     versions: versionsMap,
     [CFG.NPM_DIST_TAGS]: distTags,
   };
 }
 
+function buildNpmAvailabilityResult(packageName, version, res) {
+  const {name: observedName, versions, distTags} = res || {};
+  const npmMeta = buildNpmMetaFromFields(versions, distTags, observedName);
+  return Array.isArray(versions) && versions.includes(version) ?
+    {
+      outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, observedName, version,
+      versions, distTags, npmMeta,
+    } :
+    {
+      outcome: NPM_AVAILABILITY.AVAILABLE, packageName, observedName, version,
+      existingCount: Array.isArray(versions) ? versions.length : 0,
+      versions, distTags, npmMeta,
+    };
+}
+
 function defaultNpmVersionChecker({
-  packageName, version, offline = false, queryNpm = queryNpmPublishedMetadata,
+  packageName, version, offline = false, queryNpm = null, runNpmView = runNpmViewMetadata,
 }) {
   if (offline) {
     return {
@@ -184,20 +210,11 @@ function defaultNpmVersionChecker({
       because: CFG.NPM_OFFLINE_REASON,
     };
   }
-  refuseUnderProbe(CFG.NPM_PROBE);
+  if (!queryNpm && runNpmView === runNpmViewMetadata) refuseUnderProbe(CFG.NPM_PROBE);
   try {
-    const {name, versions, distTags} = queryNpm(packageName);
-    const npmMeta = buildNpmMetaFromFields(versions, distTags, name ?? packageName);
-    return Array.isArray(versions) && versions.includes(version) ?
-      {
-        outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, version,
-        versions, distTags, npmMeta,
-      } :
-      {
-        outcome: NPM_AVAILABILITY.AVAILABLE, packageName, version,
-        existingCount: Array.isArray(versions) ? versions.length : 0,
-        versions, distTags, npmMeta,
-      };
+    const res = queryNpm ?
+      queryNpm(packageName) : queryNpmPublishedMetadata(packageName, {runNpmView});
+    return buildNpmAvailabilityResult(packageName, version, res);
   } catch (error) {
     const detail = String(error?.stderr || error?.message || CFG.NPM_VIEW_FAIL).trim();
     return {outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version, because: detail};
@@ -435,7 +452,7 @@ function npmMetaForOrderingCheck(npmAvailability) {
     return {
       available: true,
       npmMeta: buildNpmMetaFromFields(
-        npmAvailability.versions, npmAvailability.distTags, npmAvailability.packageName,
+        npmAvailability.versions, npmAvailability.distTags, npmAvailability.observedName,
       ),
     };
   }
@@ -703,7 +720,7 @@ export {
   createLiveArtifactStore, createLiveDockerAdapter, createLiveGitHubAdapter,
   createLiveNpmAdapter, createLivePublishAdapters, createLiveReceiptStore,
   createLiveReleaseTagsAdapter, defaultNpmVersionChecker, evaluateReleasePreflight,
-  gatherReleaseFacts, main, parseArguments, parseCommand, renderPreflight,
-  runCli, runLivePublishabilityChecks, runPrepareCommand, runPublishCommand,
+  gatherReleaseFacts, main, parseArguments, parseCommand, queryNpmPublishedMetadata,
+  renderPreflight, runCli, runLivePublishabilityChecks, runPrepareCommand, runPublishCommand,
   runReleasePreflight,
 };

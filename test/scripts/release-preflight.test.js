@@ -11,6 +11,9 @@ import path from 'node:path';
 import {test} from '../../src/test-helpers/tap.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
+  CHANNEL_OUTCOME, ORDERING_OUTCOME,
+} from '../../scripts/release/channel-ordering.js';
+import {
   BUNDLE_AVAILABILITY,
   CHECK,
   NPM_AVAILABILITY,
@@ -18,6 +21,7 @@ import {
   evaluateReleasePreflight,
   gatherReleaseFacts,
   parseArguments,
+  queryNpmPublishedMetadata,
   renderPreflight,
   runReleasePreflight,
 } from '../../scripts/release-preflight.js';
@@ -51,6 +55,7 @@ function availableNpm(overrides = {}) {
   return {
     outcome: NPM_AVAILABILITY.AVAILABLE,
     packageName: 'lagrange-server',
+    observedName: 'lagrange-server',
     version: VERSION,
     existingCount: 1,
     versions: ['0.1.0'],
@@ -407,5 +412,109 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
   t.same(parseArguments(['--json', '--remote', 'upstream', '--offline']),
     {json: true, remote: 'upstream', offline: true});
   fs.rmSync(root, {recursive: true, force: true});
+  t.end();
+});
+
+test('CP5 pre-tag status reads npm name in one query and never infers identity from request', (t) => {
+  const cases = [
+    {
+      label: 'canonical array response',
+      payload: {'name': 'lagrange-server', 'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
+      expectReady: true, expectCmds: 2, expectName: 'lagrange-server', expectFailing: [],
+    },
+    {
+      label: 'canonical single-version string response',
+      payload: {'name': 'lagrange-server', 'versions': '0.1.0', 'dist-tags': {latest: '0.1.0'}},
+      expectReady: true, expectCmds: 2, expectName: 'lagrange-server', expectFailing: [],
+    },
+    {
+      label: 'missing name in response',
+      payload: {'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
+      expectReady: false, expectCmds: 0, expectName: undefined,
+      expectFailing: [CHECK.VERSION_ORDERING],
+      expectCode: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      label: 'explicit null name in response',
+      payload: {'name': null, 'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
+      expectReady: false, expectCmds: 0, expectName: null,
+      expectFailing: [CHECK.VERSION_ORDERING],
+      expectCode: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      label: 'foreign name in response',
+      payload: {'name': 'unrelated', 'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
+      expectReady: false, expectCmds: 0, expectName: 'unrelated',
+      expectFailing: [CHECK.VERSION_ORDERING],
+      expectCode: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+    },
+  ];
+
+  for (const row of cases) {
+    const calls = [];
+    const runNpmView = (pkg) => {
+      calls.push(pkg);
+      return JSON.stringify(row.payload);
+    };
+    const npmAvailability = defaultNpmVersionChecker({
+      packageName: 'lagrange-server', version: VERSION, runNpmView,
+    });
+    t.same(calls, ['lagrange-server'], `${row.label}: exactly one npm view query`);
+    t.equal(npmAvailability.observedName, row.expectName, `${row.label}: observedName`);
+    t.equal(npmAvailability.npmMeta.name, row.expectName, `${row.label}: npmMeta.name`);
+    t.same(npmAvailability.versions, ['0.1.0'], `${row.label}: normalized versions`);
+    const evaluated = evaluateReleasePreflight(facts({npmAvailability}));
+    t.equal(evaluated.ok, row.expectReady, `${row.label}: ready`);
+    t.equal(evaluated.commands.length, row.expectCmds, `${row.label}: commands count`);
+    t.same(failing(evaluated), row.expectFailing, `${row.label}: failing checks`);
+    if (row.expectCode) {
+      const ord = evaluated.checks.find((c) => c.id === CHECK.VERSION_ORDERING);
+      t.equal(ord.code, row.expectCode, `${row.label}: ordering code`);
+    }
+  }
+
+  // Malformed non-object JSON payloads fail closed in queryNpmPublishedMetadata & preflight.
+  for (const badJson of ['null', '[]', '"lagrange-server"', '123']) {
+    t.throws(
+      () => queryNpmPublishedMetadata('lagrange-server', {runNpmView: () => badJson}),
+      /malformed metadata payload/u,
+    );
+    const badAvail = defaultNpmVersionChecker({
+      packageName: 'lagrange-server', version: VERSION, runNpmView: () => badJson,
+    });
+    t.equal(badAvail.outcome, NPM_AVAILABILITY.UNAVAILABLE);
+    const evaluated = evaluateReleasePreflight(facts({npmAvailability: badAvail}));
+    t.equal(evaluated.ok, false);
+    t.equal(evaluated.commands.length, 0);
+  }
+
+  // Raw npmAvailability without observedName/npmMeta never infers identity from packageName.
+  const withoutObserved = evaluateReleasePreflight(facts({
+    npmAvailability: {
+      outcome: NPM_AVAILABILITY.AVAILABLE,
+      packageName: 'lagrange-server',
+      version: VERSION,
+      versions: ['0.1.0'],
+      distTags: {latest: '0.1.0'},
+    },
+  }));
+  t.equal(withoutObserved.ok, false);
+  t.equal(withoutObserved.commands.length, 0);
+  t.same(failing(withoutObserved), [CHECK.VERSION_ORDERING]);
+
+  // Offline mode never invokes runNpmView and stays unverified/blocked.
+  let offlineCalls = 0;
+  const offlineAvail = defaultNpmVersionChecker({
+    packageName: 'lagrange-server', version: VERSION, offline: true,
+    runNpmView: () => {
+      offlineCalls += 1;
+      return '{}';
+    },
+  });
+  t.equal(offlineCalls, 0);
+  t.equal(offlineAvail.outcome, NPM_AVAILABILITY.OFFLINE_UNVERIFIED);
+  const offlineEval = evaluateReleasePreflight(facts({npmAvailability: offlineAvail}));
+  t.equal(offlineEval.ok, false);
+  t.equal(offlineEval.commands.length, 0);
   t.end();
 });

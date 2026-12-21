@@ -23,6 +23,7 @@ import {
 import {
   ORDERING_OUTCOME,
   evaluateChannelOrdering,
+  isValidSha256Digest,
   observeNpmState,
 } from '../../scripts/release/channel-ordering.js';
 import {
@@ -31,6 +32,7 @@ import {
   RECONCILE_OUTCOME,
   RECONCILE_STATE,
   ReconcileError,
+  reconcileDockerChannel,
   reconcileGitHubChannel,
   reconcileNpmChannel,
   reconcileReceiptChannel,
@@ -43,6 +45,7 @@ import {
 import {TAG_INSPECTION_STATE} from '../../scripts/release/post-tag-identity.js';
 import {
   expectedGitHubAssets,
+  isValidSha256Digest as receiptIsValidSha256Digest,
   validateReceiptPublishedStructure,
 } from '../../scripts/release/receipt-verification.js';
 
@@ -549,7 +552,7 @@ describe('CP4 item 1: early Docker digest & GitHub URL rejection and pre-upload 
     }));
     await assert.rejects(
       () => reconcileReleasePublication({...rcPhase0Bad.baseArgs, adapters: rcPhase0Bad.adapters}),
-      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
     );
     assert.equal(rcPhase0Bad.totalWrites(), 0);
 
@@ -568,7 +571,7 @@ describe('CP4 item 1: early Docker digest & GitHub URL rejection and pre-upload 
           },
         },
       }),
-      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.FINAL_CHANNEL_DRIFT,
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
     );
     assert.equal(rcLateBad.state.writes.remoteReceiptUploads, 0);
     assert.equal(rcLateBad.state.writes.localReceiptWrites, 0);
@@ -1099,8 +1102,8 @@ describe('CP4 item 3: canonical npm name and confirmed 404 absence vs malformed 
       changelog: {present: true, problem: ''},
       localTags: [], remoteTagLines: [], releaseTags: ['v0.4.4'],
       npmAvailability: {
-        outcome: NPM_AVAILABILITY.AVAILABLE, packageName: CP4_PKG, version: '0.5.0',
-        versions: ['0.4.4'], distTags: {latest: '0.4.4'},
+        outcome: NPM_AVAILABILITY.AVAILABLE, packageName: CP4_PKG, observedName: CP4_PKG,
+        version: '0.5.0', versions: ['0.4.4'], distTags: {latest: '0.4.4'},
       },
       bundleAvailability: {outcome: 'verified', runId: '880011', artifactName: 'a'},
     };
@@ -1117,5 +1120,214 @@ describe('CP4 item 3: canonical npm name and confirmed 404 absence vs malformed 
       missingNamePreflight.checks.find((c) => c.id === CHECK.VERSION_ORDERING).code,
       ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
     );
+  });
+});
+
+describe('CP5 items 1 & 2: npm version entries and Docker :latest digest validation', () => {
+  it('rejects present malformed npm version entries initially and before publish while preserving absence/404/resume', async (t) => {
+    const fixture = await createCp4Fixture(t, {version: '0.5.0'});
+    const cand = {
+      packageName: CP4_PKG, version: '0.5.0', sha: CP4_SHA, distTag: 'latest',
+      repositoryUrl: CP4_REPO_URL,
+      verifiedCandidate: {
+        npmTarballSha512: fixture.artifactReceipt.execution.summary.artifacts.npmTarball.sha512,
+      },
+    };
+    const malformedEntries = [
+      ['null', null], ['false', false], ['empty-string', ''], ['zero', 0],
+      ['array', []], ['number', 123],
+    ];
+
+    for (const [label, badValue] of malformedEntries) {
+      // Initial Phase 0: ordering and observeNpmState agree; full reconcile writes 0.
+      const phase0 = createCp4RecordingEnv(fixture);
+      phase0.state.npmMeta.versions['0.5.0'] = badValue;
+      const ord = evaluateChannelOrdering({
+        candidate: {version: '0.5.0', prerelease: false, packageName: CP4_PKG},
+        releaseTags: ['v0.4.4', 'v0.5.0'],
+        npmMeta: phase0.state.npmMeta,
+        dockerLatestInfo: null,
+        githubLatestTag: 'v0.4.4',
+      });
+      assert.equal(ord.ok, false, `${label}: ordering rejects`);
+      assert.equal(ord.code, ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, `${label}: ordering code`);
+      const obs = observeNpmState(cand, phase0.state.npmMeta);
+      assert.equal(obs.state, RECONCILE_STATE.CONFLICT, `${label}: observeNpmState rejects`);
+      assert.equal(obs.code, ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, `${label}: observe code`);
+      await assert.rejects(
+        () => reconcileReleasePublication({...phase0.baseArgs, adapters: phase0.adapters}),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `${label}: Phase 0 rejects`,
+      );
+      assert.equal(phase0.totalWrites(), 0, `${label}: Phase 0 zero writes`);
+
+      // Absent initially, mutated right before BEFORE_NPM_PUBLISH -> 0 writes (full & direct).
+      const raceEnv = createCp4RecordingEnv(fixture);
+      await assert.rejects(
+        () => reconcileReleasePublication({
+          ...raceEnv.baseArgs,
+          adapters: {
+            ...raceEnv.adapters,
+            onBoundary(name) {
+              if (name === BOUNDARY.BEFORE_NPM_PUBLISH) {
+                raceEnv.state.npmMeta.versions['0.5.0'] = badValue;
+              }
+            },
+          },
+        }),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `${label}: BEFORE_NPM_PUBLISH race rejects`,
+      );
+      assert.equal(raceEnv.totalWrites(), 0, `${label}: BEFORE_NPM_PUBLISH zero writes`);
+
+      let directPublishes = 0;
+      const directMeta = {
+        'name': CP4_PKG, 'repository': CP4_REPO_URL,
+        'dist-tags': {latest: '0.4.4'}, 'versions': {'0.4.4': {}},
+      };
+      await assert.rejects(
+        () => reconcileNpmChannel({
+          candidate: cand, authorizedVersion: '0.5.0',
+          actionAuthority: {authorizeAction: () => true, isAuthorized: () => true},
+          npm: {
+            readMetadata: async () => structuredClone(directMeta),
+            publish: async () => {
+              directPublishes += 1;
+            },
+          },
+          onBoundary(name) {
+            if (name === BOUNDARY.BEFORE_NPM_PUBLISH) directMeta.versions['0.5.0'] = badValue;
+          },
+        }),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      );
+      assert.equal(directPublishes, 0, `${label}: direct reconcileNpmChannel zero writes`);
+    }
+
+    // Positive controls: omitted candidate key, confirmed 404 (null), and matching resume.
+    const omittedEnv = createCp4RecordingEnv(fixture);
+    assert.equal(observeNpmState(cand, omittedEnv.state.npmMeta).state, RECONCILE_STATE.ABSENT);
+    assert.equal(observeNpmState(cand, null).state, RECONCILE_STATE.ABSENT);
+    const omittedRes = await reconcileReleasePublication({
+      ...omittedEnv.baseArgs, adapters: omittedEnv.adapters,
+    });
+    assert.equal(omittedRes.outcome, RECONCILE_OUTCOME.PUBLISHED_COMPLETE);
+    assert.equal(omittedEnv.state.writes.npmPublish, 1);
+
+    const resumeEnv = createCp4RecordingEnv(fixture);
+    resumeEnv.commitNpm();
+    assert.equal(
+      observeNpmState(cand, resumeEnv.state.npmMeta).state, RECONCILE_STATE.MATCHES_CANDIDATE,
+    );
+    const resumeRes = await reconcileReleasePublication({
+      ...resumeEnv.baseArgs, adapters: resumeEnv.adapters,
+    });
+    assert.equal(resumeRes.outcome, RECONCILE_OUTCOME.PUBLISHED_COMPLETE);
+    assert.equal(resumeEnv.state.writes.npmPublish, 0);
+  });
+
+  it('rejects malformed Docker :latest digests initially and before promotion while preserving valid advancement', async (t) => {
+    assert.equal(isValidSha256Digest, receiptIsValidSha256Digest, 'single shared digest validator');
+    const fixture = await createCp4Fixture(t, {version: '0.5.0'});
+    const badLatestCases = [
+      ['bad-older', '0.4.4', 'sha256:bad'],
+      ['empty-older', '0.4.4', ''],
+      ['null-older', '0.4.4', null],
+      ['missing-older', '0.4.4', undefined],
+      ['bad-same', '0.5.0', 'sha256:bad'],
+    ];
+
+    for (const [label, tagVer, digestVal] of badLatestCases) {
+      const latestTag = makeDockerTag(tagVer, '8'.repeat(40), {manifestDigest: digestVal});
+      if (digestVal === undefined) delete latestTag.manifestDigest;
+
+      // Ordering rejects malformed :latest regardless of older or same version label.
+      const ord = evaluateChannelOrdering({
+        candidate: {version: '0.5.0', prerelease: false, packageName: CP4_PKG},
+        releaseTags: ['v0.4.4', 'v0.5.0'],
+        npmMeta: {'name': CP4_PKG, 'dist-tags': {latest: '0.4.4'}, 'versions': {'0.4.4': {}}},
+        dockerLatestInfo: latestTag,
+        githubLatestTag: 'v0.4.4',
+      });
+      assert.equal(ord.ok, false, `${label}: ordering rejects`);
+      assert.equal(ord.code, ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, `${label}: ordering code`);
+
+      // Phase 0 initial refusal -> 0 writes across every channel!
+      const phase0 = createCp4RecordingEnv(fixture);
+      phase0.state.dockerTags.set('latest', structuredClone(latestTag));
+      await assert.rejects(
+        () => reconcileReleasePublication({...phase0.baseArgs, adapters: phase0.adapters}),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `${label}: Phase 0 refuses`,
+      );
+      assert.equal(phase0.totalWrites(), 0, `${label}: Phase 0 zero writes`);
+
+      // Direct reconcileDockerChannel (no recheckOrdering) refuses before pushLatest/overview!
+      const directWrites = [];
+      const versionTag = makeDockerTag('0.5.0', CP4_SHA);
+      const cand = {
+        sha: CP4_SHA, version: '0.5.0', tag: 'v0.5.0', distTag: 'latest', prerelease: false,
+        packageName: CP4_PKG, dockerRepo: CP4_REPO, paths: {},
+        verifiedCandidate: {dockerImageId: CP4_IMG_ID, dockerRootFsDigest: CP4_ROOTFS},
+      };
+      await assert.rejects(
+        () => reconcileDockerChannel({
+          candidate: cand, authorizedTag: 'v0.5.0',
+          actionAuthority: {authorizeAction: () => true, isAuthorized: () => true},
+          docker: {
+            inspectRemoteTag: async (_r, name) => (
+              name === 'latest' ? structuredClone(latestTag) : structuredClone(versionTag)
+            ),
+            pushLatest: async () => directWrites.push('pushLatest'),
+            updateDescription: async () => directWrites.push('updateDescription'),
+          },
+        }),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
+        `${label}: direct reconcileDockerChannel refuses`,
+      );
+      assert.deepEqual(directWrites, [], `${label}: direct zero writes`);
+    }
+
+    // Valid older :latest mutating right before BEFORE_DOCKER_LATEST_PUSH -> 0 downstream writes!
+    for (const [label, badDigest] of [
+      ['bad-hex', 'sha256:bad'], ['empty', ''], ['null', null], ['missing', undefined],
+    ]) {
+      const driftEnv = createCp4RecordingEnv(fixture);
+      await assert.rejects(
+        () => reconcileReleasePublication({
+          ...driftEnv.baseArgs,
+          adapters: {
+            ...driftEnv.adapters,
+            onBoundary(name) {
+              if (name === BOUNDARY.BEFORE_DOCKER_LATEST_PUSH) {
+                const corrupted = makeDockerTag('0.4.4', '8'.repeat(40), {
+                  manifestDigest: badDigest,
+                });
+                if (badDigest === undefined) delete corrupted.manifestDigest;
+                driftEnv.state.dockerTags.set('latest', corrupted);
+              }
+            },
+          },
+        }),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `${label}: drift before promotion refuses`,
+      );
+      assert.equal(driftEnv.state.writes.dockerPushLatest, 0, `${label}: 0 pushLatest`);
+      assert.equal(driftEnv.state.writes.dockerOverview, 0, `${label}: 0 overview`);
+      assert.equal(driftEnv.state.writes.ghCreateDraft, 0, `${label}: 0 GitHub draft`);
+      assert.equal(driftEnv.state.writes.ghUploads.length, 0, `${label}: 0 GitHub uploads`);
+      assert.equal(driftEnv.state.writes.ghFinalize, 0, `${label}: 0 GitHub finalize`);
+      assert.equal(driftEnv.state.writes.remoteReceiptUploads, 0, `${label}: 0 receipt uploads`);
+      assert.equal(driftEnv.state.writes.localReceiptWrites, 0, `${label}: 0 local receipts`);
+    }
+
+    // Valid older :latest with valid 64-hex sha256 advances cleanly.
+    const validEnv = createCp4RecordingEnv(fixture);
+    const validRes = await reconcileReleasePublication({
+      ...validEnv.baseArgs, adapters: validEnv.adapters,
+    });
+    assert.equal(validRes.outcome, RECONCILE_OUTCOME.PUBLISHED_COMPLETE);
+    assert.equal(validEnv.state.writes.dockerPushLatest, 1);
+    assert.equal(validEnv.state.writes.dockerOverview, 1);
   });
 });

@@ -16,7 +16,8 @@ import {BUNDLE_ERROR, verifyAndLoadCandidateBundle} from './candidate-bundle.js'
 import {
   CANONICAL_PACKAGE_NAME, CHANNEL_OUTCOME, CHANNEL_STATE, DETERMINISTIC_NPM_CODES,
   ORDERING_OUTCOME, POST_TAG_OUTCOME, RECEIPT_READ_STATE, ReconcileError,
-  classifyNpmPublishError, evaluateChannelOrdering, hasMethod, observeNpmState,
+  classifyNpmPublishError, evaluateChannelOrdering, hasMethod, isValidSha256Digest,
+  observeNpmState,
 } from './channel-ordering.js';
 import {
   readCheckedOutPackageBinding, verifyPostTagIdentity,
@@ -24,10 +25,9 @@ import {
 import {assertReconcileOptionsSafe} from './publish-cli.js';
 import {
   assertDockerChannelPrerequisiteMatches, assertDockerVersionPrerequisiteMatches,
-  assertNpmPrerequisiteMatches, assertPreMutationReceiptsConsistent,
-  inspectGitHubReleaseState, isValidSha256Digest,
-  observeAndValidateFinalReleaseState, observeDockerTag,
-  readLocalReceiptChecked, readRemoteReceiptChecked, reconcileReceiptChannelVerified,
+  assertNpmPrerequisiteMatches, assertPreMutationReceiptsConsistent, inspectGitHubReleaseState,
+  observeAndValidateFinalReleaseState, observeDockerTag, readLocalReceiptChecked,
+  readRemoteReceiptChecked, reconcileReceiptChannelVerified,
 } from './receipt-verification.js';
 
 const CFG = Object.freeze({
@@ -258,9 +258,8 @@ async function reconcileNpmChannel({
 }
 
 function assertDockerLatestNoConflict(candidate, dockerVerObs, dockerLatestInfo) {
-  if (!dockerLatestInfo) return;
-  if (candidate.prerelease && dockerLatestInfo.manifestDigest != null &&
-      !isValidSha256Digest(dockerLatestInfo.manifestDigest)) {
+  if (dockerLatestInfo === null) return;
+  if (!isValidSha256Digest(dockerLatestInfo?.manifestDigest)) {
     fail(RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT, MSG.DOCKER_LATEST_CONFLICT);
   }
   if (dockerLatestInfo.labels?.[CFG.OCI_VER] !== candidate.version) return;
@@ -334,12 +333,11 @@ async function recheckDockerLatestBeforePush({
   }
   const freshLatest = fresh ? fresh.dockerLatestInfo :
     await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
-  if (freshLatest?.manifestDigest === versionDigest) return true;
   assertDockerLatestNoConflict(
     candidate, {state: RECONCILE_STATE.MATCHES_CANDIDATE, manifestDigest: versionDigest},
     freshLatest,
   );
-  return false;
+  return freshLatest?.manifestDigest === versionDigest;
 }
 
 async function reconcileDockerLatestTag({
@@ -351,6 +349,8 @@ async function reconcileDockerLatestTag({
     await docker.assertLatestMonotonic(candidate.tag);
   }
   const current = await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
+  const verObs = {state: RECONCILE_STATE.MATCHES_CANDIDATE, manifestDigest: versionDigest};
+  assertDockerLatestNoConflict(candidate, verObs, current);
   if (current?.manifestDigest === versionDigest) {
     return {mutated: false, latestDigest: versionDigest};
   }
