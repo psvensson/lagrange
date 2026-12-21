@@ -30,28 +30,16 @@ import {
 } from './channel-ordering.js';
 
 const CFG = Object.freeze({
-  EMPTY: '',
-  COMMA_SPACE: ', ',
-  SHA256_PREFIX: 'sha256:',
-  LATEST: 'latest',
-  NEXT: 'next',
-  RECEIPT_SCHEMA: 'release-publication-receipt/1',
-  DIST_TAGS_KEY: 'dist-tags',
-  OCI_VER: 'org.opencontainers.image.version',
-  OCI_REV: 'org.opencontainers.image.revision',
-  UNKNOWN: 'unknown',
-  LABEL_NPM: 'npm',
-  LABEL_REMOTE_RECEIPT: 'remote receipt',
-  LABEL_LOCAL_RECEIPT: 'local receipt',
-  METHOD_READ_REMOTE: 'readRemoteReceipt',
-  METHOD_READ_LOCAL: 'readLocalReceipt',
-  METHOD_UPLOAD_REMOTE: 'uploadRemoteReceipt',
-  METHOD_MATERIALIZE_LOCAL: 'materializeLocal',
+  EMPTY: '', COMMA_SPACE: ', ', SHA256_PREFIX: 'sha256:', LATEST: 'latest', NEXT: 'next',
+  RECEIPT_SCHEMA: 'release-publication-receipt/1', DIST_TAGS_KEY: 'dist-tags',
+  OCI_VER: 'org.opencontainers.image.version', OCI_REV: 'org.opencontainers.image.revision',
+  UNKNOWN: 'unknown', LABEL_NPM: 'npm',
+  LABEL_REMOTE_RECEIPT: 'remote receipt', LABEL_LOCAL_RECEIPT: 'local receipt',
+  METHOD_READ_REMOTE: 'readRemoteReceipt', METHOD_READ_LOCAL: 'readLocalReceipt',
+  METHOD_UPLOAD_REMOTE: 'uploadRemoteReceipt', METHOD_MATERIALIZE_LOCAL: 'materializeLocal',
 });
 
-const PATTERNS = Object.freeze({
-  SHA256_DIGEST: /^sha256:[0-9a-f]{64}$/u,
-});
+const PATTERNS = Object.freeze({SHA256_DIGEST: /^sha256:[0-9a-f]{64}$/u});
 
 const MSG = Object.freeze({
   RECEIPT_READ_REMOTE_MISSING: 'receiptStore adapter missing readRemoteReceipt()',
@@ -70,28 +58,18 @@ const MSG = Object.freeze({
   GITHUB_SECTION_DISAGREES: 'github published section disagrees with live state',
   IDENTITY_OR_PROOF_DISAGREES:
     'receipt disagrees on schema, identity, candidate digests, or proofs',
+  NPM_INCOMPLETE_COMPLETION: 'claims completion while live npm does not match candidate',
 });
 
-function expectedNpmUrl(candidate) {
-  return `https://www.npmjs.com/package/${candidate.packageName}/v/${candidate.version}`;
-}
-
-function expectedDockerUrl(candidate) {
-  return `https://hub.docker.com/r/${candidate.dockerRepo}/tags?name=${candidate.version}`;
-}
-
-function expectedHelmUrl(candidate) {
-  const helmAsset = path.basename(candidate.summary.artifacts.helmChart.file);
-  return `https://github.com/${candidate.repository}/releases/download/${candidate.tag}/${helmAsset}`;
-}
-
-function expectedGitHubUrl(candidate) {
-  return `https://github.com/${candidate.repository}/releases/tag/${candidate.tag}`;
-}
-
-function isValidSha256Digest(value) {
-  return typeof value === 'string' && PATTERNS.SHA256_DIGEST.test(value);
-}
+const expectedNpmUrl = (c) =>
+  `https://www.npmjs.com/package/${c.packageName}/v/${c.version}`;
+const expectedDockerUrl = (c) =>
+  `https://hub.docker.com/r/${c.dockerRepo}/tags?name=${c.version}`;
+const expectedHelmUrl = (c) =>
+  `https://github.com/${c.repository}/releases/download/${c.tag}/${path.basename(c.summary.artifacts.helmChart.file)}`;
+const expectedGitHubUrl = (c) => `https://github.com/${c.repository}/releases/tag/${c.tag}`;
+const isValidSha256Digest = (value) =>
+  typeof value === 'string' && PATTERNS.SHA256_DIGEST.test(value);
 
 function expectedGitHubAssets(candidate) {
   const {artifacts} = candidate.summary;
@@ -238,6 +216,10 @@ function validateNpmSectionStructure(npmSection, candidate) {
       npmSection.url !== expectedNpmUrl(candidate)) {
     return false;
   }
+  const expectedLag = nextLagsLatest(npmSection.next ?? null, npmSection.latest ?? null);
+  if (typeof npmSection.nextLagging === 'boolean' && npmSection.nextLagging !== expectedLag) {
+    return false;
+  }
   if (!candidate.prerelease) {
     if (npmSection.latest !== candidate.version) return false;
     if (npmSection.distTags.includes(CFG.NEXT) && npmSection.next !== candidate.version) {
@@ -299,8 +281,43 @@ function validateReceiptPublishedStructure(receipt, candidate) {
   }
 }
 
+function checkPreMutationDockerAgreement(pub, candidate, dockerVerObs, dockerLatestInfo) {
+  if (dockerVerObs?.state !== CHANNEL_STATE.MATCHES_CANDIDATE) {
+    return `claims completion while live Docker ${candidate.version} does not match candidate`;
+  }
+  if (pub.docker.digest !== dockerVerObs.manifestDigest) {
+    return `docker.digest (${pub.docker.digest}) disagrees with live Docker tag (${dockerVerObs.manifestDigest})`;
+  }
+  if (!candidate.prerelease) {
+    const latestObs = observeDockerTag(candidate, dockerLatestInfo);
+    if (latestObs.state !== CHANNEL_STATE.MATCHES_CANDIDATE ||
+        pub.docker.latestDigest !== latestObs.manifestDigest) {
+      return `docker.latestDigest (${String(pub.docker.latestDigest)}) disagrees with live Docker :latest`;
+    }
+  } else if (dockerLatestInfo?.labels?.[CFG.OCI_VER] === candidate.version) {
+    return `prerelease ${candidate.version} unexpectedly occupies live Docker :latest`;
+  }
+  return null;
+}
+
+function checkPreMutationGitHubAgreement(pub, candidate, ghState, githubLatestTag) {
+  if (ghState?.state !== CHANNEL_STATE.MATCHES_CANDIDATE || !ghState.release?.url) {
+    return `claims completion while live GitHub Release ${candidate.tag} is incomplete or draft`;
+  }
+  if (pub.github.url !== ghState.release.url) {
+    return `github.url (${pub.github.url}) disagrees with live GitHub Release (${ghState.release.url})`;
+  }
+  const latestAgrees = candidate.prerelease ?
+    githubLatestTag !== candidate.tag : githubLatestTag === candidate.tag;
+  if (!latestAgrees) {
+    return `github.latest disagrees with live GitHub latest (${String(githubLatestTag)})`;
+  }
+  return null;
+}
+
 function assertPreMutationReceiptMatchesLive({
-  receipt, label, candidate, proofs, dockerVerObs, dockerLatestInfo, ghState,
+  receipt, label, candidate, proofs, npmObs, dockerVerObs, dockerLatestInfo,
+  ghState, githubLatestTag,
 }) {
   if (!receiptMatchesCandidateAndProofs(receipt, candidate, proofs)) {
     throw new ReconcileError(
@@ -316,48 +333,34 @@ function assertPreMutationReceiptMatchesLive({
     );
   }
   const pub = receipt.published;
-  if (dockerVerObs?.state === CHANNEL_STATE.MATCHES_CANDIDATE &&
-      pub.docker.digest !== dockerVerObs.manifestDigest) {
+  const mismatch = (npmObs?.state !== CHANNEL_STATE.MATCHES_CANDIDATE ?
+    MSG.NPM_INCOMPLETE_COMPLETION : null) ||
+    checkPreMutationDockerAgreement(pub, candidate, dockerVerObs, dockerLatestInfo) ||
+    checkPreMutationGitHubAgreement(pub, candidate, ghState, githubLatestTag);
+  if (mismatch) {
     throw new ReconcileError(
       CHANNEL_OUTCOME.RECEIPT_CONFLICT,
-      `existing ${label} for ${candidate.tag} docker.digest (${pub.docker.digest}) ` +
-        `disagrees with live Docker tag (${dockerVerObs.manifestDigest})`,
-    );
-  }
-  if (!candidate.prerelease && dockerLatestInfo) {
-    const dockerLatestObs = observeDockerTag(candidate, dockerLatestInfo);
-    if (dockerLatestObs.state === CHANNEL_STATE.MATCHES_CANDIDATE &&
-        pub.docker.latestDigest !== dockerLatestObs.manifestDigest) {
-      throw new ReconcileError(
-        CHANNEL_OUTCOME.RECEIPT_CONFLICT,
-        `existing ${label} for ${candidate.tag} docker.latestDigest (${pub.docker.latestDigest}) ` +
-          `disagrees with live Docker :latest (${dockerLatestObs.manifestDigest})`,
-      );
-    }
-  }
-  if (ghState?.release?.url && pub.github.url !== ghState.release.url) {
-    throw new ReconcileError(
-      CHANNEL_OUTCOME.RECEIPT_CONFLICT,
-      `existing ${label} for ${candidate.tag} github.url (${pub.github.url}) ` +
-        `disagrees with live GitHub Release (${ghState.release.url})`,
+      `existing ${label} for ${candidate.tag} ${mismatch}`,
     );
   }
 }
 
 function assertPreMutationReceiptsConsistent({
   remoteReceipt, localReceipt, candidate, proofs,
-  dockerVerObs = null, dockerLatestInfo = null, ghState = null,
+  npmObs = null, dockerVerObs = null, dockerLatestInfo = null,
+  ghState = null, githubLatestTag = null,
 }) {
+  const shared = {
+    candidate, proofs, npmObs, dockerVerObs, dockerLatestInfo, ghState, githubLatestTag,
+  };
   if (remoteReceipt.state === RECEIPT_READ_STATE.PRESENT) {
     assertPreMutationReceiptMatchesLive({
-      receipt: remoteReceipt.receipt, label: CFG.LABEL_REMOTE_RECEIPT,
-      candidate, proofs, dockerVerObs, dockerLatestInfo, ghState,
+      ...shared, receipt: remoteReceipt.receipt, label: CFG.LABEL_REMOTE_RECEIPT,
     });
   }
   if (localReceipt.state === RECEIPT_READ_STATE.PRESENT) {
     assertPreMutationReceiptMatchesLive({
-      receipt: localReceipt.receipt, label: CFG.LABEL_LOCAL_RECEIPT,
-      candidate, proofs, dockerVerObs, dockerLatestInfo, ghState,
+      ...shared, receipt: localReceipt.receipt, label: CFG.LABEL_LOCAL_RECEIPT,
     });
   }
   if (remoteReceipt.state === RECEIPT_READ_STATE.PRESENT &&

@@ -633,17 +633,14 @@ function createLiveArtifactStore({
 } = {}) {
   return {
     download({runId, artifactName, destDir, repository: requestRepository = repository}) {
+      const canonical = requireCanonicalRepository(requestRepository);
+      const ghEnv = buildCanonicalGhEnv(canonical, env);
       fs.mkdirSync(destDir, {recursive: true});
-      const args = [CLI.RUN, CLI.DOWNLOAD, String(runId)];
-      let ghEnv;
-      if (requestRepository) {
-        const canonical = requireCanonicalRepository(requestRepository);
-        ghEnv = buildCanonicalGhEnv(canonical, env);
-        args.push(CLI.REPO_OPT, formatQualifiedGitHubRepo(canonical));
-      } else {
-        ghEnv = buildCanonicalGhEnv(null, env);
-      }
-      args.push(CLI.NAME_OPT, String(artifactName), CLI.DIR_OPT, destDir);
+      const args = [
+        CLI.RUN, CLI.DOWNLOAD, String(runId),
+        CLI.REPO_OPT, formatQualifiedGitHubRepo(canonical),
+        CLI.NAME_OPT, String(artifactName), CLI.DIR_OPT, destDir,
+      ];
       try {
         runTool(CFG.GH_BIN, args, {env: ghEnv});
       } catch (error) {

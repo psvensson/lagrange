@@ -116,8 +116,8 @@ function parseArguments(argv) {
   return parsePreflightStatusArguments(argv);
 }
 
-function parseCommand(argv) {
-  return parsePreflightCommand(argv);
+function parseCommand(argv, env = process.env) {
+  return parsePreflightCommand(argv, env);
 }
 
 function readChartVersion(chartText, pattern) {
@@ -554,7 +554,7 @@ function writeGitHubOutputs(outputPath, values) {
   fs.appendFileSync(outputPath, `${lines.join(CFG.NL)}${CFG.NL}`, CFG.ENCODING);
 }
 
-function buildPrepareBundleOptions(options, deps, repository) {
+function buildPrepareBundleOptions(options, deps, repository, env) {
   const root = deps.root || REPO_ROOT;
   const stageDir = options.stageDir ? path.resolve(root, options.stageDir) : undefined;
   const bundleOpts = {
@@ -562,7 +562,7 @@ function buildPrepareBundleOptions(options, deps, repository) {
     runId: options.runId || undefined,
     artifactName: options.artifactName || undefined,
     recordProofAfter: options.recordProof === true,
-    artifactStore: deps.artifactStore || createLiveArtifactStore({repository}),
+    artifactStore: deps.artifactStore || createLiveArtifactStore({repository, env}),
   };
   if (deps.proofAuthority) bundleOpts.proofAuthority = deps.proofAuthority;
   if (deps.steps) bundleOpts.steps = deps.steps;
@@ -574,24 +574,25 @@ async function runPrepareCommand(options, deps = {}) {
   const root = deps.root || REPO_ROOT;
   const env = deps.env || process.env;
   const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
+  let binding;
   try {
     assertMutatingCommandEnvAllowed(COMMAND.PREPARE, env);
+    binding = readCheckedOutPackageBinding(root, deps.repository, deps.packageName);
   } catch (error) {
     return logBlockedPayload(log, error, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
   }
-  const pkg = readJson(root, CFG.PKG_JSON);
-  const repository = resolveRepository(pkg) || null;
   if (options.live) {
     const live = await runLivePublishabilityChecks({
-      packageName: typeof pkg.name === 'string' ? pkg.name.trim() : CFG.EMPTY,
-      version: pkg.version, allowExisting: false, env,
+      packageName: binding.packageName, version: binding.packageVersion, allowExisting: false, env,
     });
     if (!live.ok) {
       log(JSON.stringify({ok: false, live}, null, CFG.INDENT));
       return {exitCode: CFG.EXIT_BLOCKED, result: {ok: false, live}};
     }
   }
-  const result = await prepareCandidateBundle(buildPrepareBundleOptions(options, deps, repository));
+  const result = await prepareCandidateBundle(
+    buildPrepareBundleOptions(options, deps, binding.canonicalRepository, env),
+  );
   writeGitHubOutputs(options.githubOutput, {
     reused: result.reused, artifact_name: result.artifactName,
     bundle_sha256: result.bundleSha256, version: result.version,
@@ -647,7 +648,7 @@ async function runCli(argv, deps = {}) {
   const env = deps.env || process.env;
   let parsed;
   try {
-    parsed = parseCommand(argv);
+    parsed = parseCommand(argv, env);
     if (!parsed.help) {
       if (parsed.command === COMMAND.STATUS) assertPreflightStatusEnvAllowed(env);
       else assertMutatingCommandEnvAllowed(parsed.command, env);

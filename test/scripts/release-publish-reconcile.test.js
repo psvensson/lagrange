@@ -53,6 +53,7 @@ import {
 import {TAG_INSPECTION_STATE} from '../../scripts/release/post-tag-identity.js';
 import {
   COMMAND,
+  createLiveArtifactStore,
   createLiveGitHubAdapter,
   createLiveNpmAdapter,
   createLiveReceiptStore,
@@ -61,6 +62,7 @@ import {
   runPrepareCommand,
   runPublishCommand,
 } from '../../scripts/release-preflight.js';
+import {POST_TAG_OUTCOME} from '../../scripts/release/channel-ordering.js';
 import {
   checkoutExecutionReport, writeTinyReleaseTailManifest,
 } from './execution-report-fixture.js';
@@ -988,7 +990,7 @@ describe('prepare / status / publish CLI contracts and pure state classifiers', 
     // runPrepareCommand wires artifactStore into prepareCandidateBundle
     fs.writeFileSync(
       path.join(fixture.root, 'package.json'),
-      JSON.stringify({name: PACKAGE_NAME, version: VERSION}),
+      JSON.stringify({name: PACKAGE_NAME, version: VERSION, repository: REPO_URL}),
     );
     const cliDest = path.join(fixture.root, 'cli-reused-stage');
     const cliLogs = [];
@@ -1374,5 +1376,93 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
     );
     assert.match(bundleSrc, /--provenance=false/u);
     assert.match(bundleSrc, /--sbom=false/u);
+  });
+
+  it('closes CP3-A adversarial cases: Phase 0 premature receipt, BEFORE_GITHUB_ASSET_UPLOAD drift, and unbound artifact store', async (t) => {
+    const fixture = await createPreparedFixture(t);
+    const seedEnv = createMemoryRegistries(fixture);
+    const completed = await reconcileReleasePublication({
+      ...seedEnv.baseArgs, adapters: seedEnv.adapters,
+    });
+    const validReceipt = completed.receipt;
+
+    // 1. Existing completion receipt present while npm/Docker are ABSENT and GH is draft ->
+    // Phase 0 rejects with RECEIPT_CONFLICT and ZERO external writes.
+    const prematureEnv = createMemoryRegistries(fixture);
+    prematureEnv.state.githubRelease = {
+      tag: TAG, isDraft: true, isPrerelease: false, url: `${REPO_URL}/releases/tag/${TAG}`,
+      commitSha: SHA, assets: [],
+    };
+    prematureEnv.state.remoteReceipt = structuredClone(validReceipt);
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...prematureEnv.baseArgs, adapters: prematureEnv.adapters,
+      }),
+      (err) => err instanceof ReconcileError && err.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+    );
+    assert.equal(prematureEnv.state.calls.npmPublish, 0);
+    assert.equal(prematureEnv.state.calls.dockerPushVersion, 0);
+    assert.equal(prematureEnv.state.calls.dockerPushLatest, 0);
+    assert.equal(prematureEnv.state.calls.ghCreateDraft, 0);
+    assert.equal(prematureEnv.state.calls.ghUploads.length, 0);
+    assert.equal(prematureEnv.state.calls.ghFinalize, 0);
+    assert.equal(prematureEnv.state.calls.receiptWrites, 0);
+    assert.equal(prematureEnv.state.calls.localReceiptWrites, 0);
+
+    // 2. Corrupting asset #1 at BEFORE_GITHUB_ASSET_UPLOAD before asset #2 stops immediately
+    // with GITHUB_RELEASE_ASSET_CONFLICT and ZERO additional uploads.
+    const driftEnv = createMemoryRegistries(fixture);
+    driftEnv.commitNpm();
+    driftEnv.commitDockerVersion();
+    driftEnv.commitDockerLatest();
+    let seenUploads = 0;
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...driftEnv.baseArgs,
+        adapters: {
+          ...driftEnv.adapters,
+          onBoundary(name) {
+            if (name === BOUNDARY.BEFORE_GITHUB_ASSET_UPLOAD) {
+              seenUploads += 1;
+              if (seenUploads === 2 && driftEnv.state.githubRelease?.assets?.[0]) {
+                driftEnv.state.githubRelease.assets[0].sha256 = `sha256:${'f'.repeat(64)}`;
+              }
+            }
+          },
+        },
+      }),
+      (err) => err instanceof ReconcileError &&
+        err.code === RECONCILE_OUTCOME.GITHUB_RELEASE_ASSET_CONFLICT,
+    );
+    assert.equal(driftEnv.state.calls.ghUploads.length, 1,
+      'must stop before uploading asset #2 when asset #1 drifted');
+    assert.equal(driftEnv.state.calls.ghFinalize, 0);
+
+    // 3. createLiveArtifactStore refuses missing repository or mismatched GH_REPO with 0 tool calls.
+    const toolCalls = [];
+    const tmpDest = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-art-bound-'));
+    t.after(() => fs.rmSync(tmpDest, {recursive: true, force: true}));
+    const recordTool = (bin, args) => {
+      toolCalls.push([bin, ...args]);
+      return '';
+    };
+    const unboundStore = createLiveArtifactStore({
+      env: {GH_REPO: 'evil/fork'},
+      runTool: recordTool,
+    });
+    assert.throws(
+      () => unboundStore.download({runId: '123', artifactName: 'art', destDir: tmpDest}),
+      (err) => err instanceof ReconcileError && err.code === POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
+    );
+    const mismatchStore = createLiveArtifactStore({
+      repository: REPO,
+      env: {GH_REPO: 'evil/fork'},
+      runTool: recordTool,
+    });
+    assert.throws(
+      () => mismatchStore.download({runId: '123', artifactName: 'art', destDir: tmpDest}),
+      (err) => err instanceof ReconcileError && err.code === POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
+    );
+    assert.equal(toolCalls.length, 0);
   });
 });

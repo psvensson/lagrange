@@ -46,37 +46,23 @@ import {
 } from './receipt-verification.js';
 
 const CFG = Object.freeze({
-  EMPTY: '',
-  DEFAULT_REPO: 'psvensson/lagrange',
-  DEFAULT_REMOTE: 'origin',
-  LATEST: 'latest',
-  TAG_PREFIX: 'v',
-  TGZ_SUFFIX: '.tgz',
-  OCI_VER: 'org.opencontainers.image.version',
-  UNKNOWN: 'unknown',
-  COMMA_SPACE: ', ',
-  VERSION_FIELD: 'version',
-  TAG_FIELD: 'tag',
+  EMPTY: '', DEFAULT_REPO: 'psvensson/lagrange', DEFAULT_REMOTE: 'origin',
+  LATEST: 'latest', TAG_PREFIX: 'v', TGZ_SUFFIX: '.tgz',
+  OCI_VER: 'org.opencontainers.image.version', UNKNOWN: 'unknown', COMMA_SPACE: ', ',
+  VERSION_FIELD: 'version', TAG_FIELD: 'tag',
 });
 
 const METHOD = Object.freeze({
-  LIST_RELEASE_TAGS: 'listReleaseTags',
-  INSPECT_RELEASE_TAG: 'inspectReleaseTag',
-  GET_LATEST_TAG: 'getLatestTag',
-  OBSERVE_PUBLISHED_CANDIDATE: 'observePublishedCandidate',
-  ASSERT_LATEST_MONOTONIC: 'assertLatestMonotonic',
-  UPDATE_DESCRIPTION: 'updateDescription',
-  READ_REMOTE_RECEIPT: 'readRemoteReceipt',
-  READ_LOCAL_RECEIPT: 'readLocalReceipt',
+  LIST_RELEASE_TAGS: 'listReleaseTags', INSPECT_RELEASE_TAG: 'inspectReleaseTag',
+  GET_LATEST_TAG: 'getLatestTag', OBSERVE_PUBLISHED_CANDIDATE: 'observePublishedCandidate',
+  ASSERT_LATEST_MONOTONIC: 'assertLatestMonotonic', UPDATE_DESCRIPTION: 'updateDescription',
+  READ_REMOTE_RECEIPT: 'readRemoteReceipt', READ_LOCAL_RECEIPT: 'readLocalReceipt',
   UPLOAD_REMOTE_RECEIPT: 'uploadRemoteReceipt',
 });
 
 const ADAPTER_NAME = Object.freeze({
-  RELEASE_TAGS: 'releaseTags',
-  NPM: 'npm',
-  DOCKER: 'docker',
-  GITHUB: 'github',
-  RECEIPT_STORE: 'receiptStore',
+  RELEASE_TAGS: 'releaseTags', NPM: 'npm', DOCKER: 'docker',
+  GITHUB: 'github', RECEIPT_STORE: 'receiptStore',
 });
 
 const MSG = Object.freeze({
@@ -469,6 +455,15 @@ async function uploadMissingAssets({
   for (const asset of missingAssets) {
     await onBoundary?.(BOUNDARY.BEFORE_GITHUB_ASSET_UPLOAD, {candidate, assetName: asset.name});
     await recheckUpstreamBeforeGitHub({candidate, npm, docker, recheckOrdering});
+    const preUpload = await inspectGitHubRelease(candidate, github);
+    if (preUpload.state === RECONCILE_STATE.CONFLICT) fail(preUpload.code, preUpload.detail);
+    if (!preUpload.release) {
+      fail(
+        RECONCILE_OUTCOME.GITHUB_RELEASE_FAILED,
+        `GitHub release ${candidate.tag} disappeared before asset upload`,
+      );
+    }
+    if (!(preUpload.missingAssets || []).some((entry) => entry.name === asset.name)) continue;
     const uploadError = await captureError(() => github.uploadAsset({
       tag: candidate.tag, assetName: asset.name, filePath: asset.filePath,
     }));

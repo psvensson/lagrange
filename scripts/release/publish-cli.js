@@ -546,7 +546,7 @@ function resolvePreflightSubcommand(argv) {
   );
 }
 
-function finalizePreflightOptions(command, parsed) {
+function finalizePreflightOptions(command, parsed, env = process.env) {
   if (command === COMMAND.STATUS) {
     return {
       json: Boolean(parsed.json),
@@ -566,15 +566,16 @@ function finalizePreflightOptions(command, parsed) {
       githubOutput: parsed.githubOutput || null,
     };
   }
-  return validatePublishCommandOptions(parsed);
+  return validatePublishCommandOptions(parsed, env);
 }
 
 /**
  * Parse and strictly validate CLI arguments for `scripts/release-preflight.js`.
  * @param {string[]} argv
+ * @param {Object} [env]
  * @return {{command: string, help: boolean, usage: string, options: Object}}
  */
-function parsePreflightCommand(argv) {
+function parsePreflightCommand(argv, env = process.env) {
   const {command, tokens} = resolvePreflightSubcommand(argv);
   const spec = PREFLIGHT_SPECS[command];
   const parsed = parseStrictFlags(tokens, spec, command);
@@ -585,7 +586,7 @@ function parsePreflightCommand(argv) {
     command,
     help: false,
     usage: spec.usage,
-    options: finalizePreflightOptions(command, parsed),
+    options: finalizePreflightOptions(command, parsed, env),
   };
 }
 
