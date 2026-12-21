@@ -42,6 +42,7 @@ import {
 import {
   emitMachinePlan,
   renderDecision,
+  runDecision,
 } from '../../scripts/checks/push-gate-change-proof.js';
 import {
   EXECUTION_ROUTE,
@@ -53,6 +54,12 @@ import {
   renderPushGatePlanSummary,
 } from '../../scripts/checks/push-gate-plan-summary.js';
 import {runCheckWorkflow} from '../../scripts/checks/run-check-workflow.js';
+import {
+  EXECUTION_SECTIONS_ENV,
+  SECTION_KIND,
+  appendExecutionSection,
+  describeCheckout,
+} from '../../scripts/test-execution-report.js';
 import {buildManifest as buildPrimaryManifest}
   from '../../scripts/checks/test-primary-classification.js';
 import {
@@ -1060,4 +1067,335 @@ test('real repository npm run check and check:daily refuse misspelled previews a
   assert.match(helpDaily.stdout, /npm run test:plan/u);
   if (hadScope) assert.equal(fs.readFileSync(scopePath, UTF8), priorScope);
   else assert.equal(fs.existsSync(scopePath), false);
+});
+
+test('Finding 4A: real npm wrappers and direct npm test refuse pre-separator stripped flags and accept post-separator forms on both sides of "--"', (t) => {
+  // 1. Pre-separator refusals on npm run check & npm run check:daily (inert phase sentinels).
+  const wf = createNpmWorkflowFixture(t);
+  const env = cleanFixtureEnv();
+  const wrapperPreSepCases = [
+    {route: 'check', args: ['--preview'], err: /npm_config_preview \(--preview\)/u},
+    {route: 'check', args: ['--dry-run'], err: /npm_config_dry_run \(--dry-run\)/u},
+    {route: 'check', args: ['--explain'], err: /npm_config_explain \(--explain\)/u},
+    {route: 'check', args: ['--plan'], err: /--plan/u},
+    {route: 'check', args: ['--plan-summary'], err: /npm_config_plan_summary \(--plan-summary\)/u},
+    {route: 'check', args: [`--base=${wf.baseSha}`], err: /npm_config_base \(--base\)/u},
+    {route: 'check', args: ['--base', wf.baseSha], err: /npm_config_base \(--base\)/u},
+    {route: 'check', args: [`--head=${wf.headSha}`], err: /npm_config_heading \(--head\)/u},
+    {route: 'check:daily', args: ['--preview'], err: /npm_config_preview \(--preview\)/u},
+    {route: 'check:daily', args: ['--plan-summary'], err: /npm_config_plan_summary \(--plan-summary\)/u},
+    {route: 'check:daily', args: ['--plan-json'], err: /npm_config_plan_json \(--plan-json\)/u},
+    {route: 'check:daily', args: [`--base=${wf.baseSha}`], err: /npm_config_base \(--base\)/u},
+  ];
+  for (const entry of wrapperPreSepCases) {
+    wf.resetSentinels();
+    const res = spawnSync(NPM, ['run', '-s', entry.route, ...entry.args], {
+      cwd: wf.dir, encoding: UTF8, env,
+    });
+    assert.equal(res.status, 1, `npm run ${entry.route} ${entry.args.join(' ')} must exit 1`);
+    assert.match(res.stderr, entry.err, res.stderr);
+    assert.match(res.stderr, /--/u);
+    assert.deepEqual(wf.readStatic(), []);
+    assert.deepEqual(wf.readWorkers(), []);
+    assert.equal(fs.readFileSync(wf.scopePath, UTF8), SEEDED_SCOPE_BYTES);
+  }
+
+  // 2. Direct npm test & npm run test:plan / test:plan:json against disposable repo with worker tripwire.
+  const fx = createDisposableGateRepo(t);
+  fs.rmSync(path.join(fx.dir, 'scripts'));
+  fs.cpSync(path.join(ROOT, 'scripts'), path.join(fx.dir, 'scripts'), {recursive: true});
+  const runnerTripwire = path.join(fx.dir, 'test-output', 'npm-runner-tripwire.ndjson');
+  fs.writeFileSync(
+    path.join(fx.dir, 'scripts/run-classified-test-files.js'),
+    'import fs from \'node:fs\';\nimport path from \'node:path\';\n' +
+    `const log = ${JSON.stringify(runnerTripwire)};\n` +
+    'const trip = (n) => { fs.mkdirSync(path.dirname(log), {recursive: true}); ' +
+    'fs.appendFileSync(log, `${n}\\n`, \'utf8\'); };\n' +
+    'export function estimateFileCosts(lanes) { return lanes.flatMap((l) => l.files.map((f) => ({file: f, jobs: 1, ms: 50}))); }\n' +
+    'export function laneJobsCap() { return 1; }\nexport function lastResultsRoots() { return []; }\n' +
+    'export function planClassifiedTestFiles(_r, files) { return [{resourceClass: \'ordinary\', files}]; }\n' +
+    'export function runClassifiedTestFiles() { trip(\'runClassifiedTestFiles\'); return 99; }\n' +
+    'export async function runPlacedClassifiedTestFiles() { trip(\'runPlacedClassifiedTestFiles\'); return 99; }\n',
+    UTF8,
+  );
+  fs.writeFileSync(path.join(fx.dir, 'package.json'), `${JSON.stringify({
+    name: 'lagrange-npm-boundary-fixture',
+    type: 'module',
+    engines: {node: '>=22.20.0 <23.0.0'},
+    scripts: {
+      'test': 'node scripts/select-change-tests.js',
+      'test:plan': 'node scripts/checks/push-gate-change-proof.js --plan-summary',
+      'test:plan:json': 'node scripts/checks/push-gate-change-proof.js --plan-json',
+    },
+  }, null, 2)}\n`, UTF8);
+  fx.git(['add', 'scripts', 'package.json']);
+  fx.git(['commit', '--quiet', '-m', 'install worker tripwire']);
+  const commitBase = fx.git(['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(fx.dir, 'src/cli/sample.js'), 'export const value = 42;\n', UTF8);
+  fx.git(['add', 'src/cli/sample.js']);
+  fx.git(['commit', '--quiet', '-m', 'modify sample']);
+  const commitHead = fx.git(['rev-parse', 'HEAD']);
+
+  const npmEnv = cleanFixtureEnv();
+  const readTripwire = () => (fs.existsSync(runnerTripwire) ?
+    fs.readFileSync(runnerTripwire, UTF8).trim().split('\n').filter(Boolean) : []);
+  for (const entry of [
+    {argv: ['test', '-s', '--explain'], err: /npm_config_explain \(--explain\)/u},
+    {argv: ['test', '-s', '--list'], err: /npm_config_list \(--list\)/u},
+    {argv: ['test', '-s', '--preview'], err: /npm_config_preview \(--preview\)/u},
+    {argv: ['test', '-s', '--dry-run'], err: /npm_config_dry_run \(--dry-run\)/u},
+    {argv: ['test', '-s', `--base=${commitBase}`], err: /npm_config_base \(--base\)/u},
+    {argv: ['test', '-s', `--head=${commitHead}`], err: /npm_config_heading \(--head\)/u},
+    {argv: ['run', '-s', 'test:plan', `--base=${commitBase}`], err: /npm_config_base \(--base\)/u},
+    {argv: ['run', '-s', 'test:plan:json', `--base=${commitBase}`], err: /npm_config_base \(--base\)/u},
+  ]) {
+    fs.rmSync(runnerTripwire, {force: true});
+    fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+    const res = spawnSync(NPM, entry.argv, {cwd: fx.dir, encoding: UTF8, env: npmEnv});
+    assert.equal(res.status, 1, `npm ${entry.argv.join(' ')} must exit 1`);
+    assert.match(res.stderr, entry.err, res.stderr);
+    assert.deepEqual(readTripwire(), [], `zero workers on npm ${entry.argv.join(' ')}`);
+    assert.equal(fs.readFileSync(fx.scopePath, UTF8), SEEDED_SCOPE_BYTES);
+  }
+
+  // 3. Post-separator accepted documented forms.
+  for (const [argv, expectPattern, forbidPattern] of [
+    [['test', '-s', '--', '--explain'], /^changed:/mu, /src\/cli\/sample\.js/u],
+    [['test', '-s', '--', '--list'], /test\/alpha\.test\.js/u, null],
+    [['test', '-s', '--', '--base', commitBase, '--explain'], /src\/cli\/sample\.js/u, null],
+    [['run', '-s', 'test:plan', '--', '--base', commitBase], new RegExp(`Base: ${commitBase} \\(source flag\\)`, 'u'), null],
+  ]) {
+    fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+    const res = spawnSync(NPM, argv, {cwd: fx.dir, encoding: UTF8, env: npmEnv});
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stdout, expectPattern, res.stdout);
+    if (forbidPattern) assert.doesNotMatch(res.stdout, forbidPattern);
+    assert.deepEqual(readTripwire(), []);
+    assert.equal(fs.readFileSync(fx.scopePath, UTF8), SEEDED_SCOPE_BYTES);
+  }
+});
+
+test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORPUS=1 stops before preparation/duplication/E2E/corpus, clears scope on execution, and keeps advisory estimates non-gating', (t) => {
+  // 1. Programmatic runDecision: deleted curated predecessor + LAGRANGE_PUSH_FULL_CORPUS=1.
+  const progEvents = [];
+  const progLines = [];
+  const deletedPred = {
+    base: 'b'.repeat(40),
+    retained: {required: [], outstanding: ['test/alpha.test.js (test/shards/safety-spine.json)']},
+    plan: () => ({tests: [{path: 'test/beta.test.js'}], runLiveE2e: true, refusals: []}),
+    planTestPaths: (p) => p.tests.map((e) => e.path),
+  };
+  const machineryPlan = {
+    kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+    changedPaths: ['test/shards/safety-spine.json', 'package.json'],
+    tests: [{path: 'test/beta.test.js', reasons: ['safety-spine']}], runLiveE2e: true,
+  };
+  const refusedStatus = runDecision(
+    machineryPlan,
+    {mode: PROOF_MODE.FULL_CORPUS, reasons: [`operator: ${PUSH_FULL_CORPUS_ENV} is set`]},
+    {
+      head: () => 'a'.repeat(40),
+      predecessor: deletedPred,
+      clearScope: () => progEvents.push('clearScope'),
+      prepare: () => assert.fail('must not prepare on predecessor refusal'),
+      runDuplication: () => assert.fail('must not run duplication on predecessor refusal'),
+      runFull: () => assert.fail('must not run full corpus on predecessor refusal'),
+      runCone: () => assert.fail('must not run cone on predecessor refusal'),
+      runLiveE2e: () => assert.fail('must not run live E2E on predecessor refusal'),
+      writeScope: () => assert.fail('must not write scope on predecessor refusal'),
+      record: () => assert.fail('must not record receipt on predecessor refusal'),
+      write: (line) => progLines.push(line),
+    },
+  );
+  assert.equal(refusedStatus, 1);
+  assert.deepEqual(progEvents, ['clearScope']);
+  assert.match(progLines.join(''), /\[push-gate-change-proof\] required at the base and deleted by the candidate.*test\/alpha\.test\.js/u);
+
+  // 2. Real CLI Codex counterexample: disposable repo with tripwires for duplication, preparation,
+  //    classification/runner, live E2E, and corpus + deleted curated predecessor + LAGRANGE_PUSH_FULL_CORPUS=1.
+  const fx = createDisposableGateRepo(t);
+  fs.rmSync(path.join(fx.dir, 'scripts'));
+  fs.cpSync(path.join(ROOT, 'scripts'), path.join(fx.dir, 'scripts'), {recursive: true});
+  const tripwireFile = path.join(fx.dir, 'test-output', 'codex-4b-tripwires.ndjson');
+  const tripSnippet =
+    'import fs from \'node:fs\';\nimport path from \'node:path\';\n' +
+    `const TRIP_FILE = ${JSON.stringify(tripwireFile)};\n` +
+    'function recordTrip(k) { fs.mkdirSync(path.dirname(TRIP_FILE), {recursive: true}); ' +
+    'fs.appendFileSync(TRIP_FILE, `${k}\\n`, \'utf8\'); }\n';
+  fs.writeFileSync(path.join(fx.dir, 'scripts/check-duplication.js'),
+    `${tripSnippet}recordTrip('duplication');\nprocess.exit(41);\n`, UTF8);
+  fs.writeFileSync(path.join(fx.dir, 'scripts/checks/test-resource-classification-prerequisites.js'),
+    `${tripSnippet}` +
+    'export function prepareSelectedObligations() { recordTrip(\'prepare\'); return {refusals: []}; }\n' +
+    'export function refusalsHere() { return []; }\nexport function reportRefusals() { return 1; }\n' +
+    'export function isMachineWideRefusal() { return false; }\n', UTF8);
+  fs.writeFileSync(path.join(fx.dir, 'examples/service-data-affinity/run-movielens-3node-e2e.js'),
+    `${tripSnippet}recordTrip('live-e2e');\nprocess.exit(44);\n`, UTF8);
+  fs.writeFileSync(path.join(fx.dir, 'scripts/run-classified-test-files.js'),
+    `${tripSnippet}` +
+    'export function estimateFileCosts(lanes) { return lanes.flatMap((l) => l.files.map((f) => ({file: f, jobs: 1, ms: 50}))); }\n' +
+    'export function laneJobsCap() { return 1; }\nexport function lastResultsRoots() { return []; }\n' +
+    'export function planClassifiedTestFiles(_r, files) { ' +
+    'if (process.env.FIXTURE_FAIL_LANE_ESTIMATE === \'1\') throw new Error(\'advisory-timing-boom\'); ' +
+    'recordTrip(\'plan-lanes\'); return [{resourceClass: \'ordinary\', files}]; }\n' +
+    'export function runClassifiedTestFiles() { recordTrip(\'run-classified\'); return 42; }\n' +
+    'export async function runPlacedClassifiedTestFiles() { recordTrip(\'run-placed\'); return 42; }\n' +
+    'if (process.argv[1] && process.argv[1].endsWith(\'run-classified-test-files.js\')) { ' +
+    'recordTrip(\'run-classified-cli\'); process.exit(42); }\n', UTF8);
+  fs.writeFileSync(path.join(fx.dir, 'package.json'), `${JSON.stringify({
+    name: 'lagrange-codex-4b-fixture',
+    type: 'module',
+    engines: {node: '>=22.20.0 <23.0.0'},
+    scripts: {
+      'test': 'node scripts/select-change-tests.js',
+      'test:all': 'node scripts/run-classified-test-files.js --primary unit',
+      'test:plan': 'node scripts/checks/push-gate-change-proof.js --plan-summary',
+      'test:plan:json': 'node scripts/checks/push-gate-change-proof.js --plan-json',
+    },
+  }, null, 2)}\n`, UTF8);
+  fx.git(['add', '-A']);
+  fx.git(['commit', '--quiet', '-m', 'base with 4B tripwires']);
+  const tripBase = fx.git(['rev-parse', 'HEAD']);
+
+  // 2a. Additive LAGRANGE_PUSH_FULL_CORPUS=1 happy path (no refusal) + advisory lane estimation non-gating.
+  fs.writeFileSync(path.join(fx.dir, 'src/cli/sample.js'), 'export const value = 99;\n', UTF8);
+  fx.git(['add', 'src/cli/sample.js']);
+  fx.git(['commit', '--quiet', '-m', 'ordinary source change']);
+  const ordinaryHead = fx.git(['rev-parse', 'HEAD']);
+  const ordinaryCheckout = describeCheckout(fx.dir);
+  const happyEvents = [];
+  const happyScopes = [];
+  const happyPlan = {
+    kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+    changedPaths: ['src/cli/sample.js'],
+    tests: [{path: 'test/alpha.test.js', reasons: ['direct']}], runLiveE2e: true,
+  };
+  const happyStatus = runDecision(
+    happyPlan,
+    {mode: PROOF_MODE.FULL_CORPUS, reasons: [`operator: ${PUSH_FULL_CORPUS_ENV} is set`]},
+    {
+      head: () => ordinaryHead, checkoutRoot: fx.dir, reportRoot: fx.dir,
+      waitForLoad: () => ({outcome: 'ok'}),
+      prepare: () => (happyEvents.push('prepare'), {refusals: []}),
+      runDuplication: () => (happyEvents.push('duplication'), 0),
+      runFull: ({env: runEnv}) => {
+        happyEvents.push('full');
+        const files = ['test/alpha.test.js', 'test/beta.test.js', 'test/gamma.test.js'];
+        const results = files.map((file) => ({
+          file, ok: true, assertions: 1,
+          attempts: [{attempt: 1, ok: true, assertions: 1, reasons: []}],
+        }));
+        appendExecutionSection(runEnv[EXECUTION_SECTIONS_ENV], {
+          kind: SECTION_KIND.START, runId: 'full-1',
+          checkout: ordinaryCheckout, argv: files, planned: files,
+        });
+        appendExecutionSection(runEnv[EXECUTION_SECTIONS_ENV], {
+          kind: SECTION_KIND.END, runId: 'full-1', exitStatus: 0, results,
+        });
+        return 0;
+      },
+      runLiveE2e: () => (happyEvents.push('live-e2e'), 0),
+      writeScope: (scope) => happyScopes.push(scope),
+      record: () => {},
+    },
+  );
+  assert.equal(happyStatus, 0);
+  assert.deepEqual(happyEvents, ['prepare', 'duplication', 'full', 'live-e2e']);
+  assert.equal(happyScopes.length, 1);
+  assert.equal(happyScopes[0].fullCorpus, true);
+
+  const rangeFlag = {base: tripBase, source: RANGE_SOURCE.FLAG};
+  const coneDecision = {mode: PROOF_MODE.CHANGE_PROOF, reasons: []};
+  const advisoryThrowing = buildEffectivePushProofPlan({
+    root: fx.dir, range: rangeFlag, plan: happyPlan, decision: coneDecision,
+    estimateLanes: () => {
+      throw new Error('advisory-timing-boom');
+    },
+  });
+  const advisoryNormal = buildEffectivePushProofPlan({
+    root: fx.dir, range: rangeFlag, plan: happyPlan, decision: coneDecision,
+    estimateLanes: (_r, files) => ({
+      lanes: [{lane: 'ordinary', jobs: 1, fileCount: files.length, estimatedMs: 50, unknownCount: 0}],
+      totalEstimatedMs: 50, unknownCount: 0,
+    }),
+  });
+  assert.equal(advisoryThrowing.ok, true);
+  assert.equal(advisoryThrowing.exitCode, 0);
+  assert.equal(advisoryThrowing.route, EXECUTION_ROUTE.CONE);
+  assert.equal(advisoryThrowing.refusalCode, null);
+  assert.deepEqual(advisoryThrowing.refusals, []);
+  assert.equal(advisoryThrowing.laneEstimates.advisory, true);
+  assert.match(advisoryThrowing.laneEstimates.unavailableReason, /advisory-timing-boom/u);
+  assert.equal(advisoryThrowing.advisoryWarnings.length, 1);
+  assert.equal(advisoryThrowing.planDigest, advisoryNormal.planDigest);
+  const advisorySummary = renderPushGatePlanSummary(
+    advisoryThrowing, {baseCommit: tripBase, exactCheckout: true, checkoutRoot: fx.dir},
+  );
+  assert.match(advisorySummary, /Test lane estimate \(advisory\): unavailable/u);
+  const advisoryExplain = renderPushGateExplain(
+    renderDecision(rangeFlag, happyPlan, coneDecision), advisoryThrowing, {},
+  );
+  assert.match(advisoryExplain, /advisory warning: lane-estimation-unavailable: advisory-timing-boom/u);
+
+  // Real CLI execution with throwing lane estimation still dispatches cone (NOT falsely refused!).
+  fs.rmSync(tripwireFile, {force: true});
+  const advisoryCli = spawnSync(
+    process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', tripBase],
+    {cwd: fx.dir, encoding: UTF8, env: cleanFixtureEnv({FIXTURE_FAIL_LANE_ESTIMATE: '1'})},
+  );
+  assert.equal(advisoryCli.status, 42, `stdout:\n${advisoryCli.stdout}\nstderr:\n${advisoryCli.stderr}`);
+  assert.match(advisoryCli.stdout, /planned-route: cone/u);
+  const advisoryTrips = fs.readFileSync(tripwireFile, UTF8).trim().split('\n').filter(Boolean);
+  assert.ok(advisoryTrips.includes('run-classified-cli'),
+    `advisory lane failure must not block cone execution; trips: ${JSON.stringify(advisoryTrips)}`);
+
+  // 2b. Delete a curated safety-spine test and test real CLI with LAGRANGE_PUSH_FULL_CORPUS=1.
+  fs.writeFileSync(path.join(fx.dir, 'test/shards/safety-spine.json'),
+    `${JSON.stringify({tests: ['test/beta.test.js']})}\n`, UTF8);
+  fs.rmSync(path.join(fx.dir, 'test/alpha.test.js'));
+  fs.writeFileSync(path.join(fx.dir, 'test/shards/primary-classes.json'),
+    `${JSON.stringify(buildPrimaryManifest(fx.dir), null, 2)}\n`, UTF8);
+  const updatedResource = buildResourceManifest(fx.dir);
+  updatedResource.classes['test/beta.test.js'] = 'cpu-heavy';
+  updatedResource.classes['test/gamma.test.js'] = 'exclusive';
+  updatedResource.counts = {'ordinary': 0, 'cpu-heavy': 1, 'external-toolchain': 0, 'exclusive': 1};
+  updatedResource.digest = resourceManifestDigest(updatedResource.classes);
+  fs.writeFileSync(path.join(fx.dir, 'test/shards/resource-classes.json'),
+    `${JSON.stringify(updatedResource, null, 2)}\n`, UTF8);
+  fx.git(['add', '-A']);
+  fx.git(['commit', '--quiet', '-m', 'delete curated spine test']);
+
+  const readTrips = () => (fs.existsSync(tripwireFile) ?
+    fs.readFileSync(tripwireFile, UTF8).trim().split('\n').filter(Boolean) : []);
+  const fullEnv = cleanFixtureEnv({[PUSH_FULL_CORPUS_ENV]: '1'});
+
+  // Read-only --explain, --plan-summary, --plan-json with LAGRANGE_PUSH_FULL_CORPUS=1 leave proof-scope.json untouched.
+  for (const modeFlag of ['--explain', '--plan-summary', '--plan-json']) {
+    fs.rmSync(tripwireFile, {force: true});
+    fs.mkdirSync(path.dirname(fx.scopePath), {recursive: true});
+    fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+    const preview = spawnSync(
+      process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', tripBase, modeFlag],
+      {cwd: fx.dir, encoding: UTF8, env: fullEnv},
+    );
+    assert.equal(preview.status, 1, `${modeFlag} must exit 1 on predecessor refusal`);
+    assert.deepEqual(readTrips(), [], `${modeFlag} must trigger zero tripwires`);
+    assert.equal(fs.readFileSync(fx.scopePath, UTF8), SEEDED_SCOPE_BYTES);
+  }
+
+  // Real execution with LAGRANGE_PUSH_FULL_CORPUS=1 stops early with exit 1, 0 tripwires, and clears stale proof-scope.json!
+  fs.rmSync(tripwireFile, {force: true});
+  fs.mkdirSync(path.dirname(fx.scopePath), {recursive: true});
+  fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+  const execRefused = spawnSync(
+    process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', tripBase],
+    {cwd: fx.dir, encoding: UTF8, env: fullEnv},
+  );
+  assert.equal(execRefused.status, 1, `stdout:\n${execRefused.stdout}\nstderr:\n${execRefused.stderr}`);
+  assert.match(execRefused.stdout, /required at the base and deleted by the candidate.*test\/alpha\.test\.js/u);
+  assert.deepEqual(readTrips(), [],
+    'execution refusal on deleted predecessor with LAGRANGE_PUSH_FULL_CORPUS=1 must trigger ZERO prepare/duplication/classification/E2E/corpus calls');
+  assert.equal(fs.existsSync(fx.scopePath), false, 'failed execution MUST clear stale proof-scope.json');
+  const predDir = path.join(fx.dir, 'test-output', 'predecessor-proof');
+  assert.deepEqual(fs.existsSync(predDir) ? fs.readdirSync(predDir) : [], []);
 });

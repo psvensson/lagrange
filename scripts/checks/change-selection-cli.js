@@ -13,12 +13,14 @@ import {
   RESOURCE_CLASS_ORDINARY,
 } from './test-resource-classification-constants.js';
 
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const objectHasOwn = Object.hasOwn;
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
+const stringToLowerCase = Function.call.bind(String.prototype.toLowerCase);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
 const NEWLINE = '\n';
@@ -57,6 +59,48 @@ const CHECK_WORKFLOW_USAGE =
 const CHECK_WORKFLOW_MODE = Object.freeze({
   DEVELOPER: 'developer',
   DAILY: 'daily',
+});
+
+const CLI_ENTRYPOINT = Object.freeze({
+  SELECT_CHANGE_TESTS: 'select-change-tests',
+  PUSH_GATE_CHANGE_PROOF: 'push-gate-change-proof',
+  CHECK_DEVELOPER: CHECK_WORKFLOW_MODE.DEVELOPER,
+  CHECK_DAILY: CHECK_WORKFLOW_MODE.DAILY,
+});
+
+const TRUTHY_ENV_FLAGS = Object.freeze(['true', '1', 'yes', 'on']);
+const FALSY_ENV_FLAGS = Object.freeze(['false', '0', 'no', 'off']);
+const NPM_DEFAULT_HEADING = 'npm';
+const NPM_CONFIG_PARSEABLE_ENV = 'npm_config_parseable';
+const NPM_CONFIG_LONG_ENV = 'npm_config_long';
+const NPM_CONFIG_ALL_ENV = 'npm_config_all';
+const NPM_CONFIG_HEADING_ENV = 'npm_config_heading';
+const UNKNOWN_ENTRYPOINT_LABEL = 'unknown CLI entrypoint ';
+
+const NPM_STRIPPED_BOOLEAN_SIGNALS = Object.freeze([
+  Object.freeze({envKey: 'npm_config_dry_run', flag: '--dry-run'}),
+  Object.freeze({envKey: 'npm_config_preview', flag: '--preview'}),
+  Object.freeze({envKey: 'npm_config_explain', flag: EXPLAIN_FLAG}),
+  Object.freeze({envKey: 'npm_config_list', flag: LIST_FLAG}),
+  Object.freeze({envKey: 'npm_config_plan_summary', flag: PLAN_SUMMARY_FLAG}),
+  Object.freeze({envKey: 'npm_config_plan_json', flag: PLAN_JSON_FLAG}),
+  Object.freeze({envKey: 'npm_config_help', flag: HELP_LONG_FLAG}),
+]);
+
+const NPM_STRIPPED_VALUE_SIGNALS = Object.freeze([
+  Object.freeze({envKey: 'npm_config_plan', flag: '--plan'}),
+  Object.freeze({envKey: 'npm_config_base', flag: BASE_FLAG}),
+  Object.freeze({envKey: 'npm_config_head', flag: HEAD_FLAG}),
+]);
+
+const NPM_STRIPPED_PLAN_COMBO_SIGNAL = Object.freeze({
+  envKey: 'npm_config_parseable+npm_config_long+npm_config_all',
+  flag: '--plan',
+});
+
+const NPM_STRIPPED_HEADING_SIGNAL = Object.freeze({
+  envKey: NPM_CONFIG_HEADING_ENV,
+  flag: HEAD_FLAG,
 });
 
 const SELECT_CHANGE_TESTS_SPEC = Object.freeze({
@@ -230,6 +274,40 @@ const CHECK_WORKFLOW_SPECS = Object.freeze({
   [CHECK_WORKFLOW_MODE.DAILY]: CHECK_DAILY_WORKFLOW_SPEC,
 });
 
+const NPM_CONFIG_ENTRYPOINT_GUIDANCE = Object.freeze({
+  [CLI_ENTRYPOINT.CHECK_DEVELOPER]: Object.freeze({
+    command: 'npm run check',
+    previewHint:
+      'Pass flags after "--" so npm forwards them (for example: npm run check -- --base <sha>). ' +
+      'For read-only previews (no tests), run: npm test -- --explain, npm test -- --list, ' +
+      'or npm run test:plan.',
+    usage: CHECK_DEVELOPER_WORKFLOW_SPEC.usage,
+  }),
+  [CLI_ENTRYPOINT.CHECK_DAILY]: Object.freeze({
+    command: 'npm run check:daily',
+    previewHint:
+      'Pass flags after "--" so npm forwards them (for example: npm run check:daily -- --base <sha>). ' +
+      'For read-only daily gate previews (no tests), run: npm run test:plan or npm run test:plan:json.',
+    usage: CHECK_DAILY_WORKFLOW_SPEC.usage,
+  }),
+  [CLI_ENTRYPOINT.SELECT_CHANGE_TESTS]: Object.freeze({
+    command: 'npm test',
+    previewHint:
+      'Pass flags after "--" so npm forwards them (for example: npm test -- --explain, ' +
+      'npm test -- --list, or npm test -- --base <sha> --explain). ' +
+      'For the effective daily gate preview (no tests), run: npm run test:plan.',
+    usage: SELECT_CHANGE_TESTS_SPEC.usage,
+  }),
+  [CLI_ENTRYPOINT.PUSH_GATE_CHANGE_PROOF]: Object.freeze({
+    command: 'npm run test:plan / push-gate-change-proof.js',
+    previewHint:
+      'Pass flags after "--" so npm forwards them (for example: npm run test:plan -- --base <sha>, ' +
+      'npm run test:plan:json -- --base <sha>, or ' +
+      'node scripts/checks/push-gate-change-proof.js --base <sha> --explain).',
+    usage: PUSH_GATE_CHANGE_PROOF_SPEC.usage,
+  }),
+});
+
 const SELECT_CHANGE_TESTS_HELP_LINES = Object.freeze([
   SELECT_CHANGE_TESTS_SPEC.usage,
   '',
@@ -243,6 +321,10 @@ const SELECT_CHANGE_TESTS_HELP_LINES = Object.freeze([
   '  --explain      Print the selection breakdown without running tests (mutually exclusive with --list)',
   '  --list         Print selected test file paths without running tests (mutually exclusive with --explain)',
   '  -h, --help     Show this help and exit 0 without running git or tests',
+  '',
+  'Note: when invoking via `npm test`, put `--` before options (e.g. `npm test -- --explain`,',
+  '`npm test -- --base <sha> --explain`); npm consumes options before `--` and silently drops',
+  'unknown options that child scripts cannot see.',
   '',
   'Related commands:',
   '  npm run test:file -- <file...>   Run specific test files through the classified runner',
@@ -262,6 +344,10 @@ const PUSH_GATE_CHANGE_PROOF_HELP_LINES = Object.freeze([
   '  --plan-json     Print machine-readable effective gate plan as JSON without running tests (npm run test:plan:json)',
   '  --explain       Print the effective push-gate decision, route, lanes, and refusals without running tests (exits 1 if refused)',
   '  -h, --help      Show this help and exit 0 without running git or tests',
+  '',
+  'Note: when invoking via `npm run test:plan` or `npm run test:plan:json`, put `--` before',
+  'options (e.g. `npm run test:plan -- --base <sha>`); npm consumes options before `--` and',
+  'silently drops unknown options that child scripts cannot see.',
   '',
   'Environment:',
   '  LAGRANGE_CHECK_BASE=<sha>      Default base revision when --base is omitted',
@@ -294,6 +380,9 @@ const CHECK_DEVELOPER_WORKFLOW_HELP_LINES = Object.freeze([
   '  --base <sha>  Shared base revision for both fast static checks and developer tests',
   '  -h, --help    Show this help and exit 0 without running git, static checks, or tests',
   '',
+  'Note: put `--` before options when invoking via npm (e.g. `npm run check -- --base <sha>`);',
+  'npm consumes options before `--` and silently drops unknown options that child scripts cannot see.',
+  '',
   'Read-only previews (no tests):',
   '  npm test -- --explain   Explain developer selection for the current change',
   '  npm test -- --list      List developer-selected test file paths',
@@ -311,6 +400,9 @@ const CHECK_DAILY_WORKFLOW_HELP_LINES = Object.freeze([
   'Options:',
   '  --base <sha>  Shared base revision for both fast static checks and the daily gate',
   '  -h, --help    Show this help and exit 0 without running git, static checks, or tests',
+  '',
+  'Note: put `--` before options when invoking via npm (e.g. `npm run check:daily -- --base <sha>`);',
+  'npm consumes options before `--` and silently drops unknown options that child scripts cannot see.',
   '',
   'Read-only previews (no tests):',
   '  npm run test:plan                                        Preview the effective daily push gate',
@@ -457,6 +549,62 @@ function parseStrictCliArgs(argv, spec) {
   const conflict = checkMutuallyExclusive(state.seen, spec);
   if (conflict) return conflict;
   return {ok: true, ...state.values};
+}
+
+function ownEnvValue(env, key) {
+  if (!env || typeof env !== 'object' || !objectHasOwn(env, key)) return undefined;
+  return env[key];
+}
+
+function isNonEmptyEnvString(value) {
+  return typeof value === 'string' && stringTrim(value).length > 0;
+}
+
+function isTruthyEnvFlag(value) {
+  return typeof value === 'string' &&
+    arrayIncludes(TRUTHY_ENV_FLAGS, stringToLowerCase(stringTrim(value)));
+}
+
+function isActiveNpmFlag(value) {
+  if (!isNonEmptyEnvString(value)) return false;
+  return !arrayIncludes(FALSY_ENV_FLAGS, stringToLowerCase(stringTrim(value)));
+}
+
+function findStrippedNpmConfigSignal(env) {
+  for (let index = 0; index < NPM_STRIPPED_BOOLEAN_SIGNALS.length; index += 1) {
+    const entry = NPM_STRIPPED_BOOLEAN_SIGNALS[index];
+    if (isActiveNpmFlag(ownEnvValue(env, entry.envKey))) return entry;
+  }
+  for (let index = 0; index < NPM_STRIPPED_VALUE_SIGNALS.length; index += 1) {
+    const entry = NPM_STRIPPED_VALUE_SIGNALS[index];
+    if (isNonEmptyEnvString(ownEnvValue(env, entry.envKey))) return entry;
+  }
+  if (isTruthyEnvFlag(ownEnvValue(env, NPM_CONFIG_PARSEABLE_ENV)) &&
+      isTruthyEnvFlag(ownEnvValue(env, NPM_CONFIG_LONG_ENV)) &&
+      isTruthyEnvFlag(ownEnvValue(env, NPM_CONFIG_ALL_ENV))) {
+    return NPM_STRIPPED_PLAN_COMBO_SIGNAL;
+  }
+  const heading = ownEnvValue(env, NPM_CONFIG_HEADING_ENV);
+  if (isNonEmptyEnvString(heading) && stringTrim(heading) !== NPM_DEFAULT_HEADING) {
+    return NPM_STRIPPED_HEADING_SIGNAL;
+  }
+  return null;
+}
+
+export function validateNpmConfigEnv(entrypoint, env = {}) {
+  if (typeof entrypoint !== 'string' ||
+      !objectHasOwn(NPM_CONFIG_ENTRYPOINT_GUIDANCE, entrypoint)) {
+    return fail([`${ERROR_PREFIX}${UNKNOWN_ENTRYPOINT_LABEL}${JSON.stringify(entrypoint ?? null)}`]);
+  }
+  const stripped = findStrippedNpmConfigSignal(env);
+  if (stripped === null) return {ok: true};
+  const guidance = NPM_CONFIG_ENTRYPOINT_GUIDANCE[entrypoint];
+  return fail([
+    `${ERROR_PREFIX}${stripped.envKey} (${stripped.flag}) is refused: ` +
+      `npm consumed ${stripped.flag} before "--" instead of forwarding it to ${guidance.command}`,
+    `${HINT_PREFIX}${guidance.previewHint}`,
+    guidance.usage,
+  ]);
 }
 
 export function parseSelectChangeTestsArgs(argv = []) {

@@ -76,9 +76,9 @@ const PLACEMENT_REASON_IDENTICAL = 'execution-closure-identical';
 const PLACEMENT_REASON_DIRTY = 'checkout-not-clean';
 const RELEASE_RECEIPT_REQUIRED_MSG = 'Release proof receipt is required for this change';
 const CODE_PREDECESSOR_REFUSED = 'PREDECESSOR_REFUSED';
-const CODE_LANE_ESTIMATION_REFUSED = 'LANE_ESTIMATION_REFUSED';
 const CODE_MANIFEST_UNREADABLE = 'MANIFEST_UNREADABLE';
 const UNKNOWN_ESTIMATION_FAILURE = 'unknown estimation failure';
+const NO_ESTIMATION_ERROR = null;
 const NO_PLACEMENT_REASON = null;
 const NO_BLOCKER = null;
 
@@ -321,26 +321,33 @@ function resolveReleaseProofRefusals({plan, headSha, releaseProofCheck}) {
 }
 
 function computeLaneEstimates({root, effectiveTests, env, estimateLanes}) {
-  const empty = {lanes: [], totalEstimatedMs: 0, unknownCount: 0};
-  if (effectiveTests.length === 0) return {laneEstimates: empty, refusal: null};
+  const empty = {
+    advisory: true,
+    unavailableReason: NO_ESTIMATION_ERROR,
+    lanes: [],
+    totalEstimatedMs: 0,
+    unknownCount: 0,
+  };
+  if (effectiveTests.length === 0) return {laneEstimates: empty, warning: NO_ESTIMATION_ERROR};
   try {
     const estimated = estimateLanes(root, effectiveTests, env);
     if (estimated?.ok === false) {
-      return {
-        laneEstimates: empty,
-        refusal: `lane-estimation-refused: ${estimated.reason ?? UNKNOWN_ESTIMATION_FAILURE}`,
-      };
+      const reason = `lane-estimation-unavailable: ${estimated.reason ?? UNKNOWN_ESTIMATION_FAILURE}`;
+      return {laneEstimates: {...empty, unavailableReason: reason}, warning: reason};
     }
     return {
       laneEstimates: {
+        advisory: true,
+        unavailableReason: NO_ESTIMATION_ERROR,
         lanes: estimated.lanes,
         totalEstimatedMs: estimated.totalEstimatedMs,
         unknownCount: estimated.unknownCount ?? 0,
       },
-      refusal: null,
+      warning: NO_ESTIMATION_ERROR,
     };
   } catch (error) {
-    return {laneEstimates: empty, refusal: `lane-estimation-refused: ${error.message}`};
+    const reason = `lane-estimation-unavailable: ${error.message}`;
+    return {laneEstimates: {...empty, unavailableReason: reason}, warning: reason};
   }
 }
 
@@ -426,13 +433,10 @@ export function buildEffectivePushProofPlan({
       ...corpusTests,
     ])]);
 
-  const {laneEstimates, refusal: laneRefusal} = computeLaneEstimates({
+  const {laneEstimates, warning: laneWarning} = computeLaneEstimates({
     root, effectiveTests, env, estimateLanes,
   });
-  if (laneRefusal !== null) {
-    refusals.push(laneRefusal);
-    refusalCode = refusalCode ?? CODE_LANE_ESTIMATION_REFUSED;
-  }
+  const advisoryWarnings = laneWarning === NO_ESTIMATION_ERROR ? [] : [laneWarning];
 
   const ok = decision?.mode !== PROOF_MODE.REFUSED &&
     (plan?.kind !== SELECTION_REFUSED || releaseSatisfied) &&
@@ -499,6 +503,7 @@ export function buildEffectivePushProofPlan({
       manifestCommandIds: manifestInfo.commandIds,
     },
     laneEstimates,
+    advisoryWarnings,
   };
   return {...corePayload, planDigest: buildPlanDigest(corePayload)};
 }

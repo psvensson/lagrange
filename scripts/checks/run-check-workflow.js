@@ -17,6 +17,7 @@ import {isDirectExecution} from '../entrypoint-identity.js';
 import {
   formatCheckWorkflowHelp,
   parseCheckWorkflowArgs,
+  validateNpmConfigEnv,
 } from './change-selection-cli.js';
 import {CHECK_BASE_ENV} from './change-selection-constants.js';
 import {
@@ -41,27 +42,12 @@ const REST_ARG_INDEX = 1;
 
 const WORKFLOW_DEVELOPER_MODE = 'developer';
 const WORKFLOW_DAILY_MODE = 'daily';
-const NPM_CONFIG_DRY_RUN_ENV = 'npm_config_dry_run';
-const TRUTHY_ENV_FLAGS = Object.freeze(['true', '1', 'yes', 'on']);
-const arrayIncludes = Function.call.bind(Array.prototype.includes);
-const stringToLowerCase = Function.call.bind(String.prototype.toLowerCase);
-const stringTrim = Function.call.bind(String.prototype.trim);
-
-const DRY_RUN_ENV_HINT = Object.freeze({
-  [WORKFLOW_DEVELOPER_MODE]: 'npm test -- --explain (or npm run test:plan for daily gate preview)',
-  [WORKFLOW_DAILY_MODE]: 'npm run test:plan (or npm run test:plan:json)',
-});
 
 const DEFAULT_PHASE_SCRIPTS = Object.freeze({
   fastStatic: 'scripts/check-fast-static.js',
   [WORKFLOW_DEVELOPER_MODE]: 'scripts/select-change-tests.js',
   [WORKFLOW_DAILY_MODE]: 'scripts/checks/push-gate-change-proof.js',
 });
-
-function isTruthyEnvFlag(value) {
-  return typeof value === 'string' &&
-    arrayIncludes(TRUTHY_ENV_FLAGS, stringToLowerCase(stringTrim(value)));
-}
 
 function defaultResolveBase({explicitBase, env, workflowRoot}) {
   try {
@@ -126,6 +112,13 @@ export function runCheckWorkflow(argv = [], options = {}) {
 
   const mode = argv[FIRST_ARG_INDEX];
   const rest = arraySlice(argv, REST_ARG_INDEX);
+  if (mode === WORKFLOW_DEVELOPER_MODE || mode === WORKFLOW_DAILY_MODE) {
+    const envCheck = validateNpmConfigEnv(mode, env);
+    if (!envCheck.ok) {
+      writeErr(`${envCheck.error}${NEWLINE}`);
+      return EXIT_FAILURE;
+    }
+  }
   const invocation = parseCheckWorkflowArgs(mode, rest);
   if (!invocation.ok) {
     writeErr(`${invocation.error}${NEWLINE}`);
@@ -134,14 +127,6 @@ export function runCheckWorkflow(argv = [], options = {}) {
   if (invocation.help) {
     writeOut(formatCheckWorkflowHelp(invocation.mode));
     return EXIT_SUCCESS;
-  }
-  if (isTruthyEnvFlag(env?.[NPM_CONFIG_DRY_RUN_ENV])) {
-    const hint = DRY_RUN_ENV_HINT[invocation.mode] ?? DRY_RUN_ENV_HINT[WORKFLOW_DAILY_MODE];
-    writeErr(
-      `${ERROR_PREFIX}npm_config_dry_run (--dry-run) is refused on two-phase execution ` +
-      `wrapper; for read-only previews use: ${hint}${NEWLINE}`,
-    );
-    return EXIT_FAILURE;
   }
 
   const resolved = resolveBase({

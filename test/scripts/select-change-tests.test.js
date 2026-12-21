@@ -34,6 +34,7 @@ import {
   parseCheckWorkflowArgs,
   parsePushGateChangeProofArgs,
   parseSelectChangeTestsArgs,
+  validateNpmConfigEnv,
 } from '../../scripts/checks/change-selection-cli.js';
 import {
   SELECTION_PRECISE,
@@ -593,4 +594,72 @@ test('change-selection CLI parsers strictly validate preview, range, duplicate, 
   }
   assert.match(formatCheckWorkflowHelp('developer'), /npm run check/u);
   assert.match(formatCheckWorkflowHelp('daily'), /npm run check:daily/u);
+  for (const helpText of [
+    formatSelectChangeTestsHelp(),
+    formatPushGateChangeProofHelp(),
+    formatCheckWorkflowHelp('developer'),
+    formatCheckWorkflowHelp('daily'),
+  ]) {
+    assert.match(helpText, /npm consumes options before `--`/u);
+    assert.match(helpText, /silently drops/u);
+  }
+});
+
+test('validateNpmConfigEnv refuses all stripped preview and range signals while permitting baseline npm env and default heading', () => {
+  const baselineNpmEnv = {
+    npm_config_cache: '/tmp/npm-cache',
+    npm_config_global_prefix: '/usr',
+    npm_config_globalconfig: '/etc/npmrc',
+    npm_config_init_module: '/home/u/.npm-init.js',
+    npm_config_local_prefix: '/repo',
+    npm_config_loglevel: 'notice',
+    npm_config_node_gyp: '/usr/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js',
+    npm_config_noproxy: '',
+    npm_config_npm_version: '10.9.8',
+    npm_config_prefix: '/usr',
+    npm_config_user_agent: 'npm/10.9.8 node/v22.20.0 linux x64',
+    npm_config_userconfig: '/home/u/.npmrc',
+  };
+
+  const entrypoints = ['developer', 'daily', 'select-change-tests', 'push-gate-change-proof'];
+  for (const entrypoint of entrypoints) {
+    assert.deepEqual(validateNpmConfigEnv(entrypoint, {}), {ok: true});
+    assert.deepEqual(validateNpmConfigEnv(entrypoint, baselineNpmEnv), {ok: true});
+    assert.deepEqual(validateNpmConfigEnv(entrypoint, {...baselineNpmEnv, npm_config_heading: 'npm'}), {ok: true});
+    assert.deepEqual(validateNpmConfigEnv(entrypoint, {...baselineNpmEnv, npm_config_heading: '  npm  '}), {ok: true});
+    assert.deepEqual(validateNpmConfigEnv(entrypoint, {...baselineNpmEnv, npm_config_dry_run: 'false'}), {ok: true});
+    assert.deepEqual(validateNpmConfigEnv(entrypoint, {...baselineNpmEnv, npm_config_parseable: 'true', npm_config_long: 'true'}), {ok: true});
+
+    for (const [env, expectedPattern] of [
+      [{npm_config_dry_run: 'true'}, /npm_config_dry_run \(--dry-run\) is refused/u],
+      [{npm_config_preview: 'true'}, /npm_config_preview \(--preview\) is refused/u],
+      [{npm_config_explain: 'true'}, /npm_config_explain \(--explain\) is refused/u],
+      [{npm_config_list: 'true'}, /npm_config_list \(--list\) is refused/u],
+      [{npm_config_plan: 'summary'}, /npm_config_plan \(--plan\) is refused/u],
+      [{npm_config_parseable: 'true', npm_config_long: 'true', npm_config_all: 'true'}, /--plan/u],
+      [{npm_config_plan_summary: 'true'}, /npm_config_plan_summary \(--plan-summary\) is refused/u],
+      [{npm_config_plan_json: 'true'}, /npm_config_plan_json \(--plan-json\) is refused/u],
+      [{npm_config_base: 'abc1234'}, /npm_config_base \(--base\) is refused/u],
+      [{npm_config_base: 'true'}, /npm_config_base \(--base\) is refused/u],
+      [{npm_config_head: 'HEAD~1'}, /npm_config_head \(--head\) is refused/u],
+      [{npm_config_heading: 'HEAD~1'}, /npm_config_heading \(--head\) is refused/u],
+      [{npm_config_help: 'true'}, /npm_config_help \(--help\) is refused/u],
+    ]) {
+      const res = validateNpmConfigEnv(entrypoint, {...baselineNpmEnv, ...env});
+      assert.equal(res.ok, false, `${entrypoint} must reject ${JSON.stringify(env)}`);
+      assert.match(res.error, expectedPattern);
+      assert.match(res.error, /--/u);
+    }
+  }
+
+  assert.equal(validateNpmConfigEnv('unknown-entrypoint', {}).ok, false);
+  Reflect.defineProperty(Object.prototype, 'npm_config_dry_run', {
+    configurable: true,
+    value: 'true',
+  });
+  try {
+    assert.deepEqual(validateNpmConfigEnv('daily', {}), {ok: true});
+  } finally {
+    Reflect.deleteProperty(Object.prototype, 'npm_config_dry_run');
+  }
 });

@@ -37,6 +37,7 @@ import {
   formatResourceLaneSummary,
   formatSelectChangeTestsHelp,
   parseSelectChangeTestsArgs,
+  validateNpmConfigEnv,
 } from './checks/change-selection-cli.js';
 import {isDirectExecution} from './entrypoint-identity.js';
 import {spawnGit} from './checks/git-invocation.js';
@@ -115,6 +116,7 @@ const LABEL_PLACEMENT = 'requested-placement:';
 const WORKTREE_RANGE_LABEL = 'working tree';
 const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
 const DEFAULT_PLACEMENT_MODE = 'auto';
+const CLI_ENTRYPOINT = 'select-change-tests';
 const REFUSED_LABEL = 'REFUSED';
 const TESTS_SUFFIX = ' test(s)';
 // Bounded-time convergence is a statistical, hardware-relative property
@@ -685,7 +687,9 @@ export function releaseProofSatisfiesRefusal(
 }
 
 async function main() {
-  const invocation = parseSelectChangeTestsArgs(arraySlice(process.argv, 2));
+  const envCheck = validateNpmConfigEnv(CLI_ENTRYPOINT, process.env);
+  const invocation = envCheck.ok ?
+    parseSelectChangeTestsArgs(arraySlice(process.argv, 2)) : envCheck;
   if (!invocation.ok) {
     process.stderr.write(`${invocation.error}${NEWLINE}`);
     process.exitCode = 1;

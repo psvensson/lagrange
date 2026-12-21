@@ -28,7 +28,7 @@
   "censusSize": 3155,
   "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4dc9de6a",
+  "observationDigest": "fnv1a32-ad114797",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -34415,6 +34415,7 @@
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
+        "scripts/check-duplication.js",
         "scripts/check-fast-static.js",
         "scripts/checks/acceptance-command-deadline.js",
         "scripts/checks/acceptance-proof-manifest-constants.js",
@@ -34442,6 +34443,7 @@
         "scripts/checks/run-golden-capability-guard-scenarios.js",
         "scripts/checks/test-primary-classification.js",
         "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/test-resource-classification-prerequisites.js",
         "scripts/checks/thermal-watchdog.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/entrypoint-identity.js",
@@ -34519,6 +34521,7 @@
       "env": [
         "APPDATA",
         "CI",
+        "FIXTURE_FAIL_LANE_ESTIMATE",
         "FIXTURE_PHASE2_EXIT",
         "FIXTURE_STATIC_EXIT",
         "LAGRANGE_LAB_HOME",

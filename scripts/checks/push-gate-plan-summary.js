@@ -139,7 +139,10 @@ function requirementsLines(plan, checkoutRoot) {
   return [`${REQUIREMENTS_LABEL}:`, ...lines];
 }
 
-function estimateLines({lanes, totalEstimatedMs, unknownCount}) {
+function estimateLines({lanes, totalEstimatedMs, unknownCount, unavailableReason = null}) {
+  if (typeof unavailableReason === 'string' && unavailableReason.length > 0) {
+    return [`Test lane estimate (advisory): unavailable (${unavailableReason}).`];
+  }
   if (lanes.length === 0) return [];
   const unknownFiles = countLabel(unknownCount, UNIT.FILE_SINGULAR, UNIT.FILE_PLURAL);
   return [
@@ -254,6 +257,11 @@ export function renderPushGateExplain(decisionText, effective, {
       `${GATE_LOG_PREFIX} effective refusal (${effective.refusalCode ?? UNKNOWN}): ` +
       effective.refusals[index],
     );
+  }
+  const advisoryWarnings = Array.isArray(effective.advisoryWarnings) ?
+    effective.advisoryWarnings : [];
+  for (let index = 0; index < advisoryWarnings.length; index += 1) {
+    lines.push(`${GATE_LOG_PREFIX} advisory warning: ${advisoryWarnings[index]}`);
   }
   lines.push(
     `${GATE_LOG_PREFIX} effective lanes: ${lanes}`,

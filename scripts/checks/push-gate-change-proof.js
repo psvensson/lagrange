@@ -36,8 +36,7 @@ import {
   appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
-  formatPushGateChangeProofHelp,
-  parsePushGateChangeProofArgs,
+  formatPushGateChangeProofHelp, parsePushGateChangeProofArgs, validateNpmConfigEnv,
 } from './change-selection-cli.js';
 import {
   PROOF_MODE,
@@ -92,6 +91,7 @@ const NEWLINE = '\n';
 const INDENT = '  ';
 const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
 const DEFAULT_PLACEMENT_MODE = 'auto';
+const CLI_ENTRYPOINT = 'push-gate-change-proof';
 const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
   'Run npm run check:release and record the result.';
 const LOG_PREFIX = '[push-gate-change-proof]';
@@ -420,7 +420,6 @@ function additiveFullPlanned(checkoutRoot, plan) {
 // stays the classified runner's to place or refuse.
 function prepareDecision({plan, ops, selected}) {
   const machinery = selected !== null;
-  if (machinery && !selected.ready) return EXIT_SUCCESS;
   const includeLive = needsLivePreparation(plan, selected);
   if (!includeLive && !machinery) return EXIT_SUCCESS;
   const tests = machinery ? selected.tests : selectedPlanTestPaths(plan);
@@ -519,6 +518,11 @@ export function runDecision(plan, decision, runners = {}) {
     return EXIT_FAILURE;
   }
   const selected = predecessorForRange(plan, ops);
+  if (selected !== null && !selected.ready) {
+    const write = ops.write ?? ((text) => process.stdout.write(text));
+    write(`${LOG_PREFIX} ${selected.blocked}${NEWLINE}`);
+    return EXIT_FAILURE;
+  }
   const preparedStatus = prepareDecision({plan, ops, selected});
   if (preparedStatus !== EXIT_SUCCESS) return preparedStatus;
   const duplicationStatus = runRequiredDuplicationCheck(
@@ -717,6 +721,7 @@ export async function emitMachinePlan(input) {
 async function executeGateDecision(range, records, plan, decision) {
   if (process.env[WORKSPACE_INJECTION_ENV] && !treeIsCommit(headRevision())) {
     process.stdout.write(`${LOG_PREFIX} ${LABEL_DIRTY_GATE_CHECKOUT}${NEWLINE}`);
+    clearProofScope();
     process.exitCode = EXIT_FAILURE;
     return;
   }
@@ -756,7 +761,9 @@ async function executeGateDecision(range, records, plan, decision) {
 }
 
 async function main() {
-  const invocation = parsePushGateChangeProofArgs(arraySlice(process.argv, 2));
+  const envCheck = validateNpmConfigEnv(CLI_ENTRYPOINT, process.env);
+  const invocation = envCheck.ok ?
+    parsePushGateChangeProofArgs(arraySlice(process.argv, 2)) : envCheck;
   if (!invocation.ok) {
     process.stderr.write(`${invocation.error}${NEWLINE}`);
     process.exitCode = EXIT_FAILURE;

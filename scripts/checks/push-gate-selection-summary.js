@@ -45,7 +45,6 @@ const PROVENANCE_REASONS = Object.freeze(new Set([
 const POSTPUSH_MANIFEST_PATH = 'test/manifests/project-hardening-proof-postpush-manifest.json';
 const CODE = Object.freeze({
   PREDECESSOR_REFUSED: 'PREDECESSOR_REFUSED',
-  LANE_ESTIMATION_REFUSED: 'LANE_ESTIMATION_REFUSED',
   MANIFEST_UNREADABLE: 'MANIFEST_UNREADABLE',
 });
 const ATTRIBUTION_STATUS = Object.freeze({
@@ -99,9 +98,6 @@ const TEXT = Object.freeze({
   RECOVERY_PREDECESSOR_GENERIC:
     'Predecessor refused: resolve the reported base-machinery or predecessor-selection ' +
     'refusal and preview again.',
-  RECOVERY_LANE_ESTIMATION:
-    'Lane estimation refused: resolve the reported test classification or missing-file ' +
-    'error and preview again.',
   RECOVERY_GENERIC_REFUSAL:
     'Resolve the reported refusal above and preview again from the clean committed candidate.',
   RECOVERY_PRED_RESUME:
@@ -452,7 +448,6 @@ function refusalRecoveryLines(plan) {
     const manifestPath = plan?.staticObligations?.manifestPath ?? POSTPUSH_MANIFEST_PATH;
     return [`Unreadable manifest: repair ${manifestPath} and preview again.`];
   }
-  if (code === CODE.LANE_ESTIMATION_REFUSED) return [TEXT.RECOVERY_LANE_ESTIMATION];
   return [TEXT.RECOVERY_GENERIC_REFUSAL];
 }
 
