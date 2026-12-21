@@ -21,8 +21,14 @@ const CFG = Object.freeze({
   HELP_KEY: 'help',
   GIT_HEAD_KEY: 'git-head',
   SHA_LEN: 40,
-  NPM_CONFIG_DRY_RUN: 'npm_config_dry_run',
-  NPM_CONFIG_OFFLINE: 'npm_config_offline',
+  NPM_DEFAULT_HEADING: 'npm',
+  NPM_CONFIG_HEADING: 'npm_config_heading',
+  NPM_CONFIG_PARSEABLE: 'npm_config_parseable',
+  NPM_CONFIG_LONG: 'npm_config_long',
+  NPM_CONFIG_ALL: 'npm_config_all',
+  NPM_PLAN_SHORTHAND_KEY: 'npm_config_parseable+npm_config_long+npm_config_all',
+  NPM_PLAN_FLAG: '--plan',
+  NPM_HEAD_FLAG: '--head',
 });
 
 const MSG = Object.freeze({
@@ -37,6 +43,8 @@ const MSG = Object.freeze({
   REMOTE_REQUIRED: '--remote requires a non-empty remote name',
   JSON_BOOLEAN: 'publish option "json" must be a boolean',
   CHANNEL_VERSION_REQUIRED: 'channel requires --version <semver>',
+  STATUS_DOUBLE_DASH_HINT:
+    'pass "--" before status flags (e.g. npm run release:preflight -- --offline)',
 });
 
 const COMMAND = Object.freeze({
@@ -61,10 +69,8 @@ const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
 
 const RETIRED_NPM_PUBLISH_MESSAGE =
   'direct npm publish entry is retired; publish all release channels through the sole ' +
-  'explicit full-release entry: npm run release:publish -- --authorize-version <version> ' +
-  '--sha <40-char-sha> --bundle-dir <dir> ' +
-  '(or node scripts/release-preflight.js publish --authorize-version <version> ' +
-  '--sha <40-char-sha> --bundle-dir <dir>)';
+  'explicit full-release entry: node scripts/release-preflight.js publish ' +
+  '--authorize-version <version> --sha <40-char-sha> --bundle-dir <dir>';
 
 const PREFLIGHT_USAGE = Object.freeze({
   [COMMAND.STATUS]:
@@ -81,7 +87,7 @@ const PREFLIGHT_USAGE = Object.freeze({
 const NPM_PACKAGE_USAGE =
   'usage: node scripts/release-npm-package.js verify [--output <dir>] [--git-head <40-char-sha>] ' +
   '[--receipt-file <file>] | channel --version <semver> ' +
-  '(direct publish is retired; use npm run release:publish)';
+  '(direct publish is retired; use node scripts/release-preflight.js publish)';
 
 const FLAG = Object.freeze({
   HELP: '--help',
@@ -105,14 +111,48 @@ const FLAG = Object.freeze({
 });
 
 const REFUSED_FLAGS = new Set([
-  '--dry-run', '--offline', '--preview', '--plan', '--explain',
-  '--tarball', '--integrity', '--git-head', '--tag', '--otp',
+  '--dry-run', '--offline', '--preview', '--plan', '--plan-summary', '--plan-json',
+  '--explain', '--list', '--tarball', '--integrity', '--git-head', '--tag', '--otp',
 ]);
 
 const TRUTHY_ENV_FLAGS = new Set(['true', '1', 'yes', 'on']);
+const FALSY_ENV_FLAGS = new Set(['false', '0', 'no', 'off']);
+
+const REFUSED_NPM_CONFIG_FLAGS = Object.freeze([
+  Object.freeze(['npm_config_dry_run', '--dry-run']),
+  Object.freeze(['npm_config_offline', '--offline']),
+  Object.freeze(['npm_config_preview', '--preview']),
+  Object.freeze(['npm_config_plan', '--plan']),
+  Object.freeze(['npm_config_plan_summary', '--plan-summary']),
+  Object.freeze(['npm_config_plan_json', '--plan-json']),
+  Object.freeze(['npm_config_explain', '--explain']),
+  Object.freeze(['npm_config_list', '--list']),
+  Object.freeze(['npm_config_help', '--help']),
+  Object.freeze(['npm_config_json', '--json']),
+  Object.freeze(['npm_config_live', '--live']),
+  Object.freeze(['npm_config_record_proof', '--record-proof']),
+]);
+
+const REFUSED_NPM_CONFIG_VALUES = Object.freeze([
+  Object.freeze(['npm_config_tarball', '--tarball']),
+  Object.freeze(['npm_config_integrity', '--integrity']),
+  Object.freeze(['npm_config_tag', '--tag']),
+  Object.freeze(['npm_config_otp', '--otp']),
+  Object.freeze(['npm_config_git_head', '--git-head']),
+  Object.freeze(['npm_config_base', '--base']),
+  Object.freeze(['npm_config_head', '--head']),
+  Object.freeze(['npm_config_authorize_version', '--authorize-version']),
+  Object.freeze(['npm_config_sha', '--sha']),
+  Object.freeze(['npm_config_bundle_dir', '--bundle-dir']),
+  Object.freeze(['npm_config_remote', '--remote']),
+  Object.freeze(['npm_config_stage_dir', '--stage-dir']),
+  Object.freeze(['npm_config_run_id', '--run-id']),
+  Object.freeze(['npm_config_artifact_name', '--artifact-name']),
+  Object.freeze(['npm_config_github_output', '--github-output']),
+]);
 
 const REFUSED_RECONCILE_KEYS = new Set([
-  'dryRun', 'offline', 'preview', 'plan', 'explain',
+  'dryRun', 'offline', 'preview', 'plan', 'planSummary', 'planJson', 'explain', 'list',
   'tarball', 'tarballPath', 'integrity', 'help', 'tag', 'otp', 'gitHead',
 ]);
 
@@ -361,29 +401,77 @@ function isTruthyEnvFlag(value) {
   return typeof value === 'string' && TRUTHY_ENV_FLAGS.has(value.trim().toLowerCase());
 }
 
+function isActiveEnvFlag(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 && !FALSY_ENV_FLAGS.has(normalized);
+}
+
+function isNonEmptyEnvValue(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function buildNormalizedEnvMap(env) {
+  const normalized = new Map();
+  for (const [key, value] of Object.entries(env)) {
+    const lower = key.toLowerCase();
+    if (!normalized.has(lower) || isNonEmptyEnvValue(value)) normalized.set(lower, value);
+  }
+  return normalized;
+}
+
+function findDisallowedNpmConfigEntry(env) {
+  if (!env || typeof env !== 'object') return null;
+  const lowered = buildNormalizedEnvMap(env);
+  for (const [key, flag] of REFUSED_NPM_CONFIG_FLAGS) {
+    if (isActiveEnvFlag(lowered.get(key))) return {key, flag};
+  }
+  for (const [key, flag] of REFUSED_NPM_CONFIG_VALUES) {
+    if (isNonEmptyEnvValue(lowered.get(key))) return {key, flag};
+  }
+  if (isTruthyEnvFlag(lowered.get(CFG.NPM_CONFIG_PARSEABLE)) &&
+      isTruthyEnvFlag(lowered.get(CFG.NPM_CONFIG_LONG)) &&
+      isTruthyEnvFlag(lowered.get(CFG.NPM_CONFIG_ALL))) {
+    return {key: CFG.NPM_PLAN_SHORTHAND_KEY, flag: CFG.NPM_PLAN_FLAG};
+  }
+  const heading = lowered.get(CFG.NPM_CONFIG_HEADING);
+  if (isNonEmptyEnvValue(heading) && heading.trim() !== CFG.NPM_DEFAULT_HEADING) {
+    return {key: CFG.NPM_CONFIG_HEADING, flag: CFG.NPM_HEAD_FLAG};
+  }
+  return null;
+}
+
 /**
- * Refuse npm-stripped `--dry-run` / `--offline` flags propagated via
- * `npm_config_dry_run` / `npm_config_offline` on mutating release commands.
+ * Refuse npm-stripped preview, refusal, or override flags propagated via
+ * `npm_config_*` env vars on mutating release commands.
  * @param {string} commandName
  * @param {Object} [env]
  */
 function assertMutatingCommandEnvAllowed(commandName, env = process.env) {
-  if (!env || typeof env !== 'object') return;
+  const disallowed = findDisallowedNpmConfigEntry(env);
+  if (!disallowed) return;
   const meta = {command: commandName, usage: PREFLIGHT_USAGE[commandName] || null};
-  if (isTruthyEnvFlag(env[CFG.NPM_CONFIG_DRY_RUN])) {
-    failCli(
-      CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
-      `npm_config_dry_run (--dry-run) is refused on mutating command "${commandName}"`,
-      meta,
-    );
-  }
-  if (isTruthyEnvFlag(env[CFG.NPM_CONFIG_OFFLINE])) {
-    failCli(
-      CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
-      `npm_config_offline (--offline) is refused on mutating command "${commandName}"`,
-      meta,
-    );
-  }
+  failCli(
+    CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
+    `${disallowed.key} (${disallowed.flag}) is refused on mutating command "${commandName}"`,
+    meta,
+  );
+}
+
+/**
+ * Refuse pre-separator flags swallowed by npm into `npm_config_*` when running
+ * pinned `npm run release:preflight` (`status`).
+ * @param {Object} [env]
+ */
+function assertPreflightStatusEnvAllowed(env = process.env) {
+  const disallowed = findDisallowedNpmConfigEntry(env);
+  if (!disallowed) return;
+  failCli(
+    CLI_ERROR_CODE.INVALID_CLI_ARGUMENT,
+    `${disallowed.key} (${disallowed.flag}) was captured by npm before "--" on "status"; ` +
+      MSG.STATUS_DOUBLE_DASH_HINT,
+    {command: COMMAND.STATUS, usage: PREFLIGHT_USAGE[COMMAND.STATUS]},
+  );
 }
 
 /**
@@ -593,6 +681,7 @@ export {
   RETIRED_NPM_PUBLISH_MESSAGE,
   ReleaseCliError,
   assertMutatingCommandEnvAllowed,
+  assertPreflightStatusEnvAllowed,
   assertReconcileOptionsSafe,
   parseNpmPackageCli,
   parsePreflightCommand,

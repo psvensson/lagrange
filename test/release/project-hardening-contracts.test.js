@@ -698,8 +698,12 @@ describe('project hardening contracts', () => {
     const pkgJson = JSON.parse(pkgJsonText);
     assert.equal(pkgJson.scripts['publish:npm'], undefined,
       'misleading publish:npm alias must be retired');
-    assert.match(pkgJson.scripts['release:publish'], /release-preflight\.js publish/u,
-      'sole explicit full-release entry must route through release-preflight.js publish');
+    assert.equal(pkgJson.scripts['release:publish'], undefined,
+      'mutating npm release:publish alias must be retired; use node scripts/release-preflight.js publish');
+    assert.equal(pkgJson.scripts['release:preflight'], 'node scripts/release-preflight.js status',
+      'release:preflight npm alias must be pinned strictly to read-only status');
+    assert.match(releaseText, /gh run download "\$RUN_ID" -R "github\.com\/\$GITHUB_REPOSITORY"/u,
+      'release.yml artifact download must bind GitHub host and repository');
     assert.match(npmPkgText, /RETIRED_PUBLISH_ENTRY/u,
       'release-npm-package.js must unconditionally refuse direct publish');
     assert.doesNotMatch(npmPkgText, /run\(NPM_COMMAND,\s*\[\s*'publish'/u,

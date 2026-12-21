@@ -206,8 +206,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 - `release:digest` — `node scripts/release-content-digest.js`
 - `release:notes` — Render per-release notes from CHANGELOG.md (--mode check|notes|overview --version x.y.z): the release.yml fail-fast changelog gate, GitHub release-page body, and Docker Hub overview renderer.
-- `release:preflight` — Evaluate the nine pre-tag release-exit checks for the current checkout (clean release content, HEAD is origin/main, durable release proof, versions and changelog agree, tag absent, npm version available, durable artifact proof, candidate bundle available and verified, pre-tag Git+npm version ordering) and print exact tag commands; never tags.
-- `release:publish` — Sole explicit full-release publication reconciler (requires --authorize-version, --sha, --bundle-dir): verifies canonical remote annotated tag, main ancestry, proofs, bundle, cross-channel ordering, idempotent channel reconciliation, and remote receipt confirmation.
+- `release:preflight` — Pinned read-only pre-tag release-exit status check (node scripts/release-preflight.js status): evaluates all nine release-exit checks and prints exact tag commands; never tags, prepares, or publishes (pass -- before status flags such as -- --offline).
 
 ## soak
 
@@ -316,4 +315,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-217 scripts indexed; 47 have a curated description, 170 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+216 scripts indexed; 46 have a curated description, 170 fall back to their raw command. Improve coverage in the two sources named in the header comment.

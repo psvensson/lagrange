@@ -465,7 +465,7 @@ describe('Blocker 1: one explicit full-release entry + strict pre-work CLI valid
         root: fixture.root, adapters: env.adapters,
       }),
       (err) => err.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY &&
-        /npm run release:publish/u.test(err.message),
+        /node scripts\/release-preflight\.js publish/u.test(err.message),
     );
     assert.equal(env.state.reads, 0);
     assert.equal(env.totalExternalWrites(), 0);
@@ -636,38 +636,16 @@ describe('Blocker 1: one explicit full-release entry + strict pre-work CLI valid
 
   it('validates status/prepare CLI strictly, rejects unknown subcommands, and exercises actual release.yml workflow argv', async (t) => {
     const badGlobalAndModeArgvs = [
-      ['pubish'],
-      ['deploy'],
-      ['--'],
-      ['status', '--live'],
-      ['status', '--dry-run'],
-      ['status', '--preview'],
-      ['status', '--tarball', 'x.tgz'],
-      ['status', '--authorize-version', VERSION],
-      ['status', '--sha', SHA],
-      ['status', '--bundle-dir', 'dist'],
-      ['status', '--stage-dir', 'dist'],
-      ['status', '--json=true'],
-      ['status', '--offline=false'],
-      ['status', '--offline', '--offline'],
-      ['status', '--remote'],
-      ['status', '--remote', '--json'],
-      ['status', 'extra'],
-      ['status', '--'],
-      ['prepare', '--dry-run'],
-      ['prepare', '--offline'],
-      ['prepare', '--preview'],
-      ['prepare', '--tarball', 'x.tgz'],
-      ['prepare', '--integrity', 'sha512-x'],
-      ['prepare', '--authorize-version', VERSION],
-      ['prepare', '--sha', SHA],
-      ['prepare', '--bundle-dir', 'dist'],
-      ['prepare', '--live=true'],
-      ['prepare', '--live', '--live'],
-      ['prepare', '--stage-dir'],
-      ['prepare', '--stage-dir', '--live'],
-      ['prepare', 'extra'],
-      ['prepare', '--'],
+      ['pubish'], ['deploy'], ['--'], ['status', '--live'], ['status', '--dry-run'],
+      ['status', '--preview'], ['status', '--tarball', 'x.tgz'], ['status', '--authorize-version', VERSION],
+      ['status', '--sha', SHA], ['status', '--bundle-dir', 'dist'], ['status', '--stage-dir', 'dist'],
+      ['status', '--json=true'], ['status', '--offline=false'], ['status', '--offline', '--offline'],
+      ['status', '--remote'], ['status', '--remote', '--json'], ['status', 'extra'], ['status', '--'],
+      ['prepare', '--dry-run'], ['prepare', '--offline'], ['prepare', '--preview'],
+      ['prepare', '--tarball', 'x.tgz'], ['prepare', '--integrity', 'sha512-x'],
+      ['prepare', '--authorize-version', VERSION], ['prepare', '--sha', SHA],
+      ['prepare', '--bundle-dir', 'dist'], ['prepare', '--live=true'], ['prepare', '--live', '--live'],
+      ['prepare', '--stage-dir'], ['prepare', '--stage-dir', '--live'], ['prepare', 'extra'], ['prepare', '--'],
     ];
     for (const argv of badGlobalAndModeArgvs) {
       assert.throws(
@@ -951,13 +929,17 @@ describe('Blocker 2: post-tag identity checks in shared publication path and liv
     assert.equal(movedEnv.state.writes.ghCreateDraft, 0);
     assert.equal(movedEnv.state.writes.remoteReceiptUploads, 0);
 
-    // Live GitHub adapter, ArtifactStore, and bundle-availability ALWAYS pass -R <repo> and refuse mismatched GH_REPO.
+    // Live GitHub adapter, ArtifactStore, and bundle-availability ALWAYS pass host-qualified
+    // `-R github.com/<repo>` / `--hostname github.com`, pin GH_HOST, and refuse mismatched host/repo.
+    const qualifiedRepo = `github.com/${REPO}`;
     const ghCalls = [];
+    const ghEnvs = [];
     const gh = createLiveGitHubAdapter({
       repository: REPO,
       env: {},
-      runTool: (_bin, args) => {
+      runTool: (_bin, args, opts) => {
         ghCalls.push(args);
+        ghEnvs.push(opts?.env || {});
         if (args[0] === 'release' && args[1] === 'view') {
           return JSON.stringify({isDraft: true, isPrerelease: false, url: `${REPO_URL}/releases/tag/${TAG}`, assets: []});
         }
@@ -968,33 +950,46 @@ describe('Blocker 2: post-tag identity checks in shared publication path and liv
     await gh.createDraftRelease({tag: TAG, title: TAG, notesPath: '/tmp/n.md', prerelease: false});
     await gh.uploadAsset({tag: TAG, filePath: '/tmp/a.bin'});
     await gh.finalizeRelease({tag: TAG, title: TAG, notesPath: '/tmp/n.md', prerelease: false});
-    for (const args of ghCalls) {
-      const idx = args.indexOf('-R');
-      assert.ok(idx > 0 && args[idx + 1] === REPO, `missing -R ${REPO} in ${args.join(' ')}`);
+    await gh.getLatestTag();
+    for (let idx = 0; idx < ghCalls.length; idx += 1) {
+      const args = ghCalls[idx];
+      assert.equal(ghEnvs[idx].GH_HOST, 'github.com');
+      if (args[0] === 'api') {
+        const hIdx = args.indexOf('--hostname');
+        assert.ok(hIdx > 0 && args[hIdx + 1] === 'github.com', `missing --hostname github.com in ${args.join(' ')}`);
+      } else {
+        const rIdx = args.indexOf('-R');
+        assert.ok(rIdx > 0 && args[rIdx + 1] === qualifiedRepo, `missing -R ${qualifiedRepo} in ${args.join(' ')}`);
+      }
     }
 
-    const badEnvGh = createLiveGitHubAdapter({
-      repository: REPO, env: {GH_REPO: OTHER_REPO},
-      runTool: () => {
-        throw new Error('must never run gh when GH_REPO mismatches');
-      },
-    });
-    await assert.rejects(
-      () => badEnvGh.getRelease(TAG),
-      (err) => err instanceof ReconcileError && err.code === RECONCILE_OUTCOME.REPOSITORY_MISMATCH,
-    );
+    for (const badEnv of [
+      {GH_REPO: OTHER_REPO}, {GH_REPO: `enterprise.example/${REPO}`},
+      {GH_HOST: 'enterprise.example'}, {GITHUB_HOST: 'enterprise.example'},
+    ]) {
+      const badEnvGh = createLiveGitHubAdapter({
+        repository: REPO, env: badEnv,
+        runTool: () => assert.fail('must never run gh when GH_HOST/GH_REPO mismatches'),
+      });
+      await assert.rejects(
+        () => badEnvGh.getRelease(TAG),
+        (err) => err instanceof ReconcileError &&
+          err.code === RECONCILE_OUTCOME.REPOSITORY_MISMATCH,
+      );
+    }
 
     const artCalls = [];
     const artStore = createLiveArtifactStore({
-      repository: REPO, env: {}, runTool: (_bin, args) => {
-        artCalls.push(args);
+      repository: REPO, env: {}, runTool: (_bin, args, opts) => {
+        artCalls.push({args, env: opts?.env});
         return '';
       },
     });
     artStore.download({runId: '771122', artifactName: 'rc', destDir: path.join(fixture.root, 'dl')});
-    assert.ok(artCalls[0].includes('-R') && artCalls[0].includes(REPO));
+    assert.ok(artCalls[0].args.includes('-R') && artCalls[0].args.includes(qualifiedRepo));
+    assert.equal(artCalls[0].env.GH_HOST, 'github.com');
 
-    // bundle-availability passes -R <repo> on gh run download and refuses mismatched GH_REPO.
+    // bundle-availability passes --hostname github.com + -R github.com/<repo> and pins GH_HOST.
     const baCalls = [];
     const baResult = verifyCandidateBundleAvailability({
       artifactProof: {outcome: PROOF_OUTCOME.PROVEN, receipt: fixture.artifactReceipt},
@@ -1002,8 +997,8 @@ describe('Blocker 2: post-tag identity checks in shared publication path and liv
       expectedSha: SHA,
       expectedVersion: VERSION,
       env: {},
-      runTool: (args) => {
-        baCalls.push(args);
+      runTool: (args, opts) => {
+        baCalls.push({args, env: opts?.env});
         if (args[0] === 'api') {
           return JSON.stringify({
             artifacts: [{
@@ -1017,8 +1012,12 @@ describe('Blocker 2: post-tag identity checks in shared publication path and liv
       },
     });
     assert.equal(baResult.outcome, BUNDLE_AVAILABILITY.VERIFIED);
-    const dlArgs = baCalls.find((a) => a[0] === 'run' && a[1] === 'download');
-    assert.ok(dlArgs && dlArgs.includes('-R') && dlArgs.includes(REPO));
+    const apiCall = baCalls.find((c) => c.args[0] === 'api');
+    assert.ok(apiCall && apiCall.args.includes('--hostname') && apiCall.args.includes('github.com'));
+    assert.equal(apiCall.env.GH_HOST, 'github.com');
+    const dlCall = baCalls.find((c) => c.args[0] === 'run' && c.args[1] === 'download');
+    assert.ok(dlCall && dlCall.args.includes('-R') && dlCall.args.includes(qualifiedRepo));
+    assert.equal(dlCall.env.GH_HOST, 'github.com');
 
     const baWrongEnv = verifyCandidateBundleAvailability({
       artifactProof: {outcome: PROOF_OUTCOME.PROVEN, receipt: fixture.artifactReceipt},
@@ -1096,7 +1095,7 @@ describe('Blocker 3: separated receipt confirmation, live final channel validati
     assert.equal(repaired.outcome, RECONCILE_OUTCOME.PUBLISHED_COMPLETE);
     assert.equal(uploadCalls.length, 1, 'repaired ONLY the missing remote receipt');
     assert.equal(uploadCalls[0].includes('--clobber'), false);
-    assert.ok(uploadCalls[0].includes('-R') && uploadCalls[0].includes(REPO));
+    assert.ok(uploadCalls[0].includes('-R') && uploadCalls[0].includes(`github.com/${REPO}`));
     assert.equal(env.state.writes.npmPublish, 0, '0 npm replays');
     assert.equal(env.state.writes.dockerPushVersion, 0, '0 docker version replays');
     assert.equal(env.state.writes.dockerPushLatest, 0, '0 docker latest replays');
@@ -1396,62 +1395,82 @@ describe('Blocker 3: separated receipt confirmation, live final channel validati
     assert.equal(rcFlagDriftEnv.state.writes.remoteReceiptUploads, 0);
   });
 
-  it('routes real npm run release:publish and confirms publish:npm is retired in package.json', async (t) => {
+  it('retires npm run release:publish, pins release:preflight to status, and blocks pre-separator npm intent loss', async (t) => {
     const fixture = await createCompleteFixture(t);
     const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
     assert.equal(pkg.scripts['publish:npm'], undefined, 'publish:npm must be retired');
-    assert.equal(pkg.scripts['release:publish'], 'node scripts/release-preflight.js publish');
+    assert.equal(pkg.scripts['release:publish'], undefined, 'release:publish must be retired');
+    assert.equal(pkg.scripts['release:preflight'], 'node scripts/release-preflight.js status');
     assert.equal(pkg.scripts['package:npm'], 'node scripts/release-npm-package.js verify');
 
     const npmEnv = {...process.env};
-    delete npmEnv.npm_config_loglevel;
-    const retiredAlias = spawnSync(npmBin, ['run', 'publish:npm'], {
-      encoding: 'utf8', env: npmEnv,
-    });
-    assert.notEqual(retiredAlias.status, 0);
-    assert.match(retiredAlias.stderr + retiredAlias.stdout, /Missing script: "publish:npm"/u);
+    for (const k of Object.keys(npmEnv)) {
+      if (k.toLowerCase().startsWith('npm_')) delete npmEnv[k];
+    }
+    for (const scriptName of ['publish:npm', 'release:publish']) {
+      const missing = spawnSync(npmBin, ['run', scriptName], {
+        cwd: REPO_ROOT, encoding: 'utf8', env: npmEnv,
+      });
+      assert.notEqual(missing.status, 0);
+      assert.match(missing.stderr + missing.stdout, new RegExp(`Missing script: "${scriptName}"`, 'u'));
+    }
 
-    const refusalCases = [
-      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--dry-run'],
-      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--offline'],
-      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir, '--tarball', '/tmp/x.tgz'],
-      ['run', '-s', 'release:publish', '--dry-run', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir],
-      ['run', '-s', 'release:publish', '--offline', '--', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir],
-      ['run', '-s', 'release:preflight', '--dry-run', '--', 'prepare', '--record-proof'],
-      ['run', '-s', 'release:preflight', '--offline', '--', 'prepare', '--record-proof'],
-      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION],
-      ['run', '-s', 'release:publish', '--', '--authorize-version', VERSION, '--sha', 'not-a-sha', '--bundle-dir', fixture.stageDir],
+    const preflightRefusals = [
+      ['--', 'publish', '--authorize-version', VERSION, '--sha', SHA, '--bundle-dir', fixture.stageDir],
+      ['--', 'prepare', '--record-proof'],
+      ['--preview'], ['--dry-run'], ['--offline'], ['--json'], ['--remote=origin'],
+      ['--explain'], ['--plan'], ['--plan-summary'], [`--authorize-version=${VERSION}`],
+      ['--tarball=/tmp/x.tgz'], [`--tag=${TAG}`],
     ];
-    for (const npmArgs of refusalCases) {
-      const res = spawnSync(npmBin, npmArgs, {encoding: 'utf8', env: npmEnv});
-      assert.equal(res.status, 1, `expected refusal for ${npmArgs.join(' ')}; got stdout=${res.stdout} stderr=${res.stderr}`);
+    for (const extra of preflightRefusals) {
+      const npmArgs = ['run', '-s', 'release:preflight', ...extra];
+      const res = spawnSync(npmBin, npmArgs, {cwd: REPO_ROOT, encoding: 'utf8', env: npmEnv});
+      assert.equal(res.status, 1, `expected refusal for ${npmArgs.join(' ')}; stderr=${res.stderr}`);
       const parsed = JSON.parse(res.stderr);
       assert.equal(parsed.ok, false);
       assert.equal(parsed.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
     }
 
-    // Programmatic runPublishCommand refuses help: true and npm_config_* env flags with 0 reads/writes.
-    const envWithValidProofs = createHardeningEnv(fixture);
-    const helpPub = await runPublishCommand(
-      {authorizeVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir, help: true},
-      {root: fixture.root, adapters: envWithValidProofs.adapters, log: () => {}},
+    // Post-separator `-- --help` and `-- --offline --json` work cleanly; `prepare --help` works directly.
+    const runNpm = (args) => spawnSync(npmBin, args, {cwd: REPO_ROOT, encoding: 'utf8', env: npmEnv});
+    const statusHelp = runNpm(['run', '-s', 'release:preflight', '--', '--help']);
+    assert.equal(statusHelp.status, 0);
+    assert.match(statusHelp.stdout, /\[status\]/u);
+    const statusOffline = runNpm(['run', '-s', 'release:preflight', '--', '--offline', '--json']);
+    const statusPayload = JSON.parse(statusOffline.stdout);
+    assert.ok(Array.isArray(statusPayload.checks) && statusPayload.orderingScope);
+    const prepHelp = spawnSync(
+      process.execPath, ['scripts/release-preflight.js', 'prepare', '--help'],
+      {cwd: REPO_ROOT, encoding: 'utf8', env: npmEnv},
     );
-    assert.equal(helpPub.exitCode, 1);
-    assert.equal(helpPub.result.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
-    for (const badEnv of [{npm_config_dry_run: 'true'}, {npm_config_offline: 'true'}]) {
-      const envRefused = await runPublishCommand(
+    assert.equal(prepHelp.status, 0);
+    assert.match(prepHelp.stdout, /prepare/u);
+
+    // Programmatic publish & reconcile refuse every pre-separator npm_config_* flag (0 reads/writes).
+    const envWithValidProofs = createHardeningEnv(fixture);
+    const refusedEnvs = [
+      {npm_config_dry_run: 'true'}, {npm_config_offline: 'true'}, {npm_config_preview: 'true'},
+      {npm_config_plan: 'true'}, {npm_config_plan_summary: 'true'}, {npm_config_plan_json: 'true'},
+      {npm_config_explain: 'true'}, {npm_config_list: 'true'}, {npm_config_tarball: '/tmp/x.tgz'},
+      {npm_config_integrity: 'sha512-x'}, {npm_config_tag: TAG}, {npm_config_otp: '123456'},
+      {npm_config_git_head: SHA}, {npm_config_base: 'main'}, {npm_config_head: SHA},
+      {npm_config_heading: SHA}, {npm_config_authorize_version: VERSION}, {npm_config_sha: SHA},
+      {npm_config_bundle_dir: fixture.stageDir}, {npm_config_remote: 'origin'},
+      {npm_config_help: 'true'},
+      {npm_config_parseable: 'true', npm_config_long: 'true', npm_config_all: 'true'},
+    ];
+    for (const badEnv of refusedEnvs) {
+      const r = await runPublishCommand(
         {authorizeVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir},
         {root: fixture.root, adapters: envWithValidProofs.adapters, env: badEnv, log: () => {}},
       );
-      assert.equal(envRefused.exitCode, 1);
-      assert.equal(envRefused.result.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
+      assert.equal(r.exitCode, 1, `must refuse ${JSON.stringify(badEnv)}`);
+      assert.equal(r.result.code, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
     }
-    // Exported reconcileReleasePublication refuses refusal/legacy options and npm_config_* env.
     for (const badOpt of [
       {dryRun: true}, {offline: true}, {preview: true}, {tarball: '/tmp/other.tgz'},
-      {integrity: 'sha512-other'}, {help: true}, {env: {npm_config_dry_run: '1'}},
-      {env: {npm_config_offline: 'true'}},
+      {integrity: 'sha512-other'}, {help: true}, {env: {npm_config_preview: 'true'}},
     ]) {
       await assert.rejects(
         () => reconcileReleasePublication({
@@ -1464,12 +1483,16 @@ describe('Blocker 3: separated receipt confirmation, live final channel validati
     assert.equal(envWithValidProofs.totalExternalWrites(), 0);
     assert.equal(envWithValidProofs.state.reads, 0);
 
-    const helpRes = spawnSync(
-      npmBin, ['run', '-s', 'release:publish', '--', '--help'],
-      {encoding: 'utf8', env: npmEnv},
+    // Baseline npm run env (including default heading='npm') succeeds cleanly.
+    const baselineEnv = createHardeningEnv(fixture);
+    const baselinePub = await runPublishCommand(
+      {authorizeVersion: VERSION, sha: SHA, bundleDir: fixture.stageDir},
+      {root: fixture.root, adapters: baselineEnv.adapters, log: () => {}, env: {
+        npm_config_cache: '/tmp/c', npm_config_prefix: '/usr', npm_config_loglevel: 'notice',
+        npm_config_heading: 'npm', npm_config_user_agent: 'npm/10.9.8',
+      }},
     );
-    assert.equal(helpRes.status, 0);
-    assert.match(helpRes.stdout, /--authorize-version/u);
-    assert.match(helpRes.stdout, /--bundle-dir/u);
+    assert.equal(baselinePub.exitCode, 0);
+    assert.equal(baselinePub.result.outcome, RECONCILE_OUTCOME.PUBLISHED_COMPLETE);
   });
 });

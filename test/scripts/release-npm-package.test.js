@@ -356,7 +356,7 @@ describe('workspace manifest and Dockerfile hardening (Q06/Q07/Q15)', () => {
         () => publishNpmPackage(...args),
         (error) => error.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY &&
           /retired/u.test(error.message) &&
-          /release:publish/u.test(error.message),
+          /node scripts\/release-preflight\.js publish/u.test(error.message),
       );
     }
 

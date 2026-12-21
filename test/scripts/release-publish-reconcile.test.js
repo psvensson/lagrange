@@ -1289,6 +1289,7 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
     const uploadRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-upload-'));
     t.after(() => fs.rmSync(uploadRoot, {recursive: true, force: true}));
     const uploadCalls = [];
+    const uploadEnvs = [];
     const uploadStore = createLiveReceiptStore({
       root: uploadRoot,
       repository: REPO,
@@ -1298,15 +1299,17 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
           return {tag: TAG, assets: []};
         },
       },
-      runTool: (bin, args) => {
+      runTool: (bin, args, opts) => {
         uploadCalls.push([bin, ...args]);
+        uploadEnvs.push(opts?.env || {});
         return '';
       },
     });
     await uploadStore.uploadRemoteReceipt(TAG, validReceipt);
     assert.equal(uploadCalls.length, 1);
     assert.equal(uploadCalls[0].includes('--clobber'), false, 'upload must never use --clobber');
-    assert.ok(uploadCalls[0].includes('-R') && uploadCalls[0].includes(REPO));
+    assert.ok(uploadCalls[0].includes('-R') && uploadCalls[0].includes(`github.com/${REPO}`));
+    assert.equal(uploadEnvs[0].GH_HOST, 'github.com');
     assert.equal(
       fs.existsSync(path.join(uploadRoot, 'data', 'releases', `${TAG}.json`)),
       false,

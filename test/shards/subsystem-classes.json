@@ -28,7 +28,7 @@
   "censusSize": 3155,
   "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-453bdbda",
+  "observationDigest": "fnv1a32-4dc9de6a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -37962,7 +37962,8 @@
         "data",
         "data/releases",
         "solve/quests",
-        "src/test-helpers"
+        "src/test-helpers",
+        "test/scripts"
       ],
       "env": [
         "GITHUB_RUN_ID",

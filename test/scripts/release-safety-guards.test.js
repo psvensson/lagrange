@@ -38,14 +38,17 @@ import {
 } from '../../scripts/release/candidate-bundle.js';
 import {
   ORDERING_OUTCOME, compareSemver, evaluateChannelOrdering,
-  parseSemver, releaseChannel,
+  isAuthoritativeGitHubNotFoundError, observeNpmState, parseSemver, releaseChannel,
 } from '../../scripts/release/channel-ordering.js';
 import {
   BOUNDARY, RECEIPT_READ_STATE, RECONCILE_OUTCOME, ReconcileError, reconcileReleasePublication,
 } from '../../scripts/release/channel-reconciler.js';
-import {TAG_INSPECTION_STATE} from '../../scripts/release/post-tag-identity.js';
 import {
-  createLiveDockerAdapter, createLiveReleaseTagsAdapter,
+  TAG_INSPECTION_STATE, assertGhRepoMatchesCanonical, parseGitHubTransportUrl,
+  verifyRemoteMatchesRepository,
+} from '../../scripts/release/post-tag-identity.js';
+import {
+  createLiveDockerAdapter, createLiveGitHubAdapter, createLiveReleaseTagsAdapter,
 } from '../../scripts/release/live-adapters.js';
 import {
   RELEASE_OUTCOME, publishNpmPackage,
@@ -868,7 +871,7 @@ describe('retired direct publishNpmPackage API & CLI refusal with 0 external wri
       await assert.rejects(
         () => publishNpmPackage(...args),
         (e) => e.code === RELEASE_OUTCOME.RETIRED_PUBLISH_ENTRY &&
-          /release:publish/u.test(e.message),
+          /node scripts\/release-preflight\.js publish/u.test(e.message),
       );
     }
     assert.equal(env.totalWrites(), 0);
@@ -1183,5 +1186,311 @@ describe('qualified proof inheritance first-failure linking and CLI output', () 
     const code = runCli(['ref', PROOF.RELEASE_FULL, SHA], (chunk) => out.push(chunk));
     assert.equal(code, 0);
     assert.equal(out.join(''), `refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${SHA}\n`);
+  });
+});
+
+describe('CP3 publication safety witnesses (Findings 2 & 3)', () => {
+  it('binds strict Git transport URLs, gh host/repo, npm package identity, and authoritative 404 detection', async (t) => {
+    // Finding 2A: strict Git transport URL parsing rejects local paths & non-github.com hosts.
+    for (const valid of [
+      `https://github.com/${REPO}.git`,
+      `https://github.com/${REPO}`,
+      `ssh://git@github.com/${REPO}.git`,
+      `git@github.com:${REPO}.git`,
+      `git@github.com:${REPO}`,
+    ]) {
+      assert.equal(parseGitHubTransportUrl(valid), REPO, `must accept ${valid}`);
+    }
+    for (const invalid of [
+      REPO, `./${REPO}`, `/tmp/${REPO}`, `file:///tmp/${REPO}`,
+      `git@github.com/${REPO}`, `https://gitlab.com/${REPO}.git`,
+      `git@evil.example:${REPO}.git`, `https://github.com.evil.example/${REPO}.git`,
+    ]) {
+      assert.equal(parseGitHubTransportUrl(invalid), null, `must reject ${invalid}`);
+      const check = verifyRemoteMatchesRepository({
+        root: '/tmp', remote: 'origin', repository: REPO,
+        gitExec: () => Buffer.from(`${invalid}\n`, 'utf8'),
+      });
+      assert.equal(check.ok, false, `verifyRemoteMatchesRepository must reject ${invalid}`);
+      assert.equal(check.state, TAG_INSPECTION_STATE.REPOSITORY_MISMATCH);
+    }
+
+    // Finding 2B: assertGhRepoMatchesCanonical binds GH_HOST, GITHUB_HOST, and GH_REPO host.
+    for (const okEnv of [
+      {}, {GH_HOST: 'github.com', GH_REPO: REPO},
+      {GH_HOST: 'GITHUB.COM', GH_REPO: `github.com/${REPO}`},
+      {GITHUB_HOST: 'github.com', GH_REPO: `https://github.com/${REPO}`},
+      {GH_REPO: `git@github.com:${REPO}`},
+    ]) {
+      assert.doesNotThrow(() => assertGhRepoMatchesCanonical(REPO, okEnv));
+    }
+    for (const badEnv of [
+      {GH_HOST: 'enterprise.example'},
+      {GITHUB_HOST: 'enterprise.example'},
+      {GH_REPO: `enterprise.example/${REPO}`},
+      {GH_REPO: 'other/lagrange'},
+    ]) {
+      assert.throws(
+        () => assertGhRepoMatchesCanonical(REPO, badEnv),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.REPOSITORY_MISMATCH,
+      );
+    }
+
+    // Finding 2C: npm package identity bound across package.json, options, tarball, and registry metadata.
+    const fixture = await createBundleFixture(t);
+    const badPkgNameEnv = createRecordingEnv(fixture);
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...badPkgNameEnv.baseArgs, packageName: 'wrong-pkg', adapters: badPkgNameEnv.adapters,
+      }),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.PACKAGE_NAME_MISMATCH,
+    );
+    assert.equal(badPkgNameEnv.totalWrites(), 0);
+
+    const wrongPkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wrong-pkg-name-'));
+    t.after(() => fs.rmSync(wrongPkgRoot, {recursive: true, force: true}));
+    fs.writeFileSync(path.join(wrongPkgRoot, 'package.json'), JSON.stringify({
+      name: 'evil-pkg', version: VERSION, repository: {url: `${REPO_URL}.git`},
+    }));
+    const wrongPkgEnv = createRecordingEnv(fixture);
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...wrongPkgEnv.baseArgs, root: wrongPkgRoot, packageName: undefined,
+        adapters: wrongPkgEnv.adapters,
+      }),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.PACKAGE_NAME_MISMATCH,
+    );
+    assert.equal(wrongPkgEnv.totalWrites(), 0);
+
+    const badMetaEnv = createRecordingEnv(fixture);
+    badMetaEnv.state.npmMeta.name = 'foreign-pkg';
+    await assert.rejects(
+      () => reconcileReleasePublication({...badMetaEnv.baseArgs, adapters: badMetaEnv.adapters}),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.OCCUPIED_FOREIGN,
+    );
+    assert.equal(badMetaEnv.totalWrites(), 0);
+    assert.equal(
+      observeNpmState(
+        {packageName: PACKAGE_NAME, version: VERSION, repositoryUrl: REPO_URL},
+        {name: 'foreign-pkg', repository: {url: REPO_URL}, versions: {}},
+      ).code,
+      RECONCILE_OUTCOME.OCCUPIED_FOREIGN,
+    );
+
+    // Packed tarball filename mismatch refuses with PACKAGE_NAME_MISMATCH and 0 writes.
+    const tarballMismatchEnv = createRecordingEnv(fixture);
+    const tamperedSummary = structuredClone(fixture.artifactReceipt.execution.summary);
+    tamperedSummary.artifacts.npmTarball.file = `npm/foreign-pkg-${VERSION}.tgz`;
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...tarballMismatchEnv.baseArgs,
+        adapters: {
+          ...tarballMismatchEnv.adapters,
+          artifactStore: {
+            loadAndVerify: () => ({
+              summary: tamperedSummary, paths: {}, verifiedCandidate: {
+                npmTarballSha512: tamperedSummary.artifacts.npmTarball.sha512,
+                dockerImageId: DOCKER_IMAGE_ID, dockerRootFsDigest: DOCKER_ROOTFS_DIGEST,
+                sha256sumsDigest: tamperedSummary.artifacts.sha256sums.sha256,
+              },
+            }),
+          },
+        },
+      }),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.PACKAGE_NAME_MISMATCH,
+    );
+    assert.equal(tarballMismatchEnv.totalWrites(), 0);
+
+    // Finding 2D: authoritative GitHub 404 detection NEVER matches argv text like v0.4.404!
+    const makeToolErr = (msg, stderr = '', stdout = '') => {
+      const err = new Error(msg);
+      err.stderr = stderr;
+      err.stdout = stdout;
+      err.status = 1;
+      return err;
+    };
+    const silent404TagErr = makeToolErr(
+      `gh release view v0.4.404 -R github.com/${REPO} exited 1: `, '', '',
+    );
+    assert.equal(isAuthoritativeGitHubNotFoundError(silent404TagErr), false);
+    assert.equal(
+      isAuthoritativeGitHubNotFoundError(makeToolErr('gh release view v0.4.404 exited 1: timeout 404ms', 'timeout 404ms')),
+      false,
+    );
+    assert.equal(
+      isAuthoritativeGitHubNotFoundError(makeToolErr('gh release view v0.4.404 exited 1: release not found', 'release not found\n')),
+      true,
+    );
+    assert.equal(
+      isAuthoritativeGitHubNotFoundError(makeToolErr('gh api exited 1', 'gh: Not Found (HTTP 404)\n')),
+      true,
+    );
+
+    const ghThrowingSilent = createLiveGitHubAdapter({
+      repository: REPO, env: {},
+      runTool: () => {
+        throw silent404TagErr;
+      },
+    });
+    await assert.rejects(() => ghThrowingSilent.getRelease('v0.4.404'));
+    await assert.rejects(() => ghThrowingSilent.getLatestTag());
+
+    const baSilent = inspectActionsArtifactMetadata({
+      repository: REPO, runId: '404999', artifactName: 'rc-404', env: {},
+      runTool: () => {
+        throw makeToolErr(`gh api --hostname github.com repos/${REPO}/actions/runs/404999/artifacts exited 1: `, '', '');
+      },
+    });
+    assert.equal(baSilent.outcome, BUNDLE_AVAILABILITY.UNAVAILABLE, 'empty stderr with 404 in runId must NEVER become MISSING');
+    const baReal404 = inspectActionsArtifactMetadata({
+      repository: REPO, runId: '404999', artifactName: 'rc-404', env: {},
+      runTool: () => {
+        throw makeToolErr('gh api exited 1', 'gh: Not Found (HTTP 404)');
+      },
+    });
+    assert.equal(baReal404.outcome, BUNDLE_AVAILABILITY.MISSING);
+  });
+
+  it('rejects inconsistent Phase 0/final receipts before downstream writes and revalidates prerequisites at every boundary', async (t) => {
+    const fixture = await createBundleFixture(t);
+    const seedEnv = createRecordingEnv(fixture);
+    const validReceipt = (await reconcileReleasePublication({
+      ...seedEnv.baseArgs, adapters: seedEnv.adapters,
+    })).receipt;
+
+    // Finding 3A/3B: Phase 0 catches receipt docker.digest/pointer conflicts BEFORE pushLatest or overview PATCH!
+    const badPhase0Receipts = [
+      ['wrong docker.digest vs live :version', (r) => {
+        r.published.docker.digest = OTHER_MANIFEST_DIGEST;
+        r.published.docker.latestDigest = OTHER_MANIFEST_DIGEST;
+      }],
+      ['stable docker.latestDigest mismatch', (r) => {
+        r.published.docker.latestDigest = OTHER_MANIFEST_DIGEST;
+      }],
+      ['stable npm.latest lags candidate', (r) => {
+        r.published.npm.latest = '0.4.4';
+      }],
+      ['stable docker.latestIsThisRelease false', (r) => {
+        r.published.docker.latestIsThisRelease = false;
+      }],
+      ['wrong github.url', (r) => {
+        r.published.github.url = `${REPO_URL}/releases/tag/v0.4.4`;
+      }],
+    ];
+    for (const [label, corrupt] of badPhase0Receipts) {
+      const env = createRecordingEnv(fixture);
+      env.commitNpm();
+      env.commitDockerVersion();
+      // Docker :latest is NOT pushed yet; Phase 0 must refuse BEFORE pushLatest/updateDescription!
+      const bad = structuredClone(validReceipt);
+      corrupt(bad);
+      env.state.remoteReceipt = bad;
+      await assert.rejects(
+        () => reconcileReleasePublication({...env.baseArgs, adapters: env.adapters}),
+        (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+        `Phase 0 must reject ${label}`,
+      );
+      assert.equal(env.totalWrites(), 0, `${label}: 0 writes including 0 pushLatest/updateDescription`);
+    }
+    const badLocalEnv = createRecordingEnv(fixture);
+    badLocalEnv.commitNpm();
+    badLocalEnv.commitDockerVersion();
+    const badLocal = structuredClone(validReceipt);
+    badLocal.published.docker.digest = OTHER_MANIFEST_DIGEST;
+    badLocal.published.docker.latestDigest = OTHER_MANIFEST_DIGEST;
+    badLocalEnv.state.localReceipt = badLocal;
+    await assert.rejects(
+      () => reconcileReleasePublication({...badLocalEnv.baseArgs, adapters: badLocalEnv.adapters}),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+    );
+    assert.equal(badLocalEnv.totalWrites(), 0, 'bad local receipt must fail in Phase 0 with 0 writes');
+
+    // Finding 3C: final receipt readback rejects pointer corruption on stable & prerelease receipts.
+    const lateCorruptEnv = createRecordingEnv(fixture);
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...lateCorruptEnv.baseArgs,
+        adapters: {
+          ...lateCorruptEnv.adapters,
+          onBoundary(name) {
+            if (name === BOUNDARY.BEFORE_RECEIPT) {
+              const bad = structuredClone(validReceipt);
+              bad.published.npm.latest = '0.4.4';
+              lateCorruptEnv.state.remoteReceipt = bad;
+            }
+          },
+        },
+      }),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+    );
+    assert.equal(lateCorruptEnv.state.writes.receiptWrites, 0);
+    assert.equal(lateCorruptEnv.state.writes.localReceiptWrites, 0);
+
+    // Prerelease final receipt readback allows unrelated newer :latest digest while rejecting bad prerelease pointers.
+    const rcFixture = await createBundleFixture(t, {version: '0.4.5-rc.2'});
+    const rcSeed = createRecordingEnv(rcFixture);
+    const rcReceipt = (await reconcileReleasePublication({
+      ...rcSeed.baseArgs, adapters: rcSeed.adapters,
+    })).receipt;
+    const rcBadEnv = createRecordingEnv(rcFixture);
+    rcBadEnv.commitNpm();
+    rcBadEnv.commitDockerVersion();
+    const badRcReceipt = structuredClone(rcReceipt);
+    badRcReceipt.published.npm.latest = '0.4.5-rc.2';
+    rcBadEnv.state.remoteReceipt = badRcReceipt;
+    await assert.rejects(
+      () => reconcileReleasePublication({...rcBadEnv.baseArgs, adapters: rcBadEnv.adapters}),
+      (e) => e instanceof ReconcileError && e.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+    );
+    assert.equal(rcBadEnv.totalWrites(), 0);
+
+    // Finding 3D: prerequisite drift AFTER each mutation boundary hook stops before target write!
+    const driftCases = [
+      ['npm drift at BEFORE_DOCKER_VERSION_PUSH', BOUNDARY.BEFORE_DOCKER_VERSION_PUSH, (env) => {
+        env.state.npmMeta['dist-tags'].latest = '0.4.4';
+      }, (w) => assert.equal(w.dockerPushVersion, 0)],
+      ['docker :version drift at BEFORE_DOCKER_LATEST_PUSH', BOUNDARY.BEFORE_DOCKER_LATEST_PUSH, (env) => {
+        env.state.dockerTags.set(VERSION, makeDockerInfo(VERSION, SHA, {
+          manifestDigest: OTHER_MANIFEST_DIGEST,
+        }));
+      }, (w) => assert.equal(w.dockerPushLatest, 0)],
+      ['docker :latest drift at BEFORE_DOCKER_OVERVIEW_PATCH', BOUNDARY.BEFORE_DOCKER_OVERVIEW_PATCH, (env) => {
+        env.state.dockerTags.set('latest', makeDockerInfo('0.4.4', '8'.repeat(40), {
+          manifestDigest: OTHER_MANIFEST_DIGEST,
+        }));
+      }, (w) => assert.equal(w.dockerOverviewPatch, 0)],
+      ['docker :latest drift at BEFORE_GITHUB_DRAFT_CREATE', BOUNDARY.BEFORE_GITHUB_DRAFT_CREATE, (env) => {
+        env.state.dockerTags.set('latest', makeDockerInfo('0.4.4', '8'.repeat(40), {
+          manifestDigest: OTHER_MANIFEST_DIGEST,
+        }));
+      }, (w) => assert.equal(w.ghCreateDraft, 0)],
+      ['npm drift at BEFORE_GITHUB_ASSET_UPLOAD', BOUNDARY.BEFORE_GITHUB_ASSET_UPLOAD, (env) => {
+        env.state.npmMeta.versions[VERSION].dist.integrity = 'sha512-tampered';
+      }, (w) => assert.equal(w.ghUploads.length, 0)],
+      ['asset removed at BEFORE_GITHUB_FINALIZE', BOUNDARY.BEFORE_GITHUB_FINALIZE, (env) => {
+        env.state.githubRelease.assets.pop();
+      }, (w) => assert.equal(w.ghFinalize, 0)],
+      ['asset corrupted at BEFORE_GITHUB_FINALIZE', BOUNDARY.BEFORE_GITHUB_FINALIZE, (env) => {
+        env.state.githubRelease.assets[0].sha256 = `sha256:${'9'.repeat(64)}`;
+      }, (w) => assert.equal(w.ghFinalize, 0)],
+    ];
+    for (const [label, boundary, drift, assertZeroTarget] of driftCases) {
+      const env = createRecordingEnv(fixture);
+      await assert.rejects(
+        () => reconcileReleasePublication({
+          ...env.baseArgs,
+          adapters: {
+            ...env.adapters,
+            onBoundary(name) {
+              if (name === boundary) drift(env);
+            },
+          },
+        }),
+        (e) => e instanceof ReconcileError,
+        `must fail closed on ${label}`,
+      );
+      assertZeroTarget(env.state.writes);
+      assert.equal(env.state.writes.receiptWrites, 0, `${label}: 0 receipt uploads`);
+    }
   });
 });

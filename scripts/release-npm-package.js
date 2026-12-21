@@ -510,8 +510,7 @@ function describePublishMismatch(classification, publishResult = {}) {
 /**
  * Retired direct npm publication entry. Always refuses BEFORE any git,
  * filesystem, network, or adapter work and points operators to the sole
- * explicit full-release entrypoint (`npm run release:publish` /
- * `node scripts/release-preflight.js publish`).
+ * explicit full-release entrypoint (`node scripts/release-preflight.js publish`).
  * @return {Promise<never>}
  */
 async function publishNpmPackage() {

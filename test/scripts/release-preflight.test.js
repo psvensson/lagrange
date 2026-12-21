@@ -205,6 +205,12 @@ test('each fact blocks on its own', (t) => {
   }));
   t.same(failing(versions), [CHECK.VERSIONS_AGREE]);
   t.match(versions.checks[3].detail, /packageLock=0\.1\.1, packageLockRoot=0\.1\.0, chartApp=absent/);
+  const wrongName = evaluateReleasePreflight(facts({packageName: 'foreign-pkg'}));
+  t.same(failing(wrongName), [CHECK.VERSIONS_AGREE]);
+  t.match(wrongName.checks[3].detail, /package\.json name must be lagrange-server/);
+  const missingName = evaluateReleasePreflight(facts({packageName: ''}));
+  t.same(failing(missingName), [CHECK.VERSIONS_AGREE]);
+  t.match(missingName.checks[3].detail, /package\.json name must be lagrange-server/);
   const changelog = evaluateReleasePreflight(facts({
     changelog: {present: false, problem: 'CHANGELOG.md has no section'},
   }));

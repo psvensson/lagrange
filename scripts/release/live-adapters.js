@@ -25,11 +25,15 @@ import {
   RECEIPT_READ_STATE,
   ReconcileError,
   compareSemver,
+  isAuthoritativeGitHubNotFoundError,
   observeNpmState,
   parseSemver,
 } from './channel-ordering.js';
 import {
+  GITHUB_HOST,
   assertGhRepoMatchesCanonical,
+  buildCanonicalGhEnv,
+  formatQualifiedGitHubRepo,
   inspectRemoteReleaseTagLive,
   parseGitHubRepositorySlug,
   readCanonicalRemoteReleaseTags,
@@ -77,7 +81,8 @@ const CLI = Object.freeze({
   TAG_OPT: '--tag', LOGIN: 'login', USERNAME: '--username', PASS_STDIN: '--password-stdin',
   PUSH: 'push', TAG: 'tag', RELEASE: 'release', VIEW: 'view', CREATE: 'create',
   UPLOAD: 'upload', EDIT: 'edit', API: 'api', DOWNLOAD: 'download', RUN: 'run',
-  REPO_OPT: '-R', JSON_OPT: '--json', DRAFT: '--draft', DRAFT_FALSE: '--draft=false',
+  REPO_OPT: '-R', HOSTNAME_OPT: '--hostname', JSON_OPT: '--json', DRAFT: '--draft',
+  DRAFT_FALSE: '--draft=false',
   VERIFY_TAG: '--verify-tag', TITLE: '--title', NOTES_FILE: '--notes-file',
   PRERELEASE: '--prerelease', LATEST_OPT: '--latest', LATEST_FALSE: '--latest=false',
   JQ: '--jq', JQ_TAG: '.tag_name', PATTERN_OPT: '--pattern', OUTPUT_OPT: '--output',
@@ -89,7 +94,6 @@ const CLI = Object.freeze({
 
 const PATTERNS = Object.freeze({
   FULL_SHA: /^[0-9a-f]{40}$/u,
-  GH_NOT_FOUND: /release not found|404|Not Found/iu,
 });
 
 const NPM_BIN = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
@@ -409,12 +413,12 @@ function createLiveDockerAdapter({
   };
 }
 
-function downloadAssetViaCli(tag, assetName, canonicalRepository, runGh) {
+function downloadAssetViaCli(tag, assetName, qualifiedRepository, runGh) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_ASSET_PREFIX));
   const outPath = path.join(tmpDir, assetName);
   try {
     runGh([
-      CLI.RELEASE, CLI.DOWNLOAD, tag, CLI.REPO_OPT, canonicalRepository,
+      CLI.RELEASE, CLI.DOWNLOAD, tag, CLI.REPO_OPT, qualifiedRepository,
       CLI.PATTERN_OPT, assetName, CLI.OUTPUT_OPT, outPath,
     ]);
     return fs.readFileSync(outPath);
@@ -427,10 +431,9 @@ function createLiveGitHubAdapter({
   repository = CFG.DEFAULT_REPO, fetchImpl = fetch, runTool = runToolChecked, env = process.env,
 } = {}) {
   const canonicalRepository = requireCanonicalRepository(repository);
-  const runGh = (args) => {
-    assertGhRepoMatchesCanonical(canonicalRepository, env);
-    return runTool(CFG.GH_BIN, args, {env});
-  };
+  const qualifiedRepository = formatQualifiedGitHubRepo(canonicalRepository);
+  const runGh = (args) =>
+    runTool(CFG.GH_BIN, args, {env: buildCanonicalGhEnv(canonicalRepository, env)});
   const downloadAssetBuffer = async (release, asset) => {
     assertGhRepoMatchesCanonical(canonicalRepository, env);
     if (asset.apiUrl) {
@@ -440,7 +443,7 @@ function createLiveGitHubAdapter({
       if (!res.ok) throw new Error(`download asset ${asset.name} HTTP ${res.status}`);
       return Buffer.from(await res.arrayBuffer());
     }
-    return downloadAssetViaCli(release.tag, asset.name, canonicalRepository, runGh);
+    return downloadAssetViaCli(release.tag, asset.name, qualifiedRepository, runGh);
   };
   return {
     repository: canonicalRepository,
@@ -448,7 +451,7 @@ function createLiveGitHubAdapter({
     async getRelease(tag) {
       try {
         const parsed = JSON.parse(runGh([
-          CLI.RELEASE, CLI.VIEW, tag, CLI.REPO_OPT, canonicalRepository,
+          CLI.RELEASE, CLI.VIEW, tag, CLI.REPO_OPT, qualifiedRepository,
           CLI.JSON_OPT, CLI.GH_FIELDS,
         ]));
         const sha = PATTERNS.FULL_SHA.test(parsed.targetCommitish || CFG.EMPTY) ?
@@ -464,7 +467,7 @@ function createLiveGitHubAdapter({
         };
       } catch (error) {
         if (error instanceof ReconcileError) throw error;
-        if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
+        if (isAuthoritativeGitHubNotFoundError(error)) return null;
         throw error;
       }
     },
@@ -475,30 +478,31 @@ function createLiveGitHubAdapter({
     },
     async createDraftRelease({tag, title, notesPath, prerelease}) {
       const args = [
-        CLI.RELEASE, CLI.CREATE, tag, CLI.REPO_OPT, canonicalRepository,
+        CLI.RELEASE, CLI.CREATE, tag, CLI.REPO_OPT, qualifiedRepository,
         CLI.DRAFT, CLI.VERIFY_TAG, CLI.TITLE, title, CLI.NOTES_FILE, notesPath,
       ];
       if (prerelease) args.push(CLI.PRERELEASE);
       runGh(args);
     },
     async uploadAsset({tag, filePath}) {
-      runGh([CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, canonicalRepository, filePath]);
+      runGh([CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, qualifiedRepository, filePath]);
     },
     async finalizeRelease({tag, title, notesPath, prerelease}) {
       const flags = prerelease ? [CLI.PRERELEASE, CLI.LATEST_FALSE] : [CLI.LATEST_OPT];
       runGh([
-        CLI.RELEASE, CLI.EDIT, tag, CLI.REPO_OPT, canonicalRepository, CLI.DRAFT_FALSE,
+        CLI.RELEASE, CLI.EDIT, tag, CLI.REPO_OPT, qualifiedRepository, CLI.DRAFT_FALSE,
         CLI.TITLE, title, CLI.NOTES_FILE, notesPath, ...flags,
       ]);
     },
     async getLatestTag() {
       try {
         return runGh([
-          CLI.API, `repos/${canonicalRepository}/releases/latest`, CLI.JQ, CLI.JQ_TAG,
+          CLI.API, CLI.HOSTNAME_OPT, GITHUB_HOST,
+          `repos/${canonicalRepository}/releases/latest`, CLI.JQ, CLI.JQ_TAG,
         ]).trim();
       } catch (error) {
         if (error instanceof ReconcileError) throw error;
-        if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
+        if (isAuthoritativeGitHubNotFoundError(error)) return null;
         throw error;
       }
     },
@@ -592,6 +596,7 @@ function createLiveReceiptStore({
   const canonicalRepository = requireCanonicalRepository(
     repository || github?.repository || CFG.DEFAULT_REPO,
   );
+  const qualifiedRepository = formatQualifiedGitHubRepo(canonicalRepository);
   return {
     async readRemoteReceipt(tag) {
       assertGhRepoMatchesCanonical(canonicalRepository, env);
@@ -601,15 +606,15 @@ function createLiveReceiptStore({
       return readLocalReleaseReceiptState(root, tag);
     },
     async uploadRemoteReceipt(tag, receipt) {
-      assertGhRepoMatchesCanonical(canonicalRepository, env);
+      const ghEnv = buildCanonicalGhEnv(canonicalRepository, env);
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), CFG.TMP_RECEIPT_PREFIX));
       const uploadPath = path.join(tmpDir, CFG.RECEIPT_ASSET);
       const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
       try {
         fs.writeFileSync(uploadPath, body, CFG.ENCODING);
         runTool(CFG.GH_BIN, [
-          CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, canonicalRepository, uploadPath,
-        ], {env});
+          CLI.RELEASE, CLI.UPLOAD, tag, CLI.REPO_OPT, qualifiedRepository, uploadPath,
+        ], {env: ghEnv});
       } finally {
         fs.rmSync(tmpDir, {recursive: true, force: true});
       }
@@ -630,14 +635,17 @@ function createLiveArtifactStore({
     download({runId, artifactName, destDir, repository: requestRepository = repository}) {
       fs.mkdirSync(destDir, {recursive: true});
       const args = [CLI.RUN, CLI.DOWNLOAD, String(runId)];
+      let ghEnv;
       if (requestRepository) {
         const canonical = requireCanonicalRepository(requestRepository);
-        assertGhRepoMatchesCanonical(canonical, env);
-        args.push(CLI.REPO_OPT, canonical);
+        ghEnv = buildCanonicalGhEnv(canonical, env);
+        args.push(CLI.REPO_OPT, formatQualifiedGitHubRepo(canonical));
+      } else {
+        ghEnv = buildCanonicalGhEnv(null, env);
       }
       args.push(CLI.NAME_OPT, String(artifactName), CLI.DIR_OPT, destDir);
       try {
-        runTool(CFG.GH_BIN, args, {env});
+        runTool(CFG.GH_BIN, args, {env: ghEnv});
       } catch (error) {
         throw new CandidateBundleError(
           BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,

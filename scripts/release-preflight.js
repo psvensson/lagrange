@@ -24,7 +24,9 @@ import {
   BUNDLE_AVAILABILITY, verifyCandidateBundleAvailability,
 } from './release/bundle-availability.js';
 import {prepareCandidateBundle} from './release/candidate-bundle.js';
-import {ORDERING_OUTCOME, evaluateChannelOrdering} from './release/channel-ordering.js';
+import {
+  CANONICAL_PACKAGE_NAME, ORDERING_OUTCOME, evaluateChannelOrdering,
+} from './release/channel-ordering.js';
 import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
 import {
   createLiveArtifactStore,
@@ -45,6 +47,7 @@ import {
   COMMAND,
   ReleaseCliError,
   assertMutatingCommandEnvAllowed,
+  assertPreflightStatusEnvAllowed,
   parsePreflightCommand,
   parsePreflightStatusArguments,
   validatePublishCommandOptions,
@@ -68,7 +71,7 @@ const CFG = Object.freeze({
   NPM_REG_FLAG: '--registry', NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
   NPM_VIEW_FAIL: 'npm view failed', NPM_PROBE: 'npm version availability check',
-  DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
+  DEFAULT_REPO: 'psvensson/lagrange',
   GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
   GIT_TAG_GLOB: 'v[0-9]*',
 });
@@ -230,7 +233,8 @@ function readReleaseManifests(root, sourceVersions) {
   const packageJson = readJson(root, CFG.PKG_JSON);
   const packageLock = readJson(root, CFG.PKG_LOCK);
   const chartText = readText(root, CFG.CHART);
-  const packageName = String(packageJson.name || CFG.DEFAULT_PKG);
+  const packageName = typeof packageJson.name === 'string' ?
+    packageJson.name.trim() : CFG.EMPTY;
   const version = String(packageJson.version || CFG.EMPTY);
   const rootLockVersion = packageLock.packages?.['']?.version || CFG.EMPTY;
   return {
@@ -303,7 +307,7 @@ function proofDetailFor(proofId, proof, headSha) {
 
 function npmAvailabilityDetail(availability, version) {
   const outcome = availability ? availability.outcome : CFG.EMPTY;
-  const pkg = availability?.packageName || CFG.DEFAULT_PKG;
+  const pkg = availability?.packageName || CFG.ABSENT;
   if (outcome === NPM_AVAILABILITY.AVAILABLE) return `${pkg}@${version} is not yet published on npm`;
   if (outcome === NPM_AVAILABILITY.ALREADY_PUBLISHED) {
     return `${pkg}@${version} is already published on npm`;
@@ -316,16 +320,23 @@ function npmAvailabilityDetail(availability, version) {
 
 function buildVersionCheck(facts) {
   const disagreements = versionDisagreements(facts);
+  const packageNameOk = facts.packageName === CANONICAL_PACKAGE_NAME;
+  const parts = [
+    disagreements.length === 0 ?
+      `all version literals read ${facts.version}` :
+      `disagree with ${facts.version}: ${disagreements.join(', ')}`,
+    facts.changelog.present ?
+      `changelog section [${facts.version}] present` : facts.changelog.problem,
+  ];
+  if (!packageNameOk) {
+    parts.push(
+      `package.json name must be ${CANONICAL_PACKAGE_NAME} (got ${facts.packageName || CFG.ABSENT})`,
+    );
+  }
   return {
     id: CHECK.VERSIONS_AGREE,
-    ok: disagreements.length === 0 && facts.changelog.present,
-    detail: [
-      disagreements.length === 0 ?
-        `all version literals read ${facts.version}` :
-        `disagree with ${facts.version}: ${disagreements.join(', ')}`,
-      facts.changelog.present ?
-        `changelog section [${facts.version}] present` : facts.changelog.problem,
-    ].join('; '),
+    ok: packageNameOk && disagreements.length === 0 && facts.changelog.present,
+    detail: parts.join('; '),
   };
 }
 
@@ -572,7 +583,8 @@ async function runPrepareCommand(options, deps = {}) {
   const repository = resolveRepository(pkg) || null;
   if (options.live) {
     const live = await runLivePublishabilityChecks({
-      packageName: pkg.name || CFG.DEFAULT_PKG, version: pkg.version, allowExisting: false, env,
+      packageName: typeof pkg.name === 'string' ? pkg.name.trim() : CFG.EMPTY,
+      version: pkg.version, allowExisting: false, env,
     });
     if (!live.ok) {
       log(JSON.stringify({ok: false, live}, null, CFG.INDENT));
@@ -595,7 +607,8 @@ function logBlockedPayload(log, error, fallbackCode) {
 }
 
 async function runPublishCommand(options, {
-  root = REPO_ROOT, adapters = null, repository = undefined, env = process.env,
+  root = REPO_ROOT, adapters = null, repository = undefined, packageName = undefined,
+  env = process.env,
   log = (line) => process.stdout.write(`${line}${CFG.NL}`),
 } = {}) {
   let validated;
@@ -605,7 +618,7 @@ async function runPublishCommand(options, {
     return logBlockedPayload(log, error, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
   }
   try {
-    const binding = readCheckedOutPackageBinding(root, repository);
+    const binding = readCheckedOutPackageBinding(root, repository, packageName);
     const resolvedAdapters = adapters || createLivePublishAdapters({
       root, remote: validated.remote, repository: binding.canonicalRepository, env,
     });
@@ -616,7 +629,7 @@ async function runPublishCommand(options, {
       remote: validated.remote,
       root,
       env,
-      packageName: binding.packageName || CFG.DEFAULT_PKG,
+      packageName: binding.packageName,
       repository: binding.canonicalRepository,
       dockerRepo: CFG.DEFAULT_REPO,
       adapters: resolvedAdapters,
@@ -635,8 +648,10 @@ async function runCli(argv, deps = {}) {
   let parsed;
   try {
     parsed = parseCommand(argv);
-    const isMutating = parsed.command === COMMAND.PUBLISH || parsed.command === COMMAND.PREPARE;
-    if (!parsed.help && isMutating) assertMutatingCommandEnvAllowed(parsed.command, env);
+    if (!parsed.help) {
+      if (parsed.command === COMMAND.STATUS) assertPreflightStatusEnvAllowed(env);
+      else assertMutatingCommandEnvAllowed(parsed.command, env);
+    }
   } catch (error) {
     const payload = {
       ok: false,

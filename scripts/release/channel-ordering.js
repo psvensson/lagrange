@@ -11,8 +11,10 @@
 
 const CFG = Object.freeze({
   EMPTY: '',
+  NL: '\n',
   DOT: '.',
   TAG_PREFIX: 'v',
+  CANONICAL_PACKAGE_NAME: 'lagrange-server',
   DIST_TAGS_KEY: 'dist-tags',
   OCI_VERSION_LABEL: 'org.opencontainers.image.version',
   ERR_MANIFEST_INVALID: 'PACKAGE_MANIFEST_INVALID',
@@ -73,6 +75,7 @@ const CHANNEL_OUTCOME = Object.freeze({
 
 const POST_TAG_OUTCOME = Object.freeze({
   REPOSITORY_MISMATCH: 'REPOSITORY_MISMATCH',
+  PACKAGE_NAME_MISMATCH: 'PACKAGE_NAME_MISMATCH',
   PACKAGE_VERSION_MISMATCH: 'PACKAGE_VERSION_MISMATCH',
   PROOF_SUBJECT_MISMATCH: 'PROOF_SUBJECT_MISMATCH',
   TAG_IDENTITY_ABSENT: 'TAG_IDENTITY_ABSENT',
@@ -96,6 +99,8 @@ class ReconcileError extends Error {
     if (details !== undefined) this.details = details;
   }
 }
+
+const CANONICAL_PACKAGE_NAME = CFG.CANONICAL_PACKAGE_NAME;
 
 const RECEIPT_CHANNELS = Object.freeze(['npm', 'docker', 'helm', 'github']);
 
@@ -123,7 +128,23 @@ const PATTERNS = Object.freeze({
   TRAILING_SLASH: /\/$/u,
   AUTH_ERR: /ENEEDAUTH|E401|Unable to authenticate/iu,
   OWNERSHIP_ERR: /E403|forbidden|permission/iu,
+  GH_CLI_PREFIX: /^gh\s+[^\n]*?\bexited\s+\d+:\s*/u,
+  GH_CLI_EMPTY: /^gh\s+[^\n]*?\bexited\s+\d+\s*$/u,
 });
+
+const GH_NOT_FOUND_PATTERNS = Object.freeze([
+  /\brelease not found\b/iu,
+  /\bHTTP\s+404\b/iu,
+  /\b404\s+Not\s+Found\b/iu,
+  /"status"\s*:\s*"?404"?/u,
+  /\bNot\s+Found\s*\(HTTP\s+404\)/iu,
+]);
+
+const GH_ARTIFACT_NOT_FOUND_PATTERNS = Object.freeze([
+  ...GH_NOT_FOUND_PATTERNS,
+  /\bno valid artifacts found\b/iu,
+  /\bcould not find artifact\b/iu,
+]);
 
 const MSG = Object.freeze({
   INVALID_SEMVER_COMPARE: 'compareSemver requires valid SemVer 2.0.0 strings',
@@ -536,10 +557,11 @@ function observeNpmVersionMatch(entry, candidate, metadata) {
 function observeNpmState(candidate, metadata) {
   const expectedRepo = metadata ? normalizeRepositoryUrl(candidate.repositoryUrl) : null;
   const actualRepo = metadata ? normalizeRepositoryUrl(metadata.repository) : null;
+  const nameMismatch = metadata?.name !== undefined && metadata.name !== candidate.packageName;
   const entry = metadata?.versions?.[candidate.version];
   if (!metadata) {
     return {state: CHANNEL_STATE.ABSENT};
-  } else if (!expectedRepo || expectedRepo !== actualRepo) {
+  } else if (nameMismatch || !expectedRepo || expectedRepo !== actualRepo) {
     return {state: CHANNEL_STATE.CONFLICT, code: CHANNEL_OUTCOME.OCCUPIED_FOREIGN};
   } else if (!entry) {
     return {state: CHANNEL_STATE.ABSENT};
@@ -555,6 +577,26 @@ function classifyNpmPublishError(error) {
   if (PATTERNS.AUTH_ERR.test(text)) return CHANNEL_OUTCOME.AUTH_UNAVAILABLE;
   if (PATTERNS.OWNERSHIP_ERR.test(text)) return CHANNEL_OUTCOME.OWNERSHIP_DENIED;
   return CHANNEL_OUTCOME.PUBLISH_FAILED;
+}
+
+function extractGhDiagnosticText(error) {
+  if (!error || typeof error !== 'object') return CFG.EMPTY;
+  if (error.stderr !== undefined || error.stdout !== undefined) {
+    const parts = [];
+    if (typeof error.stderr === 'string' && error.stderr.length > 0) parts.push(error.stderr);
+    if (typeof error.stdout === 'string' && error.stdout.length > 0) parts.push(error.stdout);
+    return parts.join(CFG.NL);
+  }
+  const msg = typeof error.message === 'string' ? error.message : CFG.EMPTY;
+  if (PATTERNS.GH_CLI_EMPTY.test(msg)) return CFG.EMPTY;
+  return msg.replace(PATTERNS.GH_CLI_PREFIX, CFG.EMPTY);
+}
+
+function isAuthoritativeGitHubNotFoundError(error, {allowArtifactPatterns = false} = {}) {
+  const diagnostic = extractGhDiagnosticText(error).trim();
+  if (!diagnostic) return false;
+  const patterns = allowArtifactPatterns ? GH_ARTIFACT_NOT_FOUND_PATTERNS : GH_NOT_FOUND_PATTERNS;
+  return patterns.some((pattern) => pattern.test(diagnostic));
 }
 
 function receiptsMatchCandidate(existing, candidate) {
@@ -575,6 +617,7 @@ function receiptShowsAllFourPublished(receipt) {
 }
 
 export {
+  CANONICAL_PACKAGE_NAME,
   CHANNEL_OUTCOME,
   CHANNEL_STATE,
   DETERMINISTIC_NPM_CODES,
@@ -585,7 +628,9 @@ export {
   classifyNpmPublishError,
   compareSemver,
   evaluateChannelOrdering,
+  extractGhDiagnosticText,
   hasMethod,
+  isAuthoritativeGitHubNotFoundError,
   normalizeRepositoryUrl,
   observeNpmState,
   parseSemver,

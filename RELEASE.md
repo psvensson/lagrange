@@ -36,8 +36,9 @@ The durable proof design is specified in
 ## Release exit
 
 A head may be tagged when, and only when, **nine checks** hold.
-`npm run release:preflight` (`scripts/release-preflight.js`) evaluates all nine
-and prints the two tag commands only when every check passes; it never tags.
+`npm run release:preflight` (pinned to read-only `node scripts/release-preflight.js status`;
+pass `--` before flags such as `npm run release:preflight -- --offline`) evaluates all nine
+and prints the two tag commands only when every check passes; it never tags, prepares, or publishes.
 
 1. `clean_release_content`: the release content is clean (porcelain status
    outside `solve/`).
@@ -65,9 +66,11 @@ and prints the two tag commands only when every check passes; it never tags.
    `scripts/release/bundle-availability.js`.
 9. `release_version_ordering`: pre-tag ordering check covering git tags and npm
    only (`scripts/release/channel-ordering.js`); fails closed when npm metadata
-   is offline or unavailable. Post-tag `release:publish` additionally enforces
-   Docker Hub `:latest`, GitHub `releases/latest`, canonical repository,
-   remote annotated tag identity, peeled commit, and `origin/main` ancestry.
+   is offline or unavailable. Post-tag publication
+   (`node scripts/release-preflight.js publish`) additionally enforces
+   Docker Hub `:latest`, GitHub `releases/latest`, canonical GitHub transport
+   and `gh` host/repository, `lagrange-server` package identity, remote
+   annotated tag identity, peeled commit, and `origin/main` ancestry.
 
 Workflow history is **not** proof authority. A remembered green run, a branch
 name, an Actions status, or a local report cannot substitute for the durable
@@ -146,19 +149,33 @@ instead of frozen. A patch release for one fix follows the same steps.
    ordering) before printing the tag commands. `release.yml` consumes both
    durable receipts (`release-full-v1` and `release-artifact-v1`) and downloads
    the pre-staged bundle with **zero rebuilds** post-tag.
-   `scripts/release-preflight.js publish` (the sole explicit full-release entry,
-   also exposed as `npm run release:publish -- --authorize-version <v> --sha <40-char-sha> --bundle-dir <dir>`;
-   the misleading `publish:npm` alias and direct `release-npm-package.js publish`
-   path are retired, while `npm run package:npm` retains non-mutating build,
-   inspect, and consumer verification) validates all CLI arguments before work,
-   enforces `ActionAuthority`, binds the canonical remote repository, remote
+   `node scripts/release-preflight.js publish --authorize-version <v> --sha <40-char-sha> --bundle-dir <dir>`
+   (the sole explicit full-release Node CLI used by `.github/workflows/release.yml`;
+   mutating npm publication aliases `publish:npm` and `release:publish` and the
+   direct `release-npm-package.js publish` path are retired so npm cannot strip
+   pre-separator flags into silent live publication, `npm run release:preflight`
+   is pinned strictly to read-only `status`, pre-tag preparation remains on
+   `node scripts/release-preflight.js prepare ...`, and `npm run package:npm`
+   retains non-mutating build, inspect, and consumer verification) validates all
+   CLI arguments and `npm_config_*` intent guards before work, enforces
+   `ActionAuthority`, binds the canonical GitHub Git transport URL, `gh`
+   `github.com` host/repository, `lagrange-server` package identity, remote
    annotated tag, peeled commit, `origin/main` ancestry, checked-out
-   `package.json` version, both proofs, and verified bundle in Phase 0 and at
-   every mutation boundary, enforces monotonic version ordering across git tags,
-   npm, Docker `:latest`, and GitHub `releases/latest`, reconciles channels
-   idempotently without replaying completed channels or unnecessary overview
-   PATCHes, and validates live final channel state plus remote
-   `release-receipt.json` confirmation before materializing local receipt JSON.
+   `package.json` version, both proofs, verified bundle, and any existing remote
+   or local receipt in Phase 0 before the first write, revalidates completed
+   prerequisites and targets at every mutation boundary, enforces monotonic
+   version ordering across git tags, npm, Docker `:latest`, and GitHub
+   `releases/latest`, reconciles channels idempotently without replaying
+   completed channels, and validates live final channel state plus remote
+   `release-receipt.json` pointer consistency and confirmation before
+   materializing local receipt JSON. Because npm, Docker Hub, and GitHub
+   Releases are independent external systems, no cross-system atomicity is
+   claimed across them; boundary revalidation stops downstream writes if an
+   upstream channel drifts, and recovery re-reconciles idempotently.
+   Docker Hub repository overview updates (`PATCH`) are **best-effort**, run
+   only when a stable image mutation (`:<version>` or `:latest`) occurred, are
+   separate from channel completion, and an interrupted or failed overview
+   `PATCH` is not retried unconditionally on resume.
 6. **Partial-publication and expired-bundle recovery:**
    `scripts/release/channel-reconciler.js` models each channel in four states
    (`ABSENT`, `MATCHES_CANDIDATE`, `CONFLICT`, `UNAVAILABLE`) and idempotently

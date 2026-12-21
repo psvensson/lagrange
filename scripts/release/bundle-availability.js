@@ -16,7 +16,13 @@ import path from 'node:path';
 import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {BUNDLE_ERROR, verifyCandidateBundleOnDisk} from './candidate-bundle.js';
 import {
-  assertGhRepoMatchesCanonical,
+  extractGhDiagnosticText,
+  isAuthoritativeGitHubNotFoundError,
+} from './channel-ordering.js';
+import {
+  GITHUB_HOST,
+  buildCanonicalGhEnv,
+  formatQualifiedGitHubRepo,
   parseGitHubRepositorySlug,
 } from './post-tag-identity.js';
 
@@ -26,6 +32,7 @@ const CFG = Object.freeze({
   EMPTY: '',
   GH_BIN: 'gh',
   API_CMD: 'api',
+  HOSTNAME_OPT: '--hostname',
   RUN_CMD: 'run',
   DOWNLOAD_CMD: 'download',
   REPO_OPT: '-R',
@@ -52,7 +59,6 @@ const BUNDLE_AVAILABILITY = Object.freeze({
 
 const PATTERNS = Object.freeze({
   NUMERIC_RUN_ID: /^\d+$/u,
-  NOT_FOUND: /404|not found|no valid artifacts found|could not find/iu,
   EXPIRED: /expired/iu,
 });
 
@@ -73,9 +79,10 @@ const CORRUPT_BUNDLE_CODES = new Set([
   BUNDLE_ERROR.DOCKER_IDENTITY_MISMATCH,
 ]);
 
-function defaultRunGh(args) {
+function defaultRunGh(args, {env} = {}) {
   const result = spawnSync(CFG.GH_BIN, args, {
     encoding: CFG.ENCODING,
+    env: env || process.env,
     maxBuffer: CFG.MAX_BUFFER,
     timeout: CFG.TIMEOUT_MS,
   });
@@ -131,13 +138,16 @@ function fetchActionsArtifacts({repository, runId, runTool, env}) {
   if (!runTool) refuseUnderProbe(CFG.PROBE_ACTION);
   const runner = runTool || defaultRunGh;
   try {
-    assertGhRepoMatchesCanonical(repository, env);
+    const ghEnv = buildCanonicalGhEnv(repository, env);
     const endpoint =
       `repos/${repository}/actions/runs/${runId}/artifacts?${CFG.PER_PAGE_QUERY}`;
-    return parseArtifactsList(runner([CFG.API_CMD, endpoint]));
+    return parseArtifactsList(
+      runner([CFG.API_CMD, CFG.HOSTNAME_OPT, GITHUB_HOST, endpoint], {env: ghEnv}),
+    );
   } catch (error) {
-    const detail = String(error?.stderr || error?.message || MSG.METADATA_UNAVAILABLE).trim();
-    const outcome = PATTERNS.NOT_FOUND.test(detail) ?
+    const diagnostic = extractGhDiagnosticText(error).trim();
+    const detail = diagnostic || String(error?.message || MSG.METADATA_UNAVAILABLE).trim();
+    const outcome = isAuthoritativeGitHubNotFoundError(error, {allowArtifactPatterns: true}) ?
       BUNDLE_AVAILABILITY.MISSING : BUNDLE_AVAILABILITY.UNAVAILABLE;
     return {ok: false, outcome, because: detail};
   }
@@ -214,19 +224,21 @@ function inspectActionsArtifactMetadata({
 function defaultDownloadBundle({repository, runId, artifactName, destDir}, runTool, env) {
   const canonicalRepo = parseGitHubRepositorySlug(repository);
   if (!canonicalRepo) throw new Error(MSG.REPOSITORY_MISSING);
-  assertGhRepoMatchesCanonical(canonicalRepo, env);
+  const ghEnv = buildCanonicalGhEnv(canonicalRepo, env);
   runTool([
-    CFG.RUN_CMD, CFG.DOWNLOAD_CMD, String(runId), CFG.REPO_OPT, canonicalRepo,
+    CFG.RUN_CMD, CFG.DOWNLOAD_CMD, String(runId), CFG.REPO_OPT,
+    formatQualifiedGitHubRepo(canonicalRepo),
     CFG.NAME_OPT, String(artifactName), CFG.DIR_OPT, destDir,
-  ]);
+  ], {env: ghEnv});
   return {bundleDir: destDir};
 }
 
 function classifyDownloadFailure(error) {
-  const detail = String(error?.stderr || error?.message || MSG.DOWNLOAD_FAILED).trim();
-  if (PATTERNS.EXPIRED.test(detail)) {
+  const diagnostic = extractGhDiagnosticText(error).trim();
+  const detail = diagnostic || String(error?.message || MSG.DOWNLOAD_FAILED).trim();
+  if (PATTERNS.EXPIRED.test(diagnostic)) {
     return {outcome: BUNDLE_AVAILABILITY.EXPIRED, because: detail};
-  } else if (PATTERNS.NOT_FOUND.test(detail)) {
+  } else if (isAuthoritativeGitHubNotFoundError(error, {allowArtifactPatterns: true})) {
     return {outcome: BUNDLE_AVAILABILITY.MISSING, because: detail};
   } else {
     return {outcome: BUNDLE_AVAILABILITY.UNAVAILABLE, because: detail};

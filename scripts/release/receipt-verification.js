@@ -34,6 +34,7 @@ const CFG = Object.freeze({
   COMMA_SPACE: ', ',
   SHA256_PREFIX: 'sha256:',
   LATEST: 'latest',
+  NEXT: 'next',
   RECEIPT_SCHEMA: 'release-publication-receipt/1',
   DIST_TAGS_KEY: 'dist-tags',
   OCI_VER: 'org.opencontainers.image.version',
@@ -48,6 +49,10 @@ const CFG = Object.freeze({
   METHOD_MATERIALIZE_LOCAL: 'materializeLocal',
 });
 
+const PATTERNS = Object.freeze({
+  SHA256_DIGEST: /^sha256:[0-9a-f]{64}$/u,
+});
+
 const MSG = Object.freeze({
   RECEIPT_READ_REMOTE_MISSING: 'receiptStore adapter missing readRemoteReceipt()',
   RECEIPT_READ_LOCAL_MISSING: 'receiptStore adapter missing readLocalReceipt()',
@@ -55,6 +60,10 @@ const MSG = Object.freeze({
   RECEIPT_STORE_MALFORMED: 'receiptStore returned malformed receipt state',
   REMOTE_ABSENT_AFTER_UPLOAD: 'remote release-receipt.json remains absent after upload',
   MISSING_PUBLISHED_SECTION: 'missing published channel section',
+  NPM_SECTION_INVALID: 'npm published section fails pointer or URL invariants',
+  DOCKER_SECTION_INVALID: 'docker published section fails digest, pointer, or URL invariants',
+  HELM_SECTION_INVALID: 'helm published section fails URL or published invariants',
+  GITHUB_SECTION_INVALID: 'github published section fails flags, URL, or assets invariants',
   NPM_SECTION_DISAGREES: 'npm published section disagrees with live state',
   DOCKER_SECTION_DISAGREES: 'docker published section disagrees with live state',
   HELM_SECTION_DISAGREES: 'helm published section disagrees with live state',
@@ -62,6 +71,27 @@ const MSG = Object.freeze({
   IDENTITY_OR_PROOF_DISAGREES:
     'receipt disagrees on schema, identity, candidate digests, or proofs',
 });
+
+function expectedNpmUrl(candidate) {
+  return `https://www.npmjs.com/package/${candidate.packageName}/v/${candidate.version}`;
+}
+
+function expectedDockerUrl(candidate) {
+  return `https://hub.docker.com/r/${candidate.dockerRepo}/tags?name=${candidate.version}`;
+}
+
+function expectedHelmUrl(candidate) {
+  const helmAsset = path.basename(candidate.summary.artifacts.helmChart.file);
+  return `https://github.com/${candidate.repository}/releases/download/${candidate.tag}/${helmAsset}`;
+}
+
+function expectedGitHubUrl(candidate) {
+  return `https://github.com/${candidate.repository}/releases/tag/${candidate.tag}`;
+}
+
+function isValidSha256Digest(value) {
+  return typeof value === 'string' && PATTERNS.SHA256_DIGEST.test(value);
+}
 
 function expectedGitHubAssets(candidate) {
   const {artifacts} = candidate.summary;
@@ -96,6 +126,32 @@ async function verifyRemoteGitHubAssets(release, expected, github, readChannel) 
     }
   }
   return {conflict: null, missingAssets};
+}
+
+async function classifyGitHubReleaseAssets(release, expected, candidate, github, readChannel) {
+  const {conflict, missingAssets} = await verifyRemoteGitHubAssets(
+    release, expected, github, readChannel,
+  );
+  const complete = missingAssets.length === 0 && !release.isDraft &&
+    Boolean(release.isPrerelease) === Boolean(candidate.prerelease);
+  return conflict ?
+    {state: CHANNEL_STATE.CONFLICT, code: conflict.code, detail: conflict.detail} :
+    {state: complete ? CHANNEL_STATE.MATCHES_CANDIDATE : CHANNEL_STATE.ABSENT,
+      release, missingAssets};
+}
+
+async function inspectGitHubReleaseState({candidate, github, readChannel}) {
+  const release = await readChannel(
+    () => github.getRelease(candidate.tag), `GitHub ${candidate.tag}`,
+  );
+  const expected = expectedGitHubAssets(candidate);
+  if (!release) return {state: CHANNEL_STATE.ABSENT, release: null, missingAssets: expected};
+  else if (release.commitSha && release.commitSha !== candidate.sha) {
+    return {
+      state: CHANNEL_STATE.CONFLICT, code: CHANNEL_OUTCOME.GITHUB_RELEASE_COMMIT_CONFLICT,
+      detail: `release targets ${release.commitSha}, expected ${candidate.sha}`,
+    };
+  } else return classifyGitHubReleaseAssets(release, expected, candidate, github, readChannel);
 }
 
 function dockerRootFsMatches(remoteInfo, expectedRootFs) {
@@ -176,20 +232,145 @@ async function readLocalReceiptChecked(receiptStore, tag, readChannel) {
   return normalizeReceiptReadResult(raw, CFG.LABEL_LOCAL_RECEIPT);
 }
 
-function assertPreMutationReceiptsConsistent({remoteReceipt, localReceipt, candidate, proofs}) {
-  if (remoteReceipt.state === RECEIPT_READ_STATE.PRESENT &&
-      !receiptMatchesCandidateAndProofs(remoteReceipt.receipt, candidate, proofs)) {
+function validateNpmSectionStructure(npmSection, candidate) {
+  if (npmSection?.published !== true || !Array.isArray(npmSection.distTags) ||
+      !npmSection.distTags.includes(candidate.distTag) ||
+      npmSection.url !== expectedNpmUrl(candidate)) {
+    return false;
+  }
+  if (!candidate.prerelease) {
+    if (npmSection.latest !== candidate.version) return false;
+    if (npmSection.distTags.includes(CFG.NEXT) && npmSection.next !== candidate.version) {
+      return false;
+    }
+    return true;
+  }
+  return npmSection.next === candidate.version &&
+    npmSection.latest !== candidate.version &&
+    !npmSection.distTags.includes(CFG.LATEST);
+}
+
+function validateDockerSectionStructure(dockerSection, candidate) {
+  if (dockerSection?.published !== true ||
+      !isValidSha256Digest(dockerSection.digest) ||
+      dockerSection.digest === candidate.verifiedCandidate.dockerImageId ||
+      dockerSection.url !== expectedDockerUrl(candidate)) {
+    return false;
+  }
+  if (!candidate.prerelease) {
+    return dockerSection.latestIsThisRelease === true &&
+      dockerSection.latestDigest === dockerSection.digest;
+  }
+  const latestDigestValid = dockerSection.latestDigest === null ||
+    isValidSha256Digest(dockerSection.latestDigest);
+  return dockerSection.latestIsThisRelease === false &&
+    dockerSection.latestDigest !== dockerSection.digest &&
+    latestDigestValid;
+}
+
+function validateHelmSectionStructure(helmSection, candidate) {
+  return helmSection?.published === true && helmSection.url === expectedHelmUrl(candidate);
+}
+
+function validateGitHubSectionStructure(ghSection, candidate) {
+  const expectedNames = expectedGitHubAssets(candidate).map((asset) => asset.name);
+  const receiptAssets = Array.isArray(ghSection?.assets) ? ghSection.assets : [];
+  return ghSection?.published === true &&
+    ghSection.prerelease === Boolean(candidate.prerelease) &&
+    ghSection.latest === !candidate.prerelease &&
+    ghSection.url === expectedGitHubUrl(candidate) &&
+    expectedNames.every((name) => receiptAssets.includes(name));
+}
+
+function validateReceiptPublishedStructure(receipt, candidate) {
+  const pub = receipt?.published;
+  if (!pub || typeof pub !== 'object' || Array.isArray(pub)) {
+    return {ok: false, detail: MSG.MISSING_PUBLISHED_SECTION};
+  } else if (!validateNpmSectionStructure(pub.npm, candidate)) {
+    return {ok: false, detail: MSG.NPM_SECTION_INVALID};
+  } else if (!validateDockerSectionStructure(pub.docker, candidate)) {
+    return {ok: false, detail: MSG.DOCKER_SECTION_INVALID};
+  } else if (!validateHelmSectionStructure(pub.helm, candidate)) {
+    return {ok: false, detail: MSG.HELM_SECTION_INVALID};
+  } else if (!validateGitHubSectionStructure(pub.github, candidate)) {
+    return {ok: false, detail: MSG.GITHUB_SECTION_INVALID};
+  } else {
+    return {ok: true};
+  }
+}
+
+function assertPreMutationReceiptMatchesLive({
+  receipt, label, candidate, proofs, dockerVerObs, dockerLatestInfo, ghState,
+}) {
+  if (!receiptMatchesCandidateAndProofs(receipt, candidate, proofs)) {
     throw new ReconcileError(
       CHANNEL_OUTCOME.RECEIPT_CONFLICT,
-      `existing remote receipt for ${candidate.tag} disagrees on identity, candidate digests, or proofs`,
+      `existing ${label} for ${candidate.tag} disagrees on identity, candidate digests, or proofs`,
     );
   }
-  if (localReceipt.state === RECEIPT_READ_STATE.PRESENT &&
-      !receiptMatchesCandidateAndProofs(localReceipt.receipt, candidate, proofs)) {
+  const structure = validateReceiptPublishedStructure(receipt, candidate);
+  if (!structure.ok) {
     throw new ReconcileError(
       CHANNEL_OUTCOME.RECEIPT_CONFLICT,
-      `existing local receipt for ${candidate.tag} disagrees on identity, candidate digests, or proofs`,
+      `existing ${label} for ${candidate.tag} is inconsistent: ${structure.detail}`,
     );
+  }
+  const pub = receipt.published;
+  if (dockerVerObs?.state === CHANNEL_STATE.MATCHES_CANDIDATE &&
+      pub.docker.digest !== dockerVerObs.manifestDigest) {
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+      `existing ${label} for ${candidate.tag} docker.digest (${pub.docker.digest}) ` +
+        `disagrees with live Docker tag (${dockerVerObs.manifestDigest})`,
+    );
+  }
+  if (!candidate.prerelease && dockerLatestInfo) {
+    const dockerLatestObs = observeDockerTag(candidate, dockerLatestInfo);
+    if (dockerLatestObs.state === CHANNEL_STATE.MATCHES_CANDIDATE &&
+        pub.docker.latestDigest !== dockerLatestObs.manifestDigest) {
+      throw new ReconcileError(
+        CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+        `existing ${label} for ${candidate.tag} docker.latestDigest (${pub.docker.latestDigest}) ` +
+          `disagrees with live Docker :latest (${dockerLatestObs.manifestDigest})`,
+      );
+    }
+  }
+  if (ghState?.release?.url && pub.github.url !== ghState.release.url) {
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+      `existing ${label} for ${candidate.tag} github.url (${pub.github.url}) ` +
+        `disagrees with live GitHub Release (${ghState.release.url})`,
+    );
+  }
+}
+
+function assertPreMutationReceiptsConsistent({
+  remoteReceipt, localReceipt, candidate, proofs,
+  dockerVerObs = null, dockerLatestInfo = null, ghState = null,
+}) {
+  if (remoteReceipt.state === RECEIPT_READ_STATE.PRESENT) {
+    assertPreMutationReceiptMatchesLive({
+      receipt: remoteReceipt.receipt, label: CFG.LABEL_REMOTE_RECEIPT,
+      candidate, proofs, dockerVerObs, dockerLatestInfo, ghState,
+    });
+  }
+  if (localReceipt.state === RECEIPT_READ_STATE.PRESENT) {
+    assertPreMutationReceiptMatchesLive({
+      receipt: localReceipt.receipt, label: CFG.LABEL_LOCAL_RECEIPT,
+      candidate, proofs, dockerVerObs, dockerLatestInfo, ghState,
+    });
+  }
+  if (remoteReceipt.state === RECEIPT_READ_STATE.PRESENT &&
+      localReceipt.state === RECEIPT_READ_STATE.PRESENT) {
+    const remPub = remoteReceipt.receipt.published;
+    const locPub = localReceipt.receipt.published;
+    if (remPub.docker.digest !== locPub.docker.digest ||
+        remPub.github.url !== locPub.github.url) {
+      throw new ReconcileError(
+        CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+        `existing remote and local receipts for ${candidate.tag} disagree on published pointers`,
+      );
+    }
   }
 }
 
@@ -203,7 +384,7 @@ function buildNpmPublishedEntry(candidate, npmMeta) {
     latest: distTags.latest || null,
     next: distTags.next || null,
     nextLagging: nextLagsLatest(distTags.next, distTags.latest),
-    url: `https://www.npmjs.com/package/${candidate.packageName}/v/${candidate.version}`,
+    url: expectedNpmUrl(candidate),
   };
 }
 
@@ -215,7 +396,7 @@ function buildDockerPublishedEntry(candidate, dockerVer, dockerLatest) {
     digest: versionDigest,
     latestDigest,
     latestIsThisRelease: versionDigest !== CFG.EMPTY && latestDigest === versionDigest,
-    url: `https://hub.docker.com/r/${candidate.dockerRepo}/tags?name=${candidate.version}`,
+    url: expectedDockerUrl(candidate),
   };
 }
 
@@ -226,7 +407,7 @@ function buildGitHubAndHelmEntries(candidate, ghRelease, ghLatestTag) {
   return {
     helm: {
       published: assetNames.includes(helmAsset),
-      url: `https://github.com/${candidate.repository}/releases/download/${candidate.tag}/${helmAsset}`,
+      url: expectedHelmUrl(candidate),
     },
     github: {
       published: Boolean(ghRelease && ghRelease.url && !ghRelease.isDraft),
@@ -363,43 +544,34 @@ async function observeAndValidateFinalReleaseState({
   };
 }
 
-function npmSectionMatchesLive(npmSection, candidate, liveNpm) {
-  return npmSection?.published === true &&
-    Array.isArray(npmSection.distTags) &&
-    npmSection.distTags.includes(candidate.distTag) &&
-    npmSection.url === liveNpm.url;
-}
-
-function dockerSectionMatchesLive(dockerSection, liveDocker) {
-  return dockerSection?.published === true &&
-    dockerSection.digest === liveDocker.digest &&
-    Boolean(dockerSection.latestIsThisRelease) === Boolean(liveDocker.latestIsThisRelease) &&
-    dockerSection.url === liveDocker.url;
-}
-
-function githubSectionMatchesLive(ghSection, candidate, liveGh) {
-  const expectedNames = expectedGitHubAssets(candidate).map((asset) => asset.name);
-  const receiptAssets = Array.isArray(ghSection?.assets) ? ghSection.assets : [];
-  return ghSection?.published === true &&
-    Boolean(ghSection.prerelease) === Boolean(candidate.prerelease) &&
-    Boolean(ghSection.latest) === Boolean(liveGh.latest) &&
-    ghSection.url === liveGh.url &&
-    expectedNames.every((name) => receiptAssets.includes(name));
+function dockerSectionMatchesLive(dockerSection, candidate, liveDocker) {
+  if (!validateDockerSectionStructure(dockerSection, candidate)) return false;
+  if (dockerSection.digest !== liveDocker.digest ||
+      dockerSection.latestIsThisRelease !== liveDocker.latestIsThisRelease ||
+      dockerSection.url !== liveDocker.url) {
+    return false;
+  }
+  return candidate.prerelease ?
+    dockerSection.latestDigest !== liveDocker.digest :
+    (dockerSection.latestDigest === liveDocker.digest &&
+      dockerSection.latestDigest === liveDocker.latestDigest);
 }
 
 function validatePublishedSectionsAgainstLive(receipt, candidate, liveReceipt) {
-  const pub = receipt?.published;
-  if (!pub || typeof pub !== 'object') return MSG.MISSING_PUBLISHED_SECTION;
-  if (!npmSectionMatchesLive(pub.npm, candidate, liveReceipt.published.npm)) {
-    return MSG.NPM_SECTION_DISAGREES;
-  } else if (!dockerSectionMatchesLive(pub.docker, liveReceipt.published.docker)) {
-    return MSG.DOCKER_SECTION_DISAGREES;
-  } else if (pub.helm?.published !== true || pub.helm.url !== liveReceipt.published.helm.url) {
-    return MSG.HELM_SECTION_DISAGREES;
-  } else if (!githubSectionMatchesLive(pub.github, candidate, liveReceipt.published.github)) {
-    return MSG.GITHUB_SECTION_DISAGREES;
+  const structure = validateReceiptPublishedStructure(receipt, candidate);
+  if (!structure.ok) return structure;
+  const pub = receipt.published;
+  if (pub.npm.url !== liveReceipt.published.npm.url) {
+    return {ok: false, detail: MSG.NPM_SECTION_DISAGREES};
+  } else if (!dockerSectionMatchesLive(pub.docker, candidate, liveReceipt.published.docker)) {
+    return {ok: false, detail: MSG.DOCKER_SECTION_DISAGREES};
+  } else if (pub.helm.url !== liveReceipt.published.helm.url) {
+    return {ok: false, detail: MSG.HELM_SECTION_DISAGREES};
+  } else if (pub.github.latest !== liveReceipt.published.github.latest ||
+      pub.github.url !== liveReceipt.published.github.url) {
+    return {ok: false, detail: MSG.GITHUB_SECTION_DISAGREES};
   } else {
-    return null;
+    return {ok: true};
   }
 }
 
@@ -407,9 +579,65 @@ function validateConfirmedReceiptMatchesLiveState(receipt, candidate, proofs, li
   if (!receiptMatchesCandidateAndProofs(receipt, candidate, proofs)) {
     return {ok: false, detail: MSG.IDENTITY_OR_PROOF_DISAGREES};
   }
-  const sectionMismatch = validatePublishedSectionsAgainstLive(receipt, candidate, liveReceipt);
-  if (sectionMismatch) return {ok: false, detail: sectionMismatch};
-  return {ok: true};
+  return validatePublishedSectionsAgainstLive(receipt, candidate, liveReceipt);
+}
+
+async function assertNpmPrerequisiteMatches({candidate, fresh, npm, readChannel}) {
+  if (!npm) return;
+  const meta = fresh ? fresh.npmMeta :
+    await readChannel(() => npm.readMetadata(candidate.packageName), CFG.LABEL_NPM);
+  const obs = observeNpmState(candidate, meta);
+  if (obs.state !== CHANNEL_STATE.MATCHES_CANDIDATE) {
+    throw new ReconcileError(
+      obs.code || CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
+      `npm prerequisite drifted before downstream write (${obs.code || obs.state})`,
+    );
+  }
+}
+
+async function assertDockerVersionPrerequisiteMatches({
+  candidate, docker, expectedDigest = null, readChannel,
+}) {
+  const info = await readChannel(
+    () => docker.inspectRemoteTag(candidate.dockerRepo, candidate.version),
+    `Docker inspect ${candidate.dockerRepo}:${candidate.version}`,
+  );
+  const obs = observeDockerTag(candidate, info);
+  if (obs.state !== CHANNEL_STATE.MATCHES_CANDIDATE ||
+      (expectedDigest && obs.manifestDigest !== expectedDigest)) {
+    throw new ReconcileError(
+      obs.code || CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
+      `Docker ${candidate.dockerRepo}:${candidate.version} prerequisite drifted ` +
+        `before downstream write (${obs.code || obs.state})`,
+    );
+  }
+  return obs.manifestDigest;
+}
+
+async function assertDockerChannelPrerequisiteMatches({
+  candidate, fresh, docker, expectedDigest = null, readChannel,
+}) {
+  if (!docker) return null;
+  const digest = await assertDockerVersionPrerequisiteMatches({
+    candidate, docker, expectedDigest, readChannel,
+  });
+  if (!candidate.prerelease) {
+    const latestInfo = fresh ? fresh.dockerLatestInfo :
+      await readChannel(
+        () => docker.inspectRemoteTag(candidate.dockerRepo, CFG.LATEST),
+        `Docker inspect ${candidate.dockerRepo}:${CFG.LATEST}`,
+      );
+    const latestObs = observeDockerTag(candidate, latestInfo);
+    if (latestObs.state !== CHANNEL_STATE.MATCHES_CANDIDATE ||
+        latestObs.manifestDigest !== digest) {
+      throw new ReconcileError(
+        latestObs.code || CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
+        `Docker ${candidate.dockerRepo}:${CFG.LATEST} prerequisite drifted ` +
+          `before downstream write (${latestObs.code || latestObs.state})`,
+      );
+    }
+  }
+  return digest;
 }
 
 async function syncLocalReceiptAfterRemoteConfirmation({receiptStore, tag, receipt, readChannel}) {
@@ -532,8 +760,12 @@ async function reconcileReceiptChannelVerified({
 }
 
 export {
+  assertDockerChannelPrerequisiteMatches,
+  assertDockerVersionPrerequisiteMatches,
+  assertNpmPrerequisiteMatches,
   assertPreMutationReceiptsConsistent,
   expectedGitHubAssets,
+  inspectGitHubReleaseState,
   observeAndValidateFinalReleaseState,
   observeDockerTag,
   readLocalReceiptChecked,
@@ -541,5 +773,6 @@ export {
   receiptMatchesCandidateAndProofs,
   reconcileReceiptChannelVerified,
   validateConfirmedReceiptMatchesLiveState,
+  validateReceiptPublishedStructure,
   verifyRemoteGitHubAssets,
 };

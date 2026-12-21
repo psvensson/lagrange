@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  CANONICAL_PACKAGE_NAME,
   CHANNEL_OUTCOME,
   POST_TAG_OUTCOME,
   ReconcileError,
@@ -25,7 +26,13 @@ const CFG = Object.freeze({
   ENCODING: 'utf8',
   EMPTY: '',
   NL: '\n',
+  DOT_SEG: '.',
+  DOTDOT_SEG: '..',
   PKG_JSON: 'package.json',
+  GITHUB_HOST: 'github.com',
+  GH_HOST_KEY: 'GH_HOST',
+  GITHUB_HOST_KEY: 'GITHUB_HOST',
+  GH_REPO_KEY: 'GH_REPO',
   TAG_PREFIX: 'v',
   REFS_TAGS: 'refs/tags/',
   REFS_HEADS_MAIN: 'refs/heads/main',
@@ -36,6 +43,8 @@ const CFG = Object.freeze({
   INSPECT_RELEASE_TAG_METHOD: 'inspectReleaseTag',
   STATUS_NOT_ANCESTOR: 1,
 });
+
+const GITHUB_HOST = CFG.GITHUB_HOST;
 
 const GIT_CMD = Object.freeze({
   REMOTE: 'remote',
@@ -67,8 +76,12 @@ const TAG_INSPECTION_STATE = Object.freeze({
 const PATTERNS = Object.freeze({
   FULL_SHA: /^[0-9a-f]{40}$/u,
   BARE_SLUG: /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/u,
-  HTTPS_GITHUB: /^(?:git\+)?https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u,
-  SSH_GITHUB: /^(?:ssh:\/\/)?git@github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u,
+  QUALIFIED_GITHUB_SLUG: /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu,
+  HTTPS_GITHUB: /^(?:git\+)?https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu,
+  SSH_GITHUB: /^(?:ssh:\/\/)?git@github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu,
+  TRANSPORT_HTTPS_GITHUB: /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu,
+  TRANSPORT_SSH_URL_GITHUB: /^ssh:\/\/git@github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu,
+  TRANSPORT_SCP_GITHUB: /^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu,
   LS_REMOTE_LINE: /^([0-9a-f]{40})\s+(\S+)$/u,
   REMOTE_TAG_REF_LINE: /^([0-9a-f]{40})\s+refs\/tags\/(.+)$/u,
   DOT_GIT_SUFFIX: /\.git$/u,
@@ -86,6 +99,14 @@ const MSG = Object.freeze({
   TAG_NOT_TAG_OBJECT: 'remote tag object is not an annotated Git tag object',
 });
 
+function formatSlugPair(owner, repo) {
+  if (owner === CFG.DOT_SEG || owner === CFG.DOTDOT_SEG ||
+      repo === CFG.DOT_SEG || repo === CFG.DOTDOT_SEG) {
+    return null;
+  }
+  return `${owner}/${repo}`;
+}
+
 /**
  * Parse a GitHub repository slug (`owner/repo`) from a slug, HTTPS/SSH URL,
  * or `package.json` repository object. Rejects non-GitHub hosts and local paths.
@@ -98,25 +119,76 @@ function parseGitHubRepositorySlug(input) {
     (input && typeof input.url === 'string' ? input.url.trim() : CFG.EMPTY);
   if (!raw) return null;
   const httpsMatch = PATTERNS.HTTPS_GITHUB.exec(raw);
-  if (httpsMatch) return `${httpsMatch[1]}/${httpsMatch[2]}`;
+  if (httpsMatch) return formatSlugPair(httpsMatch[1], httpsMatch[2]);
   const sshMatch = PATTERNS.SSH_GITHUB.exec(raw);
-  if (sshMatch) return `${sshMatch[1]}/${sshMatch[2]}`;
+  if (sshMatch) return formatSlugPair(sshMatch[1], sshMatch[2]);
   const stripped = raw.replace(PATTERNS.TRAILING_SLASH, CFG.EMPTY)
     .replace(PATTERNS.DOT_GIT_SUFFIX, CFG.EMPTY);
   const bareMatch = PATTERNS.BARE_SLUG.exec(stripped);
-  return bareMatch ? `${bareMatch[1]}/${bareMatch[2]}` : null;
+  return bareMatch ? formatSlugPair(bareMatch[1], bareMatch[2]) : null;
 }
 
 /**
- * Refuse if ambient `GH_REPO` points at a different repository than the
- * canonical publication target.
+ * Parse a strict Git remote transport URL pointing at real `github.com`
+ * (`https://github.com/owner/repo`, `ssh://git@github.com/owner/repo`, or
+ * `git@github.com:owner/repo`). Rejects bare slugs, filesystem paths,
+ * `file://` URLs, and non-`github.com` hosts.
+ * @param {string|null|undefined} url
+ * @return {string|null}
+ */
+function parseGitHubTransportUrl(url) {
+  const raw = typeof url === 'string' ? url.trim() : CFG.EMPTY;
+  if (!raw) return null;
+  const match = PATTERNS.TRANSPORT_HTTPS_GITHUB.exec(raw) ||
+    PATTERNS.TRANSPORT_SSH_URL_GITHUB.exec(raw) ||
+    PATTERNS.TRANSPORT_SCP_GITHUB.exec(raw);
+  return match ? formatSlugPair(match[1], match[2]) : null;
+}
+
+function formatQualifiedGitHubRepo(canonicalRepository) {
+  const slug = parseGitHubRepositorySlug(canonicalRepository);
+  if (!slug) {
+    throw new ReconcileError(
+      POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
+      `invalid canonical GitHub repository slug: ${String(canonicalRepository)}`,
+    );
+  }
+  return `${GITHUB_HOST}/${slug}`;
+}
+
+function parseAmbientGhRepoTarget(raw) {
+  const transport = parseGitHubTransportUrl(raw);
+  if (transport) return transport;
+  const qualified = PATTERNS.QUALIFIED_GITHUB_SLUG.exec(raw);
+  if (qualified) return formatSlugPair(qualified[1], qualified[2]);
+  const bare = PATTERNS.BARE_SLUG.exec(raw);
+  return bare ? formatSlugPair(bare[1], bare[2]) : null;
+}
+
+function assertGhHostMatchesCanonical(env = process.env) {
+  for (const key of [CFG.GH_HOST_KEY, CFG.GITHUB_HOST_KEY]) {
+    const raw = typeof env?.[key] === 'string' ? env[key].trim() : CFG.EMPTY;
+    if (raw && raw.toLowerCase() !== GITHUB_HOST) {
+      throw new ReconcileError(
+        POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
+        `ambient ${key} (${raw}) does not match canonical host ${GITHUB_HOST}`,
+      );
+    }
+  }
+}
+
+/**
+ * Refuse if ambient `GH_HOST`, `GITHUB_HOST`, or `GH_REPO` points at a
+ * different host or repository than the canonical publication target.
  * @param {string} canonicalRepository
  * @param {Object} [env]
  */
 function assertGhRepoMatchesCanonical(canonicalRepository, env = process.env) {
-  const ambient = typeof env?.GH_REPO === 'string' ? env.GH_REPO.trim() : CFG.EMPTY;
+  assertGhHostMatchesCanonical(env);
+  const ambient = typeof env?.[CFG.GH_REPO_KEY] === 'string' ?
+    env[CFG.GH_REPO_KEY].trim() : CFG.EMPTY;
   if (!ambient) return;
-  const parsed = parseGitHubRepositorySlug(ambient);
+  const parsed = parseAmbientGhRepoTarget(ambient);
   if (!parsed || parsed !== canonicalRepository) {
     throw new ReconcileError(
       POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
@@ -125,13 +197,12 @@ function assertGhRepoMatchesCanonical(canonicalRepository, env = process.env) {
   }
 }
 
-/**
- * Read and bind the checked-out `package.json` version and canonical GitHub
- * repository, verifying any explicitly supplied `optionsRepository` agrees.
- * @param {string} root
- * @param {string|null|undefined} [optionsRepository]
- * @return {{canonicalRepository: string, packageVersion: string, packageName: string}}
- */
+function buildCanonicalGhEnv(canonicalRepository, env = process.env) {
+  if (canonicalRepository) assertGhRepoMatchesCanonical(canonicalRepository, env);
+  else assertGhHostMatchesCanonical(env);
+  return {...(env || {}), [CFG.GH_HOST_KEY]: GITHUB_HOST};
+}
+
 function assertRequestedRepoMatches(optionsRepository, canonicalRepository) {
   if (optionsRepository === undefined || optionsRepository === null) return;
   const requested = parseGitHubRepositorySlug(optionsRepository);
@@ -144,7 +215,29 @@ function assertRequestedRepoMatches(optionsRepository, canonicalRepository) {
   }
 }
 
-function readCheckedOutPackageBinding(root, optionsRepository = undefined) {
+function assertPackageNameBinding(packageName, optionsPackageName) {
+  if (packageName !== CANONICAL_PACKAGE_NAME) {
+    throw new ReconcileError(
+      POST_TAG_OUTCOME.PACKAGE_NAME_MISMATCH,
+      `checked-out package.json name "${packageName}" must equal "${CANONICAL_PACKAGE_NAME}"`,
+    );
+  }
+  if (optionsPackageName !== undefined && optionsPackageName !== null) {
+    const requested = typeof optionsPackageName === 'string' ?
+      optionsPackageName.trim() : CFG.EMPTY;
+    if (requested !== CANONICAL_PACKAGE_NAME || requested !== packageName) {
+      throw new ReconcileError(
+        POST_TAG_OUTCOME.PACKAGE_NAME_MISMATCH,
+        `requested packageName "${String(optionsPackageName)}" disagrees with ` +
+          `canonical package "${CANONICAL_PACKAGE_NAME}"`,
+      );
+    }
+  }
+}
+
+function readCheckedOutPackageBinding(
+  root, optionsRepository = undefined, optionsPackageName = undefined,
+) {
   const pkgPath = path.join(root, CFG.PKG_JSON);
   let pkg;
   try {
@@ -155,6 +248,8 @@ function readCheckedOutPackageBinding(root, optionsRepository = undefined) {
       `${MSG.PACKAGE_JSON_UNREADABLE}: ${error.message}`,
     );
   }
+  const packageName = typeof pkg?.name === 'string' ? pkg.name.trim() : CFG.EMPTY;
+  assertPackageNameBinding(packageName, optionsPackageName);
   const packageVersion = typeof pkg?.version === 'string' ? pkg.version.trim() : CFG.EMPTY;
   if (!parseSemver(packageVersion)) {
     throw new ReconcileError(
@@ -167,11 +262,7 @@ function readCheckedOutPackageBinding(root, optionsRepository = undefined) {
     throw new ReconcileError(POST_TAG_OUTCOME.REPOSITORY_MISMATCH, MSG.PACKAGE_REPO_INVALID);
   }
   assertRequestedRepoMatches(optionsRepository, canonicalRepository);
-  return {
-    canonicalRepository,
-    packageVersion,
-    packageName: typeof pkg?.name === 'string' ? pkg.name.trim() : CFG.EMPTY,
-  };
+  return {canonicalRepository, packageVersion, packageName};
 }
 
 function assertFullProofSubject(proofs, expectedSha) {
@@ -235,7 +326,7 @@ function readRemoteUrl(gitExec, remote, root) {
 function verifyRemoteMatchesRepository({root, remote, repository, gitExec}) {
   const canonical = parseGitHubRepositorySlug(repository);
   const remoteUrl = canonical ? readRemoteUrl(gitExec, remote, root) : null;
-  const actual = remoteUrl?.ok ? parseGitHubRepositorySlug(remoteUrl.url) : null;
+  const actual = remoteUrl?.ok ? parseGitHubTransportUrl(remoteUrl.url) : null;
   if (!canonical) {
     return {
       ok: false,
@@ -629,6 +720,7 @@ async function verifyPostTagIdentity({
 }) {
   assertGhRepoMatchesCanonical(candidate.repository, env);
   if (!baseline) {
+    assertPackageNameBinding(checkedOutPackage.packageName, candidate.packageName);
     if (checkedOutPackage.canonicalRepository !== candidate.repository) {
       throw new ReconcileError(
         POST_TAG_OUTCOME.REPOSITORY_MISMATCH,
@@ -686,11 +778,15 @@ async function verifyPostTagIdentity({
 }
 
 export {
+  GITHUB_HOST,
   TAG_INSPECTION_STATE,
   assertGhRepoMatchesCanonical,
   assertProofSubjectsMatch,
+  buildCanonicalGhEnv,
+  formatQualifiedGitHubRepo,
   inspectRemoteReleaseTagLive,
   parseGitHubRepositorySlug,
+  parseGitHubTransportUrl,
   parseRemoteTagLsOutput,
   parseTagObjectHeaders,
   readCanonicalRemoteReleaseTags,
