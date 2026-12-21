@@ -60,50 +60,32 @@ const ORDINARY_SOURCE = 'src/cli/admin-cli-render-methods.js';
 const ENV_UNSET = Object.freeze({});
 // One real file per proof-machinery rule, so a rule can never match nothing.
 const MACHINERY_FILES = Object.freeze([
-  'test/shards/safety-spine.json',
-  'test/shards/impact-contracts.json',
+  'test/shards/safety-spine.json', 'test/shards/impact-contracts.json',
   'test/manifests/project-hardening-proof-postpush-manifest.json',
   'test/manifests/project-hardening-proof-release-tail-manifest.json',
-  'scripts/run-test-files.js',
-  'scripts/run-classified-test-files.js',
+  'scripts/run-test-files.js', 'scripts/run-classified-test-files.js',
   'scripts/lab/harnessd.js', 'scripts/lab/probe.js',
   'scripts/lab/process.js', 'scripts/lab/state.js',
   'scripts/lab/placement-scheduler.js', 'scripts/lab/placement-timing.js',
-  'scripts/plan-test-lane.js',
-  'scripts/select-change-tests.js',
-  'scripts/check-subsystem.js',
-  'scripts/checks/change-selection.js',
-  'scripts/checks/change-selection-constants.js',
-  'scripts/checks/change-selection-runtime-coverage.js',
-  'scripts/checks/daily-change-selection.js',
-  'scripts/checks/changed-paths.js',
-  'scripts/checks/change-proof-string-collections.js',
-  'scripts/checks/helper-import-closure.js',
-  'scripts/checks/impact-contract-registry.js',
-  'src/utils/canonical-json-data.js',
-  'scripts/checks/push-gate-change-proof.js',
-  'scripts/checks/push-gate-plan-summary.js',
-  'scripts/checks/push-gate-selection-summary.js',
-  'scripts/checks/proof-machinery.js',
-  'scripts/checks/test-primary-classification.js',
-  'scripts/checks/impact-proof-cone-constants.js',
-  'scripts/checks/test-timeout-declarations.js',
-  'scripts/generate-test-subsystem-classes.js',
-  'scripts/generate-integration-metadata.js',
+  'scripts/plan-test-lane.js', 'scripts/select-change-tests.js',
+  'scripts/check-subsystem.js', 'scripts/checks/change-selection.js',
+  'scripts/checks/change-selection-cli.js', 'scripts/checks/change-selection-constants.js',
+  'scripts/checks/change-selection-runtime-coverage.js', 'scripts/checks/daily-change-selection.js',
+  'scripts/checks/changed-paths.js', 'scripts/checks/change-proof-string-collections.js',
+  'scripts/checks/helper-import-closure.js', 'scripts/checks/impact-contract-registry.js',
+  'src/utils/canonical-json-data.js', 'scripts/checks/push-gate-change-proof.js',
+  'scripts/checks/push-gate-plan-summary.js', 'scripts/checks/push-gate-selection-summary.js',
+  'scripts/checks/proof-machinery.js', 'scripts/checks/test-primary-classification.js',
+  'scripts/checks/impact-proof-cone-constants.js', 'scripts/checks/test-timeout-declarations.js',
+  'scripts/generate-test-subsystem-classes.js', 'scripts/generate-integration-metadata.js',
   'scripts/run-project-hardening-acceptance.js',
   'scripts/checks/acceptance-proof-manifest-runner.js',
-  '.githooks/pre-push',
-  'scripts/proof-authority.js',
-  'scripts/publish-head.js',
-  'scripts/run-release-proof.js',
-  'scripts/release-proof-identity.js',
-  'scripts/incremental-release-proof.js',
-  'scripts/committed-change-selection.js',
-  'scripts/action-authority.js',
-  'scripts/checks/push-gate-corpus-worktree.js',
-  'scripts/metric-report-constants.js',
-  '.github/workflows/ci.yml',
-  'vendor/raft-rs-wasm/artifact-digest.json',
+  '.githooks/pre-push', 'scripts/proof-authority.js',
+  'scripts/publish-head.js', 'scripts/run-release-proof.js',
+  'scripts/release-proof-identity.js', 'scripts/incremental-release-proof.js',
+  'scripts/committed-change-selection.js', 'scripts/action-authority.js',
+  'scripts/checks/push-gate-corpus-worktree.js', 'scripts/metric-report-constants.js',
+  '.github/workflows/ci.yml', 'vendor/raft-rs-wasm/artifact-digest.json',
   '.taprc',
 ]);
 // Generated state travels with ordinary changes: the seal with every JS edit,
@@ -335,12 +317,28 @@ test('the gate is wired to the decision', () => {
   assert.match(hook, /test:gate:postpush/u);
 });
 
-test('the stage explains its decision without running a test', () => {
+test('the stage explains its decision without running a test and rejects invalid CLI flags fail-closed', () => {
   const result = spawnSync(process.execPath, [CHANGE_PROOF_SCRIPT, '--explain'],
     {encoding: UTF8, env: {...process.env, LAGRANGE_CHECK_BASE: 'HEAD'}});
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /proof range: HEAD \(environment\)/u);
   assert.match(result.stdout, /test stage: (change-proof|full-corpus)/u);
+  const byFlag = spawnSync(process.execPath, [CHANGE_PROOF_SCRIPT, '--base', 'HEAD', '--explain'],
+    {encoding: UTF8, env: {...process.env, LAGRANGE_CHECK_BASE: ''}});
+  assert.equal(byFlag.status, 0, byFlag.stderr);
+  assert.match(byFlag.stdout, /proof range: HEAD \(flag\)/u);
+  const help = spawnSync(process.execPath, [CHANGE_PROOF_SCRIPT, '--help'], {encoding: UTF8});
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--plan-summary/u);
+  for (const invalid of [
+    ['--dry-run'], ['--plan-summry'], ['--base'], ['--base', '--plan-summary'],
+    ['--base='], ['--plan-summary=true'], ['--plan-summary', '--plan-json'],
+    ['--plan-summary', '--explain'], ['test/foo.test.js'],
+  ]) {
+    const refused = spawnSync(process.execPath, [CHANGE_PROOF_SCRIPT, ...invalid],
+      {encoding: UTF8});
+    assert.equal(refused.status, 1, `expected exit 1 for ${invalid.join(' ')}`);
+  }
 });
 
 test('the stage prints the witness count and each plan explanation line, and nothing extra when there are none', () => {

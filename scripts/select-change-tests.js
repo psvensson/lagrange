@@ -33,6 +33,12 @@ import {isDeepStrictEqual} from 'node:util';
 import {fileURLToPath} from 'node:url';
 
 import {selectChangedTests} from './checks/change-selection.js';
+import {
+  formatResourceLaneSummary,
+  formatSelectChangeTestsHelp,
+  parseSelectChangeTestsArgs,
+} from './checks/change-selection-cli.js';
+import {isDirectExecution} from './entrypoint-identity.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {
@@ -52,8 +58,8 @@ import {
 } from './checks/change-proof-string-collections.js';
 import {
   changedRecords,
-  resolvedCheckBase,
   resolvedCheckBaseCommit,
+  resolvedCheckRange,
   semanticPaths,
   vanishedPaths,
 } from './checks/changed-paths.js';
@@ -90,12 +96,9 @@ import {derivePrimaryClasses} from './checks/test-primary-classification.js';
 import {
   PRIMARY_CLASS_CONVERGENCE_PROBE,
 } from './checks/test-primary-classification-constants.js';
+import {loadResourceManifest} from './checks/test-resource-classification.js';
 
 const UTF8 = 'utf8';
-const BASE_FLAG = '--base';
-const HEAD_FLAG = '--head';
-const EXPLAIN_FLAG = '--explain';
-const LIST_FLAG = '--list';
 const DEFAULT_HEAD = 'HEAD';
 const NEWLINE = '\n';
 const INDENT = '  ';
@@ -106,6 +109,12 @@ const LABEL_SELECTED_BY = 'selected by:';
 const LABEL_SELECTION = 'selection:';
 const LABEL_REASON = 'reason:';
 const LABEL_TOTAL = 'total:';
+const LABEL_RANGE = 'range:';
+const LABEL_LANES = 'lanes:';
+const LABEL_PLACEMENT = 'placement:';
+const WORKTREE_RANGE_LABEL = 'working tree';
+const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
+const DEFAULT_PLACEMENT_MODE = 'auto';
 const REFUSED_LABEL = 'REFUSED';
 const TESTS_SUFFIX = ' test(s)';
 // Bounded-time convergence is a statistical, hardware-relative property
@@ -117,9 +126,6 @@ const LABEL_OBSERVED_ELSEWHERE =
   `observed elsewhere (${OBSERVED_ELSEWHERE_CLASS}, the canary's non-gating step):`;
 const OBSERVED_ELSEWHERE_SUFFIX = ` ${OBSERVED_ELSEWHERE_CLASS} left to the canary`;
 const UNIQUE_TESTS_SUFFIX = ' unique test(s)';
-const USAGE =
-  'usage: node scripts/select-change-tests.js [--base <sha>] [--head <sha>] ' +
-  '[--explain] [--list]\n';
 const RELEASE_PROOF_ID = 'release-full-v1';
 const PROOF_AUTHORITY_SCRIPT = 'scripts/proof-authority.js';
 const PROOF_CHECK_COMMAND = 'check';
@@ -129,7 +135,6 @@ const FULL_GIT_SHA_PATTERN = /^[0-9a-f]{40}$/u;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
-const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const jsonParse = JSON.parse.bind(JSON);
@@ -609,24 +614,43 @@ function renderExplain(plan) {
   return arrayJoin(lines, NEWLINE) + NEWLINE;
 }
 
-// An optional flag that is present but has no value is a usage error, never a
-// silently ignored one: `--base` with a missing sha must not quietly downgrade
-// to a worktree-only proof.
-function flagValue(argv, flag) {
-  if (!arrayIncludes(argv, flag)) return {present: false, value: null};
-  return {present: true, value: argv[arrayIndexOf(argv, flag) + 1] || null};
+async function executeSelectedPlan(range, plan) {
+  const testPaths = planTestPaths(plan);
+  const rangeLabel = range.base || WORKTREE_RANGE_LABEL;
+  const placementMode = process.env[PLACEMENT_ENV] || DEFAULT_PLACEMENT_MODE;
+  const manifest = loadResourceManifest(root);
+  const resourceClasses = manifest.ok ? manifest.manifest.classes : null;
+  const laneSummary = formatResourceLaneSummary(testPaths, resourceClasses);
+  process.stdout.write(
+    `${plan.kind}: ${plan.tests.length}${TESTS_SUFFIX} ` +
+    `(${plan.spineCount} spine, ${plan.selectedCount} selected, ` +
+    `${plan.observedElsewhere.length}${OBSERVED_ELSEWHERE_SUFFIX})${NEWLINE}` +
+    `${LABEL_RANGE} ${rangeLabel} (${range.source}); ` +
+    `${LABEL_LANES} ${laneSummary}; ${LABEL_PLACEMENT} ${placementMode}${NEWLINE}`);
+  // Clear any prior scope before running and write only after passing execution,
+  // so a failed, crashed, or refused run never leaves a claiming scope artifact.
+  clearProofScope();
+  const exitCode = await runPlacedClassifiedTestFiles(
+    planTestPaths(plan), {root});
+  if (exitCode === 0) {
+    writeProofScope({
+      head: resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root),
+      fullCorpus: false,
+      plan,
+    });
+  }
+  process.exitCode = exitCode;
 }
 
-function parseInvocation(argv) {
-  const base = flagValue(argv, BASE_FLAG);
-  const head = flagValue(argv, HEAD_FLAG);
-  return {
-    valid: !(base.present && !base.value) && !(head.present && !head.value),
-    base: resolvedCheckBase(base.value, process.env, root),
-    head: head.value,
-    explain: arrayIncludes(argv, EXPLAIN_FLAG),
-    list: arrayIncludes(argv, LIST_FLAG),
-  };
+function handleRefusedPlan(plan, listOnly) {
+  if (!listOnly) clearProofScope();
+  const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
+  if (releaseProofSatisfiesRefusal(plan, {sha})) {
+    process.stdout.write(`${RELEASE_PROOF_REUSED_PREFIX}: ${RELEASE_PROOF_ID} ${sha}${NEWLINE}`);
+    return;
+  }
+  process.stderr.write(renderRefusal(plan));
+  process.exitCode = 1;
 }
 
 function defaultReleaseProofCheck(sha, proofRoot = root) {
@@ -661,53 +685,32 @@ export function releaseProofSatisfiesRefusal(
 }
 
 async function main() {
-  const invocation = parseInvocation(arraySlice(process.argv, 2));
-  if (!invocation.valid) {
-    process.stderr.write(USAGE);
+  const invocation = parseSelectChangeTestsArgs(arraySlice(process.argv, 2));
+  if (!invocation.ok) {
+    process.stderr.write(`${invocation.error}${NEWLINE}`);
     process.exitCode = 1;
     return;
   }
-  const plan = planChangeProof({base: invocation.base, head: invocation.head});
+  if (invocation.help) {
+    process.stdout.write(formatSelectChangeTestsHelp());
+    return;
+  }
+  const range = resolvedCheckRange(invocation.base, process.env, root);
+  const plan = planChangeProof({base: range.base, head: invocation.head});
   if (invocation.explain) {
     process.stdout.write(renderExplain(plan));
     if (plan.kind === SELECTION_REFUSED) process.exitCode = 1;
     return;
   }
   if (plan.kind === SELECTION_REFUSED) {
-    if (!invocation.list) clearProofScope();
-    const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
-    if (releaseProofSatisfiesRefusal(plan, {sha})) {
-      process.stdout.write(
-        `${RELEASE_PROOF_REUSED_PREFIX}: ${RELEASE_PROOF_ID} ${sha}${NEWLINE}`,
-      );
-      return;
-    }
-    process.stderr.write(renderRefusal(plan));
-    process.exitCode = 1;
+    handleRefusedPlan(plan, invocation.list);
     return;
   }
   if (invocation.list) {
-    process.stdout.write(
-      arrayJoin(planTestPaths(plan), NEWLINE) + NEWLINE);
+    process.stdout.write(arrayJoin(planTestPaths(plan), NEWLINE) + NEWLINE);
     return;
   }
-  process.stdout.write(
-    `${plan.kind}: ${plan.tests.length}${TESTS_SUFFIX} ` +
-    `(${plan.spineCount} spine, ${plan.selectedCount} selected, ` +
-    `${plan.observedElsewhere.length}${OBSERVED_ELSEWHERE_SUFFIX})${NEWLINE}`);
-  // Clear any prior scope before running and write only after passing execution,
-  // so a failed, crashed, or refused run never leaves a claiming scope artifact.
-  clearProofScope();
-  const exitCode = await runPlacedClassifiedTestFiles(
-    planTestPaths(plan), {root});
-  if (exitCode === 0) {
-    writeProofScope({
-      head: resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root),
-      fullCorpus: false,
-      plan,
-    });
-  }
-  process.exitCode = exitCode;
+  await executeSelectedPlan(range, plan);
 }
 
 /**
@@ -760,4 +763,4 @@ export function planTestPaths(plan) {
   return paths;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (isDirectExecution(import.meta.url, process.argv[1])) await main();

@@ -34,6 +34,11 @@ import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 
+import {
+  formatCheckFastStaticHelp,
+  parseCheckFastStaticArgs,
+} from './checks/change-selection-cli.js';
+import {isDirectExecution} from './entrypoint-identity.js';
 import {RANGE_SOURCE} from './checks/change-selection-constants.js';
 import {
   changedCandidatePaths,
@@ -45,7 +50,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UTF8 = 'utf8';
 const NEWLINE = '\n';
 const BASE_FLAG = '--base';
-const EXPLAIN_FLAG = '--explain';
 const INDENT = '  ';
 const OK_MARK = 'ok';
 const FAIL_MARK = 'FAIL';
@@ -207,11 +211,19 @@ export function runFastStatic({base = null, explain = false,
 }
 
 function main() {
-  const argv = process.argv.slice(2);
-  const range = resolvedCheckRange(argv.includes(BASE_FLAG) ?
-    argv[argv.indexOf(BASE_FLAG) + 1] : null, process.env, root);
+  const invocation = parseCheckFastStaticArgs(process.argv.slice(2));
+  if (!invocation.ok) {
+    process.stderr.write(`${invocation.error}${NEWLINE}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (invocation.help) {
+    process.stdout.write(formatCheckFastStaticHelp());
+    return;
+  }
+  const range = resolvedCheckRange(invocation.base, process.env, root);
   process.stdout.write(`${describeRange(range)}${NEWLINE}`);
-  const outcome = runFastStatic({range, explain: argv.includes(EXPLAIN_FLAG)});
+  const outcome = runFastStatic({range, explain: invocation.explain});
   for (const warning of outcome.warnings) {
     process.stderr.write(`${warning}${NEWLINE}`);
   }
@@ -224,4 +236,4 @@ function main() {
   process.exitCode = outcome.failures.length === 0 ? 0 : 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (isDirectExecution(import.meta.url, process.argv[1])) main();

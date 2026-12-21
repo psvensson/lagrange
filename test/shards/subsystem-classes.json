@@ -28,7 +28,7 @@
   "censusSize": 3150,
   "digest": "fnv1a32-9a6e1d92",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8860f1be",
+  "observationDigest": "fnv1a32-aa508eba",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -33455,9 +33455,13 @@
     },
     "test/scripts/change-proof-boundary.test.js": {
       "files": [
+        ".gitignore",
+        "README.md",
         "package-lock.json",
         "package.json",
+        "scripts/check-fast-static.js",
         "scripts/checks/git-process-environment.js",
+        "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/run-golden-capability-guard-scenarios.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
@@ -33474,22 +33478,30 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/manifests/pre-push-stages.json",
+        "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/node/lost-joiner-write-pause-bounded.test.js",
         "test/partition/learner-promoted-pending-admission-settlement.test.js",
         "test/partition/participant-release-protocol.test.js",
         "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/scripts/proof-authority.test.js",
+        "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json",
+        "test/shards/resource-classes.json",
         "test/shards/retry-dispositions.json",
-        "test/shards/safety-spine.json"
+        "test/shards/safety-spine.json",
+        "test/shards/subsystem-classes.json"
       ],
       "directories": [
         "data",
         "scripts",
         "solve/quests",
+        "src",
         "src/test-helpers",
         "test",
+        "test/manifests",
         "test/shards"
       ],
       "env": [
@@ -33796,6 +33808,7 @@
     },
     "test/scripts/check-fast-static.test.js": {
       "files": [
+        "scripts/select-change-tests.js",
         "test/scripts/check-fast-static.test.js"
       ]
     },
@@ -37203,6 +37216,7 @@
         "scripts/checks/acceptance-proof-manifest-constants.js",
         "scripts/checks/acceptance-proof-manifest-runner.js",
         "scripts/checks/change-proof-string-collections.js",
+        "scripts/checks/change-selection-cli.js",
         "scripts/checks/change-selection-constants.js",
         "scripts/checks/change-selection-runtime-coverage.js",
         "scripts/checks/change-selection.js",

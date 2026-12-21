@@ -36,12 +36,18 @@ import {
   appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
+  formatPushGateChangeProofHelp,
+  formatResourceLaneSummary,
+  parsePushGateChangeProofArgs,
+} from './change-selection-cli.js';
+import {
   PROOF_MODE,
   PUSH_FULL_CORPUS_ENV,
   REFUSAL_RELEASE_PROOF_REQUIRED,
   SELECTION_REFUSED,
   WORKSPACE_INJECTION_ENV,
 } from './change-selection-constants.js';
+import {loadResourceManifest} from './test-resource-classification.js';
 import {
   changedRecords, resolvedCheckBaseCommit, resolvedCheckRange, semanticPaths,
   vanishedPaths,
@@ -77,17 +83,18 @@ import {
   RETRY_POLICY, executionReportProblems, readExecutionRuns, writeExecutionReport,
 } from '../test-execution-report.js';
 
-const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
+const arraySlice = Function.call.bind(Array.prototype.slice);
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NEWLINE = '\n';
 const INDENT = '  ';
-const EXPLAIN_FLAG = '--explain';
-const PLAN_JSON_FLAG = '--plan-json';
-const PLAN_SUMMARY_FLAG = '--plan-summary';
+const LABEL_LANES = 'lanes:';
+const LABEL_PLACEMENT = 'placement:';
+const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
+const DEFAULT_PLACEMENT_MODE = 'auto';
 const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
   'Run npm run check:release and record the result.';
 const LOG_PREFIX = '[push-gate-change-proof]';
@@ -699,23 +706,7 @@ export async function emitMachinePlan(input) {
   }
 }
 
-async function main() {
-  const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
-  const planJson = arrayIncludes(process.argv, PLAN_JSON_FLAG);
-  const planSummary = arrayIncludes(process.argv, PLAN_SUMMARY_FLAG);
-  const range = resolvedCheckRange(null, process.env, root);
-  const records = changedRecords({root, base: range.base});
-  const plan = buildPushProofPlan(records, range.base);
-  const decision = decidePushProof({plan, env: process.env});
-  if (planJson || planSummary) {
-    const effective = await emitMachinePlan({range, records, plan, decision,
-      format: planJson ? formatMachinePlan : await loadPlanSummaryFormatter()});
-    process.exitCode = effective.exitCode;
-    return;
-  }
-  process.stdout.write(renderDecision(range, plan, decision));
-  // Explanation inspects the decision without running its obligations.
-  if (explain) return;
+async function executeGateDecision(range, records, plan, decision) {
   if (process.env[WORKSPACE_INJECTION_ENV] && !treeIsCommit(headRevision())) {
     process.stdout.write(`${LOG_PREFIX} ${LABEL_DIRTY_GATE_CHECKOUT}${NEWLINE}`);
     process.exitCode = EXIT_FAILURE;
@@ -736,11 +727,48 @@ async function main() {
     process.exitCode = EXIT_FAILURE;
     return;
   }
+  const manifest = loadResourceManifest(root);
+  const lanes = formatResourceLaneSummary(
+    selectedPlanTestPaths(plan), manifest.ok ? manifest.manifest.classes : null,
+  );
+  const placementMode = process.env[PLACEMENT_ENV] || DEFAULT_PLACEMENT_MODE;
+  process.stdout.write(
+    `${LOG_PREFIX} ${LABEL_LANES} ${lanes}; ${LABEL_PLACEMENT} ${placementMode}${NEWLINE}`);
   try {
     process.exitCode = runDecision(plan, decision, {predecessor: loaded.predecessor});
   } finally {
     loaded.predecessor?.remove();
   }
+}
+
+async function main() {
+  const invocation = parsePushGateChangeProofArgs(arraySlice(process.argv, 2));
+  if (!invocation.ok) {
+    process.stderr.write(`${invocation.error}${NEWLINE}`);
+    process.exitCode = EXIT_FAILURE;
+    return;
+  }
+  if (invocation.help) {
+    process.stdout.write(formatPushGateChangeProofHelp());
+    return;
+  }
+  const range = resolvedCheckRange(invocation.base, process.env, root);
+  const records = changedRecords({root, base: range.base});
+  const plan = buildPushProofPlan(records, range.base);
+  const decision = decidePushProof({plan, env: process.env});
+  if (invocation.planJson || invocation.planSummary) {
+    const effective = await emitMachinePlan({range, records, plan, decision,
+      format: invocation.planJson ? formatMachinePlan : await loadPlanSummaryFormatter()});
+    process.exitCode = effective.exitCode;
+    return;
+  }
+  process.stdout.write(renderDecision(range, plan, decision));
+  // Explanation inspects the decision without running its obligations.
+  if (invocation.explain) {
+    if (decision.mode === PROOF_MODE.REFUSED) process.exitCode = EXIT_FAILURE;
+    return;
+  }
+  await executeGateDecision(range, records, plan, decision);
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) await main();

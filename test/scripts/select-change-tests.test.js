@@ -25,6 +25,15 @@ import {
   subsystemForSourcePath,
 } from '../../scripts/checks/change-selection.js';
 import {
+  formatCheckFastStaticHelp,
+  formatPushGateChangeProofHelp,
+  formatResourceLaneSummary,
+  formatSelectChangeTestsHelp,
+  parseCheckFastStaticArgs,
+  parsePushGateChangeProofArgs,
+  parseSelectChangeTestsArgs,
+} from '../../scripts/checks/change-selection-cli.js';
+import {
   SELECTION_PRECISE,
   SELECTION_REFUSED,
   SELECTION_WIDENED,
@@ -497,4 +506,64 @@ test('clearProofScope removes stale scope artifacts before execution while write
   assert.equal(fs.existsSync(written), false, 'stale proof-scope.json must be removed');
   clearProofScope({scopeRoot: dir});
   assert.equal(fs.existsSync(written), false, 'clearing an absent scope is idempotent');
+});
+
+test('change-selection CLI parsers strictly validate preview, range, duplicate, and conflicting flags', () => {
+  assert.deepEqual(parseSelectChangeTestsArgs([]), {
+    ok: true, help: false, base: null, head: null, explain: false, list: false,
+  });
+  assert.deepEqual(parseSelectChangeTestsArgs(['--list', '--head', 'abc123']), {
+    ok: true, help: false, base: null, head: 'abc123', explain: false, list: true,
+  });
+  assert.deepEqual(parseSelectChangeTestsArgs(['--base=origin/main', '--head=HEAD', '--explain']), {
+    ok: true, help: false, base: 'origin/main', head: 'HEAD', explain: true, list: false,
+  });
+  assert.equal(parseSelectChangeTestsArgs(['--help']).help, true);
+  assert.equal(parseSelectChangeTestsArgs(['-h']).help, true);
+
+  for (const bad of [
+    ['--dry-run'], ['--dryrun'], ['--plan'], ['--plan-summary'], ['--preview'],
+    ['--explain-only'], ['--json'], ['--grep'], ['--base'], ['--base', '--explain'],
+    ['--base', '--list'], ['--base='], ['--base', '   '], ['--base=-x'], ['--head'],
+    ['--explain=1'], ['--explain', '--explain'], ['--base', 'a', '--base', 'b'],
+    ['--explain', '--list'], ['test/a.test.js'], ['--', 'test/a.test.js'], ['--'],
+  ]) {
+    const res = parseSelectChangeTestsArgs(bad);
+    assert.equal(res.ok, false, `select-change-tests must reject ${JSON.stringify(bad)}`);
+  }
+  assert.match(parseSelectChangeTestsArgs(['--dry-run']).error, /npm run test:plan/u);
+  assert.match(parseSelectChangeTestsArgs(['test/a.test.js']).error, /npm run test:file/u);
+
+  assert.deepEqual(parsePushGateChangeProofArgs(['--base', 'origin/main', '--plan-summary']), {
+    ok: true, help: false, base: 'origin/main', planSummary: true, planJson: false, explain: false,
+  });
+  assert.deepEqual(parsePushGateChangeProofArgs(['--base=HEAD', '--plan-json']), {
+    ok: true, help: false, base: 'HEAD', planSummary: false, planJson: true, explain: false,
+  });
+  for (const bad of [
+    ['--dry-run'], ['--plan-summry'], ['--plan'], ['--base'], ['--base', '--plan-summary'],
+    ['--base='], ['--plan-summary=true'], ['--plan-summary', '--plan-summary'],
+    ['--plan-summary', '--plan-json'], ['--plan-summary', '--explain'],
+    ['--plan-json', '--explain'], ['test/a.test.js'],
+  ]) {
+    assert.equal(parsePushGateChangeProofArgs(bad).ok, false,
+      `push-gate must reject ${JSON.stringify(bad)}`);
+  }
+
+  assert.deepEqual(parseCheckFastStaticArgs(['--base', 'HEAD', '--explain']), {
+    ok: true, help: false, base: 'HEAD', explain: true,
+  });
+  for (const bad of [['--dry-run'], ['--base'], ['--base', '--explain'], ['--base='], ['a.js']]) {
+    assert.equal(parseCheckFastStaticArgs(bad).ok, false,
+      `check-fast-static must reject ${JSON.stringify(bad)}`);
+  }
+
+  assert.match(formatSelectChangeTestsHelp(), /npm test/u);
+  assert.match(formatSelectChangeTestsHelp(), /npm run test:plan/u);
+  assert.match(formatPushGateChangeProofHelp(), /--plan-summary/u);
+  assert.match(formatCheckFastStaticHelp(), /--base <sha>/u);
+  assert.equal(formatResourceLaneSummary(['a.test.js', 'b.test.js'], {
+    'a.test.js': 'exclusive', 'b.test.js': 'external-toolchain',
+  }), 'exclusive=1, external-toolchain=1, cpu-heavy=0, ordinary=0');
+  assert.equal(formatResourceLaneSummary(['a.test.js'], null), 'unavailable');
 });
