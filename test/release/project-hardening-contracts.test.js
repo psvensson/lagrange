@@ -648,12 +648,31 @@ describe('project hardening contracts', () => {
     assert.match(releaseText, /docker\/setup-buildx-action@[a-f0-9]{40}/u);
     assert.match(releaseText, /vars\.DOCKERHUB_USERNAME/u);
     assert.match(releaseText, /secrets\.DOCKERHUB_TOKEN/u);
-    const [bundleText, reconcilerText, adaptersText, buildExecutablesText] = await Promise.all([
+    const [
+      bundleText, reconcilerText, adaptersText, buildExecutablesText,
+      npmPkgText, preflightText, pkgJsonText,
+    ] = await Promise.all([
       readFile('scripts/release/candidate-bundle.js', UTF8),
       readFile('scripts/release/channel-reconciler.js', UTF8),
       readFile('scripts/release/live-adapters.js', UTF8),
       readFile('scripts/build-executables.sh', UTF8),
+      readFile('scripts/release-npm-package.js', UTF8),
+      readFile('scripts/release-preflight.js', UTF8),
+      readFile('package.json', UTF8),
     ]);
+    const pkgJson = JSON.parse(pkgJsonText);
+    assert.match(pkgJson.scripts['publish:npm'], /release-preflight\.js publish/u,
+      'publish:npm must route through release-preflight.js publish');
+    assert.match(npmPkgText, /reconcileReleasePublication/u,
+      'release-npm-package.js must delegate publish through reconcileReleasePublication');
+    assert.doesNotMatch(npmPkgText, /run\(NPM_COMMAND,\s*\[\s*'publish'/u,
+      'release-npm-package.js must not retain an unguarded direct npm publish path');
+    assert.match(reconcilerText, /evaluateChannelOrdering/u,
+      'channel reconciler must enforce monotonic cross-channel ordering');
+    assert.match(reconcilerText, /verifyPreMutationGate/u,
+      'channel reconciler must enforce Phase 0 pre-mutation gate');
+    assert.match(preflightText, /candidate_bundle_available_and_verified/u,
+      'release preflight must verify candidate bundle availability before tagging');
     assert.match(bundleText, /build:bundle/u);
     assert.match(bundleText, /build:sea/u);
     assert.doesNotMatch(bundleText, /\bbuild:all\b/u);

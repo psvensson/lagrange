@@ -29,7 +29,7 @@
   "health:formation": "Run the MovieLens formation-only phase (local, or one node per GCP VM with --gcp) or read a report, append one formation-verdict record to the file named by --trend, and print the trend from the data branch data/formation-health (--summary renders it without running; --fetch fetches the branch first).",
   "hooks:install": "Install the repository git hooks.",
   "release:notes": "Render per-release notes from CHANGELOG.md (--mode check|notes|overview --version x.y.z): the release.yml fail-fast changelog gate, GitHub release-page body, and Docker Hub overview renderer.",
-  "release:preflight": "Evaluate the five release-exit checks for the current checkout (clean release content, HEAD is origin/main, ci gate green on the exact sha, versions and changelog agree, tag absent) and print the exact tag commands; never tags.",
+  "release:preflight": "Evaluate the nine release-exit checks for the current checkout (clean release content, HEAD is origin/main, durable release proof, versions and changelog agree, tag absent, npm version available, durable artifact proof, candidate bundle available and verified, stable version ordering) and print exact tag commands; never tags.",
   "repro": "Run a closure-ledger reproduction case (npm run repro -- CL-0NN).",
   "summarize:harness": "Summarize distributed harness runs across reports.",
   "test-output": "(category) test-harness artifact lifecycle tools.",

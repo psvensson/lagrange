@@ -120,7 +120,7 @@ describe('release channel', () => {
       {channel: 'prerelease', distTag: 'next', prerelease: true});
     assert.deepEqual(releaseChannel('1.0.0-beta.12'),
       {channel: 'prerelease', distTag: 'next', prerelease: true});
-    for (const bad of ['v0.2.4', '0.2', '0.2.4+build', '']) {
+    for (const bad of ['v0.2.4', '0.2', '0.2.4+build', '', '01.2.4', '0.02.4', '0.2.4-01']) {
       assert.throws(() => releaseChannel(bad), /not a release or prerelease semver/u,
         `${JSON.stringify(bad)} must be refused, never defaulted to latest`);
     }
@@ -346,7 +346,28 @@ describe('workspace manifest and Dockerfile hardening (Q06/Q07/Q15)', () => {
     );
     await assert.rejects(
       () => publishNpmPackage(goodTgz, GIT_HEAD, VERSION, 'sha512-tampered'),
-      /does not match verified sha512-tampered/u,
+      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
+        /retired/u.test(error.message),
+    );
+    await assert.rejects(
+      () => publishNpmPackage({tarball: goodTgz, authorizedVersion: VERSION}),
+      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
+        /retired/u.test(error.message),
+    );
+    await assert.rejects(
+      () => publishNpmPackage({sha: GIT_HEAD, bundleDir: tmpRoot}),
+      (error) => error.code === RELEASE_OUTCOME.AUTHORIZATION_REFUSED &&
+        /requires --authorize-version/u.test(error.message),
+    );
+    await assert.rejects(
+      () => publishNpmPackage({authorizedVersion: VERSION, bundleDir: tmpRoot}),
+      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
+        /requires --sha/u.test(error.message),
+    );
+    await assert.rejects(
+      () => publishNpmPackage({authorizedVersion: VERSION, sha: GIT_HEAD}),
+      (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID &&
+        /requires --bundle-dir/u.test(error.message),
     );
 
     const missingWitFiles = {...fullFiles};

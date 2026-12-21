@@ -11,16 +11,13 @@
  */
 
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 import {test} from 'node:test';
 
 import {
   ACTION, OUTCOME, authorizeAction, isAuthorized, registeredActions,
 } from '../../scripts/action-authority.js';
-import {publishNpmPackage} from '../../scripts/release-npm-package.js';
+import {RELEASE_OUTCOME, publishNpmPackage} from '../../scripts/release-npm-package.js';
 import {uploadAndVerify} from '../../scripts/solve/evidence-store.js';
 import {validatePublishRequest} from '../../scripts/publish-head.js';
 import {
@@ -34,23 +31,69 @@ const CLOUD_ENV = 'LAGRANGE_AUTHORIZE_CLOUD_PROJECT';
 const EXISTING_FILE = 'package.json';
 const CLOBBER_FLAG = '--clobber';
 const MISSING_TARBALL = 'test-output/no-such-tarball.tgz';
-const PACKAGED_VERSION = '0.0.0-authority-fixture';
+const PACKAGED_VERSION = '0.4.5';
 const OTHER_VERSION = '9.9.9';
-const PACKAGE_NAME = 'lagrange-server';
 const FIXTURE_HEAD = 'b8ee3a0556e81b5917c72a2dbea3441fef3b8cc0';
+const FIXTURE_SHA256 = `sha256:${'a'.repeat(64)}`;
+const FIXTURE_SHA512 = `sha512-${'A'.repeat(86)}==`;
 
-// A real candidate the release path can actually inspect, so the scenario
-// exercises the comparison rather than the packing step.
-function candidateTarball(version) {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'authority-candidate-'));
-  const packageDir = path.join(scratch, 'package');
-  fs.mkdirSync(packageDir);
-  fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({
-    name: PACKAGE_NAME, version, gitHead: FIXTURE_HEAD,
-  }));
-  const tarball = path.join(scratch, 'candidate.tgz');
-  execFileSync('tar', ['-czf', tarball, '-C', scratch, 'package']);
-  return tarball;
+function stubPublishAdapters(version, writeLog) {
+  const summary = {
+    sha: FIXTURE_HEAD, version, distTag: 'latest', prerelease: false,
+    artifacts: {
+      npmTarball: {file: `npm/lagrange-server-${version}.tgz`, sha512: FIXTURE_SHA512,
+        sha256: FIXTURE_SHA256},
+      seaBinaries: {lagrange: {file: 'lagrange', sha256: FIXTURE_SHA256},
+        lagrangeCli: {file: 'lagrange-cli', sha256: FIXTURE_SHA256}},
+      helmChart: {file: `lagrange-node-${version}.tgz`, sha256: FIXTURE_SHA256},
+      sha256sums: {file: 'SHA256SUMS', sha256: FIXTURE_SHA256},
+      dockerImage: {imageId: FIXTURE_SHA256, rootFsDigest: FIXTURE_SHA256},
+    },
+  };
+  return {
+    proofAuthority: {
+      resolve: () => ({outcome: 'proven', objectSha: FIXTURE_HEAD, receipt: {}}),
+    },
+    artifactStore: {
+      loadAndVerify: () => ({
+        summary,
+        paths: {
+          npmTarball: 'a', lagrange: 'b', lagrangeCli: 'c', helmChart: 'd',
+          sha256sums: 'e', releaseNotes: 'f', dockerhubOverview: 'g',
+        },
+        verifiedCandidate: {
+          npmTarballSha512: FIXTURE_SHA512, dockerImageId: FIXTURE_SHA256,
+          dockerRootFsDigest: FIXTURE_SHA256, sha256sumsDigest: FIXTURE_SHA256,
+        },
+      }),
+    },
+    releaseTags: {
+      listReleaseTags: async () => {
+        writeLog.push('read-tags');
+        throw new Error('offline stub');
+      },
+    },
+    npm: {
+      readMetadata: async () => null,
+      publish: async () => writeLog.push('npm-publish'),
+    },
+    docker: {
+      inspectRemoteTag: async () => null,
+      pushTag: async () => writeLog.push('docker-push'),
+      pushLatest: async () => writeLog.push('docker-latest'),
+    },
+    github: {
+      getRelease: async () => null,
+      getLatestTag: async () => null,
+      createDraftRelease: async () => writeLog.push('gh-draft'),
+      uploadAsset: async () => writeLog.push('gh-upload'),
+      finalizeRelease: async () => writeLog.push('gh-finalize'),
+    },
+    receiptStore: {
+      readExisting: async () => null,
+      writeReceipt: async () => writeLog.push('receipt-write'),
+    },
+  };
 }
 // Exactly the actions that may carry a standing authority, named here so
 // adding one to the registry cannot also widen this expectation.
@@ -172,25 +215,36 @@ test('evidence replacement consumes the authority', () => {
 });
 
 test('package release consumes the authority', async () => {
-  // Behavioural, against a real candidate: what the operator authorized is
-  // compared with what is actually about to be published, and a mismatch
-  // refuses before npm is reached. Naming nothing is a precondition, not an
-  // authorization, and says so.
+  // Naming nothing is refused before any adapter or registry is reached.
   await assert.rejects(
-    () => publishNpmPackage(MISSING_TARBALL, null, undefined),
+    () => publishNpmPackage({}),
     /requires --authorize-version/u,
     'publishing proceeded with no authorized version');
-  const tarball = candidateTarball(PACKAGED_VERSION);
+  // Legacy positional-string bypass is refused fail-closed.
   await assert.rejects(
-    () => publishNpmPackage(tarball, null, OTHER_VERSION),
-    /publishing this package is refused/u,
+    () => publishNpmPackage(MISSING_TARBALL, null, PACKAGED_VERSION),
+    (error) => error.code === RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
+    'legacy positional tarball bypass must be refused');
+  // Mismatched authorizedVersion refuses in Phase 0 before reading or writing channels.
+  const refusedLog = [];
+  await assert.rejects(
+    () => publishNpmPackage({
+      authorizedVersion: OTHER_VERSION, sha: FIXTURE_HEAD, bundleDir: 'dist/release-candidate',
+      adapters: stubPublishAdapters(PACKAGED_VERSION, refusedLog),
+    }),
+    /refused/u,
     'a version the operator did not authorize was published');
-  // And the same call with the version actually packaged gets past the
-  // authority and fails later, on the registry it cannot reach from here.
+  assert.deepEqual(refusedLog, [], 'refused authorization must not read or mutate channels');
+  // Matching authorizedVersion passes ActionAuthority and reaches live channel checks.
+  const authorizedLog = [];
   await assert.rejects(
-    () => publishNpmPackage(tarball, null, PACKAGED_VERSION),
-    (error) => !/publishing this package is refused/u.test(error.message),
+    () => publishNpmPackage({
+      authorizedVersion: PACKAGED_VERSION, sha: FIXTURE_HEAD, bundleDir: 'dist/release-candidate',
+      adapters: stubPublishAdapters(PACKAGED_VERSION, authorizedLog),
+    }),
+    (error) => !/refused/u.test(error.message),
     'the authority refused the version it was given');
+  assert.deepEqual(authorizedLog, ['read-tags']);
 });
 
 test('cloud provisioning consumes the authority', async () => {

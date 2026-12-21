@@ -11,6 +11,7 @@ import path from 'node:path';
 import {test} from '../../src/test-helpers/tap.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
+  BUNDLE_AVAILABILITY,
   CHECK,
   NPM_AVAILABILITY,
   defaultNpmVersionChecker,
@@ -51,7 +52,19 @@ function availableNpm(overrides = {}) {
     outcome: NPM_AVAILABILITY.AVAILABLE,
     packageName: 'lagrange-server',
     version: VERSION,
-    existingCount: 5,
+    existingCount: 1,
+    versions: ['0.1.0'],
+    distTags: {latest: '0.1.0'},
+    ...overrides,
+  };
+}
+
+function verifiedBundle(overrides = {}) {
+  return {
+    outcome: BUNDLE_AVAILABILITY.VERIFIED,
+    runId: '42000',
+    artifactName: `release-candidate-${HEAD}-0123456789ab`,
+    expiresAt: '2027-01-01T00:00:00Z',
     ...overrides,
   };
 }
@@ -76,7 +89,9 @@ function facts(overrides = {}) {
     changelog: {present: true, problem: ''},
     localTags: [],
     remoteTagLines: [],
+    releaseTags: ['v0.1.0'],
     npmAvailability: availableNpm(),
+    bundleAvailability: verifiedBundle(),
     ...overrides,
   };
 }
@@ -96,7 +111,44 @@ test('all six facts green is READY with the exact tag commands', (t) => {
   const rendered = renderPreflight(result);
   t.match(rendered, /READY/);
   t.match(rendered, /release-full-v1 receipt/);
+  t.match(rendered, /expiresAt=2027-01-01T00:00:00Z/);
   t.match(rendered, /git push origin v0\.2\.0/);
+  t.end();
+});
+
+test('qualified release proof stays READY while surfacing verdict and linked first failures', (t) => {
+  const result = evaluateReleasePreflight(facts({
+    releaseProof: {
+      ...provenProof(),
+      verdict: {
+        ownResult: 'passed',
+        ownPassedOnRetry: 0,
+        ownQualification: [],
+        inheritedPassedOnRetry: 1,
+        inheritedFindings: [{
+          sourceProofId: PROOF.CORPUS_FULL,
+          sourceObjectSha: 'd'.repeat(40),
+          sourceSubjectSha: HEAD,
+          sourceProducerUrl: 'https://github.com/psvensson/lagrange/actions/runs/777',
+          file: 'test/example.test.js',
+          attempts: [
+            {attempt: 1, ok: false, failureClass: 'infrastructure_interruption',
+              firstFailureLine: 'ended by SIGTERM', reasons: ['ended by SIGTERM']},
+            {attempt: 2, ok: true, reasons: []},
+          ],
+        }],
+        effectiveVerdict: 'passed-qualified',
+        historicalDetailIncomplete: false,
+      },
+    },
+  }));
+  t.equal(result.ok, true);
+  t.equal(result.checks[2].ok, true);
+  t.match(result.checks[2].detail, /passed-qualified: own=0 inherited=1/);
+  t.equal(result.checks[2].firstFailures.length, 1);
+  const rendered = renderPreflight(result);
+  t.match(rendered, /passed-qualified: own=0 inherited=1/);
+  t.match(rendered, /first-failure \[inherited corpus-full-v1@d{40} \(https:\/\/github\.com\/psvensson\/lagrange\/actions\/runs\/777\)\] test\/example\.test\.js/);
   t.end();
 });
 
@@ -184,6 +236,26 @@ test('each fact blocks on its own', (t) => {
     artifactProof: {outcome: PROOF_OUTCOME.UNAVAILABLE, because: 'remote down'},
   }))), [CHECK.ARTIFACT_PROOF],
   'unavailable durable artifact proof fails closed');
+  t.same(failing(evaluateReleasePreflight(facts({
+    bundleAvailability: {outcome: BUNDLE_AVAILABILITY.EXPIRED, because: 'artifact expired'},
+  }))), [CHECK.CANDIDATE_BUNDLE_VERIFIED],
+  'expired candidate bundle blocks tagging');
+  t.same(failing(evaluateReleasePreflight(facts({
+    bundleAvailability: {outcome: BUNDLE_AVAILABILITY.CORRUPT, because: 'digest mismatch'},
+  }))), [CHECK.CANDIDATE_BUNDLE_VERIFIED],
+  'corrupt candidate bundle blocks tagging');
+  t.same(failing(evaluateReleasePreflight(facts({
+    bundleAvailability: undefined,
+  }))), [CHECK.CANDIDATE_BUNDLE_VERIFIED],
+  'absent bundle availability fails closed');
+  t.same(failing(evaluateReleasePreflight(facts({
+    releaseTags: ['v0.3.0'],
+  }))), [CHECK.VERSION_ORDERING],
+  'older candidate than git release tags blocks tagging');
+  t.same(failing(evaluateReleasePreflight(facts({
+    npmAvailability: availableNpm({versions: ['0.3.0'], distTags: {latest: '0.3.0'}}),
+  }))), [CHECK.VERSION_ORDERING],
+  'older candidate than npm latest blocks tagging');
   const blocked = renderPreflight(evaluateReleasePreflight(facts({
     localTags: ['v0.2.0'],
   })));
@@ -238,14 +310,20 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     npmCalls.push(request);
     return availableNpm();
   };
+  const bundleCalls = [];
+  const bundleAvailabilityChecker = (request) => {
+    bundleCalls.push(request);
+    return verifiedBundle();
+  };
   const gathered = gatherReleaseFacts({
-    root, git, proofResolver, npmVersionChecker,
+    root, git, proofResolver, npmVersionChecker, bundleAvailabilityChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
   });
   t.equal(gathered.repository, 'psvensson/lagrange');
   t.equal(gathered.headSha, HEAD);
   t.equal(gathered.releaseProof.outcome, PROOF_OUTCOME.PROVEN);
   t.equal(gathered.npmAvailability.outcome, NPM_AVAILABILITY.AVAILABLE);
+  t.equal(gathered.bundleAvailability.outcome, BUNDLE_AVAILABILITY.VERIFIED);
   t.same(gathered.statusLines, ['M solve/x.json'],
     'status output is reported verbatim; git itself applies the solve/ exclusion');
   t.equal(gathered.changelog.present, true);
@@ -257,10 +335,12 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     'fetch --quiet origin',
     'rev-parse HEAD',
     'rev-parse origin/main',
-    `merge-base ${HEAD} ${HEAD}`,
-    'status --porcelain -- . :!solve',
     'tag --list v0.2.0',
     'ls-remote --tags origin refs/tags/v0.2.0',
+    'tag --list v[0-9]*',
+    'ls-remote --tags --refs origin v[0-9]*',
+    `merge-base ${HEAD} ${HEAD}`,
+    'status --porcelain -- . :!solve',
   ], 'reads only; no tag, no push');
   t.same(proofCalls, [
     {
@@ -281,9 +361,12 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     version: VERSION,
     offline: false,
   }]);
+  t.equal(bundleCalls.length, 1);
+  t.equal(bundleCalls[0].expectedSha, HEAD);
+  t.equal(bundleCalls[0].expectedVersion, VERSION);
   const lines = [];
   const run = runReleasePreflight({
-    root, git, proofResolver, npmVersionChecker,
+    root, git, proofResolver, npmVersionChecker, bundleAvailabilityChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
     log: (line) => lines.push(line),
   });
@@ -295,6 +378,7 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     git: (args) => (args[0] === 'status' ? '' : git(args)),
     proofResolver,
     npmVersionChecker,
+    bundleAvailabilityChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
     json: true,
     log: (line) => asJson.push(line),

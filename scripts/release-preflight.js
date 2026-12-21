@@ -17,7 +17,14 @@ import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 import {execGit} from './checks/git-invocation.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF, resolveProof} from './proof-authority.js';
 import {OVERVIEW_MODE, extractChangelogSection, renderReleaseNotes} from './release-notes.js';
+import {
+  formatQualifiedVerdictLines, summarizeVerdictFirstFailures,
+} from './release-proof-obligations.js';
+import {
+  BUNDLE_AVAILABILITY, verifyCandidateBundleAvailability,
+} from './release/bundle-availability.js';
 import {prepareCandidateBundle} from './release/candidate-bundle.js';
+import {evaluateChannelOrdering} from './release/channel-ordering.js';
 import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
 import {
   createLiveArtifactStore,
@@ -26,6 +33,7 @@ import {
   createLiveNpmAdapter,
   createLivePublishAdapters,
   createLiveReceiptStore,
+  createLiveReleaseTagsAdapter,
   runLivePublishabilityChecks,
 } from './release/live-adapters.js';
 
@@ -35,30 +43,35 @@ const CFG = Object.freeze({
   REMOTE: 'origin', MAIN: 'main', TAG_PREFIX: 'v', PKG_JSON: 'package.json',
   PKG_LOCK: 'package-lock.json', CHANGELOG: 'CHANGELOG.md',
   CHART: 'charts/lagrange-node/Chart.yaml', OVERVIEW: 'docs/dockerhub-overview.md',
-  SOLVE_EXCL: ':!solve', NL: '\n', ABSENT: 'absent', EMPTY: '',
+  SOLVE_EXCL: ':!solve', NL: '\n', ABSENT: 'absent', EMPTY: '', NONE: 'none',
   UNKNOWN_PROOF: 'unknown proof state', UNKNOWN_NPM: 'npm availability not checked',
+  UNKNOWN_BUNDLE: 'candidate bundle availability not verified',
+  PASSED_QUALIFIED: 'passed-qualified', SUB_DETAIL_INDENT: '    ',
   OK_MARK: 'ok  ', FAIL_MARK: 'FAIL', READY_HINT:
     'release with (the tag workflow consumes this proof and publishes the rest):',
   BLOCKED_HINT: 'fix the failing checks; nothing was tagged',
   WIN32: 'win32', NPM_WIN: 'npm.cmd', NPM_POSIX: 'npm', NPM_VIEW: 'view',
-  NPM_VERSIONS: 'versions', NPM_JSON: '--json', NPM_REG_FLAG: '--registry',
-  NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
+  NPM_VERSIONS: 'versions', NPM_DIST_TAGS: 'dist-tags', NPM_JSON: '--json',
+  NPM_REG_FLAG: '--registry', NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
   NPM_VIEW_FAIL: 'npm view failed', NPM_PROBE: 'npm version availability check',
   DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
   DEFAULT_STAGE: 'dist/release-candidate',
   GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
+  GIT_TAG_GLOB: 'v[0-9]*',
 });
 const NPM_COMMAND = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
 const GIT_FETCH_ARGS = Object.freeze(['fetch', '--quiet']);
 const GIT_STATUS_ARGS = Object.freeze(['status', '--porcelain', '--', '.', CFG.SOLVE_EXCL]);
 const GIT_TAG_LIST_ARGS = Object.freeze(['tag', '--list']);
 const GIT_LS_REMOTE_TAGS_ARGS = Object.freeze(['ls-remote', '--tags']);
+const GIT_LS_REMOTE_TAG_REFS_ARGS = Object.freeze(['ls-remote', '--tags', '--refs']);
 const NPM_VIEW_STDIO = Object.freeze(['ignore', 'pipe', 'pipe']);
 const PATTERNS = Object.freeze({
   CHART_VER: /^version:\s*"?([^"\s]+)"?\s*$/mu,
   CHART_APP: /^appVersion:\s*"?([^"\s]+)"?\s*$/mu,
   REPO_URL: /github\.com[/:]([^/]+\/[^/.]+)/u,
+  REMOTE_TAG_LINE: /^[0-9a-f]{40}\s+refs\/tags\/(.+)$/u,
 });
 
 const COMMAND = Object.freeze({STATUS: 'status', PREPARE: 'prepare', PUBLISH: 'publish'});
@@ -80,6 +93,8 @@ const CHECK = Object.freeze({
   TAG_ABSENT: 'tag_absent',
   NPM_VERSION_AVAILABLE: 'npm_version_available',
   ARTIFACT_PROOF: 'durable_artifact_proof_for_exact_sha',
+  CANDIDATE_BUNDLE_VERIFIED: 'candidate_bundle_available_and_verified',
+  VERSION_ORDERING: 'release_version_ordering',
 });
 const BOOLEAN_FLAGS = Object.freeze({
   [ARG.JSON]: 'json', [ARG.OFFLINE]: 'offline',
@@ -160,16 +175,29 @@ function parseNpmVersionsJson(stdout) {
   return parsed ? [String(parsed)] : [];
 }
 
-function queryNpmPublishedVersions(packageName) {
-  const stdout = execFileSync(
+function runNpmViewField(packageName, field) {
+  return execFileSync(
     NPM_COMMAND,
-    [CFG.NPM_VIEW, packageName, CFG.NPM_VERSIONS, CFG.NPM_JSON, CFG.NPM_REG_FLAG, CFG.NPM_REG],
+    [CFG.NPM_VIEW, packageName, field, CFG.NPM_JSON, CFG.NPM_REG_FLAG, CFG.NPM_REG],
     {encoding: CFG.ENCODING, timeout: CFG.NPM_TIMEOUT, stdio: [...NPM_VIEW_STDIO]},
   );
-  return parseNpmVersionsJson(stdout);
 }
 
-function defaultNpmVersionChecker({packageName, version, offline = false}) {
+function queryNpmPublishedMetadata(packageName) {
+  const versions = parseNpmVersionsJson(runNpmViewField(packageName, CFG.NPM_VERSIONS));
+  const distTags = JSON.parse(runNpmViewField(packageName, CFG.NPM_DIST_TAGS));
+  return {versions, distTags};
+}
+
+function buildNpmMetaFromFields(versions, distTags) {
+  const versionsMap = Array.isArray(versions) ?
+    Object.fromEntries(versions.map((ver) => [String(ver), {}])) : versions;
+  return {versions: versionsMap, [CFG.NPM_DIST_TAGS]: distTags};
+}
+
+function defaultNpmVersionChecker({
+  packageName, version, offline = false, queryNpm = queryNpmPublishedMetadata,
+}) {
   if (offline) {
     return {
       outcome: NPM_AVAILABILITY.OFFLINE_UNVERIFIED, packageName, version,
@@ -178,14 +206,37 @@ function defaultNpmVersionChecker({packageName, version, offline = false}) {
   }
   refuseUnderProbe(CFG.NPM_PROBE);
   try {
-    const versions = queryNpmPublishedVersions(packageName);
-    return versions.includes(version) ?
-      {outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, version} :
-      {outcome: NPM_AVAILABILITY.AVAILABLE, packageName, version, existingCount: versions.length};
+    const {versions, distTags} = queryNpm(packageName);
+    const npmMeta = buildNpmMetaFromFields(versions, distTags);
+    return Array.isArray(versions) && versions.includes(version) ?
+      {
+        outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, version,
+        versions, distTags, npmMeta,
+      } :
+      {
+        outcome: NPM_AVAILABILITY.AVAILABLE, packageName, version,
+        existingCount: Array.isArray(versions) ? versions.length : 0,
+        versions, distTags, npmMeta,
+      };
   } catch (error) {
     const detail = String(error?.stderr || error?.message || CFG.NPM_VIEW_FAIL).trim();
     return {outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version, because: detail};
   }
+}
+
+function defaultBundleAvailabilityChecker({
+  artifactProof, repository, expectedSha, expectedVersion, offline = false,
+}) {
+  return verifyCandidateBundleAvailability({
+    artifactProof, repository, expectedSha, expectedVersion, offline,
+  });
+}
+
+function parseRemoteTagEntries(rawLines) {
+  return rawLines.map((line) => {
+    const match = PATTERNS.REMOTE_TAG_LINE.exec(line.trim());
+    return match ? match[1] : line.trim();
+  });
 }
 
 function changelogSectionState(changelogText, version, root = null) {
@@ -227,23 +278,36 @@ function gatherReleaseFacts({
   root = REPO_ROOT, remote = CFG.REMOTE, offline = false,
   git = gitViaChild(root), proofResolver = defaultProofResolver,
   npmVersionChecker = defaultNpmVersionChecker,
+  bundleAvailabilityChecker = defaultBundleAvailabilityChecker,
   sourceVersions = {cli: CLI_VERSION, entrypoint: ENTRYPOINT_VERSION},
 } = {}) {
   const manifests = readReleaseManifests(root, sourceVersions);
   git([...GIT_FETCH_ARGS, remote]);
   const headSha = git([CFG.GIT_REV_PARSE, CFG.GIT_HEAD]);
   const remoteMainSha = git([CFG.GIT_REV_PARSE, `${remote}/${CFG.MAIN}`]);
+  const releaseProof = proofResolver({proofId: PROOF.RELEASE_FULL, sha: headSha, remote, root});
+  const artifactProof = proofResolver({
+    proofId: PROOF.RELEASE_ARTIFACT, sha: headSha, remote, root,
+  });
+  const localTags = git([...GIT_TAG_LIST_ARGS, manifests.tag]).split(CFG.NL).filter(Boolean);
+  const remoteTagLines = git([...GIT_LS_REMOTE_TAGS_ARGS, remote, `refs/tags/${manifests.tag}`])
+    .split(CFG.NL).filter(Boolean);
+  const allLocalTags = git([...GIT_TAG_LIST_ARGS, CFG.GIT_TAG_GLOB])
+    .split(CFG.NL).map((line) => line.trim()).filter(Boolean);
+  const allRemoteLines = git([...GIT_LS_REMOTE_TAG_REFS_ARGS, remote, CFG.GIT_TAG_GLOB])
+    .split(CFG.NL).map((line) => line.trim()).filter(Boolean);
+  const releaseTags = [...new Set([...allLocalTags, ...parseRemoteTagEntries(allRemoteLines)])];
   return {
     ...manifests, remote, headSha, remoteMainSha,
     headMergeBaseWithRemoteMain: git([CFG.GIT_MERGE_BASE, headSha, remoteMainSha]),
     statusLines: git([...GIT_STATUS_ARGS]).split(CFG.NL).map((l) => l.trim()).filter(Boolean),
-    releaseProof: proofResolver({proofId: PROOF.RELEASE_FULL, sha: headSha, remote, root}),
-    artifactProof: proofResolver({proofId: PROOF.RELEASE_ARTIFACT, sha: headSha, remote, root}),
-    localTags: git([...GIT_TAG_LIST_ARGS, manifests.tag]).split(CFG.NL).filter(Boolean),
-    remoteTagLines: git([...GIT_LS_REMOTE_TAGS_ARGS, remote, `refs/tags/${manifests.tag}`])
-      .split(CFG.NL).filter(Boolean),
+    releaseProof, artifactProof, localTags, remoteTagLines, releaseTags,
     npmAvailability: npmVersionChecker({
       packageName: manifests.packageName, version: manifests.version, offline,
+    }),
+    bundleAvailability: bundleAvailabilityChecker({
+      artifactProof, repository: manifests.repository,
+      expectedSha: headSha, expectedVersion: manifests.version, offline,
     }),
   };
 }
@@ -310,8 +374,97 @@ function buildHeadHistoryCheck(facts) {
   };
 }
 
+function isQualifiedVerdict(verdict) {
+  return Boolean(verdict) && (
+    verdict.effectiveVerdict === CFG.PASSED_QUALIFIED ||
+    (verdict.ownPassedOnRetry ?? 0) > 0 ||
+    (verdict.inheritedPassedOnRetry ?? 0) > 0
+  );
+}
+
+function buildReleaseProofCheck(facts) {
+  const proof = facts.releaseProof;
+  const ok = proof?.outcome === PROOF_OUTCOME.PROVEN;
+  const baseDetail = proofDetailFor(PROOF.RELEASE_FULL, proof, facts.headSha);
+  if (!ok || !isQualifiedVerdict(proof.verdict)) {
+    return {id: CHECK.RELEASE_PROOF, ok, detail: baseDetail};
+  }
+  const v = proof.verdict;
+  const own = v.ownPassedOnRetry ?? 0;
+  const inherited = v.inheritedPassedOnRetry ?? 0;
+  return {
+    id: CHECK.RELEASE_PROOF,
+    ok: true,
+    detail: `${baseDetail} [${v.effectiveVerdict}: own=${own} inherited=${inherited}]`,
+    verdict: {
+      effectiveVerdict: v.effectiveVerdict,
+      ownResult: v.ownResult ?? null,
+      ownPassedOnRetry: own,
+      inheritedPassedOnRetry: inherited,
+      historicalDetailIncomplete: Boolean(v.historicalDetailIncomplete),
+    },
+    firstFailures: summarizeVerdictFirstFailures(v),
+    detailLines: formatQualifiedVerdictLines(v, CFG.SUB_DETAIL_INDENT),
+  };
+}
+
+function buildBundleAvailabilityCheck(facts) {
+  const ba = facts.bundleAvailability;
+  const ok = ba?.outcome === BUNDLE_AVAILABILITY.VERIFIED;
+  if (ok) {
+    const expiry = ba.expiresAt ? `, expiresAt=${ba.expiresAt}` : CFG.EMPTY;
+    return {
+      id: CHECK.CANDIDATE_BUNDLE_VERIFIED,
+      ok: true,
+      expiresAt: ba.expiresAt ?? null,
+      detail: `candidate bundle ${ba.artifactName} verified (run ${ba.runId}${expiry})`,
+    };
+  }
+  const outcome = ba?.outcome || CFG.ABSENT;
+  const because = ba?.because || CFG.UNKNOWN_BUNDLE;
+  return {
+    id: CHECK.CANDIDATE_BUNDLE_VERIFIED,
+    ok: false,
+    expiresAt: ba?.expiresAt ?? null,
+    detail: `candidate bundle ${outcome}: ${because}`,
+  };
+}
+
+function npmMetaForOrderingCheck(npmAvailability) {
+  if (!npmAvailability) return null;
+  if (npmAvailability.npmMeta !== undefined) return npmAvailability.npmMeta;
+  if (npmAvailability.versions !== undefined || npmAvailability.distTags !== undefined) {
+    return buildNpmMetaFromFields(npmAvailability.versions, npmAvailability.distTags);
+  }
+  return npmAvailability.outcome === NPM_AVAILABILITY.AVAILABLE ? undefined : null;
+}
+
+function buildVersionOrderingCheck(facts) {
+  const npmMeta = npmMetaForOrderingCheck(facts.npmAvailability);
+  const ordering = evaluateChannelOrdering({
+    candidate: {version: facts.version},
+    releaseTags: facts.releaseTags,
+    npmMeta,
+    dockerLatestInfo: null,
+    githubLatestTag: null,
+  });
+  if (ordering.ok) {
+    const gitHead = ordering.heads.gitHighestStable || CFG.NONE;
+    const npmHead = ordering.heads.npmLatest || CFG.NONE;
+    return {
+      id: CHECK.VERSION_ORDERING,
+      ok: true,
+      detail: `${facts.version} ordered against git (${gitHead}) and npm (${npmHead})`,
+    };
+  }
+  return {
+    id: CHECK.VERSION_ORDERING,
+    ok: false,
+    detail: `${ordering.code}: ${ordering.detail}`,
+  };
+}
+
 function evaluateReleasePreflight(facts) {
-  const proofIsValid = facts.releaseProof?.outcome === PROOF_OUTCOME.PROVEN;
   const artifactProofIsValid = facts.artifactProof?.outcome === PROOF_OUTCOME.PROVEN;
   const tagAbsent = facts.localTags.length === 0 && facts.remoteTagLines.length === 0;
   const npmAvailable = facts.npmAvailability?.outcome === NPM_AVAILABILITY.AVAILABLE;
@@ -323,10 +476,7 @@ function evaluateReleasePreflight(facts) {
         `${facts.statusLines.length} dirty path(s): ${facts.statusLines.join(', ')}`,
     },
     buildHeadHistoryCheck(facts),
-    {
-      id: CHECK.RELEASE_PROOF, ok: proofIsValid,
-      detail: proofDetailFor(PROOF.RELEASE_FULL, facts.releaseProof, facts.headSha),
-    },
+    buildReleaseProofCheck(facts),
     buildVersionCheck(facts),
     {
       id: CHECK.TAG_ABSENT, ok: tagAbsent,
@@ -343,6 +493,8 @@ function evaluateReleasePreflight(facts) {
       id: CHECK.ARTIFACT_PROOF, ok: artifactProofIsValid,
       detail: proofDetailFor(PROOF.RELEASE_ARTIFACT, facts.artifactProof, facts.headSha),
     },
+    buildBundleAvailabilityCheck(facts),
+    buildVersionOrderingCheck(facts),
   ];
   const allOk = checks.every((check) => check.ok);
   return {
@@ -358,8 +510,11 @@ function renderPreflight(result) {
   const lines = [
     `release preflight for ${result.version} at ${result.headSha}: ` +
       `${result.ok ? 'READY' : 'BLOCKED'}`,
-    ...result.checks.map((c) => `  ${c.ok ? CFG.OK_MARK : CFG.FAIL_MARK} ${c.id}: ${c.detail}`),
   ];
+  for (const check of result.checks) {
+    lines.push(`  ${check.ok ? CFG.OK_MARK : CFG.FAIL_MARK} ${check.id}: ${check.detail}`);
+    if (Array.isArray(check.detailLines)) lines.push(...check.detailLines);
+  }
   if (result.ok) lines.push(CFG.READY_HINT, ...result.commands.map((c) => `  ${c}`));
   else lines.push(CFG.BLOCKED_HINT);
   return lines.join(CFG.NL);
@@ -429,7 +584,9 @@ async function runPublishCommand(options, {
       authorizedVersion: options.authorizeVersion, sha, bundleDir, remote: options.remote,
       root, packageName: pkg.name || CFG.DEFAULT_PKG, repository,
       dockerRepo: CFG.DEFAULT_REPO,
-      adapters: adapters || createLivePublishAdapters({root, repository}),
+      adapters: adapters || createLivePublishAdapters({
+        root, remote: options.remote, repository,
+      }),
     });
     log(JSON.stringify(result, null, CFG.INDENT));
     return {exitCode: CFG.EXIT_OK, result};
@@ -462,10 +619,10 @@ if (isMainModule) {
 }
 
 export {
-  CHECK, COMMAND, NPM_AVAILABILITY,
+  BUNDLE_AVAILABILITY, CHECK, COMMAND, NPM_AVAILABILITY,
   createLiveArtifactStore, createLiveDockerAdapter, createLiveGitHubAdapter,
   createLiveNpmAdapter, createLivePublishAdapters, createLiveReceiptStore,
-  defaultNpmVersionChecker, evaluateReleasePreflight, gatherReleaseFacts,
-  parseArguments, parseCommand, renderPreflight,
+  createLiveReleaseTagsAdapter, defaultNpmVersionChecker, evaluateReleasePreflight,
+  gatherReleaseFacts, parseArguments, parseCommand, renderPreflight,
   runLivePublishabilityChecks, runPrepareCommand, runPublishCommand, runReleasePreflight,
 };

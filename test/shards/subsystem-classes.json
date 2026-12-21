@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
-    "test-infrastructure": 213,
+    "test-infrastructure": 214,
     "transactions": 19,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3149,
-  "digest": "fnv1a32-758f8456",
+  "censusSize": 3150,
+  "digest": "fnv1a32-9a6e1d92",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-9aedc376",
+  "observationDigest": "fnv1a32-8860f1be",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2820,6 +2820,7 @@
     "test/scripts/release-proof-identity.test.js": "test-infrastructure",
     "test/scripts/release-publication-receipt.test.js": "test-infrastructure",
     "test/scripts/release-publish-reconcile.test.js": "test-infrastructure",
+    "test/scripts/release-safety-guards.test.js": "test-infrastructure",
     "test/scripts/repository-legacy-fallback-closure.test.js": "test-infrastructure",
     "test/scripts/rerun-failed-distributed-scenarios.test.js": "test-infrastructure",
     "test/scripts/rolling-restart-stat-gate-summary.test.js": "test-infrastructure",
@@ -14544,15 +14545,28 @@
         "CHANGELOG.md",
         "Dockerfile",
         "README.md",
+        "docs/dockerhub-overview.md",
         "knip.json",
         "package-lock.json",
         "package.json",
+        "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
         "src/admin/static/playback-viewer.html",
         "src/admin/static/test-run-dashboard.html",
         "src/authoring/index.js",
         "src/cli/bin/lagrange-admin.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
         "src/index.js",
         "src/public-api.js",
         "src/query/distributed/coordinator-merge-process.js",
@@ -14562,10 +14576,16 @@
         "src/threading/service-worker.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/constants.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/shards/primary-classes.json",
+        "test/shards/retry-dispositions.json",
+        "test/shards/safety-spine.json",
         "wit/world.wit"
       ],
       "directories": [
         ".github/workflows",
+        "data",
+        "data/releases",
         "scripts",
         "scripts/checks",
         "scripts/solve",
@@ -14574,6 +14594,11 @@
         "src/test-helpers",
         "test/distributed/harness",
         "test/manifests"
+      ],
+      "env": [
+        "GITHUB_RUN_ID",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/integration/leader-metadata-validation.integration.test.js": {
@@ -32035,6 +32060,8 @@
         "scripts/lab/probe.js",
         "scripts/lab/process.js",
         "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/release-preflight.js",
         "scripts/release/candidate-bundle.js",
         "scripts/release/channel-reconciler.js",
         "scripts/release/live-adapters.js",
@@ -32776,10 +32803,12 @@
       "files": [
         ".githooks/pre-push",
         ".taprc",
+        "CHANGELOG.md",
         "Dockerfile",
         "dependency-cruiser.config.cjs",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
+        "docs/dockerhub-overview.md",
         "package-lock.json",
         "package.json",
         "scripts/action-authority.js",
@@ -32797,6 +32826,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/entrypoint-identity.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
         "scripts/lab/controller-reservation.js",
         "scripts/lab/harnessd.js",
         "scripts/lab/placement-batches.js",
@@ -32815,6 +32845,9 @@
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
         "scripts/publish-head.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
         "scripts/release-proof-obligations.js",
         "scripts/release-tail-evidence.js",
         "scripts/run-classified-test-files.js",
@@ -32838,6 +32871,8 @@
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/bootstrap/seed-original-allocation-declaration.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
         "src/public-api.js",
         "src/topology/node-host-identity.js",
         "src/utils/canonical-json-data.js",
@@ -32852,6 +32887,8 @@
         "test/shards/safety-spine.json"
       ],
       "directories": [
+        "data",
+        "data/releases",
         "examples/service-data-affinity",
         "scripts",
         "scripts/checks",
@@ -32859,10 +32896,12 @@
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/quests",
-        "src"
+        "src",
+        "src/test-helpers"
       ],
       "env": [
         "CFG",
+        "GITHUB_RUN_ID",
         "INTERVAL_ENV",
         "LAGRANGE_PROBE",
         "LAGRANGE_TEST_MACHINE_FACTOR",
@@ -36537,20 +36576,44 @@
     },
     "test/scripts/npm-runtime-smoke.test.js": {
       "files": [
+        "CHANGELOG.md",
+        "docs/dockerhub-overview.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
         "scripts/npm-runtime-smoke.js",
-        "src/public-api.js"
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "src/public-api.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/shards/primary-classes.json",
+        "test/shards/retry-dispositions.json",
+        "test/shards/safety-spine.json"
       ],
       "directories": [
-        "data"
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
       ],
       "env": [
         "ADMIN_WS_PORT",
         "FRAMES_LOG",
+        "GITHUB_RUN_ID",
         "LAGRANGE_PROBE",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE",
         "NODE_HOST_ID",
         "NODE_ID",
         "REST_API_PORT"
@@ -37436,21 +37499,8 @@
     },
     "test/scripts/release-npm-package.test.js": {
       "files": [
-        "Dockerfile",
-        "package-lock.json",
-        "package.json",
-        "scripts/npm-runtime-process.js",
-        "scripts/npm-runtime-smoke-consumer.js",
-        "src/public-api.js"
-      ],
-      "directories": [
-        "data"
-      ]
-    },
-    "test/scripts/release-preflight.test.js": {
-      "files": [
-        ".github/workflows/full-gate.yml",
         "CHANGELOG.md",
+        "Dockerfile",
         "docs/dockerhub-overview.md",
         "package-lock.json",
         "package.json",
@@ -37469,6 +37519,42 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/public-api.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/shards/primary-classes.json",
+        "test/shards/retry-dispositions.json",
+        "test/shards/safety-spine.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
+      ],
+      "env": [
+        "GITHUB_RUN_ID",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
+      ]
+    },
+    "test/scripts/release-preflight.test.js": {
+      "files": [
+        ".github/workflows/full-gate.yml",
+        "CHANGELOG.md",
+        "docs/dockerhub-overview.md",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/shards/primary-classes.json",
         "test/shards/retry-dispositions.json",
@@ -37537,13 +37623,48 @@
         "scripts/checks/run-golden-capability-guard-scenarios.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/release/candidate-bundle.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/shards/primary-classes.json",
+        "test/shards/retry-dispositions.json",
+        "test/shards/safety-spine.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
+      ],
+      "env": [
+        "GITHUB_RUN_ID",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
+      ]
+    },
+    "test/scripts/release-safety-guards.test.js": {
+      "files": [
+        "CHANGELOG.md",
+        "docs/dockerhub-overview.md",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
         "scripts/proof-authority.js",
         "scripts/release-docker-smoke.js",
         "scripts/release-notes.js",
         "scripts/release-npm-package.js",
-        "scripts/release/candidate-bundle.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-project-hardening-acceptance.js",
         "scripts/run-test-files.js",
@@ -37563,6 +37684,7 @@
       ],
       "env": [
         "GITHUB_RUN_ID",
+        "LAGRANGE_PROBE",
         "LAGRANGE_TEST_MACHINE_FACTOR",
         "LAGRANGE_WORKER_THERMAL_MODE"
       ]

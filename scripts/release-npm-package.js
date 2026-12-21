@@ -9,13 +9,15 @@ import {
 } from './npm-runtime-smoke.js';
 import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 
-import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {spawnGit} from './checks/git-invocation.js';
+import {normalizeRepositoryUrl, releaseChannel} from './release/channel-ordering.js';
+import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
+import {createLivePublishAdapters} from './release/live-adapters.js';
 import {scaleByMachineFactor} from './test-machine-factor.js';
 import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {basename, dirname, join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -28,14 +30,6 @@ const COMMAND_TIMEOUT_MS = scaleByMachineFactor(BASE_COMMAND_TIMEOUT_MS);
 const BASE_NPM_INSTALL_TIMEOUT_MS = 180000;
 const NPM_INSTALL_TIMEOUT_MS = scaleByMachineFactor(BASE_NPM_INSTALL_TIMEOUT_MS);
 const COMMAND_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
-// npm processes a provenance-signed publish asynchronously and says so:
-// "Your package is being processed and may take a few minutes to become
-// available." The 0.2.4-rc.0 dry run surfaced four minutes after its publish
-// step; a 10-second window read that as absence and failed the release
-// (release-pipeline-dry-run, 2026-09-12). The window now matches npm's stated
-// semantics: minutes, at a bounded cadence.
-const REGISTRY_OBSERVATION_ATTEMPTS = 40;
-const REGISTRY_OBSERVATION_DELAY_MS = 15000;
 const NPM_PROCESSING_NOTICE = /being processed and may take a few minutes/iu;
 const REGISTRY_MISMATCH_MESSAGE_PREFIX =
   'published registry state did not match the candidate: ';
@@ -43,6 +37,9 @@ const NPM_COMMAND = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const TEXT_ENCODING = 'utf8';
 const ARGUMENT_SEPARATOR = ' ';
 const RELEASE_ERROR_NAME = 'NpmReleaseError';
+const DEFAULT_REMOTE = 'origin';
+const DEFAULT_REPOSITORY = 'psvensson/lagrange';
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
 const PACKAGE_ROOT_EXPORT = '.';
 const PUBLIC_API_MAIN = 'src/public-api.js';
 const PUBLIC_API_EXPORT = './src/public-api.js';
@@ -58,31 +55,29 @@ const PACKAGE_JSON_FILENAME = 'package.json';
 const CONSUMER_PACKAGE_NAME = 'lagrange-server-install-smoke';
 const MODULE_PACKAGE_TYPE = 'module';
 const TAR_COMMAND = 'tar';
-// The operator names the version they are authorizing, so publishing a
-// different artifact than intended refuses instead of proceeding.
 const AUTHORIZE_OPTION = 'authorize-version';
-const PUBLISH_REFUSED_PREFIX = 'publishing this package is ';
+const SHA_OPTION = 'sha';
+const BUNDLE_DIR_OPTION = 'bundle-dir';
+const REMOTE_OPTION = 'remote';
+const TARBALL_OPTION = 'tarball';
 const NOTHING_AUTHORIZED_ERROR =
   'publish requires --authorize-version naming the version to publish';
+const LEGACY_TARBALL_BYPASS_ERROR =
+  'direct --tarball or positional-string npm publish bypass is retired; ' +
+  'publish through release-preflight.js publish / reconcileReleasePublication ' +
+  'with --authorize-version, --sha, and --bundle-dir';
+const PUBLISH_SHA_REQUIRED_ERROR =
+  'publish requires --sha naming the full 40-character commit SHA';
+const PUBLISH_BUNDLE_REQUIRED_ERROR =
+  'publish requires --bundle-dir pointing to the verified release candidate bundle';
 const NPM_OUTPUT_EXCERPT_CHARS = 2000;
 const NPM_OUTPUT_LABEL = '; npm said: ';
 const NPM_OUTPUT_EMPTY = '(npm printed nothing)';
 const RELEASE_COMMAND = Object.freeze({
   VERIFY: 'verify', PUBLISH: 'publish', CHANNEL: 'channel',
 });
-// A prerelease semver (a hyphenated suffix after the patch) publishes under
-// `next`; everything else is the release channel and takes `latest`. One
-// decision, read from the version the registry will see, consumed by npm,
-// Docker and the GitHub release alike so no "latest" pointer moves for a
-// prerelease.
-const RELEASE_CHANNEL = Object.freeze({RELEASE: 'release', PRERELEASE: 'prerelease'});
-const DIST_TAG = Object.freeze({LATEST: 'latest', NEXT: 'next'});
-const PRERELEASE_VERSION = /^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$/u;
-const RELEASE_VERSION = /^\d+\.\d+\.\d+$/u;
 const VERSION_OPTION = 'version';
 const RECEIPT_FILE_OPTION = 'receipt-file';
-const EXPECTED_INTEGRITY_OPTION = 'expected-integrity';
-const NPM_TAG_OPTION = '--tag';
 const COMMAND_ARGUMENT = Object.freeze({
   TAR_EXTRACT_GZIP: '-xzf', TAR_DIRECTORY: '-C', NPM_INSTALL: 'install',
   NPM_NO_AUDIT: '--no-audit', NPM_NO_FUND: '--no-fund',
@@ -91,10 +86,6 @@ const COMMAND_ARGUMENT = Object.freeze({
   DRY_RUN: '--dry-run', DATA_DIR: '--data-dir',
   SERVICE_SUBCOMMAND: 'service', SERVICE_INIT: 'init', SERVICE_GENERATE: 'generate',
   SERVICE_BUILD: 'build', SERVICE_SMOKE_DIR: 'service-smoke',
-});
-const HTTP = Object.freeze({
-  CACHE_NO_STORE: 'no-store', CACHE_NO_CACHE: 'no-cache',
-  CONTENT_TYPE_JSON: 'application/json', NOT_FOUND: 404,
 });
 const MANIFEST_ERROR = Object.freeze({
   LOCK_VERSION: 'package-lock.json root version must match package.json',
@@ -125,8 +116,8 @@ const EMBEDDED_LOG_SUFFIX = '.runtime-smoke.log';
 const PACKAGE_PROBE_ACTION = 'npm packaging or installed consumer verification';
 const CLI_USAGE =
   'usage: release-npm-package.js verify [--output DIR] [--git-head SHA] [--receipt-file FILE] ' +
-  'or publish --tarball FILE --authorize-version VERSION [--git-head SHA] ' +
-  '[--expected-integrity SHA512] or channel --version VERSION';
+  'or publish --authorize-version VERSION --sha SHA --bundle-dir DIR [--remote REMOTE] ' +
+  'or channel --version VERSION';
 
 const RELEASE_OUTCOME = Object.freeze({
   PACKAGE_VERIFIED: 'PACKAGE_VERIFIED', NAME_AVAILABLE: 'NAME_AVAILABLE',
@@ -140,12 +131,8 @@ const RELEASE_OUTCOME = Object.freeze({
   AUTH_UNAVAILABLE: 'AUTH_UNAVAILABLE', OWNERSHIP_DENIED: 'OWNERSHIP_DENIED',
   REGISTRY_UNAVAILABLE: 'REGISTRY_UNAVAILABLE', PUBLISH_FAILED: 'PUBLISH_FAILED',
   PARTIAL_RELEASE_CONFLICT: 'PARTIAL_RELEASE_CONFLICT',
-  // npm publish exited 0 and the registry still does not hold the version:
-  // the one outcome whose only explanation is in npm's own output.
+  AUTHORIZATION_REFUSED: RECONCILE_OUTCOME.AUTHORIZATION_REFUSED,
   PUBLISH_EXITED_WITHOUT_VERSION: 'PUBLISH_EXITED_WITHOUT_VERSION',
-  // npm accepted the publish and said it is still processing; the
-  // observation window expired before the version became visible. Not a
-  // refusal and not a silent non-publication: the registry was still working.
   PUBLISH_ACCEPTED_PENDING_AVAILABILITY: 'PUBLISH_ACCEPTED_PENDING_AVAILABILITY',
 });
 
@@ -494,14 +481,6 @@ async function inspectTarball(tarballPath) {
   };
 }
 
-function normalizeRepositoryUrl(repository) {
-  const raw = typeof repository === 'string' ? repository : repository?.url;
-  return String(raw || '')
-    .replace(/^git\+/u, '')
-    .replace(/\.git$/u, '')
-    .replace(/\/$/u, '');
-}
-
 function classifyRegistryState(candidate, registryMetadata) {
   if (!registryMetadata) {
     return RELEASE_OUTCOME.NAME_AVAILABLE;
@@ -524,58 +503,9 @@ function classifyRegistryState(candidate, registryMetadata) {
   return RELEASE_OUTCOME.ALREADY_PUBLISHED_MATCH;
 }
 
-async function readRegistryMetadata(packageName, registryUrl = REGISTRY_URL) {
-  const packageUrl = new URL(encodeURIComponent(packageName), registryUrl);
-  let response;
-  try {
-    const requestOptions = {
-      cache: HTTP.CACHE_NO_STORE,
-      headers: {
-        'accept': HTTP.CONTENT_TYPE_JSON,
-        'cache-control': HTTP.CACHE_NO_CACHE,
-      },
-    };
-    response = await fetch(packageUrl, requestOptions);
-  } catch (error) {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.REGISTRY_UNAVAILABLE,
-      `npm registry request failed: ${error.message}`,
-      error,
-    );
-  }
-  if (response.status === HTTP.NOT_FOUND) {
-    return null;
-  }
-  if (!response.ok) {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.REGISTRY_UNAVAILABLE,
-      `npm registry returned HTTP ${response.status}`,
-    );
-  }
-  return response.json();
-}
-
-function classifyPublishFailure(result) {
-  const output = `${result.stdout}\n${result.stderr}`;
-  if (/ENEEDAUTH|E401|Unable to authenticate/iu.test(output)) {
-    return RELEASE_OUTCOME.AUTH_UNAVAILABLE;
-  }
-  if (/E403|forbidden|permission/iu.test(output)) {
-    return RELEASE_OUTCOME.OWNERSHIP_DENIED;
-  }
-  return RELEASE_OUTCOME.PUBLISH_FAILED;
-}
-
-function delay(milliseconds) {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
-}
-
 /**
  * What to say when the registry does not show the candidate after a publish
- * that exited 0: the classification the registry gave, and npm's own output,
- * because a zero exit that published nothing is explained nowhere else. The
- * 0.2.3 release and the 0.2.4-rc.0 dry run both stopped here with the output
- * discarded (release-pipeline-dry-run, 2026-09-12).
+ * that exited 0: the classification the registry gave, and npm's own output.
  * @param {string} classification registry classification after publish
  * @param {{stdout?: string, stderr?: string, status?: number}} publishResult
  * @return {{outcome: string, message: string}}
@@ -600,122 +530,58 @@ function describePublishMismatch(classification, publishResult = {}) {
   };
 }
 
-async function observePublishedCandidate(candidate, publishResult = {}) {
-  let lastRegistryClassification = null;
-  for (let attempt = 0; attempt < REGISTRY_OBSERVATION_ATTEMPTS; attempt += 1) {
-    const metadata = await readRegistryMetadata(candidate.manifest.name);
-    lastRegistryClassification = classifyRegistryState(candidate, metadata);
-    if (lastRegistryClassification === RELEASE_OUTCOME.ALREADY_PUBLISHED_MATCH) {
-      return RELEASE_OUTCOME.PUBLISHED_MATCH;
-    }
-    if (attempt < REGISTRY_OBSERVATION_ATTEMPTS - 1) {
-      await delay(REGISTRY_OBSERVATION_DELAY_MS);
-    }
-  }
-  const mismatch = describePublishMismatch(lastRegistryClassification, publishResult);
-  throw new NpmReleaseError(
-    mismatch.outcome,
-    mismatch.message,
-  );
-}
-
-function assertCandidateMatchesAuthorization(
-  candidate, authorizedVersion, expectedGitHead, expectedIntegrity,
-) {
-  // Ask before touching the registry: what the operator authorized is compared
-  // with what is actually about to be published, so an unintended version is
-  // refused before anything leaves this machine.
-  const authorization = authorizeAction({
-    action: ACTION.PUBLISH_PACKAGE,
-    signal: {action: ACTION.PUBLISH_PACKAGE, version: authorizedVersion},
-    context: {version: candidate.manifest.version},
-  });
-  if (!isAuthorized(authorization)) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-      `${PUBLISH_REFUSED_PREFIX}${authorization.outcome}: ` +
-      `${authorization.because}`);
-  }
-  if (expectedGitHead && candidate.gitHead !== expectedGitHead) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-      `candidate gitHead ${candidate.gitHead} does not match ${expectedGitHead}`);
-  }
-  if (expectedIntegrity && candidate.integrity !== expectedIntegrity) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-      `candidate integrity ${candidate.integrity} does not match verified ${expectedIntegrity}`);
-  }
-}
-
-async function publishNpmPackage(
-  tarballPath, expectedGitHead, authorizedVersion, expectedIntegrity = null,
-) {
-  // A precondition, not an authorization: with nothing named there is nothing
-  // for the authority to compare, and asking it with the caller's own value on
-  // both sides would be a guard wearing the owner's vocabulary.
-  if (!authorizedVersion) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-      NOTHING_AUTHORIZED_ERROR);
-  }
-  const candidate = await inspectTarball(tarballPath);
-  assertCandidateMatchesAuthorization(
-    candidate, authorizedVersion, expectedGitHead, expectedIntegrity,
-  );
-  const metadata = await readRegistryMetadata(candidate.manifest.name);
-  const existingState = classifyRegistryState(candidate, metadata);
-  if (existingState === RELEASE_OUTCOME.ALREADY_PUBLISHED_MATCH) {
-    return {outcome: existingState, candidate};
-  }
-  if (![RELEASE_OUTCOME.NAME_AVAILABLE, RELEASE_OUTCOME.VERSION_ABSENT]
-    .includes(existingState)) {
-    throw new NpmReleaseError(existingState,
-      `npm registry rejected candidate preflight: ${existingState}`);
-  }
-  // Publishing to a public registry cannot be undone. The operator names the
-  // version they intend to publish; the authority compares it with the version
-  // actually about to go out. Reading the version out of the tarball and
-  // presenting it as the authorization would authorize whatever was built.
-  const channel = releaseChannel(candidate.manifest.version);
-  const publishResult = run(NPM_COMMAND, [
-    'publish',
-    candidate.tarballPath,
-    '--access',
-    'public',
-    '--provenance',
-    '--registry',
-    REGISTRY_URL,
-    NPM_TAG_OPTION,
-    channel.distTag,
-  ]);
-  if (publishResult.status !== 0) {
-    const code = classifyPublishFailure(publishResult);
+/**
+ * Consolidated release publication entry point. Rejects legacy direct-tarball
+ * and positional-string bypass attempts and delegates strictly through
+ * `reconcileReleasePublication` (durable proofs, verified bundle, channel
+ * ordering, and ActionAuthority across all channels).
+ * @param {Object} options
+ * @return {Promise<Object>}
+ */
+function validatePublishOptions(options) {
+  if (typeof options === 'string') {
     throw new NpmReleaseError(
-      code,
-      commandFailureMessage(
-        NPM_COMMAND,
-        [RELEASE_COMMAND.PUBLISH, basename(tarballPath)],
-        publishResult,
-      ),
+      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, LEGACY_TARBALL_BYPASS_ERROR,
     );
   }
-  const outcome = await observePublishedCandidate(candidate, publishResult);
-  return {outcome, candidate};
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new NpmReleaseError(RELEASE_OUTCOME.AUTHORIZATION_REFUSED, NOTHING_AUTHORIZED_ERROR);
+  }
+  if (options.tarball || options.tarballPath) {
+    throw new NpmReleaseError(
+      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, LEGACY_TARBALL_BYPASS_ERROR,
+    );
+  }
+  if (!options.authorizedVersion) {
+    throw new NpmReleaseError(RELEASE_OUTCOME.AUTHORIZATION_REFUSED, NOTHING_AUTHORIZED_ERROR);
+  }
+  if (!options.sha || !FULL_SHA_PATTERN.test(String(options.sha))) {
+    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, PUBLISH_SHA_REQUIRED_ERROR);
+  }
+  if (!options.bundleDir) {
+    throw new NpmReleaseError(
+      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, PUBLISH_BUNDLE_REQUIRED_ERROR,
+    );
+  }
 }
 
-/**
- * Which channel a version publishes to, and the npm dist-tag that carries it.
- * A version that is neither a release nor a prerelease semver is refused
- * rather than defaulted, because the default would be `latest`.
- * @param {string} version bare semver, no leading v
- * @return {{channel: string, distTag: string, prerelease: boolean}}
- */
-function releaseChannel(version) {
-  if (RELEASE_VERSION.test(version)) {
-    return {channel: RELEASE_CHANNEL.RELEASE, distTag: DIST_TAG.LATEST, prerelease: false};
-  }
-  if (PRERELEASE_VERSION.test(version)) {
-    return {channel: RELEASE_CHANNEL.PRERELEASE, distTag: DIST_TAG.NEXT, prerelease: true};
-  }
-  throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-    `not a release or prerelease semver: ${version}`);
+async function publishNpmPackage(options) {
+  validatePublishOptions(options);
+  const root = options.root || REPOSITORY_ROOT;
+  const remote = options.remote || DEFAULT_REMOTE;
+  const repository = options.repository || DEFAULT_REPOSITORY;
+  const adapters = options.adapters || createLivePublishAdapters({root, remote, repository});
+  return reconcileReleasePublication({
+    authorizedVersion: options.authorizedVersion,
+    sha: options.sha,
+    bundleDir: resolve(root, options.bundleDir),
+    remote,
+    root,
+    packageName: options.packageName || PACKAGE_NAME,
+    repository,
+    dockerRepo: options.dockerRepo || DEFAULT_REPOSITORY,
+    adapters,
+  });
 }
 
 function parseArguments(argv) {
@@ -761,15 +627,19 @@ async function main() {
     console.log(JSON.stringify(releaseChannel(options[VERSION_OPTION]), null, 2));
     return;
   }
-  if (command === RELEASE_COMMAND.PUBLISH && options.tarball) {
-    const result = await publishNpmPackage(
-      options.tarball, options['git-head'], options[AUTHORIZE_OPTION],
-      options[EXPECTED_INTEGRITY_OPTION] || null);
-    console.log(JSON.stringify({
-      outcome: result.outcome,
-      name: result.candidate.manifest.name, version: result.candidate.manifest.version,
-      integrity: result.candidate.integrity, gitHead: result.candidate.gitHead,
-    }, null, 2));
+  if (command === RELEASE_COMMAND.PUBLISH) {
+    if (options[TARBALL_OPTION]) {
+      throw new NpmReleaseError(
+        RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, LEGACY_TARBALL_BYPASS_ERROR,
+      );
+    }
+    const result = await publishNpmPackage({
+      authorizedVersion: options[AUTHORIZE_OPTION],
+      sha: options[SHA_OPTION],
+      bundleDir: options[BUNDLE_DIR_OPTION],
+      remote: options[REMOTE_OPTION],
+    });
+    console.log(JSON.stringify(result, null, 2));
     return;
   }
   throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID, CLI_USAGE);

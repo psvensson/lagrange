@@ -164,11 +164,12 @@ function createMemoryRegistries(fixture, overrides = {}) {
   const npmSha512 = artifactReceipt.execution.summary.artifacts.npmTarball.sha512;
 
   const state = {
+    releaseTags: ['v0.4.4'],
     npmMeta: {
       'name': PACKAGE_NAME,
       'repository': {url: `git+${REPO_URL}.git`},
       'dist-tags': {latest: '0.4.4', next: '0.4.4'},
-      'versions': {},
+      'versions': {'0.4.4': {}},
     },
     dockerTags: new Map(),
     githubRelease: null,
@@ -212,6 +213,11 @@ function createMemoryRegistries(fixture, overrides = {}) {
   };
 
   const adapters = {
+    releaseTags: {
+      async listReleaseTags() {
+        return [...state.releaseTags];
+      },
+    },
     proofAuthority: {
       resolve({proofId}) {
         if (proofId === PROOF.RELEASE_FULL) {
@@ -1180,6 +1186,9 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
       },
       async downloadAssetBuffer() {
         return Buffer.from(JSON.stringify(validReceipt), 'utf8');
+      },
+      async getLatestTag() {
+        return TAG;
       },
     };
     const liveReceiptStore = createLiveReceiptStore({

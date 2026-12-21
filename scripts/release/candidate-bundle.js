@@ -28,7 +28,7 @@ import {
   recordProof,
   resolveProof,
 } from '../proof-authority.js';
-import {releaseChannel} from '../release-npm-package.js';
+import {releaseChannel} from './channel-ordering.js';
 import {
   ARTIFACT_REPORT_SCHEMA,
   artifactReportProblems,
@@ -76,17 +76,20 @@ const CMD = Object.freeze({
 });
 
 const DIGEST_LABEL = Object.freeze({
-  NPM_SHA512: 'npm tarball sha512',
-  NPM_SHA256: 'npm tarball sha256',
-  LAGRANGE: 'lagrange binary',
-  LAGRANGE_CLI: 'lagrange-cli binary',
-  HELM_CHART: 'helm chart',
-  SHA256SUMS: 'SHA256SUMS',
-  DOCKER_ARCHIVE: 'docker archive',
-  RELEASE_NOTES: 'release notes',
-  DOCKERHUB_OVERVIEW: 'dockerhub overview',
-  MANIFEST_BUNDLE: 'manifest bundleSha256',
+  NPM_SHA512: 'npm tarball sha512', NPM_SHA256: 'npm tarball sha256',
+  LAGRANGE: 'lagrange binary', LAGRANGE_CLI: 'lagrange-cli binary',
+  HELM_CHART: 'helm chart', SHA256SUMS: 'SHA256SUMS',
+  DOCKER_ARCHIVE: 'docker archive', RELEASE_NOTES: 'release notes',
+  DOCKERHUB_OVERVIEW: 'dockerhub overview', MANIFEST_BUNDLE: 'manifest bundleSha256',
+  MANIFEST_COMPUTED_BUNDLE: 'manifest computed bundleSha256',
   COMPUTED_BUNDLE: 'computed bundleSha256',
+});
+
+const MANIFEST_FIELD = Object.freeze({
+  SCHEMA: 'schema', CANDIDATE_SHA: 'candidate.sha', CANDIDATE_TREE: 'candidate.tree',
+  CANDIDATE_CLEAN: 'candidate.clean', VERSION: 'version', CHANNEL: 'channel',
+  DIST_TAG: 'distTag', PRERELEASE: 'prerelease', BUNDLE_RUN_ID: 'bundle.runId',
+  BUNDLE_ARTIFACT_NAME: 'bundle.artifactName',
 });
 
 const MSG = Object.freeze({
@@ -429,8 +432,11 @@ async function tryReuseExistingArtifactProof({
       `downloaded candidate bundle directory is unavailable: ${String(bundleDir || '')}`,
     );
   }
-  readAndVerifyOnDiskManifest(bundleDir, summary);
-  verifyBundleFilesOnDisk(bundleDir, summary);
+  verifyCandidateBundleOnDisk({
+    bundleDir,
+    artifactProofReceipt: resolved.receipt,
+    expectedSha: sha,
+  });
   return {
     outcome: PREPARE_OUTCOME.PREPARED_REUSED, reused: true, sha, version: summary.version,
     bundleSha256: summary.bundle.bundleSha256, artifactName: summary.bundle.artifactName,
@@ -641,6 +647,36 @@ function verifyLoadedDockerImage(dockerArchivePath, dockerImage, dockerLoader) {
   }
 }
 
+function assertManifestField(label, actual, expected) {
+  if (actual !== expected) {
+    throw new CandidateBundleError(
+      BUNDLE_ERROR.ARTIFACT_DIGEST_MISMATCH,
+      `artifact-manifest.json ${label} mismatch: expected ${String(expected)}, got ${String(actual)}`,
+    );
+  }
+}
+
+function verifyManifestMetadataFields(onDiskManifest, summary) {
+  const manifest = onDiskManifest || {};
+  const candidate = manifest.candidate || {};
+  const bundle = manifest.bundle || {};
+  const fields = [
+    [MANIFEST_FIELD.SCHEMA, manifest.schema, ARTIFACT_REPORT_SCHEMA],
+    [MANIFEST_FIELD.CANDIDATE_SHA, candidate.sha, summary.sha],
+    [MANIFEST_FIELD.CANDIDATE_CLEAN, candidate.clean, true],
+    [MANIFEST_FIELD.VERSION, manifest.version, summary.version],
+    [MANIFEST_FIELD.CHANNEL, manifest.channel, summary.channel],
+    [MANIFEST_FIELD.DIST_TAG, manifest.distTag, summary.distTag],
+    [MANIFEST_FIELD.PRERELEASE, manifest.prerelease, summary.prerelease],
+    [MANIFEST_FIELD.BUNDLE_RUN_ID, String(bundle.runId ?? ''), String(summary.bundle.runId)],
+    [MANIFEST_FIELD.BUNDLE_ARTIFACT_NAME, bundle.artifactName, summary.bundle.artifactName],
+  ];
+  if (summary.tree !== undefined) {
+    fields.push([MANIFEST_FIELD.CANDIDATE_TREE, candidate.tree, summary.tree]);
+  }
+  for (const [label, actual, expected] of fields) assertManifestField(label, actual, expected);
+}
+
 function readAndVerifyOnDiskManifest(bundleDir, summary) {
   const manifestPath = assertFilePresent(bundleDir, BUNDLE_FILE.MANIFEST);
   let onDiskManifest;
@@ -652,34 +688,55 @@ function readAndVerifyOnDiskManifest(bundleDir, summary) {
       `artifact-manifest.json is malformed: ${error.message}`,
     );
   }
+  verifyManifestMetadataFields(onDiskManifest, summary);
+  const expectedDigest = summary.bundle.bundleSha256;
   assertDigestEquals(
-    DIGEST_LABEL.MANIFEST_BUNDLE,
-    onDiskManifest?.bundle?.bundleSha256,
-    summary.bundle.bundleSha256,
+    DIGEST_LABEL.MANIFEST_BUNDLE, onDiskManifest?.bundle?.bundleSha256, expectedDigest,
   );
-  const recomputedBundleSha = computeBundleDigest({
-    sha: summary.sha, version: summary.version, artifacts: summary.artifacts,
-  });
   assertDigestEquals(
-    DIGEST_LABEL.COMPUTED_BUNDLE, recomputedBundleSha, summary.bundle.bundleSha256,
+    DIGEST_LABEL.MANIFEST_COMPUTED_BUNDLE,
+    computeBundleDigest({
+      sha: onDiskManifest.candidate.sha,
+      version: onDiskManifest.version,
+      artifacts: onDiskManifest.artifacts,
+    }),
+    expectedDigest,
+  );
+  assertDigestEquals(
+    DIGEST_LABEL.COMPUTED_BUNDLE,
+    computeBundleDigest({sha: summary.sha, version: summary.version, artifacts: summary.artifacts}),
+    expectedDigest,
   );
   return onDiskManifest;
 }
 
 /**
- * Strict byte-verification loader for `publish`. Re-hashes every artifact byte
- * on disk against the immutable `release-artifact-v1` proof summary and loads
- * + verifies the Docker image archive. Fails closed with zero rebuild fallback.
+ * Canonical on-disk byte-verification of a staged/downloaded candidate bundle
+ * against its immutable `release-artifact-v1` proof receipt (without Docker load).
  */
-function verifyAndLoadCandidateBundle({
-  bundleDir,
-  artifactProofReceipt,
-  dockerLoader = defaultDockerLoader(),
-}) {
-  const summary = artifactProofReceipt?.execution?.summary;
-  if (!summary?.bundle?.bundleSha256 || !summary?.artifacts) {
+function validateExpectedBundleSummary(summary, expectedSha, expectedVersion) {
+  if (!summary || !summary.bundle || !summary.bundle.bundleSha256 || !summary.artifacts) {
     throw new CandidateBundleError(BUNDLE_ERROR.PROOF_UNAVAILABLE, MSG.PROOF_SUMMARY_INVALID);
   }
+  if (expectedSha && summary.sha !== expectedSha) {
+    throw new CandidateBundleError(
+      BUNDLE_ERROR.ARTIFACT_DIGEST_MISMATCH,
+      `artifact proof sha mismatch: expected ${expectedSha}, got ${summary.sha}`,
+    );
+  }
+  if (expectedVersion && summary.version !== expectedVersion) {
+    throw new CandidateBundleError(
+      BUNDLE_ERROR.ARTIFACT_DIGEST_MISMATCH,
+      `artifact proof version mismatch: expected ${expectedVersion}, got ${summary.version}`,
+    );
+  }
+}
+
+function verifyCandidateBundleOnDisk({
+  bundleDir, artifactProofReceipt, expectedSha = null, expectedVersion = null,
+}) {
+  const summary = artifactProofReceipt?.execution?.summary;
+  validateExpectedBundleSummary(summary, expectedSha, expectedVersion);
   if (!bundleDir || !fs.existsSync(bundleDir)) {
     throw new CandidateBundleError(
       BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,
@@ -688,12 +745,8 @@ function verifyAndLoadCandidateBundle({
   }
   const onDiskManifest = readAndVerifyOnDiskManifest(bundleDir, summary);
   const paths = verifyBundleFilesOnDisk(bundleDir, summary);
-  verifyLoadedDockerImage(paths.dockerArchive, summary.artifacts.dockerImage, dockerLoader);
   return {
-    bundleDir,
-    manifest: onDiskManifest,
-    summary,
-    paths,
+    bundleDir, manifest: onDiskManifest, summary, paths,
     verifiedCandidate: {
       npmTarballSha512: summary.artifacts.npmTarball.sha512,
       dockerImageId: summary.artifacts.dockerImage.imageId,
@@ -701,6 +754,23 @@ function verifyAndLoadCandidateBundle({
       sha256sumsDigest: summary.artifacts.sha256sums.sha256,
     },
   };
+}
+
+/**
+ * Strict byte-verification loader for `publish`. Re-hashes every artifact byte
+ * on disk against `release-artifact-v1` and verifies the loaded Docker image.
+ */
+function verifyAndLoadCandidateBundle({
+  bundleDir, artifactProofReceipt, expectedSha = null, expectedVersion = null,
+  dockerLoader = defaultDockerLoader(),
+}) {
+  const verified = verifyCandidateBundleOnDisk({
+    bundleDir, artifactProofReceipt, expectedSha, expectedVersion,
+  });
+  verifyLoadedDockerImage(
+    verified.paths.dockerArchive, verified.summary.artifacts.dockerImage, dockerLoader,
+  );
+  return verified;
 }
 
 export {
@@ -717,4 +787,5 @@ export {
   sha256File,
   sha512IntegrityFile,
   verifyAndLoadCandidateBundle,
+  verifyCandidateBundleOnDisk,
 };

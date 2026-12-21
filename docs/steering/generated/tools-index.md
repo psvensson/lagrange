@@ -204,13 +204,13 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ## publish
 
-- `publish:npm` — `node scripts/release-npm-package.js publish`
+- `publish:npm` — `node scripts/release-preflight.js publish`
 
 ## release
 
 - `release:digest` — `node scripts/release-content-digest.js`
 - `release:notes` — Render per-release notes from CHANGELOG.md (--mode check|notes|overview --version x.y.z): the release.yml fail-fast changelog gate, GitHub release-page body, and Docker Hub overview renderer.
-- `release:preflight` — Evaluate the five release-exit checks for the current checkout (clean release content, HEAD is origin/main, ci gate green on the exact sha, versions and changelog agree, tag absent) and print the exact tag commands; never tags.
+- `release:preflight` — Evaluate the nine release-exit checks for the current checkout (clean release content, HEAD is origin/main, durable release proof, versions and changelog agree, tag absent, npm version available, durable artifact proof, candidate bundle available and verified, stable version ordering) and print exact tag commands; never tags.
 
 ## soak
 

@@ -22,12 +22,14 @@ import {
   ReconcileError,
   observeNpmState,
 } from './channel-reconciler.js';
+import {compareSemver, parseSemver} from './channel-ordering.js';
 
 const CFG = Object.freeze({
   ENCODING: 'utf8', INDENT: 2, NL: '\n', EMPTY: '', DOT: '.', SPACE: ' ', TRUE_STR: 'true',
   WIN32: 'win32', NPM_WIN: 'npm.cmd', NPM_POSIX: 'npm', DOCKER_BIN: 'docker', GH_BIN: 'gh',
   NPM_REG: 'https://registry.npmjs.org/', NPM_REG_FLAG: '--registry',
   DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
+  DEFAULT_REMOTE: 'origin', TAG_PREFIX: 'v',
   DOCKER_HOST: 'docker.io', DOCKER_AUTH: 'https://auth.docker.io/token',
   DOCKER_REG: 'https://registry-1.docker.io/v2', DOCKERHUB_API: 'https://hub.docker.com/v2',
   OIDC_AUDIENCE: 'npm:registry.npmjs.org', WORKFLOW_MARKER: '/.github/workflows/release.yml@',
@@ -70,11 +72,13 @@ const CLI = Object.freeze({
   GH_FIELDS: 'isDraft,isPrerelease,url,assets,targetCommitish',
   GIT_C: '-c', GIT_VERSORT: 'versionsort.suffix=-', GIT_LIST: '--list',
   GIT_TAG_GLOB: 'v[0-9]*', GIT_SORT: '--sort=-version:refname',
+  GIT_LS_REMOTE: 'ls-remote', GIT_TAGS: '--tags', GIT_REFS: '--refs',
 });
 
 const PATTERNS = Object.freeze({
   FULL_SHA: /^[0-9a-f]{40}$/u,
   GH_NOT_FOUND: /release not found|404|Not Found/iu,
+  REMOTE_TAG_LINE: /^[0-9a-f]{40}\s+refs\/tags\/(.+)$/u,
 });
 
 const NPM_BIN = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
@@ -269,9 +273,71 @@ async function inspectDockerRemoteTag(dockerRepo, tag, auth, fetchImpl = fetch) 
   return parseDockerRemoteConfig(manifestDigest, configDigest, await cRes.json());
 }
 
+function parseRemoteTagLines(raw) {
+  const tags = [];
+  for (const line of String(raw || CFG.EMPTY).split(CFG.NL)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = PATTERNS.REMOTE_TAG_LINE.exec(trimmed);
+    if (!match) {
+      throw new ReconcileError(
+        RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `malformed git ls-remote tag line: ${trimmed}`,
+      );
+    }
+    tags.push(match[1]);
+  }
+  return tags;
+}
+
+function readMergedReleaseTags({root, remote, gitExec}) {
+  const remoteRaw = gitExec([
+    CLI.GIT_LS_REMOTE, CLI.GIT_TAGS, CLI.GIT_REFS, remote, CLI.GIT_TAG_GLOB,
+  ], {cwd: root}).toString(CFG.ENCODING);
+  const localRaw = gitExec([
+    CLI.GIT_C, CLI.GIT_VERSORT, CLI.TAG, CLI.GIT_LIST, CLI.GIT_TAG_GLOB, CLI.GIT_SORT,
+  ], {cwd: root}).toString(CFG.ENCODING);
+  const remoteTags = parseRemoteTagLines(remoteRaw);
+  const localTags = localRaw.split(CFG.NL).map((line) => line.trim()).filter(Boolean);
+  return [...new Set([...remoteTags, ...localTags])];
+}
+
+function createLiveReleaseTagsAdapter({
+  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, gitExec = execGit,
+} = {}) {
+  return {
+    async listReleaseTags() {
+      return readMergedReleaseTags({root, remote, gitExec});
+    },
+  };
+}
+
+function highestStableReleaseTag(tags) {
+  let highest = null;
+  for (const entry of tags) {
+    if (typeof entry !== 'string' || !entry.startsWith(CFG.TAG_PREFIX)) {
+      throw new ReconcileError(
+        RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `malformed release tag: ${String(entry)}`,
+      );
+    }
+    const parsed = parseSemver(entry.slice(1));
+    if (!parsed) {
+      throw new ReconcileError(
+        RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+        `malformed release tag semver: ${entry}`,
+      );
+    }
+    if (!parsed.isPrerelease && (!highest || compareSemver(parsed, highest) > 0)) {
+      highest = parsed;
+    }
+  }
+  return highest;
+}
+
 function createLiveDockerAdapter({
-  root = process.cwd(), username = CFG.EMPTY, token = CFG.EMPTY,
-  fetchImpl = fetch, runTool = runToolChecked,
+  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, username = CFG.EMPTY, token = CFG.EMPTY,
+  fetchImpl = fetch, runTool = runToolChecked, gitExec = execGit,
 } = {}) {
   let loggedIn = false;
   const ensureLogin = () => {
@@ -293,15 +359,20 @@ function createLiveDockerAdapter({
       runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${full}:${CFG.LATEST}`]);
     },
     async assertLatestMonotonic(tag) {
-      const raw = execGit([
-        CLI.GIT_C, CLI.GIT_VERSORT, CLI.TAG, CLI.GIT_LIST, CLI.GIT_TAG_GLOB, CLI.GIT_SORT,
-      ], {cwd: root}).toString(CFG.ENCODING);
-      const tags = raw.split(CFG.NL).map((l) => l.trim()).filter(Boolean);
-      const latestTag = tags.find((entry) => !entry.includes(CFG.PRE_MARK));
-      if (latestTag && latestTag !== tag) {
+      const candidate = typeof tag === 'string' && tag.startsWith(CFG.TAG_PREFIX) ?
+        parseSemver(tag.slice(1)) : null;
+      if (!candidate) {
+        throw new ReconcileError(
+          RECONCILE_OUTCOME.CHANNEL_STATE_UNKNOWN,
+          `invalid candidate release tag: ${String(tag)}`,
+        );
+      }
+      const tags = readMergedReleaseTags({root, remote, gitExec});
+      const highestStable = highestStableReleaseTag(tags);
+      if (highestStable && compareSemver(highestStable, candidate) > 0) {
         throw new ReconcileError(
           RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
-          `Refusing to move latest backward from ${latestTag} to ${tag}`,
+          `Refusing to move latest backward from ${CFG.TAG_PREFIX}${highestStable.raw} to ${tag}`,
         );
       }
     },
@@ -501,18 +572,22 @@ function createLiveArtifactStore({runTool = runToolChecked} = {}) {
 }
 
 function createLivePublishAdapters({
-  root = process.cwd(), repository = CFG.DEFAULT_REPO, npmOptions = {},
-  fetchImpl = fetch, runTool = runToolChecked, env = process.env,
+  root = process.cwd(), remote = CFG.DEFAULT_REMOTE, repository = CFG.DEFAULT_REPO,
+  npmOptions = {}, fetchImpl = fetch, runTool = runToolChecked, env = process.env,
+  gitExec = execGit,
 } = {}) {
   const github = createLiveGitHubAdapter({repository, fetchImpl, runTool, env});
   return {
+    releaseTags: createLiveReleaseTagsAdapter({root, remote, gitExec}),
     npm: createLiveNpmAdapter({fetchImpl, runTool, ...npmOptions}),
     docker: createLiveDockerAdapter({
       root,
+      remote,
       username: env.DOCKERHUB_USERNAME || CFG.EMPTY,
       token: env.DOCKERHUB_TOKEN || CFG.EMPTY,
       fetchImpl,
       runTool,
+      gitExec,
     }),
     github,
     receiptStore: createLiveReceiptStore({root, github, runTool}),
@@ -527,6 +602,7 @@ export {
   createLiveNpmAdapter,
   createLivePublishAdapters,
   createLiveReceiptStore,
+  createLiveReleaseTagsAdapter,
   runLivePublishabilityChecks,
   runToolChecked,
 };
