@@ -488,6 +488,7 @@ export function buildEffectivePushProofPlan({
       candidate: candidateTests,
       predecessor: predecessorState.predecessorTests,
       retained: predecessorState.retainedTests,
+      fullCorpus: corpusTests,
       effective: effectiveTests,
       reasonsByFile,
     },

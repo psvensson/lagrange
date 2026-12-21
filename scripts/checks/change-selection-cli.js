@@ -48,6 +48,16 @@ const CONFLICT_JOINER = ' cannot be combined with ';
 const NON_EMPTY_NON_FLAG_HINT = ' (expected a non-empty value not starting with "-")';
 const HINT_PREFIX = 'hint: ';
 const LANES_UNAVAILABLE_LABEL = 'unavailable';
+const UNSUPPORTED_WRAPPER_FLAG_LABEL = 'unsupported option for wrapper ';
+const UNKNOWN_WORKFLOW_MODE_LABEL = 'unknown check workflow mode ';
+const WORKFLOW_MODE_HINT = ' (expected "developer" or "daily")';
+const CHECK_WORKFLOW_USAGE =
+  'usage: node scripts/checks/run-check-workflow.js <developer|daily> [--base <sha>] [--help]';
+
+const CHECK_WORKFLOW_MODE = Object.freeze({
+  DEVELOPER: 'developer',
+  DAILY: 'daily',
+});
 
 const SELECT_CHANGE_TESTS_SPEC = Object.freeze({
   usage:
@@ -134,6 +144,92 @@ const CHECK_FAST_STATIC_SPEC = Object.freeze({
   }),
 });
 
+const CHECK_DEVELOPER_WORKFLOW_SPEC = Object.freeze({
+  usage:
+    'usage: npm run check [-- --base <sha>] [-- --help] ' +
+    '(node scripts/checks/run-check-workflow.js developer [--base <sha>] [--help])',
+  positionalHint:
+    'Pass no positional arguments; use -- --base <sha> or LAGRANGE_CHECK_BASE=<sha> ' +
+    'to choose one shared proof base, or npm run test:file -- <file...> to run specific tests.',
+  previewHint:
+    'npm run check executes fast static checks then developer tests and has no preview mode. ' +
+    'For read-only previews (no tests), run: npm test -- --explain, npm test -- --list, ' +
+    'npm run test:plan, or npm run test:plan:json',
+  valueFlags: Object.freeze({
+    [BASE_FLAG]: 'base',
+  }),
+  booleanFlags: Object.freeze({}),
+  refusedFlags: Object.freeze({
+    [EXPLAIN_FLAG]:
+      'npm run check is a two-phase execution wrapper and does not accept --explain. ' +
+      'Run read-only developer selection with: npm test -- --explain ' +
+      '(or static timing with: node scripts/check-fast-static.js --explain).',
+    [LIST_FLAG]:
+      'npm run check is a two-phase execution wrapper and does not accept --list. ' +
+      'Run read-only developer test listing with: npm test -- --list.',
+    [HEAD_FLAG]:
+      'npm run check pins both phases to one shared base against the working tree and does not accept --head. ' +
+      'For explicit head selection, run: npm test -- --base <sha> --head <sha> [--explain | --list].',
+    [PLAN_SUMMARY_FLAG]:
+      'npm run check is a two-phase execution wrapper and does not accept --plan-summary. ' +
+      'For the read-only daily gate preview (no tests), run: npm run test:plan.',
+    [PLAN_JSON_FLAG]:
+      'npm run check is a two-phase execution wrapper and does not accept --plan-json. ' +
+      'For the machine-readable daily gate preview (no tests), run: npm run test:plan:json.',
+  }),
+  mutuallyExclusive: Object.freeze([]),
+  defaults: Object.freeze({
+    help: false,
+    base: NO_VALUE,
+  }),
+});
+
+const CHECK_DAILY_WORKFLOW_SPEC = Object.freeze({
+  usage:
+    'usage: npm run check:daily [-- --base <sha>] [-- --help] ' +
+    '(node scripts/checks/run-check-workflow.js daily [--base <sha>] [--help])',
+  positionalHint:
+    'Pass no positional arguments; use -- --base <sha> or LAGRANGE_CHECK_BASE=<sha> ' +
+    'to choose one shared proof base.',
+  previewHint:
+    'npm run check:daily executes fast static checks then the Tier 1 daily gate and has no preview mode. ' +
+    'For read-only previews (no tests), run: npm run test:plan, npm run test:plan:json, ' +
+    'or node scripts/checks/push-gate-change-proof.js --explain',
+  valueFlags: Object.freeze({
+    [BASE_FLAG]: 'base',
+  }),
+  booleanFlags: Object.freeze({}),
+  refusedFlags: Object.freeze({
+    [PLAN_SUMMARY_FLAG]:
+      'npm run check:daily is a two-phase execution wrapper and does not accept --plan-summary. ' +
+      'For the read-only daily gate preview (no tests), run: npm run test:plan.',
+    [PLAN_JSON_FLAG]:
+      'npm run check:daily is a two-phase execution wrapper and does not accept --plan-json. ' +
+      'For the machine-readable daily gate preview (no tests), run: npm run test:plan:json.',
+    [EXPLAIN_FLAG]:
+      'npm run check:daily is a two-phase execution wrapper and does not accept --explain. ' +
+      'Run the read-only daily gate explanation with: ' +
+      'node scripts/checks/push-gate-change-proof.js --explain (or npm run test:plan).',
+    [LIST_FLAG]:
+      'npm run check:daily is the daily gate wrapper and does not accept --list. ' +
+      'For developer test listing, run: npm test -- --list. ' +
+      'For the read-only daily gate preview, run: npm run test:plan.',
+    [HEAD_FLAG]:
+      'npm run check:daily pins both phases to one shared base against the working tree and does not accept --head. ' +
+      'For developer selection with --head, run: npm test -- --base <sha> --head <sha> [--explain | --list].',
+  }),
+  mutuallyExclusive: Object.freeze([]),
+  defaults: Object.freeze({
+    help: false,
+    base: NO_VALUE,
+  }),
+});
+
+const CHECK_WORKFLOW_SPECS = Object.freeze({
+  [CHECK_WORKFLOW_MODE.DEVELOPER]: CHECK_DEVELOPER_WORKFLOW_SPEC,
+  [CHECK_WORKFLOW_MODE.DAILY]: CHECK_DAILY_WORKFLOW_SPEC,
+});
+
 const SELECT_CHANGE_TESTS_HELP_LINES = Object.freeze([
   SELECT_CHANGE_TESTS_SPEC.usage,
   '',
@@ -164,13 +260,13 @@ const PUSH_GATE_CHANGE_PROOF_HELP_LINES = Object.freeze([
   '  --base <sha>    Base revision for the proof range (overrides LAGRANGE_CHECK_BASE and origin/main)',
   '  --plan-summary  Print human-readable effective gate preview without running tests (npm run test:plan)',
   '  --plan-json     Print machine-readable effective gate plan as JSON without running tests (npm run test:plan:json)',
-  '  --explain       Print the push-gate decision summary without running tests (exits 1 if refused)',
+  '  --explain       Print the effective push-gate decision, route, lanes, and refusals without running tests (exits 1 if refused)',
   '  -h, --help      Show this help and exit 0 without running git or tests',
   '',
   'Environment:',
   '  LAGRANGE_CHECK_BASE=<sha>      Default base revision when --base is omitted',
   '  LAGRANGE_PUSH_FULL_CORPUS=1    Add full-corpus execution alongside the daily proof',
-  '  LAGRANGE_PLACEMENT=<mode>      Placement override (default: auto)',
+  '  LAGRANGE_PLACEMENT=<mode>      Requested placement mode (default: auto; actual per-batch placement is decided at dispatch)',
 ]);
 
 const CHECK_FAST_STATIC_HELP_LINES = Object.freeze([
@@ -186,6 +282,46 @@ const CHECK_FAST_STATIC_HELP_LINES = Object.freeze([
   'Related commands:',
   '  npm run test:plan  Preview the effective daily test gate without running tests',
 ]);
+
+const CHECK_DEVELOPER_WORKFLOW_HELP_LINES = Object.freeze([
+  CHECK_DEVELOPER_WORKFLOW_SPEC.usage,
+  '',
+  'Two-phase developer check (`npm run check`): runs fast static checks then developer',
+  'change-proof selection (`select-change-tests.js`) against one shared base.',
+  'Distinct from the Tier 1 daily gate (`npm run check:daily` / `npm run test:plan`).',
+  '',
+  'Options:',
+  '  --base <sha>  Shared base revision for both fast static checks and developer tests',
+  '  -h, --help    Show this help and exit 0 without running git, static checks, or tests',
+  '',
+  'Read-only previews (no tests):',
+  '  npm test -- --explain   Explain developer selection for the current change',
+  '  npm test -- --list      List developer-selected test file paths',
+  '  npm run test:plan       Preview the effective Tier 1 daily push gate',
+  '  npm run test:plan:json  Emit the effective Tier 1 daily push gate plan as JSON',
+]);
+
+const CHECK_DAILY_WORKFLOW_HELP_LINES = Object.freeze([
+  CHECK_DAILY_WORKFLOW_SPEC.usage,
+  '',
+  'Two-phase Tier 1 daily gate (`npm run check:daily`): runs fast static checks then',
+  'the push-gate change proof (`push-gate-change-proof.js`) against one shared base.',
+  'Distinct from developer selection (`npm run check` / `npm test`).',
+  '',
+  'Options:',
+  '  --base <sha>  Shared base revision for both fast static checks and the daily gate',
+  '  -h, --help    Show this help and exit 0 without running git, static checks, or tests',
+  '',
+  'Read-only previews (no tests):',
+  '  npm run test:plan                                        Preview the effective daily push gate',
+  '  npm run test:plan:json                                   Emit the effective daily push gate plan as JSON',
+  '  node scripts/checks/push-gate-change-proof.js --explain  Explain the effective daily gate decision',
+]);
+
+const CHECK_WORKFLOW_HELP_LINES = Object.freeze({
+  [CHECK_WORKFLOW_MODE.DEVELOPER]: CHECK_DEVELOPER_WORKFLOW_HELP_LINES,
+  [CHECK_WORKFLOW_MODE.DAILY]: CHECK_DAILY_WORKFLOW_HELP_LINES,
+});
 
 function formatError(lines) {
   return arrayJoin(lines, NEWLINE);
@@ -213,6 +349,13 @@ function formatPositionalFailure(token, spec) {
 }
 
 function formatUnknownFlagFailure(rawFlag, spec) {
+  if (spec.refusedFlags && objectHasOwn(spec.refusedFlags, rawFlag)) {
+    return fail([
+      `${ERROR_PREFIX}${UNSUPPORTED_WRAPPER_FLAG_LABEL}${JSON.stringify(rawFlag)}`,
+      `${HINT_PREFIX}${spec.refusedFlags[rawFlag]}`,
+      spec.usage,
+    ]);
+  }
   const lines = [`${ERROR_PREFIX}${UNKNOWN_FLAG_LABEL}${JSON.stringify(rawFlag)}`];
   if (regExpTest(PREVIEW_KEYWORD_PATTERN, rawFlag)) {
     lines.push(`${HINT_PREFIX}${spec.previewHint}`);
@@ -328,6 +471,18 @@ export function parseCheckFastStaticArgs(argv = []) {
   return parseStrictCliArgs(argv, CHECK_FAST_STATIC_SPEC);
 }
 
+export function parseCheckWorkflowArgs(mode, argv = []) {
+  if (typeof mode !== 'string' || !objectHasOwn(CHECK_WORKFLOW_SPECS, mode)) {
+    return fail([
+      `${ERROR_PREFIX}${UNKNOWN_WORKFLOW_MODE_LABEL}${JSON.stringify(mode ?? null)}${WORKFLOW_MODE_HINT}`,
+      CHECK_WORKFLOW_USAGE,
+    ]);
+  }
+  const parsed = parseStrictCliArgs(argv, CHECK_WORKFLOW_SPECS[mode]);
+  if (!parsed.ok) return parsed;
+  return {...parsed, mode};
+}
+
 export function formatSelectChangeTestsHelp() {
   return arrayJoin(SELECT_CHANGE_TESTS_HELP_LINES, NEWLINE) + NEWLINE;
 }
@@ -338,6 +493,13 @@ export function formatPushGateChangeProofHelp() {
 
 export function formatCheckFastStaticHelp() {
   return arrayJoin(CHECK_FAST_STATIC_HELP_LINES, NEWLINE) + NEWLINE;
+}
+
+export function formatCheckWorkflowHelp(mode) {
+  const lines = objectHasOwn(CHECK_WORKFLOW_HELP_LINES, mode) ?
+    CHECK_WORKFLOW_HELP_LINES[mode] :
+    [CHECK_WORKFLOW_USAGE];
+  return arrayJoin(lines, NEWLINE) + NEWLINE;
 }
 
 export function formatResourceLaneSummary(testPaths, resourceClasses) {

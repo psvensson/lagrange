@@ -81,10 +81,10 @@ test('the npm vocabulary is wired to the change proof', () => {
     'npm test must be the change-proof orchestrator');
   assert.ok(!/test:sharded|test:fast|test:gate|test:ci/.test(scripts.test),
     'npm test must not be a broad suite alias');
-  assert.match(scripts.check, /check-fast-static\.js/,
-    'npm run check must run the fast static layer');
-  assert.match(scripts.check, /npm test/,
-    'npm run check must then run the change proof');
+  assert.equal(scripts.check, 'node scripts/checks/run-check-workflow.js developer',
+    'npm run check must route through the strict two-phase developer check wrapper');
+  assert.equal(scripts['check:daily'], 'node scripts/checks/run-check-workflow.js daily',
+    'npm run check:daily must route through the strict two-phase daily gate wrapper');
 });
 
 test('an unclassifiable path refuses at the command boundary', () => {
@@ -363,18 +363,18 @@ test('select-change-tests rejects unknown/misspelled flags, missing values, conf
   }
 });
 
-test('select-change-tests prints resolved range, slow lanes, and placement mode before execution', () => {
+test('select-change-tests prints resolved range, slow lanes, and requested placement mode before execution', () => {
   const autoEnv = fixtureEnv();
   delete autoEnv.LAGRANGE_PLACEMENT;
   const proof = proofFor({'docs/development/note.md': '# note\n'}, {env: autoEnv});
   assert.equal(proof.status, 0);
-  assert.match(proof.output, /range: working tree \(worktree only\); lanes: exclusive=\d+, external-toolchain=\d+, cpu-heavy=\d+, ordinary=\d+; placement: auto/u);
+  assert.match(proof.output, /range: working tree \(worktree only\); lanes: exclusive=\d+, external-toolchain=\d+, cpu-heavy=\d+, ordinary=\d+; requested-placement: auto/u);
   const localProof = proofFor(
     {'docs/development/note.md': '# note\n'},
     {env: {...autoEnv, LAGRANGE_PLACEMENT: 'local'}},
   );
   assert.equal(localProof.status, 0);
-  assert.match(localProof.output, /placement: local/u);
+  assert.match(localProof.output, /requested-placement: local/u);
 });
 
 test('push-gate-change-proof and check-fast-static reject invalid flags with zero side effects and intact proof-scope.json', (t) => {

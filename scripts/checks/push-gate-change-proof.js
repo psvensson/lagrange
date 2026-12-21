@@ -37,7 +37,6 @@ import {
 } from './change-proof-string-collections.js';
 import {
   formatPushGateChangeProofHelp,
-  formatResourceLaneSummary,
   parsePushGateChangeProofArgs,
 } from './change-selection-cli.js';
 import {
@@ -91,8 +90,6 @@ const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NEWLINE = '\n';
 const INDENT = '  ';
-const LABEL_LANES = 'lanes:';
-const LABEL_PLACEMENT = 'placement:';
 const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
 const DEFAULT_PLACEMENT_MODE = 'auto';
 const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
@@ -669,6 +666,17 @@ async function loadPlanSummaryFormatter() {
   };
 }
 
+async function loadExplainFormatter(range, plan, decision) {
+  const {renderPushGateExplain} = await import('./push-gate-plan-summary.js');
+  const decisionText = renderDecision(range, plan, decision);
+  const manifest = loadResourceManifest(root);
+  const resourceClasses = manifest.ok ? manifest.manifest.classes : null;
+  const requestedPlacement = process.env[PLACEMENT_ENV] || DEFAULT_PLACEMENT_MODE;
+  return (effective) => renderPushGateExplain(decisionText, effective, {
+    resourceClasses, requestedPlacement,
+  });
+}
+
 const DEFAULT_MACHINE_PLAN_DEPS = Object.freeze({
   checkoutRoot: root,
   loadPredecessorFn: loadPredecessor,
@@ -727,14 +735,20 @@ async function executeGateDecision(range, records, plan, decision) {
     process.exitCode = EXIT_FAILURE;
     return;
   }
-  const manifest = loadResourceManifest(root);
-  const lanes = formatResourceLaneSummary(
-    selectedPlanTestPaths(plan), manifest.ok ? manifest.manifest.classes : null,
-  );
-  const placementMode = process.env[PLACEMENT_ENV] || DEFAULT_PLACEMENT_MODE;
-  process.stdout.write(
-    `${LOG_PREFIX} ${LABEL_LANES} ${lanes}; ${LABEL_PLACEMENT} ${placementMode}${NEWLINE}`);
   try {
+    const effective = buildEffectivePushProofPlan({
+      root, range, plan, decision,
+      predecessor: loaded.predecessor ?? null,
+      predecessorProblem: null,
+      env: process.env,
+    });
+    const {renderPushGateExecutionBanner} = await import('./push-gate-plan-summary.js');
+    const manifest = loadResourceManifest(root);
+    const requestedPlacement = process.env[PLACEMENT_ENV] || DEFAULT_PLACEMENT_MODE;
+    process.stdout.write(renderPushGateExecutionBanner(effective, {
+      resourceClasses: manifest.ok ? manifest.manifest.classes : null,
+      requestedPlacement,
+    }));
     process.exitCode = runDecision(plan, decision, {predecessor: loaded.predecessor});
   } finally {
     loaded.predecessor?.remove();
@@ -756,18 +770,15 @@ async function main() {
   const records = changedRecords({root, base: range.base});
   const plan = buildPushProofPlan(records, range.base);
   const decision = decidePushProof({plan, env: process.env});
-  if (invocation.planJson || invocation.planSummary) {
-    const effective = await emitMachinePlan({range, records, plan, decision,
-      format: invocation.planJson ? formatMachinePlan : await loadPlanSummaryFormatter()});
+  if (invocation.planJson || invocation.planSummary || invocation.explain) {
+    let format = formatMachinePlan;
+    if (invocation.planSummary) format = await loadPlanSummaryFormatter();
+    else if (invocation.explain) format = await loadExplainFormatter(range, plan, decision);
+    const effective = await emitMachinePlan({range, records, plan, decision, format});
     process.exitCode = effective.exitCode;
     return;
   }
   process.stdout.write(renderDecision(range, plan, decision));
-  // Explanation inspects the decision without running its obligations.
-  if (invocation.explain) {
-    if (decision.mode === PROOF_MODE.REFUSED) process.exitCode = EXIT_FAILURE;
-    return;
-  }
   await executeGateDecision(range, records, plan, decision);
 }
 

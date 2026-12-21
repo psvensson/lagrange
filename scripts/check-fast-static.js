@@ -39,7 +39,7 @@ import {
   parseCheckFastStaticArgs,
 } from './checks/change-selection-cli.js';
 import {isDirectExecution} from './entrypoint-identity.js';
-import {RANGE_SOURCE} from './checks/change-selection-constants.js';
+import {CHECK_BASE_ENV, RANGE_SOURCE} from './checks/change-selection-constants.js';
 import {
   changedCandidatePaths,
   javaScriptPaths,
@@ -115,11 +115,11 @@ const GLOBAL_CHEAP_CHECKS = Object.freeze([
 // Worth its ~6s: an architectural boundary violation can appear anywhere.
 const GLOBAL_DEPENDENCY_CHECK = 'test:deps';
 
-function runNpm(script, extraArgs = []) {
+function runNpm(script, extraArgs = [], env = process.env) {
   const args = extraArgs.length > 0 ?
     [RUN, script, '--', ...extraArgs] : [RUN, script];
   const started = Date.now();
-  const result = spawnSync(NPM, args, {cwd: root, encoding: UTF8});
+  const result = spawnSync(NPM, args, {cwd: root, encoding: UTF8, env});
   return {
     script,
     args,
@@ -129,8 +129,8 @@ function runNpm(script, extraArgs = []) {
   };
 }
 
-function runFileSizeCheck(range, paths) {
-  return runNpm(FILE_SIZE_CHECK, [BASE_FLAG, range.base || HEAD_LABEL, ...paths]);
+function runFileSizeCheck(range, paths, env = process.env) {
+  return runNpm(FILE_SIZE_CHECK, [BASE_FLAG, range.base || HEAD_LABEL, ...paths], env);
 }
 
 function runEslint(paths) {
@@ -176,13 +176,14 @@ export function summaryLine(outcome) {
 }
 
 function collectFastStaticResults(range, changedJs) {
+  const childEnv = range.base ? {...process.env, [CHECK_BASE_ENV]: range.base} : process.env;
   const results = [];
-  for (const script of GLOBAL_CHEAP_CHECKS) results.push(runNpm(script));
-  results.push(runNpm(GLOBAL_DEPENDENCY_CHECK));
+  for (const script of GLOBAL_CHEAP_CHECKS) results.push(runNpm(script, [], childEnv));
+  results.push(runNpm(GLOBAL_DEPENDENCY_CHECK, [], childEnv));
   results.push(runEslint(changedJs));
   if (changedJs.length > 0) {
-    results.push(runFileSizeCheck(range, changedJs));
-    results.push(runNpm(SCOPED_RATCHET_CHECK, changedJs));
+    results.push(runFileSizeCheck(range, changedJs, childEnv));
+    results.push(runNpm(SCOPED_RATCHET_CHECK, changedJs, childEnv));
   }
   return results;
 }

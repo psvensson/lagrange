@@ -1,11 +1,13 @@
 // Human-readable presentation of the effective push proof plan.
 
+import {formatResourceLaneSummary} from './change-selection-cli.js';
 import {
   renderRecoveryGuidanceLines,
   renderSelectionAttributionLines,
 } from './push-gate-selection-summary.js';
 import {isMachineWideRefusal} from './test-resource-classification-prerequisites.js';
 import {deriveTestRequirements} from './test-resource-classification-requirements.js';
+import {EXECUTION_ROUTE} from '../predecessor-progress-constants.js';
 
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
@@ -21,6 +23,19 @@ const NEWLINE = '\n';
 const COMMA_SPACE = ', ';
 const MS_PER_SECOND = 1000;
 const REQUIREMENTS_LABEL = 'Declared test requirements (advisory)';
+const GATE_LOG_PREFIX = '[push-gate-change-proof]';
+const DEFAULT_PLACEMENT_MODE = 'auto';
+const LABEL_PLANNED_ROUTE = 'planned-route:';
+const LABEL_EFFECTIVE_TESTS = 'effective-tests:';
+const LABEL_EFFECTIVE_LANES = 'effective-lanes:';
+const LABEL_PLANNED_PLACEMENT = 'planned-placement:';
+const LABEL_REQUESTED_PLACEMENT = 'requested-placement:';
+const PLANNED_PLACEMENT_BY_ROUTE = Object.freeze({
+  [EXECUTION_ROUTE.REFUSED]: 'none (refused)',
+  [EXECUTION_ROUTE.INERT]: 'none (inert)',
+  [EXECUTION_ROUTE.CONE]: 'classified-runner (per-batch placement decided at dispatch)',
+  [EXECUTION_ROUTE.FULL_CORPUS]: 'classified-runner (per-batch placement decided at dispatch)',
+});
 const UNIT = Object.freeze({
   FILE_SINGULAR: 'file',
   FILE_PLURAL: 'files',
@@ -58,9 +73,29 @@ function list(values) {
 }
 
 function testCounts(tests) {
+  const fullCorpusCount = Array.isArray(tests.fullCorpus) ? tests.fullCorpus.length : 0;
+  const fullCorpusPart = fullCorpusCount > 0 ?
+    `, ${fullCorpusCount} additive full-corpus` : '';
   return `Test files (counts can overlap): ${tests.candidate.length} candidate, ` +
+    `${tests.predecessor.length} predecessor-selected, ${tests.retained.length} retained` +
+    `${fullCorpusPart}, ${tests.effective.length} unique effective.`;
+}
+
+function formatEffectiveTestBreakdown(tests) {
+  const fullCorpusCount = Array.isArray(tests.fullCorpus) ? tests.fullCorpus.length : 0;
+  return `${tests.effective.length} unique (${tests.candidate.length} candidate, ` +
     `${tests.predecessor.length} predecessor-selected, ${tests.retained.length} retained, ` +
-    `${tests.effective.length} unique effective.`;
+    `${fullCorpusCount} additive full-corpus)`;
+}
+
+function formatPlannedPlacement(effective) {
+  if (effective.ok && effective.predecessor?.active) {
+    const mode = effective.predecessor.placementEligible ?
+      TEXT.PLACEMENT_ELIGIBLE : TEXT.CONTROLLER_ROUTE;
+    const reason = effective.predecessor.placementReason ?? UNKNOWN;
+    return `${mode} (${reason})`;
+  }
+  return PLANNED_PLACEMENT_BY_ROUTE[effective.route] ?? UNKNOWN;
 }
 
 function summarizeRequirements(derived) {
@@ -174,4 +209,58 @@ export function renderPushGatePlanSummary(plan, {baseCommit, exactCheckout, chec
     ...renderRecoveryGuidanceLines(plan),
     '',
   ], NEWLINE);
+}
+
+export function renderPushGateExecutionBanner(effective, {
+  resourceClasses = null,
+  requestedPlacement = DEFAULT_PLACEMENT_MODE,
+} = {}) {
+  const lanes = formatResourceLaneSummary(effective.tests.effective, resourceClasses);
+  const plannedPlacement = formatPlannedPlacement(effective);
+  const route = effective.route ?? UNKNOWN;
+  const effectiveSummary = formatEffectiveTestBreakdown(effective.tests);
+  return `${GATE_LOG_PREFIX} ${LABEL_PLANNED_ROUTE} ${route}; ` +
+    `${LABEL_EFFECTIVE_TESTS} ${effectiveSummary}${NEWLINE}` +
+    `${GATE_LOG_PREFIX} ${LABEL_EFFECTIVE_LANES} ${lanes}; ` +
+    `${LABEL_PLANNED_PLACEMENT} ${plannedPlacement}; ` +
+    `${LABEL_REQUESTED_PLACEMENT} ${requestedPlacement}${NEWLINE}`;
+}
+
+export function renderPushGateExplain(decisionText, effective, {
+  resourceClasses = null,
+  requestedPlacement = DEFAULT_PLACEMENT_MODE,
+} = {}) {
+  const lanes = formatResourceLaneSummary(effective.tests.effective, resourceClasses);
+  const duplication = effective.staticObligations.duplicationRequired ?
+    TEXT.DUPLICATION_REQUIRED : EMPTY_LIST;
+  const lines = [
+    `${GATE_LOG_PREFIX} effective route: ${effective.route ?? UNKNOWN}`,
+    `${GATE_LOG_PREFIX} effective tests: ${formatEffectiveTestBreakdown(effective.tests)}`,
+  ];
+  if (effective.predecessor.active) {
+    lines.push(`${GATE_LOG_PREFIX} predecessor base: ${effective.predecessor.base ?? UNAVAILABLE}`);
+    if (effective.predecessor.outstandingDeleted.length > 0) {
+      lines.push(
+        `${GATE_LOG_PREFIX} deleted predecessor obligations: ` +
+        list(effective.predecessor.outstandingDeleted),
+      );
+    }
+    if (effective.predecessor.blocked) {
+      lines.push(`${GATE_LOG_PREFIX} predecessor refusal: ${effective.predecessor.blocked}`);
+    }
+  }
+  for (let index = 0; index < effective.refusals.length; index += 1) {
+    lines.push(
+      `${GATE_LOG_PREFIX} effective refusal (${effective.refusalCode ?? UNKNOWN}): ` +
+      effective.refusals[index],
+    );
+  }
+  lines.push(
+    `${GATE_LOG_PREFIX} effective lanes: ${lanes}`,
+    `${GATE_LOG_PREFIX} planned placement: ${formatPlannedPlacement(effective)}; ` +
+      `${LABEL_REQUESTED_PLACEMENT} ${requestedPlacement}`,
+    `${GATE_LOG_PREFIX} live checks: ${list(effective.liveChecks)}`,
+    `${GATE_LOG_PREFIX} duplication check: ${duplication}`,
+  );
+  return `${decisionText}${arrayJoin(lines, NEWLINE)}${NEWLINE}`;
 }

@@ -12,7 +12,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ## top-level
 
-- `check` — `node scripts/check-fast-static.js && npm test`
+- `check` — `node scripts/checks/run-check-workflow.js developer`
 - `cli` — `node src/cli/bin/lagrange-admin.js`
 - `commands` — Print the development command index. Add --advanced for diagnostic, triage and validation commands.
 - `gate` — Run the rolling-restart statistical gate (scripts/rolling-restart-stat-gate.sh).
@@ -120,7 +120,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ## check
 
-- `check:daily` — `node scripts/check-fast-static.js && node scripts/checks/push-gate-change-proof.js`
+- `check:daily` — `node scripts/checks/run-check-workflow.js daily`
 - `check:formation` — Local seed-starvation gate: run the formation-only demo with five local node processes and fail unless the formation verdict is PASS and the seed stayed inside its hardware-relative event-loop budget.
 - `check:memory-index` — `node scripts/check-memory-index.js`
 - `check:release` — `node scripts/run-release-proof.js`

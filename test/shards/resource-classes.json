@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3124,
+    "ordinary": 3125,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3152,
-  "digest": "fnv1a32-a3a4ba62",
+  "censusSize": 3153,
+  "digest": "fnv1a32-5983032f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2708,6 +2708,7 @@
     "test/scripts/controller-reservation.test.js": "ordinary",
     "test/scripts/controller-temperature.test.js": "ordinary",
     "test/scripts/daily-change-selection.test.js": "ordinary",
+    "test/scripts/daily-check-workflow-and-explain.test.js": "ordinary",
     "test/scripts/delta-continuation-acceptance.test.js": "ordinary",
     "test/scripts/delta-invocation-identity-recovery.test.js": "ordinary",
     "test/scripts/dependency-policy-authority.test.js": "ordinary",

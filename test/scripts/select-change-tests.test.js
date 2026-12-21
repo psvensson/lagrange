@@ -26,10 +26,12 @@ import {
 } from '../../scripts/checks/change-selection.js';
 import {
   formatCheckFastStaticHelp,
+  formatCheckWorkflowHelp,
   formatPushGateChangeProofHelp,
   formatResourceLaneSummary,
   formatSelectChangeTestsHelp,
   parseCheckFastStaticArgs,
+  parseCheckWorkflowArgs,
   parsePushGateChangeProofArgs,
   parseSelectChangeTestsArgs,
 } from '../../scripts/checks/change-selection-cli.js';
@@ -566,4 +568,29 @@ test('change-selection CLI parsers strictly validate preview, range, duplicate, 
     'a.test.js': 'exclusive', 'b.test.js': 'external-toolchain',
   }), 'exclusive=1, external-toolchain=1, cpu-heavy=0, ordinary=0');
   assert.equal(formatResourceLaneSummary(['a.test.js'], null), 'unavailable');
+
+  // Two-phase workflow wrapper parser (`npm run check` / `npm run check:daily`).
+  assert.deepEqual(parseCheckWorkflowArgs('developer', []), {
+    ok: true, mode: 'developer', help: false, base: null,
+  });
+  assert.deepEqual(parseCheckWorkflowArgs('daily', ['--base', 'origin/main']), {
+    ok: true, mode: 'daily', help: false, base: 'origin/main',
+  });
+  assert.deepEqual(parseCheckWorkflowArgs('developer', ['--help']), {
+    ok: true, mode: 'developer', help: true, base: null,
+  });
+  assert.equal(parseCheckWorkflowArgs('unknown', []).ok, false);
+  for (const mode of ['developer', 'daily']) {
+    for (const bad of [
+      ['--dry-run'], ['--plan'], ['--preview'], ['--explain'], ['--list'],
+      ['--plan-summary'], ['--plan-json'], ['--head', 'HEAD'], ['--base', 'HEAD', '--explain'],
+      ['--base'], ['--base', '--help'], ['--base='], ['--base', 'a', '--base', 'b'],
+      ['--help=1'], ['test/a.test.js'], ['--'],
+    ]) {
+      assert.equal(parseCheckWorkflowArgs(mode, bad).ok, false,
+        `check workflow (${mode}) must reject ${JSON.stringify(bad)}`);
+    }
+  }
+  assert.match(formatCheckWorkflowHelp('developer'), /npm run check/u);
+  assert.match(formatCheckWorkflowHelp('daily'), /npm run check:daily/u);
 });
