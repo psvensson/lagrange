@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2766,
+    "unit": 2767,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3154,
-  "digest": "fnv1a32-d097a1db",
+  "censusSize": 3155,
+  "digest": "fnv1a32-3f705c10",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2700,6 +2700,7 @@
     "test/scripts/check-staged-constant-names.test.js": "unit",
     "test/scripts/check-subsystem.test.js": "unit",
     "test/scripts/check-unified-system-metadata-gateway.test.js": "unit",
+    "test/scripts/ci-node-floor-archive-classification.test.js": "unit",
     "test/scripts/closed-quest-shape.test.js": "unit",
     "test/scripts/closure-ledger-state.test.js": "unit",
     "test/scripts/code-navigability-budget.test.js": "unit",

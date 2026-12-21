@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 306,
     "storage-raft": 186,
-    "test-infrastructure": 217,
+    "test-infrastructure": 218,
     "transactions": 19,
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3154,
-  "digest": "fnv1a32-32fb3524",
+  "censusSize": 3155,
+  "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-538f0cb6",
+  "observationDigest": "fnv1a32-453bdbda",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2719,6 +2719,7 @@
     "test/scripts/check-staged-constant-names.test.js": "test-infrastructure",
     "test/scripts/check-subsystem.test.js": "test-infrastructure",
     "test/scripts/check-unified-system-metadata-gateway.test.js": "test-infrastructure",
+    "test/scripts/ci-node-floor-archive-classification.test.js": "test-infrastructure",
     "test/scripts/closed-quest-shape.test.js": "test-infrastructure",
     "test/scripts/closure-ledger-state.test.js": "test-infrastructure",
     "test/scripts/code-navigability-budget.test.js": "test-infrastructure",
@@ -34085,6 +34086,28 @@
         "src/node/replica-handler-create-methods.js",
         "src/node/replica-handler-create-status-methods.js",
         "src/partition/partition-service-metadata-delivery-methods.js"
+      ]
+    },
+    "test/scripts/ci-node-floor-archive-classification.test.js": {
+      "files": [
+        ".githooks/pre-push",
+        ".github/workflows/ci.yml",
+        "package.json",
+        "scripts/checks/git-invocation.js",
+        "scripts/checks/git-process-environment.js",
+        "scripts/checks/validate-research-archive-constants.js",
+        "scripts/checks/validate-research-archive-payloads.js",
+        "scripts/checks/validate-research-archive-push.js",
+        "scripts/entrypoint-identity.js",
+        "src/utils/canonical-json-data.js",
+        "test/boot/node-runtime-support.test.js",
+        "test/cli/service-init-wasm-scaffold.test.js",
+        "test/manifests/ci-resource-plan.json",
+        "test/runtime/wasi-component-runtime-warm-efficiency.test.js",
+        "test/runtime/wasi-component-startup-budget.test.js"
+      ],
+      "env": [
+        "PATH"
       ]
     },
     "test/scripts/closed-quest-shape.test.js": {

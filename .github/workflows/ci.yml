@@ -529,7 +529,10 @@ jobs:
   # Pin the exact lowest supported Node.js 22 LTS patch (22.20.0) so runtime
   # support gating, WASI worker CPU enforcement (process.threadCpuUsage /
   # Worker.prototype.cpuUsage), and the WASM scaffold build are continuously
-  # verified at the declared engines floor.
+  # verified at the declared engines floor. Reuses the same authoritative
+  # zero-dependency research-archive classifier as `gate` before installing
+  # dependencies or running tests, so valid append-only archive pushes skip
+  # floor install/tests while invalid archive pushes fail closed.
   node-floor:
     name: node-floor
     runs-on: ubuntu-24.04
@@ -543,6 +546,45 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve the proof range
+        id: range
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          # A pull request proves base..head, so every commit on the branch
+          # participates - not merely the tip. A push proves the range the
+          # remote did not have, which is `before`..HEAD.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+          else
+            base="$PUSH_BEFORE_SHA"
+          fi
+
+          # A declared base SHA is mandatory for pull_request and push proof ranges.
+          # Fetch from origin if not yet present locally, and fail closed when the
+          # base is unset, all-zero, or unreachable rather than substituting HEAD^.
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
+            echo "::error::proof range base '$base' is missing or all-zero; refusing to substitute another range"
+            exit 1
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$base" 2>/dev/null || true
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "::error::proof range base '$base' is unreachable; refusing to silently narrow proof range"
+            exit 1
+          fi
+
+          echo "proof range: $base..$(git rev-parse HEAD)"
+          echo "LAGRANGE_CHECK_BASE=$base" >> "$GITHUB_ENV"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node 22.20.0
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -550,10 +592,27 @@ jobs:
           node-version: "22.20.0"
           cache: npm
 
+      - name: Classify research archive push
+        id: research_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS=0
+          node scripts/checks/validate-research-archive-push.js \
+            --base "$LAGRANGE_CHECK_BASE" \
+            --head "$(git rev-parse HEAD)" \
+            --github-output "$GITHUB_OUTPUT" || STATUS=$?
+          if [ "$STATUS" -eq 0 ] || [ "$STATUS" -eq 2 ]; then
+            exit 0
+          fi
+          exit "$STATUS"
+
       - name: Install dependencies
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         run: npm ci
 
       - name: Verify Node 22.20.0 floor runtime, WASI CPU enforcement, and scaffold build
+        if: steps.research_archive.outputs.research_archive_only != 'true'
         env:
           LAGRANGE_PLACEMENT: 'local'
         run: |

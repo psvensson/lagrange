@@ -326,6 +326,40 @@ describe('project hardening contracts', () => {
     assertResearchArchiveClassificationAndToolCaches(gate);
   }
 
+  function assertNodeFloorArchiveClassification(ci) {
+    const gate = ci.jobs.gate;
+    const nodeFloor = ci.jobs['node-floor'];
+    assert.ok(nodeFloor, 'CI defines the pinned Node 22.20.0 floor job');
+    assert.equal(nodeFloor.needs, undefined,
+      'node-floor stays parallel with gate on ordinary changes');
+    assert.equal(nodeFloor.concurrency?.group, 'ci-node-floor-${{ github.ref }}');
+    assert.equal(nodeFloor.concurrency?.['cancel-in-progress'],
+      '${{ github.event_name == \'pull_request\' }}');
+    const idx = (name) => nodeFloor.steps.findIndex((step) => step.name === name);
+    const checkoutAt = idx('Checkout');
+    const rangeAt = idx('Resolve the proof range');
+    const setupAt = idx('Set up Node 22.20.0');
+    const classifyAt = idx('Classify research archive push');
+    const installAt = idx('Install dependencies');
+    const verifyAt = idx(
+      'Verify Node 22.20.0 floor runtime, WASI CPU enforcement, and scaffold build',
+    );
+    assert.ok(checkoutAt >= 0 && checkoutAt < rangeAt && rangeAt < setupAt &&
+      setupAt < classifyAt && classifyAt < installAt && installAt < verifyAt,
+    'node-floor resolves range and classifies archive before install and tests');
+    assert.equal(nodeFloor.steps[checkoutAt].with?.['fetch-depth'], 0);
+    assert.equal(nodeFloor.steps[setupAt].with?.['node-version'], '22.20.0');
+    const gateClassify = gate.steps.find((s) => s.name === 'Classify research archive push');
+    assert.equal(nodeFloor.steps[classifyAt].id, 'research_archive');
+    assert.equal(nodeFloor.steps[classifyAt].run, gateClassify.run,
+      'node-floor consumes the same authoritative archive classifier as gate');
+    const guard = 'steps.research_archive.outputs.research_archive_only != \'true\'';
+    for (let i = classifyAt + 1; i < nodeFloor.steps.length; i += 1) {
+      assert.equal(nodeFloor.steps[i].if, guard,
+        `node-floor post-classification step ${nodeFloor.steps[i].name} honors archive-only skip`);
+    }
+  }
+
   function assertAdvisoryTimingCache(job, label) {
     const cacheStep = job.steps.find((step) =>
       String(step?.uses).startsWith('actions/cache@') &&
@@ -568,6 +602,7 @@ describe('project hardening contracts', () => {
       'the whole-system proof must not run on a timer');
 
     assertRepositoryHealthLane(ci);
+    assertNodeFloorArchiveClassification(ci);
     assertUserNamespaceStepFirst(ci.jobs.gate, 'ci gate');
 
     // The full-corpus canary: the whole behavioural corpus on main AFTER the
