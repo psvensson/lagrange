@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {after, before, test} from 'node:test';
-import {spawnGit} from '../../scripts/checks/git-invocation.js';
-import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {collectLiveInputs, refreshImportGraphReport, verifyImportGraphReport} from
   '../../scripts/generate-global-owner-debt-inventory.js';
 import {buildInventory as buildPriorityRecoveryInventory} from
@@ -19,9 +17,11 @@ import {
 import {
   BASELINE_CONCURRENCY,
   addComplexTest,
+  cleanupOwnedPaths,
   cloneMetricFixture,
   createMetricFixture,
   createSealedMetricBaseline,
+  createSiblingWorktreeFixture as createOwnedSiblingWorktreeFixture,
   runMetricProducer,
   runScriptAsync,
   runWithConcurrency,
@@ -37,12 +37,16 @@ before(async () => {
 
 after(() => {
   if (!suiteBaseline) return;
+  let assertionError = null;
   try {
     suiteBaseline.assertUnchanged();
-  } finally {
-    suiteBaseline.cleanup();
-    suiteBaseline = null;
+  } catch (error) {
+    assertionError = error;
   }
+  const baseline = suiteBaseline;
+  suiteBaseline = null;
+  baseline.cleanup({originalError: assertionError});
+  if (assertionError !== null) throw assertionError;
 });
 
 function reportFiles(root) {
@@ -143,43 +147,42 @@ test('invalid report custody cannot be reused and changed measurement inputs ref
 });
 
 test('import-graph and priority-recovery generators cruise sibling roots sharing an ancestor',
-  async () => {
+  async (t) => {
+    const ownedPaths = [];
+    t.after(() => cleanupOwnedPaths(ownedPaths));
     const templateRoot = cloneMetricFixture(suiteBaseline.unsealedRoot);
+    ownedPaths.push(templateRoot);
     const siblingRoot = fs.mkdtempSync(
       path.join(path.dirname(process.cwd()), '.tmp-metric-prov-'),
     );
-    try {
-      for (const targetRoot of [templateRoot, siblingRoot]) {
-        if (targetRoot !== templateRoot) {
-          fs.cpSync(templateRoot, siblingRoot, {recursive: true, verbatimSymlinks: true});
-        }
-        fs.mkdirSync(path.join(targetRoot, 'src/admin'), {recursive: true});
-        fs.writeFileSync(path.join(targetRoot, 'src/admin/priority-recovery-evidence.js'),
-          'export const buildEvidence = () => ({ok: true});\n');
-        fs.writeFileSync(path.join(targetRoot, 'src/admin/priority-recovery-snapshot.js'),
-          'import {buildEvidence} from \'./priority-recovery-evidence.js\';\n' +
-          'export const buildSnapshot = () => buildEvidence();\n');
+    ownedPaths.push(siblingRoot);
+    for (const targetRoot of [templateRoot, siblingRoot]) {
+      if (targetRoot !== templateRoot) {
+        fs.cpSync(templateRoot, siblingRoot, {recursive: true, verbatimSymlinks: true});
       }
-      assert.notEqual(process.cwd(), siblingRoot);
-
-      const templateGraph = await refreshImportGraphReport(
-        templateRoot, listJavaScriptFiles(templateRoot),
-      );
-      const siblingGraph = await refreshImportGraphReport(
-        siblingRoot, listJavaScriptFiles(siblingRoot),
-      );
-      assert.equal(siblingGraph.snapshotDigest, templateGraph.snapshotDigest);
-      assert.deepEqual(siblingGraph.importers['src/admin/priority-recovery-evidence.js'],
-        ['src/admin/priority-recovery-snapshot.js']);
-
-      const priorityInventory = await buildPriorityRecoveryInventory(siblingRoot);
-      assert.equal(priorityInventory.closure.unparsedImportEdgeCount, 0);
-      assert.equal(priorityInventory.metrics.moduleCount, 2);
-      assert.equal(priorityInventory.metrics.importEdgeCount, 1);
-    } finally {
-      fs.rmSync(templateRoot, {recursive: true, force: true});
-      fs.rmSync(siblingRoot, {recursive: true, force: true});
+      fs.mkdirSync(path.join(targetRoot, 'src/admin'), {recursive: true});
+      fs.writeFileSync(path.join(targetRoot, 'src/admin/priority-recovery-evidence.js'),
+        'export const buildEvidence = () => ({ok: true});\n');
+      fs.writeFileSync(path.join(targetRoot, 'src/admin/priority-recovery-snapshot.js'),
+        'import {buildEvidence} from \'./priority-recovery-evidence.js\';\n' +
+        'export const buildSnapshot = () => buildEvidence();\n');
     }
+    assert.notEqual(process.cwd(), siblingRoot);
+
+    const templateGraph = await refreshImportGraphReport(
+      templateRoot, listJavaScriptFiles(templateRoot),
+    );
+    const siblingGraph = await refreshImportGraphReport(
+      siblingRoot, listJavaScriptFiles(siblingRoot),
+    );
+    assert.equal(siblingGraph.snapshotDigest, templateGraph.snapshotDigest);
+    assert.deepEqual(siblingGraph.importers['src/admin/priority-recovery-evidence.js'],
+      ['src/admin/priority-recovery-snapshot.js']);
+
+    const priorityInventory = await buildPriorityRecoveryInventory(siblingRoot);
+    assert.equal(priorityInventory.closure.unparsedImportEdgeCount, 0);
+    assert.equal(priorityInventory.metrics.moduleCount, 2);
+    assert.equal(priorityInventory.metrics.importEdgeCount, 1);
   });
 
 test('import-graph verification is read-only and rejects forged or malformed cached reports',
@@ -397,33 +400,19 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
       '--from-report refuses stale unusedExports report after docs/benchmarks/cloud/ edit',
     );
   };
-  await Promise.all([runRedCycleCheck(), runKnipRootsCheck()]);
+  await runWithConcurrency(
+    [runRedCycleCheck, runKnipRootsCheck],
+    CHECKER_CONCURRENCY,
+    (runCheck) => runCheck(),
+  );
 });
 
-function createSiblingWorktreeFixture(t, {sealed = true} = {}) {
-  const primaryRoot = cloneMetricFixture(
-    sealed ? suiteBaseline.sealedRoot : suiteBaseline.unsealedRoot,
-  );
-  const siblingParent = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sibling-'));
-  const siblingRoot = path.join(siblingParent, 'worktree');
-  const env = gitProcessEnvironment();
-  const added = spawnGit(['worktree', 'add', '--quiet', '--detach', siblingRoot, 'HEAD'], {
-    cwd: primaryRoot, encoding: 'utf8', env,
+function createSiblingWorktreeFixture(t, {sealed = true, templateRoot = null, ...options} = {}) {
+  return createOwnedSiblingWorktreeFixture(t, {
+    ...options,
+    templateRoot: templateRoot ??
+      (sealed ? suiteBaseline.sealedRoot : suiteBaseline.unsealedRoot),
   });
-  assert.equal(added.status, 0, added.stderr || 'git worktree add succeeded');
-  const siblingModules = path.join(siblingRoot, 'node_modules');
-  if (!fs.existsSync(siblingModules)) {
-    fs.symlinkSync(
-      fs.realpathSync(path.join(primaryRoot, 'node_modules')),
-      siblingModules,
-    );
-  }
-  const commonGitDir = path.join(primaryRoot, '.git');
-  t.after(() => {
-    fs.rmSync(siblingParent, {recursive: true, force: true});
-    fs.rmSync(primaryRoot, {recursive: true, force: true});
-  });
-  return {primaryRoot, siblingRoot, commonGitDir};
 }
 
 function sharedMirrorFile(commonGitDir, id) {
@@ -559,16 +548,16 @@ test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses s
     {label: '1-byte mutation in root package.json', relPath: 'package.json', byte: '\n'},
   ];
 
-  // Run the 3 independent filesystem-mutation clones concurrently without mutating process.env.
-  await Promise.all(fsCases.map((item) => {
+  // Run the 3 independent filesystem-mutation clones under bounded concurrency without mutating process.env.
+  await runWithConcurrency(fsCases, CHECKER_CONCURRENCY, async (item) => {
     const fixture = createSiblingWorktreeFixture(t);
-    return assertMutationRefusesSharedMirror(fixture, {
+    await assertMutationRefusesSharedMirror(fixture, {
       label: item.label,
       apply: () => appendBytePreservingMtime(
         path.join(fixture.siblingRoot, item.relPath), item.byte,
       ),
     });
-  }));
+  });
 
   // Keep the process.env.NODE_OPTIONS mutation strictly isolated and serialized.
   const envFixture = createSiblingWorktreeFixture(t);
@@ -866,4 +855,308 @@ test('createMetricFixture and createSealedMetricBaseline remove temporary roots 
       'unsealedRoot removed on post-producer snapshot failure');
     assert.equal(fs.existsSync(postProducerRoots.sealedRoot), false,
       'sealedRoot removed on post-producer snapshot failure');
+  });
+
+function createDeferred() {
+  let resolve;
+  const promise = new Promise((res) => {
+    resolve = res;
+  });
+  return {promise, resolve};
+}
+
+test('runWithConcurrency bounds mutation/multi-check workloads, drains started sibling on failure, and preserves first error',
+  async () => {
+    // 1. Bounded concurrency across 3 mutation-style items never exceeds CHECKER_CONCURRENCY (2).
+    const gate = createDeferred();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const started = [];
+    const resultsPromise = runWithConcurrency(['case-1', 'case-2', 'case-3'], CHECKER_CONCURRENCY,
+      async (item, index) => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        started.push(item);
+        if (started.length === CHECKER_CONCURRENCY) gate.resolve();
+        try {
+          if (index < CHECKER_CONCURRENCY) await gate.promise;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return `${item}:ok`;
+        } finally {
+          inFlight -= 1;
+        }
+      });
+    const results = await resultsPromise;
+    assert.equal(peakInFlight, CHECKER_CONCURRENCY,
+      'peak concurrency on 3-item mutation pool must stay bounded to CHECKER_CONCURRENCY');
+    assert.deepEqual(results, ['case-1:ok', 'case-2:ok', 'case-3:ok']);
+
+    // 2. Failure drains the already-started sibling before rejection, skips item 3, and preserves first error.
+    for (const siblingThrowsLater of [false, true]) {
+      const siblingStarted = createDeferred();
+      const firstError = new Error('MUTATION_FIRST_ERROR');
+      let active = 0;
+      let peak = 0;
+      let siblingDrained = false;
+      let thirdItemStarted = false;
+      await assert.rejects(
+        () => runWithConcurrency(['mut-1', 'mut-2', 'mut-3'], CHECKER_CONCURRENCY,
+          async (item) => {
+            active += 1;
+            peak = Math.max(peak, active);
+            try {
+              if (item === 'mut-1') {
+                await siblingStarted.promise;
+                throw firstError;
+              }
+              if (item === 'mut-2') {
+                siblingStarted.resolve();
+                await new Promise((resolve) => setTimeout(resolve, 40));
+                siblingDrained = true;
+                if (siblingThrowsLater) throw new Error('MUTATION_LATER_SIBLING_ERROR');
+                return 'mut-2:done';
+              }
+              thirdItemStarted = true;
+              return 'mut-3:should-not-run';
+            } finally {
+              active -= 1;
+            }
+          }),
+        (error) => error === firstError,
+      );
+      assert.equal(peak, CHECKER_CONCURRENCY,
+        'peak concurrency stays bounded to CHECKER_CONCURRENCY during failure');
+      assert.equal(active, 0, 'all started workers must drain before rejection settles');
+      assert.equal(siblingDrained, true,
+        'started sibling must complete before runWithConcurrency rejects');
+      assert.equal(thirdItemStarted, false,
+        'queued 3rd item must never start after first failure');
+    }
+
+    // 3. 2-check pair (red cycle + knip roots pattern) drains sibling cleanly before rejecting.
+    const pairSiblingStarted = createDeferred();
+    const pairError = new Error('RED_CYCLE_CHECK_FAILED');
+    let pairSiblingDrained = false;
+    await assert.rejects(
+      () => runWithConcurrency(
+        [
+          async () => {
+            await pairSiblingStarted.promise;
+            throw pairError;
+          },
+          async () => {
+            pairSiblingStarted.resolve();
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            pairSiblingDrained = true;
+          },
+        ],
+        CHECKER_CONCURRENCY,
+        (runCheck) => runCheck(),
+      ),
+      (error) => error === pairError,
+    );
+    assert.equal(pairSiblingDrained, true,
+      '2-check bounded pool must drain the sibling check before rejecting');
+  });
+
+test('createSiblingWorktreeFixture cleans up all owned paths on partial setup failure and preserves original error',
+  () => {
+    const teardownHooks = [];
+    const fakeT = {after(fn) {
+      teardownHooks.push(fn);
+    }};
+
+    // 1. Failure during mkdtempSync after primaryRoot creation cleans up primaryRoot.
+    let createdPrimary = null;
+    const mkdtempError = new Error('MKDTEMP_SIBLING_FAILED');
+    assert.throws(
+      () => createSiblingWorktreeFixture(fakeT, {
+        onPrimaryCreated(root) {
+          createdPrimary = root;
+          assert.equal(fs.existsSync(root), true);
+        },
+        mkdtempSync() {
+          throw mkdtempError;
+        },
+      }),
+      (error) => error === mkdtempError,
+    );
+    assert.ok(createdPrimary);
+    assert.equal(fs.existsSync(createdPrimary), false,
+      'primaryRoot must be removed when sibling mkdtempSync fails');
+
+    // 2. Failure during git worktree add cleans up BOTH primaryRoot and siblingParent.
+    let gitFailPaths = null;
+    assert.throws(
+      () => createSiblingWorktreeFixture(fakeT, {
+        onSiblingParentCreated(paths) {
+          gitFailPaths = paths;
+          assert.equal(fs.existsSync(paths.primaryRoot), true);
+          assert.equal(fs.existsSync(paths.siblingParent), true);
+        },
+        spawnGitFn() {
+          return {status: 128, stdout: '', stderr: 'INJECTED_GIT_WORKTREE_ADD_FAILURE'};
+        },
+      }),
+      /INJECTED_GIT_WORKTREE_ADD_FAILURE/u,
+    );
+    assert.ok(gitFailPaths);
+    assert.equal(fs.existsSync(gitFailPaths.primaryRoot), false,
+      'primaryRoot must be removed when git worktree add fails');
+    assert.equal(fs.existsSync(gitFailPaths.siblingParent), false,
+      'siblingParent must be removed when git worktree add fails');
+
+    // 3. Failure during symlinkSync cleans up BOTH primaryRoot and siblingParent.
+    let symlinkFailPaths = null;
+    const symlinkError = Object.assign(new Error('INJECTED_SYMLINK_FAILURE'), {code: 'EACCES'});
+    assert.throws(
+      () => createSiblingWorktreeFixture(fakeT, {
+        onSiblingParentCreated(paths) {
+          symlinkFailPaths = paths;
+        },
+        beforeSymlink({siblingModules}) {
+          fs.rmSync(siblingModules, {force: true});
+        },
+        symlinkSync() {
+          throw symlinkError;
+        },
+      }),
+      (error) => error === symlinkError && error.code === 'EACCES',
+    );
+    assert.ok(symlinkFailPaths);
+    assert.equal(fs.existsSync(symlinkFailPaths.primaryRoot), false,
+      'primaryRoot must be removed when symlinkSync fails');
+    assert.equal(fs.existsSync(symlinkFailPaths.siblingParent), false,
+      'siblingParent must be removed when symlinkSync fails');
+    assert.equal(teardownHooks.length, 0,
+      'failed setup must not register stale teardown callbacks');
+  });
+
+test('failing cleanup on one owned path still cleans remaining paths and preserves original error',
+  async (t) => {
+    // 1. Partial setup failure + failing siblingParent cleanup preserves setup error and removes primaryRoot.
+    let setupFailPaths = null;
+    const setupError = Object.assign(new Error('ORIGINAL_SYMLINK_SETUP_ERROR'), {code: 'EPERM'});
+    const siblingRmError = new Error('SIBLING_PARENT_RM_FAILED');
+    const setupAttempted = [];
+    let thrownSetupError = null;
+    try {
+      createSiblingWorktreeFixture(null, {
+        onSiblingParentCreated(paths) {
+          setupFailPaths = paths;
+          t.after(() => fs.rmSync(paths.siblingParent, {recursive: true, force: true}));
+          t.after(() => fs.rmSync(paths.primaryRoot, {recursive: true, force: true}));
+        },
+        beforeSymlink({siblingModules}) {
+          fs.rmSync(siblingModules, {force: true});
+        },
+        symlinkSync() {
+          throw setupError;
+        },
+        rmSync(target, opts) {
+          setupAttempted.push(target);
+          if (setupFailPaths && target === setupFailPaths.siblingParent) {
+            throw siblingRmError;
+          }
+          fs.rmSync(target, opts);
+        },
+      });
+    } catch (error) {
+      thrownSetupError = error;
+    }
+    assert.equal(thrownSetupError, setupError,
+      'cleanup error must never overwrite the original setup failure');
+    assert.equal(thrownSetupError.code, 'EPERM');
+    assert.deepEqual(setupAttempted, [setupFailPaths.siblingParent, setupFailPaths.primaryRoot],
+      'both owned paths must be attempted during partial-setup cleanup');
+    assert.equal(fs.existsSync(setupFailPaths.primaryRoot), false,
+      'primaryRoot must still be removed when siblingParent cleanup throws');
+    assert.equal(Array.isArray(thrownSetupError.cleanupErrors), true);
+    assert.equal(thrownSetupError.cleanupErrors.length, 1);
+    assert.equal(thrownSetupError.cleanupErrors[0].path, setupFailPaths.siblingParent);
+    assert.equal(thrownSetupError.cleanupErrors[0].error, siblingRmError);
+
+    // 2. Normal teardown + failing siblingParent cleanup still removes primaryRoot and surfaces cleanup error.
+    let teardownPaths = null;
+    const teardownHooks = [];
+    const fakeT = {after(fn) {
+      teardownHooks.push(fn);
+    }};
+    const teardownRmError = new Error('TEARDOWN_SIBLING_RM_FAILED');
+    const teardownAttempted = [];
+    createSiblingWorktreeFixture(fakeT, {
+      onSiblingParentCreated(paths) {
+        teardownPaths = paths;
+        t.after(() => fs.rmSync(paths.siblingParent, {recursive: true, force: true}));
+        t.after(() => fs.rmSync(paths.primaryRoot, {recursive: true, force: true}));
+      },
+      rmSync(target, opts) {
+        teardownAttempted.push(target);
+        if (teardownPaths && target === teardownPaths.siblingParent) {
+          throw teardownRmError;
+        }
+        fs.rmSync(target, opts);
+      },
+    });
+    assert.equal(teardownHooks.length, 1);
+    assert.throws(() => teardownHooks[0](), (error) => error === teardownRmError);
+    assert.deepEqual(teardownAttempted, [teardownPaths.siblingParent, teardownPaths.primaryRoot],
+      'normal teardown must attempt every owned path even after an earlier rmSync throws');
+    assert.equal(fs.existsSync(teardownPaths.primaryRoot), false,
+      'primaryRoot must still be removed during teardown when siblingParent cleanup throws');
+
+    // 3. Multiple cleanup failures without an original error throw AggregateError after attempting every path.
+    const multiAttempted = [];
+    const errA = new Error('RM_A_FAILED');
+    const errB = new Error('RM_B_FAILED');
+    assert.throws(
+      () => cleanupOwnedPaths(['/owned/first', '/owned/second'], {
+        rmSync(target) {
+          multiAttempted.push(target);
+          throw target === '/owned/second' ? errB : errA;
+        },
+      }),
+      (error) => {
+        assert.equal(error instanceof AggregateError, true);
+        assert.deepEqual(error.errors, [errB, errA]);
+        assert.deepEqual(error.cleanupErrors.map((entry) => entry.path),
+          ['/owned/second', '/owned/first']);
+        return true;
+      },
+    );
+    assert.deepEqual(multiAttempted, ['/owned/second', '/owned/first']);
+
+    // 4. createSealedMetricBaseline shares the same cleanupOwnedPaths guarantee on partial init failure.
+    let baselinePaths = null;
+    const baselineSetupError = new Error('BASELINE_INIT_CAUSE');
+    const sealedRmError = new Error('SEALED_ROOT_RM_FAILED');
+    const baselineAttempted = [];
+    let caughtBaselineError = null;
+    try {
+      await createSealedMetricBaseline({
+        onRootsCreated(roots) {
+          baselinePaths = roots;
+          t.after(() => fs.rmSync(roots.sealedRoot, {recursive: true, force: true}));
+          t.after(() => fs.rmSync(roots.unsealedRoot, {recursive: true, force: true}));
+          throw baselineSetupError;
+        },
+        rmSync(target, opts) {
+          baselineAttempted.push(target);
+          if (baselinePaths && target === baselinePaths.sealedRoot) {
+            throw sealedRmError;
+          }
+          fs.rmSync(target, opts);
+        },
+      });
+    } catch (error) {
+      caughtBaselineError = error;
+    }
+    assert.equal(caughtBaselineError, baselineSetupError,
+      'baseline partial init must preserve original error even when sealedRoot cleanup throws');
+    assert.deepEqual(baselineAttempted, [baselinePaths.sealedRoot, baselinePaths.unsealedRoot]);
+    assert.equal(fs.existsSync(baselinePaths.unsealedRoot), false,
+      'unsealedRoot must still be removed when sealedRoot cleanup throws');
+    assert.equal(caughtBaselineError.cleanupErrors.length, 1);
+    assert.equal(caughtBaselineError.cleanupErrors[0].path, baselinePaths.sealedRoot);
+    assert.equal(caughtBaselineError.cleanupErrors[0].error, sealedRmError);
   });

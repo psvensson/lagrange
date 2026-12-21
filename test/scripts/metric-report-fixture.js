@@ -21,8 +21,8 @@ function fixtureEnvironment() {
   return env;
 }
 
-function runFixtureGit(cwd, env, args) {
-  const result = spawnGit(args, {cwd, env, encoding: 'utf8'});
+function runFixtureGit(cwd, env, args, spawnGitFn = spawnGit) {
+  const result = spawnGitFn(args, {cwd, env, encoding: 'utf8'});
   if (result.status !== 0) {
     const detail = [
       result.stderr?.trim(),
@@ -36,15 +36,62 @@ function runFixtureGit(cwd, env, args) {
   return result;
 }
 
-function removeRootIfCreated(root) {
-  if (root) fs.rmSync(root, {recursive: true, force: true});
+function mergeDefinedOptions(defaults, overrides) {
+  const merged = {...defaults};
+  if (!overrides) return merged;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
 }
 
-function attachCleanup(target, root) {
+function invokeOptionalHook(hook, value) {
+  if (typeof hook === 'function') hook(value);
+}
+
+function settleCleanupErrors(cleanupErrors, originalError) {
+  if (cleanupErrors.length === 0) return cleanupErrors;
+  if (originalError !== null && originalError !== undefined) {
+    if (typeof originalError === 'object' && Object.isExtensible(originalError)) {
+      originalError.cleanupErrors = Array.isArray(originalError.cleanupErrors) ?
+        [...originalError.cleanupErrors, ...cleanupErrors] :
+        cleanupErrors;
+    }
+    return cleanupErrors;
+  }
+  if (cleanupErrors.length === 1) throw cleanupErrors[0].error;
+  const pathsSummary = cleanupErrors.map((entry) => entry.path).join(', ');
+  const aggregate = new AggregateError(
+    cleanupErrors.map((entry) => entry.error),
+    `Failed to clean up ${cleanupErrors.length} fixture paths: ${pathsSummary}`,
+  );
+  aggregate.cleanupErrors = cleanupErrors;
+  throw aggregate;
+}
+
+export function cleanupOwnedPaths(paths, options = {}) {
+  const rmSync = options.rmSync ?? fs.rmSync;
+  const originalError = options.originalError ?? null;
+  const cleanupErrors = [];
+  const seen = new Set();
+  for (let index = paths.length - 1; index >= 0; index -= 1) {
+    const targetPath = paths[index];
+    if (!targetPath || seen.has(targetPath)) continue;
+    seen.add(targetPath);
+    try {
+      rmSync(targetPath, {recursive: true, force: true});
+    } catch (cleanupError) {
+      cleanupErrors.push({path: targetPath, error: cleanupError});
+    }
+  }
+  return settleCleanupErrors(cleanupErrors, originalError);
+}
+
+function attachCleanup(target, cleanupFn) {
   if (typeof target?.after === 'function') {
-    target.after(() => removeRootIfCreated(root));
+    target.after(cleanupFn);
   } else if (typeof target?.teardown === 'function') {
-    target.teardown(() => removeRootIfCreated(root));
+    target.teardown(cleanupFn);
   }
 }
 
@@ -106,17 +153,18 @@ function parseMetricFixtureArg(arg) {
 
 export function createMetricFixture(testContextOrOptions) {
   const {testContext, options} = parseMetricFixtureArg(testContextOrOptions);
+  const rmSync = options?.rmSync ?? fs.rmSync;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-'));
   try {
-    if (options && options.onRootCreated) options.onRootCreated(root);
+    invokeOptionalHook(options?.onRootCreated, root);
     populateMetricFixtureFiles(root);
-    if (options && options.beforeGitInit) options.beforeGitInit(root);
+    invokeOptionalHook(options?.beforeGitInit, root);
     initMetricFixtureGit(root);
   } catch (error) {
-    removeRootIfCreated(root);
+    cleanupOwnedPaths([root], {rmSync, originalError: error});
     throw error;
   }
-  attachCleanup(testContext, root);
+  attachCleanup(testContext, () => cleanupOwnedPaths([root], {rmSync}));
   return root;
 }
 
@@ -195,16 +243,82 @@ const PORTABLE_PRODUCERS = Object.freeze([
   'check-unused-exports.js',
 ]);
 
-export function cloneMetricFixture(templateRoot, t, prefix = 'metric-provenance-copy-') {
+export function cloneMetricFixture(
+  templateRoot, t, prefix = 'metric-provenance-copy-', options = {},
+) {
+  const rmSync = options.rmSync ?? fs.rmSync;
   const copyRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   try {
     fs.cpSync(templateRoot, copyRoot, {recursive: true, verbatimSymlinks: true});
   } catch (error) {
-    removeRootIfCreated(copyRoot);
+    cleanupOwnedPaths([copyRoot], {rmSync, originalError: error});
     throw error;
   }
-  attachCleanup(t, copyRoot);
+  attachCleanup(t, () => cleanupOwnedPaths([copyRoot], {rmSync}));
   return copyRoot;
+}
+
+const DEFAULT_SIBLING_WORKTREE_OPTIONS = Object.freeze({
+  templateRoot: null,
+  mkdtempSync: fs.mkdtempSync,
+  spawnGitFn: spawnGit,
+  symlinkSync: fs.symlinkSync,
+  rmSync: fs.rmSync,
+  onPrimaryCreated: null,
+  onSiblingParentCreated: null,
+  beforeSymlink: null,
+});
+
+function linkSiblingNodeModules(primaryRoot, siblingRoot, symlinkSync) {
+  const siblingModules = path.join(siblingRoot, 'node_modules');
+  if (!fs.existsSync(siblingModules)) {
+    symlinkSync(
+      fs.realpathSync(path.join(primaryRoot, 'node_modules')),
+      siblingModules,
+    );
+  }
+}
+
+export function createSiblingWorktreeFixture(t, options) {
+  const config = mergeDefinedOptions(DEFAULT_SIBLING_WORKTREE_OPTIONS, options);
+  if (!config.templateRoot) {
+    throw new TypeError('createSiblingWorktreeFixture requires templateRoot');
+  }
+  const ownedPaths = [];
+  try {
+    const primaryRoot = cloneMetricFixture(
+      config.templateRoot, null, 'metric-provenance-copy-', {rmSync: config.rmSync},
+    );
+    ownedPaths.push(primaryRoot);
+    invokeOptionalHook(config.onPrimaryCreated, primaryRoot);
+
+    const siblingParent = config.mkdtempSync(
+      path.join(os.tmpdir(), 'metric-provenance-sibling-'),
+    );
+    ownedPaths.push(siblingParent);
+    invokeOptionalHook(config.onSiblingParentCreated, {primaryRoot, siblingParent});
+
+    const siblingRoot = path.join(siblingParent, 'worktree');
+    runFixtureGit(
+      primaryRoot,
+      fixtureEnvironment(),
+      ['worktree', 'add', '--quiet', '--detach', siblingRoot, 'HEAD'],
+      config.spawnGitFn,
+    );
+
+    const siblingModules = path.join(siblingRoot, 'node_modules');
+    invokeOptionalHook(config.beforeSymlink, {
+      primaryRoot, siblingParent, siblingRoot, siblingModules,
+    });
+    linkSiblingNodeModules(primaryRoot, siblingRoot, config.symlinkSync);
+
+    const commonGitDir = path.join(primaryRoot, '.git');
+    attachCleanup(t, () => cleanupOwnedPaths(ownedPaths, {rmSync: config.rmSync}));
+    return {primaryRoot, siblingRoot, commonGitDir};
+  } catch (error) {
+    cleanupOwnedPaths(ownedPaths, {rmSync: config.rmSync, originalError: error});
+    throw error;
+  }
 }
 
 function snapshotSealedArtifactDigests(root) {
@@ -231,7 +345,7 @@ function snapshotSealedArtifactDigests(root) {
 }
 
 function buildBaselineHandle({
-  unsealedRoot, sealedRoot, coldRuns, env,
+  unsealedRoot, sealedRoot, ownedPaths, rmSync, coldRuns, env,
   unsealedHead, sealedHead, sealedArtifactSnapshot,
 }) {
   return {
@@ -256,25 +370,31 @@ function buildBaselineHandle({
         throw new Error('metric baseline template sealed report digests mutated across tests');
       }
     },
-    cleanup() {
-      removeRootIfCreated(sealedRoot);
-      removeRootIfCreated(unsealedRoot);
+    cleanup({originalError = null} = {}) {
+      return cleanupOwnedPaths(ownedPaths, {rmSync, originalError});
     },
   };
 }
 
-export async function createSealedMetricBaseline({
-  producers = PORTABLE_PRODUCERS,
-  concurrency = BASELINE_CONCURRENCY,
-  runProducer = runScriptAsync,
-  onRootsCreated = null,
-  createFixture = createMetricFixture,
-} = {}) {
-  let unsealedRoot = null;
-  let sealedRoot = null;
+const DEFAULT_BASELINE_OPTIONS = Object.freeze({
+  producers: PORTABLE_PRODUCERS,
+  concurrency: BASELINE_CONCURRENCY,
+  runProducer: runScriptAsync,
+  onRootsCreated: null,
+  createFixture: createMetricFixture,
+  rmSync: fs.rmSync,
+});
+
+export async function createSealedMetricBaseline(options) {
+  const {
+    producers, concurrency, runProducer, onRootsCreated, createFixture, rmSync,
+  } = mergeDefinedOptions(DEFAULT_BASELINE_OPTIONS, options);
+  const ownedPaths = [];
   try {
-    unsealedRoot = await createFixture();
-    sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
+    const unsealedRoot = await createFixture();
+    ownedPaths.push(unsealedRoot);
+    const sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
+    ownedPaths.push(sealedRoot);
     fs.cpSync(unsealedRoot, sealedRoot, {recursive: true, verbatimSymlinks: true});
     if (typeof onRootsCreated === 'function') {
       await onRootsCreated({unsealedRoot, sealedRoot});
@@ -302,6 +422,8 @@ export async function createSealedMetricBaseline({
     return buildBaselineHandle({
       unsealedRoot,
       sealedRoot,
+      ownedPaths,
+      rmSync,
       coldRuns,
       env,
       unsealedHead,
@@ -309,8 +431,7 @@ export async function createSealedMetricBaseline({
       sealedArtifactSnapshot,
     });
   } catch (error) {
-    removeRootIfCreated(sealedRoot);
-    removeRootIfCreated(unsealedRoot);
+    cleanupOwnedPaths(ownedPaths, {rmSync, originalError: error});
     throw error;
   }
 }
