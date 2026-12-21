@@ -1037,6 +1037,21 @@ test('real repository npm run check and check:daily refuse misspelled previews a
     assert.doesNotMatch(res.stdout, /fast-static:|proof range:/u,
       'refusal must happen before Phase 1 static checks start');
   }
+  // npm strips `--dry-run` before `--` into `npm_config_dry_run=true`; wrappers must still refuse!
+  for (const [script, expectedHint] of [
+    ['check', /npm test -- --explain/u],
+    ['check:daily', /npm run test:plan/u],
+  ]) {
+    const res = spawnSync(npmBin, ['run', '-s', script, '--dry-run'], {
+      cwd: ROOT,
+      encoding: UTF8,
+    });
+    assert.equal(res.status, 1, `${script} --dry-run (before --) must exit 1`);
+    assert.match(res.stderr, /npm_config_dry_run \(--dry-run\) is refused/u);
+    assert.match(res.stderr, expectedHint);
+    assert.doesNotMatch(res.stdout, /fast-static:|proof range:/u,
+      'npm_config_dry_run refusal must happen before Phase 1 static checks start');
+  }
   const helpDaily = spawnSync(npmBin, ['run', '-s', 'check:daily', '--', '--help'], {
     cwd: ROOT,
     encoding: UTF8,
