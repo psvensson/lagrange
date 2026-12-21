@@ -135,7 +135,10 @@ function parseArtifactsList(raw) {
 }
 
 function fetchActionsArtifacts({repository, runId, runTool, env}) {
-  if (!runTool) refuseUnderProbe(CFG.PROBE_ACTION);
+  if (!runTool) {
+    if (env) refuseUnderProbe(CFG.PROBE_ACTION, env);
+    refuseUnderProbe(CFG.PROBE_ACTION);
+  }
   const runner = runTool || defaultRunGh;
   try {
     const ghEnv = buildCanonicalGhEnv(repository, env);
@@ -330,8 +333,9 @@ function downloadAndVerifyInTempDir({
  * @param {Object} options
  * @return {Object}
  */
-function guardProbeAccess(inspectMetadata, downloadBundle, runTool) {
+function guardProbeAccess(inspectMetadata, downloadBundle, runTool, env) {
   if ((!inspectMetadata && !runTool) || (!downloadBundle && !runTool)) {
+    if (env) refuseUnderProbe(CFG.PROBE_ACTION, env);
     refuseUnderProbe(CFG.PROBE_ACTION);
   }
 }
@@ -340,7 +344,7 @@ function verifyInspectedBundleMeta({
   artifactProof, repository, runId, artifactName, expectedSha, expectedVersion,
   now, inspectMetadata, downloadBundle, runTool, env,
 }) {
-  guardProbeAccess(inspectMetadata, downloadBundle, runTool);
+  guardProbeAccess(inspectMetadata, downloadBundle, runTool, env);
   const meta = inspectMetadata ?
     inspectMetadata({repository, runId, artifactName, now}) :
     inspectActionsArtifactMetadata({repository, runId, artifactName, runTool, now, env});

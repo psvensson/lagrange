@@ -11,39 +11,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {execGit} from '../checks/git-invocation.js';
 import {
-  BUNDLE_ERROR,
-  CandidateBundleError,
-  verifyAndLoadCandidateBundle,
+  BUNDLE_ERROR, CandidateBundleError, verifyAndLoadCandidateBundle,
 } from './candidate-bundle.js';
 import {
-  CHANNEL_OUTCOME,
-  CHANNEL_STATE,
-  ORDERING_OUTCOME,
-  POST_TAG_OUTCOME,
-  RECEIPT_READ_STATE,
-  ReconcileError,
-  compareSemver,
-  evaluateChannelOrdering,
-  isAuthoritativeGitHubNotFoundError,
-  observeNpmState,
-  parseSemver,
+  CHANNEL_OUTCOME, CHANNEL_STATE, ORDERING_OUTCOME, POST_TAG_OUTCOME, RECEIPT_READ_STATE,
+  ReconcileError, compareSemver, evaluateChannelOrdering, isAuthoritativeGitHubNotFoundError,
+  observeNpmState, parseSemver,
 } from './channel-ordering.js';
 import {
-  GITHUB_HOST,
-  assertGhRepoMatchesCanonical,
-  buildCanonicalGhEnv,
-  formatQualifiedGitHubRepo,
-  inspectRemoteReleaseTagLive,
-  parseGitHubRepositorySlug,
-  readCanonicalRemoteReleaseTags,
+  GITHUB_HOST, assertGhRepoMatchesCanonical, buildCanonicalGhEnv, formatQualifiedGitHubRepo,
+  inspectRemoteReleaseTagLive, parseGitHubRepositorySlug, readCanonicalRemoteReleaseTags,
 } from './post-tag-identity.js';
 
 const CFG = Object.freeze({
   ENCODING: 'utf8', INDENT: 2, NL: '\n', EMPTY: '', DOT: '.', SPACE: ' ', TRUE_STR: 'true',
   WIN32: 'win32', NPM_WIN: 'npm.cmd', NPM_POSIX: 'npm', DOCKER_BIN: 'docker', GH_BIN: 'gh',
   NPM_REG: 'https://registry.npmjs.org/', NPM_REG_FLAG: '--registry',
+  GITHUB_URL_PREFIX: 'https://github.com/',
   DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
   DEFAULT_REMOTE: 'origin', TAG_PREFIX: 'v',
   DOCKER_HOST: 'docker.io', DOCKER_AUTH: 'https://auth.docker.io/token',
@@ -70,6 +57,8 @@ const CFG = Object.freeze({
   ERR_DOCKER_SCOPE: 'Docker scope lacks pull+push',
   ERR_NPM_META_NON_OBJECT: 'npm registry returned malformed non-object metadata',
   ERR_NPM_PKG_INVALID: 'npm package name must be a non-empty string',
+  PROBE_NPM: 'npm registry metadata read',
+  PROBE_ACTION: 'live release action',
   ERR_REMOTE_RECEIPT_MALFORMED: 'remote release-receipt.json is malformed JSON',
   ERR_LOCAL_RECEIPT_MALFORMED: 'local release receipt is malformed JSON',
   ERR_GITHUB_ADAPTER_REQUIRED: 'remote receipt inspection requires a GitHub adapter',
@@ -106,7 +95,13 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function refuseReleaseProbe(action, env = process.env) {
+  if (env) refuseUnderProbe(action, env);
+  refuseUnderProbe(action, process.env);
+}
+
 function runToolChecked(bin, args, {cwd, env, input} = {}) {
+  refuseReleaseProbe(CFG.PROBE_ACTION, env);
   const res = spawnSync(bin, args, {
     cwd, env: env || process.env, input, encoding: CFG.ENCODING, maxBuffer: CFG.MAX_BUF,
   });
@@ -133,7 +128,8 @@ function requireCanonicalRepository(repository) {
   return canonical;
 }
 
-async function fetchDockerBearerToken(dockerRepo, scope, auth, fetchImpl = fetch) {
+async function fetchDockerBearerToken(dockerRepo, scope, auth, fetchImpl = globalThis.fetch) {
+  refuseReleaseProbe(CFG.PROBE_ACTION);
   const url = `${CFG.DOCKER_AUTH}?service=registry.docker.io&scope=repository:${dockerRepo}:${scope}`;
   const headers = {};
   if (auth.username && auth.token) {
@@ -179,7 +175,9 @@ async function readNpmRegistryMetadata(packageName, {
   fetchImpl = globalThis.fetch,
   timeoutMs = CFG.NPM_READ_TIMEOUT_MS,
   allowNotFound = true,
+  env = process.env,
 } = {}) {
+  refuseReleaseProbe(CFG.PROBE_NPM, env);
   if (typeof packageName !== 'string' || packageName.trim().length === 0) {
     throw new Error(CFG.ERR_NPM_PKG_INVALID);
   }
@@ -208,19 +206,21 @@ async function readNpmRegistryMetadata(packageName, {
 }
 
 async function checkLiveNpm({
-  packageName, version, allowExisting, fetchImpl,
-  registryUrl = CFG.NPM_REG, timeoutMs = CFG.NPM_READ_TIMEOUT_MS,
+  packageName, version, repository = CFG.DEFAULT_REPO, allowExisting, fetchImpl,
+  registryUrl = CFG.NPM_REG, timeoutMs = CFG.NPM_READ_TIMEOUT_MS, env = process.env,
 }) {
   let meta;
   try {
     meta = await readNpmRegistryMetadata(packageName, {
-      registryUrl, fetchImpl, timeoutMs, allowNotFound: false,
+      registryUrl, fetchImpl, timeoutMs, allowNotFound: false, env,
     });
   } catch (error) {
     return {id: CFG.CHECK_NPM, ok: false, detail: error.message};
   }
+  const repoSlug = parseGitHubRepositorySlug(repository);
+  const repositoryUrl = repoSlug ? `${CFG.GITHUB_URL_PREFIX}${repoSlug}` : CFG.EMPTY;
   const ordering = evaluateChannelOrdering({
-    candidate: {version, packageName},
+    candidate: {version, packageName, repositoryUrl},
     releaseTags: [],
     npmMeta: meta,
     dockerLatestInfo: null,
@@ -288,11 +288,13 @@ async function checkLiveDocker({dockerRepo, env, fetchImpl}) {
 
 async function runLivePublishabilityChecks({
   packageName = CFG.DEFAULT_PKG, version, dockerRepo = CFG.DEFAULT_REPO,
-  allowExisting = false, env = process.env, fetchImpl = globalThis.fetch,
-  registryUrl = CFG.NPM_REG, npmTimeoutMs = CFG.NPM_READ_TIMEOUT_MS,
+  repository = CFG.DEFAULT_REPO, allowExisting = false, env = process.env,
+  fetchImpl = globalThis.fetch, registryUrl = CFG.NPM_REG, npmTimeoutMs = CFG.NPM_READ_TIMEOUT_MS,
 } = {}) {
+  refuseReleaseProbe(CFG.PROBE_ACTION, env);
   const checks = [await checkLiveNpm({
-    packageName, version, allowExisting, fetchImpl, registryUrl, timeoutMs: npmTimeoutMs,
+    packageName, version, repository, allowExisting, fetchImpl, registryUrl,
+    timeoutMs: npmTimeoutMs, env,
   })];
   if (env.GITHUB_ACTIONS === CFG.TRUE_STR) checks.push(await checkLiveOidc({env, fetchImpl}));
   checks.push(await checkLiveDocker({dockerRepo, env, fetchImpl}));
@@ -337,6 +339,7 @@ function createLiveNpmAdapter({
   return {
     readMetadata,
     async publish({tarballPath, distTag}) {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       runTool(NPM_BIN, [
         CLI.PUBLISH, tarballPath, CLI.ACCESS, CLI.PUBLIC, CLI.PROVENANCE,
         CFG.NPM_REG_FLAG, registryUrl, CLI.TAG_OPT, distTag,
@@ -382,11 +385,13 @@ function createLiveReleaseTagsAdapter({
   const canonicalRepository = requireCanonicalRepository(repository);
   return {
     async listReleaseTags() {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       return readCanonicalRemoteReleaseTags({
         root, remote, repository: canonicalRepository, gitExec,
       });
     },
     async inspectReleaseTag({tag, repository: requestedRepository = canonicalRepository}) {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       return inspectRemoteReleaseTagLive({
         root, remote, tag, repository: requestedRepository, gitExec,
       });
@@ -442,16 +447,19 @@ function createLiveDockerAdapter({
     inspectRemoteTag: (dockerRepo, tag) =>
       inspectDockerRemoteTag(dockerRepo, tag, {username, token}, fetchImpl),
     async pushTag(dockerRepo, tag) {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       ensureLogin();
       runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${CFG.DOCKER_HOST}/${dockerRepo}:${tag}`]);
     },
     async pushLatest(dockerRepo, version) {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       ensureLogin();
       const full = `${CFG.DOCKER_HOST}/${dockerRepo}`;
       runTool(CFG.DOCKER_BIN, [CLI.TAG, `${full}:${version}`, `${full}:${CFG.LATEST}`]);
       runTool(CFG.DOCKER_BIN, [CLI.PUSH, `${full}:${CFG.LATEST}`]);
     },
     async assertLatestMonotonic(tag) {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       const candidate = typeof tag === 'string' && tag.startsWith(CFG.TAG_PREFIX) ?
         parseSemver(tag.slice(1)) : null;
       if (!candidate) {
@@ -472,6 +480,7 @@ function createLiveDockerAdapter({
       }
     },
     async updateDescription({dockerRepo, overviewPath}) {
+      refuseReleaseProbe(CFG.PROBE_ACTION);
       if (!username || !token) return;
       const loginRes = await fetchImpl(`${CFG.DOCKERHUB_API}/users/login`, {
         method: CFG.POST, headers: {[CFG.HDR_CTYPE]: CFG.MIME_JSON},
@@ -511,6 +520,7 @@ function createLiveGitHubAdapter({
   const runGh = (args) =>
     runTool(CFG.GH_BIN, args, {env: buildCanonicalGhEnv(canonicalRepository, env)});
   const downloadAssetBuffer = async (release, asset) => {
+    refuseReleaseProbe(CFG.PROBE_ACTION, env);
     assertGhRepoMatchesCanonical(canonicalRepository, env);
     if (asset.apiUrl) {
       const headers = {[CFG.HDR_ACCEPT]: CFG.MIME_OCTET};
@@ -696,6 +706,7 @@ function createLiveReceiptStore({
       }
     },
     async materializeLocal(tag, receipt) {
+      refuseReleaseProbe(CFG.PROBE_ACTION, env);
       const dir = path.join(root, CFG.RELEASES_DIR);
       fs.mkdirSync(dir, {recursive: true});
       const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
@@ -766,14 +777,8 @@ function createLivePublishAdapters({
 }
 
 export {
-  createLiveArtifactStore,
-  createLiveDockerAdapter,
-  createLiveGitHubAdapter,
-  createLiveNpmAdapter,
-  createLivePublishAdapters,
-  createLiveReceiptStore,
-  createLiveReleaseTagsAdapter,
-  readNpmRegistryMetadata,
-  runLivePublishabilityChecks,
+  createLiveArtifactStore, createLiveDockerAdapter, createLiveGitHubAdapter,
+  createLiveNpmAdapter, createLivePublishAdapters, createLiveReceiptStore,
+  createLiveReleaseTagsAdapter, readNpmRegistryMetadata, runLivePublishabilityChecks,
   runToolChecked,
 };

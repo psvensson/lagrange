@@ -1104,7 +1104,8 @@ describe('CP4 item 3: canonical npm name and confirmed 404 absence vs malformed 
       npmAvailability: {
         outcome: NPM_AVAILABILITY.AVAILABLE, packageName: CP4_PKG, version: '0.5.0',
         npmMeta: {
-          'name': CP4_PKG, 'versions': {'0.4.4': {'name': CP4_PKG, 'version': '0.4.4'}},
+          'name': CP4_PKG, 'repository': CP4_REPO_URL,
+          'versions': {'0.4.4': {'name': CP4_PKG, 'version': '0.4.4'}},
           'dist-tags': {latest: '0.4.4'},
         },
       },

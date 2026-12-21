@@ -19,6 +19,7 @@ import path from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {createGzip} from 'node:zlib';
 
+import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {execGit} from '../checks/git-invocation.js';
 import {
   OUTCOME as PROOF_OUTCOME,
@@ -98,6 +99,7 @@ const MSG = Object.freeze({
   PROOF_SUMMARY_INVALID: 'release-artifact-v1 receipt does not carry a valid artifact summary',
   ARTIFACT_STORE_UNWIRED:
     'release-artifact-v1 is proven but no artifactStore.download is wired to verify retained bytes',
+  PROBE_PREPARE: 'release candidate preparation',
 });
 
 const BUNDLE_FILE = Object.freeze({
@@ -506,6 +508,8 @@ function persistAndMaybeRecordManifest(config, manifest) {
  * optionally records `release-artifact-v1`.
  */
 async function prepareCandidateBundle(options = {}) {
+  if (options.env) refuseUnderProbe(MSG.PROBE_PREPARE, options.env);
+  refuseUnderProbe(MSG.PROBE_PREPARE);
   const config = resolvePrepareConfig(options);
   if (!config.candidate?.sha || !config.candidate.clean) {
     throw new CandidateBundleError(BUNDLE_ERROR.PREPARE_FAILED, MSG.CLEAN_CHECKOUT_REQUIRED);

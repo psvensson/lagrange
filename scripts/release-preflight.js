@@ -69,7 +69,12 @@ const CFG = Object.freeze({
   NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
   NPM_READ_FAIL: 'npm registry read failed', NPM_PROBE: 'npm version availability check',
+  STATUS_PROBE: 'release preflight status check',
+  PREPARE_PROBE: 'release candidate preparation',
+  PUBLISH_PROBE: 'release publication',
+  GITHUB_URL_PREFIX: 'https://github.com/',
   DEFAULT_REPO: 'psvensson/lagrange',
+  DEFAULT_REPO_URL: 'https://github.com/psvensson/lagrange',
   GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
   GIT_TAG_GLOB: 'v[0-9]*',
 });
@@ -141,8 +146,18 @@ function defaultProofResolver({proofId, sha, remote, root}) {
   return resolveProof({proofId, sha, remote, cwd: root});
 }
 
-function classifyNpmRegistryAvailability(packageName, version, npmMeta) {
-  const inspected = inspectNpmState(npmMeta, version, packageName);
+function refuseReleaseProbe(action, env = process.env) {
+  if (env) refuseUnderProbe(action, env);
+  refuseUnderProbe(action, process.env);
+}
+
+function formatCanonicalRepositoryUrl(repository) {
+  const slug = parseGitHubRepositorySlug(repository);
+  return slug ? `${CFG.GITHUB_URL_PREFIX}${slug}` : CFG.EMPTY;
+}
+
+function classifyNpmRegistryAvailability(packageName, version, npmMeta, repositoryUrl) {
+  const inspected = inspectNpmState(npmMeta, version, packageName, repositoryUrl);
   if (!inspected.ok) {
     return {
       outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version,
@@ -159,8 +174,8 @@ function classifyNpmRegistryAvailability(packageName, version, npmMeta) {
 }
 
 async function defaultNpmVersionChecker({
-  packageName, version, offline = false, fetchImpl,
-  registryUrl = CFG.NPM_REG, timeoutMs = CFG.NPM_TIMEOUT,
+  packageName, version, repositoryUrl = CFG.DEFAULT_REPO_URL, offline = false, fetchImpl,
+  registryUrl = CFG.NPM_REG, timeoutMs = CFG.NPM_TIMEOUT, env = process.env,
 }) {
   if (offline) {
     return {
@@ -168,12 +183,13 @@ async function defaultNpmVersionChecker({
       because: CFG.NPM_OFFLINE_REASON,
     };
   }
-  if (!fetchImpl) refuseUnderProbe(CFG.NPM_PROBE);
+  refuseReleaseProbe(CFG.NPM_PROBE, env);
   try {
     const npmMeta = await readNpmRegistryMetadata(packageName, {
-      registryUrl, fetchImpl: fetchImpl || globalThis.fetch, timeoutMs, allowNotFound: false,
+      registryUrl, fetchImpl: fetchImpl || globalThis.fetch, timeoutMs,
+      allowNotFound: false, env,
     });
-    return classifyNpmRegistryAvailability(packageName, version, npmMeta);
+    return classifyNpmRegistryAvailability(packageName, version, npmMeta, repositoryUrl);
   } catch (error) {
     const detail = String(error?.message || CFG.NPM_READ_FAIL).trim();
     return {outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version, because: detail};
@@ -232,13 +248,14 @@ function readReleaseManifests(root, sourceVersions) {
 }
 
 async function gatherReleaseFacts({
-  root = REPO_ROOT, remote = CFG.REMOTE, offline = false,
+  root = REPO_ROOT, remote = CFG.REMOTE, offline = false, env = process.env,
   git = gitViaChild(root), proofResolver = defaultProofResolver,
   npmVersionChecker = defaultNpmVersionChecker,
   bundleAvailabilityChecker = defaultBundleAvailabilityChecker,
   fetchImpl, npmTimeoutMs,
   sourceVersions = {cli: CLI_VERSION, entrypoint: ENTRYPOINT_VERSION},
 } = {}) {
+  refuseReleaseProbe(CFG.STATUS_PROBE, env);
   const manifests = readReleaseManifests(root, sourceVersions);
   git([...GIT_FETCH_ARGS, remote]);
   const headSha = git([CFG.GIT_REV_PARSE, CFG.GIT_HEAD]);
@@ -255,8 +272,9 @@ async function gatherReleaseFacts({
   const allRemoteLines = git([...GIT_LS_REMOTE_TAG_REFS_ARGS, remote, CFG.GIT_TAG_GLOB])
     .split(CFG.NL).map((line) => line.trim()).filter(Boolean);
   const releaseTags = [...new Set([...allLocalTags, ...parseRemoteTagEntries(allRemoteLines)])];
+  const repositoryUrl = formatCanonicalRepositoryUrl(manifests.repository);
   const npmAvailability = await npmVersionChecker({
-    packageName: manifests.packageName, version: manifests.version, offline,
+    packageName: manifests.packageName, version: manifests.version, repositoryUrl, offline,
     ...(fetchImpl ? {fetchImpl} : {}),
     ...(npmTimeoutMs !== undefined ? {timeoutMs: npmTimeoutMs} : {}),
   });
@@ -436,7 +454,8 @@ function buildNpmAvailabilityCheck(facts) {
       ),
     };
   }
-  const inspected = inspectNpmState(rawDoc, facts.version, CANONICAL_PACKAGE_NAME);
+  const repositoryUrl = formatCanonicalRepositoryUrl(facts.repository);
+  const inspected = inspectNpmState(rawDoc, facts.version, CANONICAL_PACKAGE_NAME, repositoryUrl);
   if (!inspected.ok) {
     return {
       id: CHECK.NPM_VERSION_AVAILABLE, ok: false,
@@ -477,7 +496,11 @@ function buildVersionOrderingCheck(facts) {
     };
   }
   const ordering = evaluateChannelOrdering({
-    candidate: {version: facts.version, packageName: CANONICAL_PACKAGE_NAME},
+    candidate: {
+      version: facts.version,
+      packageName: CANONICAL_PACKAGE_NAME,
+      repositoryUrl: formatCanonicalRepositoryUrl(facts.repository),
+    },
     releaseTags: facts.releaseTags,
     npmMeta: npmCheck.npmMeta,
     dockerLatestInfo: null,
@@ -563,6 +586,7 @@ function renderPreflight(result) {
 async function runReleasePreflight({
   json = false, log = (line) => process.stdout.write(`${line}${CFG.NL}`), ...gatherOptions
 } = {}) {
+  refuseReleaseProbe(CFG.STATUS_PROBE, gatherOptions.env);
   const result = evaluateReleasePreflight(await gatherReleaseFacts(gatherOptions));
   log(json ? JSON.stringify(result, null, CFG.INDENT) : renderPreflight(result));
   return {exitCode: result.ok ? CFG.EXIT_OK : CFG.EXIT_BLOCKED, result};
@@ -594,6 +618,7 @@ async function runPrepareCommand(options, deps = {}) {
   const root = deps.root || REPO_ROOT;
   const env = deps.env || process.env;
   const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
+  refuseReleaseProbe(CFG.PREPARE_PROBE, env);
   let binding;
   try {
     assertMutatingCommandEnvAllowed(COMMAND.PREPARE, env);
@@ -603,7 +628,8 @@ async function runPrepareCommand(options, deps = {}) {
   }
   if (options.live) {
     const live = await runLivePublishabilityChecks({
-      packageName: binding.packageName, version: binding.packageVersion, allowExisting: false, env,
+      packageName: binding.packageName, version: binding.packageVersion,
+      repository: binding.canonicalRepository, allowExisting: false, env,
       ...(deps.fetchImpl ? {fetchImpl: deps.fetchImpl} : {}),
       ...(deps.npmTimeoutMs !== undefined ? {npmTimeoutMs: deps.npmTimeoutMs} : {}),
     });
@@ -640,6 +666,7 @@ async function runPublishCommand(options, {
   } catch (error) {
     return logBlockedPayload(log, error, CLI_ERROR_CODE.INVALID_CLI_ARGUMENT);
   }
+  refuseReleaseProbe(CFG.PUBLISH_PROBE, env);
   try {
     const binding = readCheckedOutPackageBinding(root, repository, packageName);
     const resolvedAdapters = adapters || createLivePublishAdapters({

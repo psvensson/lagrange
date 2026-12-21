@@ -20,6 +20,7 @@ const CFG = Object.freeze({
   ERR_MANIFEST_INVALID: 'PACKAGE_MANIFEST_INVALID',
   ERR_NAME: 'ReconcileError',
   COMMA_SPACE: ', ',
+  NONE: 'none',
 });
 
 const RELEASE_CHANNEL = Object.freeze({
@@ -389,16 +390,8 @@ function inspectNpmNextDistTag(distTags) {
   return {ok: true, npmNext};
 }
 
-function inspectNpmState(npmMeta, candidateVersion, expectedPackageName = CANONICAL_PACKAGE_NAME) {
-  if (npmMeta === null) {
-    return {
-      ok: true, npmLatest: null, npmHighestStable: null, npmHighestAny: null, npmNext: null,
-    };
-  }
-  if (!isPlainObject(npmMeta)) {
-    return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_META_UNREADABLE);
-  }
-  if (typeof npmMeta.name !== 'string' || npmMeta.name.trim().length === 0) {
+function inspectNpmOwnership(npmMeta, expectedPackageName, expectedRepositoryUrl) {
+  if (!hasValidNpmMetadataName(npmMeta)) {
     return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_NAME_MALFORMED);
   }
   if (npmMeta.name !== CANONICAL_PACKAGE_NAME ||
@@ -408,6 +401,34 @@ function inspectNpmState(npmMeta, candidateVersion, expectedPackageName = CANONI
       `npm package metadata name "${npmMeta.name}" does not match "${expectedPackageName}"`,
     );
   }
+  if (expectedRepositoryUrl !== null && expectedRepositoryUrl !== undefined &&
+      !npmMetadataOwnedByCandidate(
+        {packageName: expectedPackageName, repositoryUrl: expectedRepositoryUrl}, npmMeta,
+      )) {
+    const actualRepo = normalizeRepositoryUrl(npmMeta.repository) || CFG.NONE;
+    const expectedRepo = normalizeRepositoryUrl(expectedRepositoryUrl) || CFG.NONE;
+    return failOrdering(
+      CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+      `npm package metadata repository "${actualRepo}" does not match "${expectedRepo}"`,
+    );
+  }
+  return {ok: true};
+}
+
+function inspectNpmState(
+  npmMeta, candidateVersion, expectedPackageName = CANONICAL_PACKAGE_NAME,
+  expectedRepositoryUrl = null,
+) {
+  if (npmMeta === null) {
+    return {
+      ok: true, npmLatest: null, npmHighestStable: null, npmHighestAny: null, npmNext: null,
+    };
+  }
+  if (!isPlainObject(npmMeta)) {
+    return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_META_UNREADABLE);
+  }
+  const ownership = inspectNpmOwnership(npmMeta, expectedPackageName, expectedRepositoryUrl);
+  if (!ownership.ok) return ownership;
   if (!isPlainObject(npmMeta.versions)) {
     return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_VERSIONS_MALFORMED);
   }
@@ -518,7 +539,10 @@ function evaluateChannelOrdering({
   const gitState = inspectGitReleaseTags(releaseTags);
   if (!gitState.ok) return gitState;
   const npmState = inspectNpmState(
-    npmMeta, cand.parsed.raw, candidate?.packageName || CANONICAL_PACKAGE_NAME,
+    npmMeta,
+    cand.parsed.raw,
+    candidate?.packageName || CANONICAL_PACKAGE_NAME,
+    candidate?.repositoryUrl,
   );
   if (!npmState.ok) return npmState;
   const dockerState = inspectDockerLatest(dockerLatestInfo);

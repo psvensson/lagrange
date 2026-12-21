@@ -5,9 +5,11 @@
  * a missing changelog section or an existing tag each block on their own.
  */
 
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {test} from '../../src/test-helpers/tap.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
@@ -401,6 +403,7 @@ test('gatherReleaseFacts reads git and asks the proof authority once', async (t)
   t.same(npmCalls, [{
     packageName: 'lagrange-server',
     version: VERSION,
+    repositoryUrl: 'https://github.com/psvensson/lagrange',
     offline: false,
   }]);
   t.equal(bundleCalls.length, 1);
@@ -805,5 +808,328 @@ test('CP6 preserves HTTP errors, timeout, probe guard, offline zero reads, and z
   t.equal(projectedOnly.ok, false);
   t.equal(projectedOnly.commands.length, 0);
   t.same(failing(projectedOnly), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING]);
+  t.end();
+});
+
+const REPO_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+function buildCp7ProbeChildScript(repoRoot) {
+  return `
+import assert from 'node:assert/strict';
+import child from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+assert.equal(process.permission?.has('child'), false);
+assert.equal(process.permission?.has('fs.write'), false);
+let calls = [];
+const stop = (...args) => { calls.push(args); throw new Error('offline recorder'); };
+for (const op of ['execFileSync', 'spawnSync', 'execFile', 'spawn']) {
+  child[op] = (bin, args) => stop(op, bin, args?.[0]);
+}
+syncBuiltinESMExports();
+globalThis.fetch = async (target) => stop('fetch', new URL(target).host);
+const root = ${JSON.stringify(repoRoot)};
+const pre = await import(root + '/scripts/release-preflight.js');
+const bundle = await import(root + '/scripts/release/candidate-bundle.js');
+const rec = await import(root + '/scripts/release/channel-reconciler.js');
+const sha = 'a'.repeat(40);
+const ver = '0.4.5';
+const pkg = 'lagrange-server';
+const pubArgs = ['publish', '--authorize-version', ver, '--sha', sha, '--bundle-dir', 'missing'];
+const liveEnv = (probe) => ({
+  LAGRANGE_PROBE: probe, DOCKERHUB_USERNAME: 'fixture', DOCKERHUB_TOKEN: 'fixture',
+});
+const rows = [];
+for (const probe of ['1', '0']) {
+  process.env.LAGRANGE_PROBE = probe;
+  const env = liveEnv(probe);
+  const quiet = {root, log: () => {}, errLog: () => {}, env};
+  const entries = [
+    ['cli:status', () => pre.runCli(['status'], quiet)],
+    ['cli:status-offline', () => pre.runCli(['status', '--offline'], quiet)],
+    ['cli:prepare-live', () => pre.runCli(['prepare', '--live'], quiet)],
+    ['cli:prepare', () => pre.runCli(['prepare'], quiet)],
+    ['cli:publish', () => pre.runCli(pubArgs, quiet)],
+    ['cli:status-help', () => pre.runCli(['status', '--help'], quiet)],
+    ['cli:publish-help', () => pre.runCli(['publish', '--help'], quiet)],
+    ['cli:publish-missing-args', () => pre.runCli(['publish'], quiet)],
+    ['direct:npm-checker', () => pre.defaultNpmVersionChecker({packageName: pkg, version: ver, env})],
+    ['direct:npm-checker-offline',
+      () => pre.defaultNpmVersionChecker({packageName: pkg, version: ver, offline: true, env})],
+    ['direct:read-npm', () => pre.readNpmRegistryMetadata(pkg, {env})],
+    ['direct:live-npm-read', () => pre.createLiveNpmAdapter().readMetadata(pkg)],
+    ['direct:live-publishability',
+      () => pre.runLivePublishabilityChecks({packageName: pkg, version: ver, env})],
+    ['direct:gather-facts', () => pre.gatherReleaseFacts({root, env})],
+    ['direct:run-preflight', () => pre.runReleasePreflight(quiet)],
+    ['direct:run-prepare', () => pre.runPrepareCommand({live: true}, quiet)],
+    ['direct:run-publish',
+      () => pre.runPublishCommand({authorizeVersion: ver, sha, bundleDir: 'missing'}, quiet)],
+    ['direct:prepare-bundle', () => bundle.prepareCandidateBundle({root, env})],
+    ['direct:reconcile-pub',
+      () => rec.reconcileReleasePublication({
+        authorizedVersion: ver, sha, bundleDir: 'missing', root, env,
+        adapters: pre.createLivePublishAdapters({root, env}),
+      })],
+    ['direct:release-tags', () => pre.createLiveReleaseTagsAdapter({root}).listReleaseTags()],
+  ];
+  for (const [mode, fn] of entries) {
+    calls = [];
+    let outcome;
+    try {
+      const res = await fn();
+      outcome = {exitCode: res?.exitCode, outcome: res?.outcome, code: res?.result?.code};
+    } catch (error) {
+      outcome = {error: error.message};
+    }
+    rows.push({probe, mode, calls, outcome});
+  }
+}
+process.stdout.write(JSON.stringify(rows));
+`;
+}
+
+test('CP7 R27 probe guards refuse before first live action across CLI and direct exports', (t) => {
+  const child = spawnSync(
+    process.execPath,
+    ['--permission', '--allow-fs-read=*', '--input-type=module', '-e',
+      buildCp7ProbeChildScript(REPO_ROOT_DIR)],
+    {encoding: 'utf8', env: {...process.env, LAGRANGE_PROBE: '0'}},
+  );
+  t.equal(child.status, 0, child.stderr || 'disposable probe process exited cleanly');
+  const rows = JSON.parse(child.stdout);
+  const byKey = new Map(rows.map((r) => [`${r.probe}:${r.mode}`, r]));
+  const liveModes = [
+    'cli:status', 'cli:status-offline', 'cli:prepare-live', 'cli:prepare', 'cli:publish',
+    'direct:npm-checker', 'direct:read-npm', 'direct:live-npm-read',
+    'direct:live-publishability', 'direct:gather-facts', 'direct:run-preflight',
+    'direct:run-prepare', 'direct:run-publish', 'direct:prepare-bundle',
+    'direct:reconcile-pub', 'direct:release-tags',
+  ];
+  for (const mode of liveModes) {
+    const marked = byKey.get(`1:${mode}`);
+    const unmarked = byKey.get(`0:${mode}`);
+    t.same(marked.calls, [], `${mode} (probe=1): zero live actions`);
+    t.match(marked.outcome.error || '', /refused under LAGRANGE_PROBE=1/u,
+      `${mode} (probe=1): refuses loudly`);
+    t.ok(unmarked.calls.length > 0, `${mode} (probe=0): unmarked control reaches live action`);
+  }
+  t.equal(byKey.get('1:cli:status-help').outcome.exitCode, 0);
+  t.same(byKey.get('1:cli:status-help').calls, []);
+  t.equal(byKey.get('1:cli:publish-help').outcome.exitCode, 0);
+  t.same(byKey.get('1:cli:publish-help').calls, []);
+  t.equal(byKey.get('1:cli:publish-missing-args').outcome.code, 'AUTHORIZATION_REFUSED');
+  t.same(byKey.get('1:cli:publish-missing-args').calls, []);
+  t.equal(byKey.get('1:direct:npm-checker-offline').outcome.outcome,
+    NPM_AVAILABILITY.OFFLINE_UNVERIFIED);
+  t.same(byKey.get('1:direct:npm-checker-offline').calls, []);
+  // Pure evaluation remains usable under LAGRANGE_PROBE=1.
+  const prevProbe = process.env.LAGRANGE_PROBE;
+  process.env.LAGRANGE_PROBE = '1';
+  try {
+    t.equal(evaluateReleasePreflight(facts()).ok, true);
+  } finally {
+    if (prevProbe === undefined) delete process.env.LAGRANGE_PROBE;
+    else process.env.LAGRANGE_PROBE = prevProbe;
+  }
+  t.end();
+});
+
+test('CP7 npm repository ownership aligns across status, live prepare, and post-tag', async (t) => {
+  const pkgName = 'lagrange-server';
+  const candVer = '0.4.5';
+  const prevVer = '0.4.4';
+  const repo = 'psvensson/lagrange';
+  const repoUrl = `https://github.com/${repo}`;
+  const root = createCp6FixtureRoot(t, pkgName, candVer, repoUrl);
+  const makeJwt = (payload) =>
+    `hdr.${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}.sig`;
+  const baseDoc = {
+    'name': pkgName, 'repository': repoUrl,
+    'versions': {[prevVer]: {'name': pkgName, 'version': prevVer}},
+    'dist-tags': {latest: prevVer},
+  };
+  const missingRepoDoc = {
+    'name': pkgName,
+    'versions': baseDoc.versions,
+    'dist-tags': baseDoc['dist-tags'],
+  };
+  const rows = [
+    {mode: 'canonical', doc: baseDoc, expectOk: true, expectPost: RECONCILE_OUTCOME.PUBLISHED_MATCH},
+    {
+      mode: 'git-format',
+      doc: {...baseDoc, repository: {url: `git+${repoUrl}.git`}},
+      expectOk: true, expectPost: RECONCILE_OUTCOME.PUBLISHED_MATCH,
+    },
+    {
+      mode: 'foreign',
+      doc: {...baseDoc, repository: 'https://github.com/unrelated/project'},
+      expectOk: false, expectPost: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+    },
+    {
+      mode: 'missing', doc: missingRepoDoc,
+      expectOk: false, expectPost: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+    },
+    {
+      mode: 'null-repo', doc: {...baseDoc, repository: null},
+      expectOk: false, expectPost: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+    },
+  ];
+  const env = {DOCKERHUB_USERNAME: 'fixture', DOCKERHUB_TOKEN: 'fixture'};
+  const controls = {
+    root, log: () => {}, errLog: () => {},
+    sourceVersions: {cli: candVer, entrypoint: candVer},
+    git: ([verb]) => (['rev-parse', 'merge-base'].includes(verb) ? HEAD : ''),
+    proofResolver: () => ({outcome: PROOF_OUTCOME.PROVEN, objectSha: RECEIPT_OBJECT}),
+  };
+  const postCand = {
+    packageName: pkgName, repositoryUrl: repoUrl, sha: HEAD, version: candVer, distTag: 'latest',
+    paths: {}, verifiedCandidate: {npmTarballSha512: 'sha512-fixture'},
+  };
+
+  for (const row of rows) {
+    let statusReads = 0;
+    let prepareReads = 0;
+    let statusBundle = 0;
+    let prepareBundle = 0;
+    let publishes = 0;
+    let phase = 'status';
+    const fetchImpl = async (target) => {
+      const uri = new URL(target);
+      if (uri.href === `https://registry.npmjs.org/${pkgName}`) {
+        if (phase === 'status') statusReads += 1;
+        else if (phase === 'prepare') prepareReads += 1;
+        return {ok: true, status: 200, json: async () => structuredClone(row.doc)};
+      }
+      if (uri.host === 'auth.docker.io') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            token: makeJwt({
+              access: [{name: repo, type: 'repository', actions: ['pull', 'push']}],
+            }),
+          }),
+        };
+      }
+      throw new Error(`unexpected URL ${uri.href}`);
+    };
+
+    phase = 'status';
+    const s = await runCli(['status', '--json'], {
+      ...controls, env: {}, fetchImpl,
+      bundleAvailabilityChecker: () => {
+        statusBundle += 1;
+        return verifiedBundle();
+      },
+    });
+    t.equal(statusReads, 1, `${row.mode}: one npm read in status`);
+    t.equal(statusBundle, 1, `${row.mode}: status bundle check stays separate`);
+    t.equal(s.result.ok, row.expectOk, `${row.mode}: status ok`);
+    t.equal(s.result.commands.length, row.expectOk ? 2 : 0, `${row.mode}: status commands`);
+
+    phase = 'prepare';
+    const sentinel = new Error('stop at first bundle proof lookup');
+    try {
+      const p = await runCli(['prepare', '--live'], {
+        ...controls, env, fetchImpl,
+        candidate: {sha: HEAD, clean: true},
+        artifactStore: {},
+        proofAuthority: {
+          resolve() {
+            prepareBundle += 1;
+            throw sentinel;
+          },
+        },
+      });
+      t.equal(p.exitCode, 1, `${row.mode}: prepare blocked`);
+      t.equal(p.result.live.checks[0].ok, false, `${row.mode}: live_npm_registry failed`);
+      t.equal(p.result.live.checks[0].code, CHANNEL_OUTCOME.OCCUPIED_FOREIGN);
+    } catch (error) {
+      if (error !== sentinel) throw error;
+    }
+    t.equal(prepareReads, 1, `${row.mode}: one npm read in prepare`);
+    t.equal(prepareBundle, row.expectOk ? 1 : 0, `${row.mode}: prepare bundle lookups`);
+
+    phase = 'publish';
+    const npm = {
+      readMetadata: createLiveNpmAdapter({fetchImpl}).readMetadata,
+      publish: () => {
+        publishes += 1;
+      },
+      observePublishedCandidate: () => ({
+        ...baseDoc,
+        'versions': {
+          ...baseDoc.versions,
+          [candVer]: {
+            'name': pkgName, 'version': candVer, 'gitHead': HEAD,
+            'dist': {'integrity': 'sha512-fixture', 'attestations': {}},
+          },
+        },
+        'dist-tags': {latest: candVer},
+      }),
+    };
+    let postOutcome;
+    try {
+      postOutcome = (await reconcileNpmChannel({
+        candidate: postCand, npm, authorizedVersion: candVer,
+        actionAuthority: {authorizeAction: () => true, isAuthorized: () => true},
+      })).outcome;
+    } catch (error) {
+      postOutcome = error.code;
+    }
+    t.equal(postOutcome, row.expectPost, `${row.mode}: post-tag outcome`);
+    t.equal(publishes, row.expectOk ? 1 : 0, `${row.mode}: publish count`);
+  }
+
+  // Checked-out package.json binding drives expected repository in status & prepare.
+  const altRoot = createCp6FixtureRoot(t, pkgName, candVer, 'https://github.com/other/fork');
+  const canonicalFetch = async (target) => {
+    const uri = new URL(target);
+    if (uri.href === `https://registry.npmjs.org/${pkgName}`) {
+      return {ok: true, status: 200, json: async () => structuredClone(baseDoc)};
+    }
+    if (uri.host === 'auth.docker.io') {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          token: makeJwt({
+            access: [{name: repo, type: 'repository', actions: ['pull', 'push']}],
+          }),
+        }),
+      };
+    }
+    throw new Error(`unexpected URL ${uri.href}`);
+  };
+  const altStatus = await runCli(['status', '--json'], {
+    ...controls, root: altRoot, env: {}, fetchImpl: canonicalFetch,
+    bundleAvailabilityChecker: () => verifiedBundle(),
+  });
+  t.equal(altStatus.result.ok, false, 'checked-out repo mismatch blocks status');
+  t.equal(altStatus.result.commands.length, 0);
+  let altPrepareBundle = 0;
+  const altPrepare = await runCli(['prepare', '--live'], {
+    ...controls, root: altRoot, env, fetchImpl: canonicalFetch,
+    candidate: {sha: HEAD, clean: true},
+    artifactStore: {},
+    proofAuthority: {
+      resolve() {
+        altPrepareBundle += 1;
+        throw new Error('must not reach bundle lookup');
+      },
+    },
+  });
+  t.equal(altPrepare.exitCode, 1);
+  t.equal(altPrepareBundle, 0, 'checked-out repo mismatch stops prepare before bundle lookup');
+  t.equal(altPrepare.result.live.checks[0].code, CHANNEL_OUTCOME.OCCUPIED_FOREIGN);
+
+  // Prerelease candidate with canonical npm repository continues to pass status and prepare.
+  const preVer = '0.4.5-rc.1';
+  const preRoot = createCp6FixtureRoot(t, pkgName, preVer, repoUrl);
+  const preStatus = await runCli(['status', '--json'], {
+    ...controls, root: preRoot, sourceVersions: {cli: preVer, entrypoint: preVer},
+    env: {}, fetchImpl: canonicalFetch,
+    bundleAvailabilityChecker: () => verifiedBundle(),
+  });
+  t.equal(preStatus.result.ok, true, 'prerelease status remains ready');
+  t.equal(preStatus.result.commands.length, 2);
   t.end();
 });

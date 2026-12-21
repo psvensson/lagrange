@@ -10,6 +10,7 @@
 
 import path from 'node:path';
 
+import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {ACTION, authorizeAction, isAuthorized} from '../action-authority.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF, resolveProof} from '../proof-authority.js';
 import {BUNDLE_ERROR, verifyAndLoadCandidateBundle} from './candidate-bundle.js';
@@ -59,6 +60,7 @@ const MSG = Object.freeze({
   GITHUB_LATEST_METHOD_MISSING: 'github adapter missing getLatestTag()',
   RECEIPT_STORE_METHOD_MISSING:
     'receiptStore adapter must provide readRemoteReceipt(), readLocalReceipt(), and uploadRemoteReceipt()',
+  PROBE_PUBLISH: 'release publication',
 });
 
 const RECONCILE_STATE = CHANNEL_STATE;
@@ -154,7 +156,7 @@ function assertOrderingAllowed(candidate, snapshot) {
   const ordering = evaluateChannelOrdering({
     candidate: {
       version: candidate.version, prerelease: candidate.prerelease,
-      packageName: candidate.packageName,
+      packageName: candidate.packageName, repositoryUrl: candidate.repositoryUrl,
     },
     ...snapshot,
   });
@@ -730,6 +732,8 @@ async function reconcileReleasePublication(options = {}) {
   if (!authorizedVersion) {
     fail(RECONCILE_OUTCOME.AUTHORIZATION_REFUSED, MSG.AUTHORIZE_VERSION_REQUIRED);
   }
+  refuseUnderProbe(MSG.PROBE_PUBLISH, env);
+  refuseUnderProbe(MSG.PROBE_PUBLISH);
   const root = options.root || process.cwd();
   const resolved = resolvePublicationAdapters(options.adapters);
   const checkedOutPackage = readCheckedOutPackageBinding(
