@@ -29,7 +29,7 @@ import {
   NIGHTLY_CITATION_STATUS, NIGHTLY_COVERAGE_STATUS_SCHEMA, NIGHTLY_DELIVERY_DISPOSITION,
   NIGHTLY_DELIVERY_RETRY_SCHEMA, NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION,
   NIGHTLY_FRESHNESS_STATE, NIGHTLY_INVESTIGATION_REASON, NIGHTLY_OUTSTANDING_CHANGES_REASON,
-  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_SUMMARY_SCHEMA,
+  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_SUMMARY_SCHEMA,
   NIGHTLY_WARNING_REASON, NIGHTLY_WITNESS_STATE,
 } from '../../scripts/solve/nightly-coverage-constants.js';
 import {
@@ -56,6 +56,24 @@ const EXPECTED_PROBES = Object.freeze([
   'test/integration/user-table-metadata-fanout.integration.test.js',
 ]);
 const BASE_URL = 'https://github.com/psvensson/lagrange/releases/download/solve-evidence/';
+
+function validV1Receipt(proofId, sha, completedAt, retryCount = 0) {
+  const qualification = Array.from({length: retryCount}, (_, i) => ({
+    file: `test/unit/retry-${i}.test.js`,
+    attempts: [
+      {attempt: 1, ok: false, assertions: 1, reasons: ['flaky']},
+      {attempt: 2, ok: true, assertions: 1, reasons: []},
+    ],
+  }));
+  const execution = {
+    reportDigest: 'a'.repeat(64), producer: {kind: 'local-corpus', id: 'fixture-1'},
+    summary: {planned: 1, executed: 1, assertions: 10, runs: 1, commands: [{label: 'local-corpus', exitStatus: 0}], reusedProofs: [], passedOnRetry: retryCount},
+    ...(retryCount > 0 ? {qualification} : {}),
+  };
+  const identity = proofId === PROOF.RELEASE_FULL ?
+    {algorithm: 'release-proof-identity-v2-sha256-content-v1', digest: 'b'.repeat(64)} : null;
+  return buildReceipt({proofId, sha, completedAt, identity, execution});
+}
 
 function makeFleet() {
   return [1, 2, 3, 4, 5].map((index) => ({
@@ -540,11 +558,7 @@ test('case 6: stale proof flags clean/qualified ages, 24h early warning on behav
     execGit(['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t',
       '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base']);
     const gitSha = execGit(['-C', repo, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
-    const receipt = buildReceipt({
-      proofId: PROOF.CORPUS_FULL,
-      sha: gitSha,
-      completedAt: '2026-12-17T01:00:00.000Z',
-    });
+    const receipt = validV1Receipt(PROOF.CORPUS_FULL, gitSha, '2026-12-17T01:00:00.000Z');
     const tagOid = execGit(['-C', repo, 'hash-object', '-t', 'tag', '-w', '--stdin'], {
       input: buildTagBody({proofId: PROOF.CORPUS_FULL, sha: gitSha, receipt}),
       encoding: 'utf8',
@@ -558,13 +572,8 @@ test('case 6: stale proof flags clean/qualified ages, 24h early warning on behav
 
     // Clean proof 30h ago + qualified proof 10h ago + behavioral change 25h ago + 2 missed nights.
     const proofReceipts = [
-      buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: SHA_A, completedAt: '2026-12-17T01:00:00.000Z',
-      }),
-      buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: SHA_B, completedAt: '2026-12-17T21:00:00.000Z',
-        execution: {qualification: [{file: 'test/unit/retry.test.js'}]},
-      }),
+      validV1Receipt(PROOF.CORPUS_FULL, SHA_A, '2026-12-17T01:00:00.000Z'),
+      validV1Receipt(PROOF.CORPUS_FULL, SHA_B, '2026-12-17T21:00:00.000Z', 1),
     ];
     const behavioralCommits = [{
       sha: SHA_C,
@@ -1014,14 +1023,8 @@ test('finding 1: canonical buildReceipt Git proof tags honor subjectSha, exclude
     assert.equal(artifactOnly.lastCleanProofAgeHours, null);
     assert.equal(artifactOnly.lastQualifiedProofAgeHours, null);
 
-    // Control 2: v1 receipt with outcome='passed' but passedOnRetry>0 MUST classify as qualified, NOT clean.
-    const retriedV1 = {
-      ...buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: sha2, completedAt: '2026-12-18T00:00:00.000Z',
-      }),
-      outcome: NIGHTLY_PROOF_OUTCOME_CLEAN,
-      execution: {summary: {passedOnRetry: 2}},
-    };
+    // Control 2: retried v1 corpus receipt MUST classify as qualified, NOT clean.
+    const retriedV1 = validV1Receipt(PROOF.CORPUS_FULL, sha2, '2026-12-18T00:00:00.000Z', 2);
     writeCanonicalProofTag(repo, {proofId: PROOF.CORPUS_FULL, sha: sha2, receipt: retriedV1});
     const retriedFreshness = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
     assert.equal(retriedFreshness.lastCleanProofAgeHours, null);
@@ -1030,11 +1033,8 @@ test('finding 1: canonical buildReceipt Git proof tags honor subjectSha, exclude
 
     // Control 3: canonical clean release-full-v1 receipt on sha1 (30h ago) sets clean age=30h while qualified stays 6h.
     writeCanonicalProofTag(repo, {
-      proofId: PROOF.RELEASE_FULL,
-      sha: sha1,
-      receipt: buildReceipt({
-        proofId: PROOF.RELEASE_FULL, sha: sha1, completedAt: '2026-12-17T00:00:00.000Z',
-      }),
+      proofId: PROOF.RELEASE_FULL, sha: sha1,
+      receipt: validV1Receipt(PROOF.RELEASE_FULL, sha1, '2026-12-17T00:00:00.000Z'),
     });
     const combined = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
     assert.equal(combined.lastCleanProofAgeHours, 30);
@@ -1069,9 +1069,7 @@ test('finding 2: git outstanding changes inspect per-commit paths across full ra
       observationsDirectory: fx.observations, custodyDirectory: fx.custody,
       admissionUid: fx.uid, observerUid: fx.uid, evidenceUid: fx.uid,
       repoRoot: repo, headSha: headShort,
-      proofReceipts: [buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: repoBase, completedAt: '2026-12-16T00:00:00.000Z',
-      })],
+      proofReceipts: [validV1Receipt(PROOF.CORPUS_FULL, repoBase, '2026-12-16T00:00:00.000Z')],
     });
     assert.equal(shortStatus.earlyWarning, false);
 
@@ -1099,9 +1097,7 @@ test('finding 2: git outstanding changes inspect per-commit paths across full ra
       observationsDirectory: fx.observations, custodyDirectory: fx.custody,
       admissionUid: fx.uid, observerUid: fx.uid, evidenceUid: fx.uid,
       repoRoot: longRepo, headSha: longHead,
-      proofReceipts: [buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: longBase, completedAt: '2026-12-16T00:00:00.000Z',
-      })],
+      proofReceipts: [validV1Receipt(PROOF.CORPUS_FULL, longBase, '2026-12-16T00:00:00.000Z')],
     });
     assert.equal(longStatus.earlyWarning, true);
     assert.equal(longStatus.earlyWarningReason, NIGHTLY_WARNING_REASON.BEHAVIORAL_UNVERIFIED_24H);
@@ -1283,6 +1279,8 @@ test('finding 6 & 9: date traversal refused before fs access, untrusted approval
 const V045_SUBJECT_SHA = '9e176795ea91807c12f60d754b3c494dcbb94485';
 
 function seedRealV045TagIntoRepo(repo, entry, refName) {
+  const commonObj = path.join(path.resolve(REPO_ROOT, execGit(['-C', REPO_ROOT, 'rev-parse', '--git-common-dir'], {encoding: 'utf8'}).trim()), 'objects');
+  fs.writeFileSync(path.join(repo, '.git', 'objects', 'info', 'alternates'), `${commonObj}\n`);
   const raw = Buffer.from(entry.base64, 'base64');
   const local = spawnGit(['-C', REPO_ROOT, 'cat-file', 'tag', entry.objectSha], {});
   if (local.status === 0 && Buffer.isBuffer(local.stdout)) {
@@ -1322,9 +1320,7 @@ test('item 4.1: real v0.4.5 corpus+release tag citations prevent advancing clean
     // With an earlier truly clean proof, v0.4.5 still NEVER advances lastCleanProof.
     writeCanonicalProofTag(repo, {
       proofId: PROOF.CORPUS_FULL, sha: cleanSha,
-      receipt: buildReceipt({
-        proofId: PROOF.CORPUS_FULL, sha: cleanSha, completedAt: '2026-12-14T06:00:00.000Z',
-      }),
+      receipt: validV1Receipt(PROOF.CORPUS_FULL, cleanSha, '2026-12-14T06:00:00.000Z'),
     });
     const withEarlierClean = summarizeProofFreshness({now, repoRoot: repo, readGitProofs: true});
     assert.equal(withEarlierClean.lastCleanProofSha, cleanSha);
@@ -1367,9 +1363,9 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     const cliArgs = ['--repo', repo, '--lookback', '2',
       '--admissions', fx.admissions, '--observations', fx.observations, '--custody', fx.custody];
     const uidOverrides = {now, admissionUid: fx.uid, observerUid: fx.uid, evidenceUid: fx.uid};
-    const corpusTag = (completedAt, extra = {}) => writeCanonicalProofTag(repo, {
+    const corpusTag = (completedAt, retryCount = 0) => writeCanonicalProofTag(repo, {
       proofId: PROOF.CORPUS_FULL, sha: baseSha,
-      receipt: {...buildReceipt({proofId: PROOF.CORPUS_FULL, sha: baseSha, completedAt}), ...extra},
+      receipt: validV1Receipt(PROOF.CORPUS_FULL, baseSha, completedAt, retryCount),
     });
 
     // No proof tags yet: state=unknown, hasBehavioralChanges=null (NOT false!), earlyWarning NOT suppressed.
@@ -1385,9 +1381,7 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     assert.match(noProofs.output, /outstandingChanges=unknown\(missing-base-proof-sha\)/u);
 
     // Qualified-only proof at HEAD (zero clean proofs): MUST NOT silence earlyWarning!
-    corpusTag('2026-12-18T05:00:00.000Z', {
-      outcome: NIGHTLY_PROOF_OUTCOME_CLEAN, execution: {summary: {passedOnRetry: 1}},
-    });
+    corpusTag('2026-12-18T05:00:00.000Z', 1);
     const qualOnly = runNightlyCoverageStatusCli(cliArgs, uidOverrides);
     assert.equal(qualOnly.report.proofFreshness.lastCleanProofSha, null);
     assert.equal(qualOnly.report.proofFreshness.lastQualifiedProofSha, baseSha);

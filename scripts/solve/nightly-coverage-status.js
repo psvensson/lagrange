@@ -398,14 +398,6 @@ export function formatNightlyCoverageStatus(report) {
   return formatNightlyActionSummary(report) + lines.join(NEWLINE) + NEWLINE;
 }
 
-function resolveCliDefaultPaths(overrides, parsedDefaultPaths) {
-  if (overrides.usingDefaultPaths !== undefined) return overrides.usingDefaultPaths;
-  if (overrides.admissionDirectory !== undefined) {
-    return overrides.admissionDirectory === NIGHTLY_ADMISSIONS_DIRECTORY;
-  }
-  return parsedDefaultPaths;
-}
-
 function resolveCliHeadSha(overrides, options, repoRoot) {
   if (overrides.headSha !== undefined) return overrides.headSha;
   return options.headSha ?? resolveGitHeadSha({repoRoot, git: overrides.git});
@@ -431,12 +423,11 @@ export function runNightlyCoverageStatusCli(argv = process.argv.slice(2), overri
       exitCode: EXIT_SUCCESS,
     };
   }
-  const {json, options, usingDefaultPaths} = parsed;
+  const {json, options} = parsed;
   const repoRoot = overrides.repoRoot ?? options.repoRoot ?? REPO_ROOT;
   const report = readNightlyCoverageStatus({
     ...options,
     ...overrides,
-    usingDefaultPaths: resolveCliDefaultPaths(overrides, usingDefaultPaths),
     repoRoot,
     readGitProofs: overrides.readGitProofs ?? true,
     headSha: resolveCliHeadSha(overrides, options, repoRoot),

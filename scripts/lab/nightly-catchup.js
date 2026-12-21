@@ -37,7 +37,7 @@ import {
   NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_WINDOW_CLOSE_HOUR,
 } from '../solve/nightly-coverage-constants.js';
 import {
-  formatNightlyCatchUpHelp, parseNightlyCatchUpArgs,
+  formatNightlyCatchUpHelp, parseNightlyCatchUpArgs, resolveNightlyRoleUids,
 } from '../solve/nightly-controller-access.js';
 
 const APPROVAL_PATH = '/etc/lagrange-nightly/reviewed-main-sha';
@@ -60,6 +60,7 @@ const UTF8 = 'utf8';
 const NEWLINE = '\n';
 const LOCK_MAX_BYTES = 512;
 const INVALID_DATE_ERROR = 'invalid-nightly-catchup-date';
+const ACCOUNT_UNAVAILABLE_ERROR = 'nightly-catchup-account-unavailable';
 const CANONICAL_MAIN_UNAVAILABLE_MESSAGE = 'nightly-admission-canonical-main-unavailable';
 const JSON_INDENT = 2;
 const EXIT_SUCCESS = 0;
@@ -304,20 +305,11 @@ function decideSourceAndStaffing(context) {
 }
 
 const CATCHUP_PLAN_DEFAULTS = Object.freeze({
-  now: () => new Date(),
-  targetDate: null,
-  existingAdmission: null,
-  existingObservation: null,
-  approvedSha: null,
-  canonicalMainSha: null,
-  workers: Object.freeze([]),
-  requiredRoles: NIGHTLY_EXECUTION_PHASES,
-  physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
-  workerStates: null,
-  probeWorkerStates: null,
-  requireFullStaff: false,
-  requireCompleteTelemetry: false,
-  proofFreshness: null,
+  now: () => new Date(), targetDate: null, existingAdmission: null, existingObservation: null,
+  approvedSha: null, canonicalMainSha: null, workers: Object.freeze([]),
+  requiredRoles: NIGHTLY_EXECUTION_PHASES, physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
+  workerStates: null, probeWorkerStates: null, requireFullStaff: false,
+  requireCompleteTelemetry: false, proofFreshness: null,
 });
 
 function isWindowClosedAt(date, today, nowDate, deadlineMs) {
@@ -411,9 +403,9 @@ function readOptionalAdmission(directory, date, ownerUid) {
   }
 }
 
-function readOptionalObservation(observationsDirectory, date, sha, observerUid) {
+function readOptionalObservation(observationsDirectory, date, sha, observerUid, reader) {
   try {
-    return readResult(PRESENT_KIND, readNightlyObservation({
+    return readResult(PRESENT_KIND, reader({
       directory: observationsDirectory, date, sha, ownerUid: observerUid,
     }));
   } catch (error) {
@@ -551,12 +543,26 @@ const CATCHUP_RUNNER_DEFAULTS = Object.freeze({
   requiredRoles: NIGHTLY_EXECUTION_PHASES, physicalHostsRequired: NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
   workerStates: null, probeWorkerStates: null, requireFullStaff: false,
   requireCompleteTelemetry: false, proofFreshness: null, observe: null,
+  readObservation: readNightlyObservation,
 });
 
 function catchUpRunnerOptions(options) {
-  const uid = process.getuid();
-  const merged = {...CATCHUP_RUNNER_DEFAULTS, ownerUid: uid, observerUid: uid, ...options};
-  return {...merged, lockDirectory: merged.lockDirectory ?? merged.directory};
+  const merged = {...CATCHUP_RUNNER_DEFAULTS, ...options};
+  const roles = resolveNightlyRoleUids({
+    admissionDirectory: merged.directory, observationsDirectory: merged.observationsDirectory,
+    custodyDirectory: null, admissionUid: options.ownerUid, observerUid: options.observerUid,
+    lookupUid: options.lookupUid,
+  });
+  if (!roles.ok) {
+    throw Object.assign(new Error(roles.detail), {
+      code: ACCOUNT_UNAVAILABLE_ERROR, accounts: roles.missingAccounts,
+    });
+  }
+  return {
+    ...merged, ownerUid: roles.resolvedUids.admissionUid,
+    observerUid: roles.resolvedUids.observerUid,
+    lockDirectory: merged.lockDirectory ?? merged.directory,
+  };
 }
 
 function contendedLockResult(opts, date) {
@@ -569,7 +575,7 @@ function contendedLockResult(opts, date) {
     });
   }
   const obs = readOptionalObservation(
-    opts.observationsDirectory, date, existing.value.sha, opts.observerUid,
+    opts.observationsDirectory, date, existing.value.sha, opts.observerUid, opts.readObservation,
   );
   return buildCatchUpResult({
     decision: NIGHTLY_CATCHUP_DECISION.VALID_REUSE,
@@ -665,7 +671,7 @@ async function executeLockedCatchUp(opts, clock, current, today, date) {
   const existing = readOptionalAdmission(opts.directory, date, opts.ownerUid);
   const existingObservation = existing.kind === PRESENT_KIND ?
     readOptionalObservation(
-      opts.observationsDirectory, date, existing.value.sha, opts.observerUid,
+      opts.observationsDirectory, date, existing.value.sha, opts.observerUid, opts.readObservation,
     ).value : null;
   const needsSourceCheck = existing.kind === ABSENT_KIND &&
     !isWindowClosedAt(date, today, current, nightlyDeadline(date));
@@ -713,12 +719,12 @@ async function executeLockedCatchUp(opts, clock, current, today, date) {
  * @return {Promise<Object>}
  */
 export async function runNightlyCatchUp(options = {}) {
-  const opts = catchUpRunnerOptions(options);
-  const clock = () => toInstantDate(opts.now);
+  const clock = () => toInstantDate(options.now ?? CATCHUP_RUNNER_DEFAULTS.now);
   const current = clock();
   const today = stockholmDate(current);
-  const date = opts.targetDate ?? today;
+  const date = options.targetDate ?? today;
   assertValidCatchUpDate(date);
+  const opts = catchUpRunnerOptions(options);
 
   assertNightlyDirectory(opts.directory, opts.ownerUid);
   assertNightlyDirectory(opts.lockDirectory, opts.ownerUid);

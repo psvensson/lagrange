@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2765,
+    "unit": 2766,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3153,
-  "digest": "fnv1a32-b84fe563",
+  "censusSize": 3154,
+  "digest": "fnv1a32-d097a1db",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2767,6 +2767,7 @@
     "test/scripts/nightly-coverage-status-work.test.js": "unit",
     "test/scripts/nightly-lab-admission.test.js": "unit",
     "test/scripts/nightly-lab-execution.test.js": "unit",
+    "test/scripts/nightly-offline-proof-and-role-uids.test.js": "unit",
     "test/scripts/nightly-static-models.test.js": "unit",
     "test/scripts/no-external-llm-guards.test.js": "unit",
     "test/scripts/no-legacy-consensus-reference-audit.test.js": "unit",

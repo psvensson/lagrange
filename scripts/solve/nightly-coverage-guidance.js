@@ -84,7 +84,6 @@ const OWNER_REF = Object.freeze({
   INSTALL_DOC: 'docs/development/nightly-controller-install.md',
   RECOVERY_ANCHOR: 'docs/development/home-lab.md#commission-inspect-and-recover-a-dated-run',
   DELIVERY_SCRIPT: 'scripts/solve/nightly-admission-status.js',
-  CATCHUP_CMD: 'node scripts/lab/nightly-catchup.js --json',
   STATUS_CMD: 'node scripts/solve/nightly-coverage-status.js --json',
   PROOF_FETCH_CMD: 'git fetch origin \'refs/lagrange-proofs/*:refs/lagrange-proofs/*\'',
   METADATA_CMDS: '`npm run test:metadata:refresh` and `npm run audit:shards`',
@@ -118,6 +117,8 @@ const GUIDANCE_TEXT = Object.freeze({
     'do not assume green - re-read on the commissioned controller via ',
   IN_PROGRESS_TAIL: 'settle (do not admit a duplicate; if interrupted after close see ',
   GREEN_NO_ACTION: 'no immediate recovery action required.',
+  CATCHUP_PARKED_TAIL: 'direct catch-up CLI execution remains parked).',
+  CATCHUP_NEVER_BACKFILL: '(never backfill prior nights) on the commissioned controller after verifying ',
   FALLBACK_TAIL: 'outstanding warnings or deferred witnesses.',
   UNCOMMISSIONED_PREFIX:
     '[uncommissioned-host] This workstation is not a commissioned nightly controller ' +
@@ -314,6 +315,8 @@ function readFreshnessSignals(report, nights) {
     report.deferredWitnesses.registryProblems : [];
   const incompleteCitations = Array.isArray(report?.proofFreshness?.incompleteCitations) ?
     report.proofFreshness.incompleteCitations : [];
+  const invalidProofs = Array.isArray(report?.proofFreshness?.invalidProofs) ?
+    report.proofFreshness.invalidProofs : [];
   const witnessCount = report?.deferredWitnesses?.outstandingCount;
   const outstandingWitnessCount = Number.isSafeInteger(witnessCount) ? witnessCount : 0;
   const citationStatus = report?.proofFreshness?.citationStatus;
@@ -321,6 +324,7 @@ function readFreshnessSignals(report, nights) {
     registryProblems,
     hasRegistryBlockers: registryProblems.length > 0,
     incompleteCitations,
+    invalidProofs,
     outstandingWitnessCount,
     deferredWitnessesUnknown: nights.length > 0 && !hasDeferredWitnesses,
     outstandingChangesUnknown: report?.outstandingChanges?.state !== NIGHTLY_FRESHNESS_STATE.KNOWN,
@@ -354,6 +358,7 @@ function needsAttention(report, nights, collected, freshness) {
     report?.investigationRequired === true,
     freshness.deferredWitnessesUnknown,
     freshness.citationIncomplete,
+    freshness.invalidProofs.length > 0,
     freshness.citationUnknown,
     freshness.outstandingChangesUnknown,
     freshness.cleanProofUnknown,
@@ -438,7 +443,10 @@ function collectSignals(ctx) {
     ctx.outstandingWitnessCount > 0 ?
       `deferredWitnesses=${ctx.outstandingWitnessCount} outstanding` : null,
     ctx.deferredWitnessesUnknown ? LABEL.DEFERRED_WITNESSES_UNKNOWN : null,
-    ctx.citationIncomplete ? `incompleteCitations=${ctx.incompleteCitations.length}` : null,
+    ctx.incompleteCitations.length > 0 ||
+      (ctx.citationIncomplete && ctx.invalidProofs.length === 0) ?
+      `incompleteCitations=${ctx.incompleteCitations.length}` : null,
+    ctx.invalidProofs.length > 0 ? `invalidProofs=${ctx.invalidProofs.length}` : null,
     ctx.citationUnknown && !ctx.cleanProofUnknown ? LABEL.CITATION_UNKNOWN : null,
     ctx.outstandingChangesUnknown ?
       `outstandingChanges=unknown(${report?.outstandingChanges?.reason ?? LABEL.UNKNOWN})` : null,
@@ -582,8 +590,9 @@ function appendStaffAndAdmissionActions(ctx, actions) {
     actions.push(
       `[missed-admission] ${missedDates.length} night(s) missed admission ` +
       `(${missedList}); bounded catch-up is eligible for ${ctx.report.stockholmToday} only ` +
-      `(never backfill prior nights) via \`${OWNER_REF.CATCHUP_CMD}\` on the commissioned ` +
-      `controller after verifying ${OWNER_REF.APPROVAL_FILE}.`,
+      `${GUIDANCE_TEXT.CATCHUP_NEVER_BACKFILL}${OWNER_REF.APPROVAL_FILE} and commissioning ` +
+      `review (${OWNER_REF.INSTALL_DOC} / ${OWNER_REF.RECOVERY_ANCHOR}; ` +
+      GUIDANCE_TEXT.CATCHUP_PARKED_TAIL,
     );
     return;
   }
@@ -600,7 +609,7 @@ function hasUnknownCoverageState(ctx) {
     ctx.unrecognizedExecution.length > 0 || ctx.unrecognizedDelivery.length > 0 ||
     ctx.nights.length === 0 || ctx.deferredWitnessesUnknown ||
     ctx.outstandingChangesUnknown || ctx.cleanProofUnknown ||
-    ctx.citationIncomplete || ctx.citationUnknown;
+    ctx.citationIncomplete || ctx.invalidProofs.length > 0 || ctx.citationUnknown;
 }
 
 function appendNonCommissionedControllerActions(ctx, actions) {

@@ -4,6 +4,7 @@
  */
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
 
 import {NIGHTLY_ADMISSIONS_DIRECTORY} from '../nightly-lab-admission.js';
@@ -62,11 +63,33 @@ const VALUE_KIND = Object.freeze({
   POSITIVE_INT: 'positive-int',
   NON_NEGATIVE_INT: 'non-negative-int',
 });
-const ADMISSION_DIR_OPTION_KEY = 'admissionDirectory';
-const SERVICE_ACCOUNT_SPECS = Object.freeze([
-  Object.freeze({key: 'admissionUid', account: NIGHTLY_ACCOUNTS.admission}),
-  Object.freeze({key: 'observerUid', account: NIGHTLY_ACCOUNTS.observer}),
-  Object.freeze({key: 'evidenceUid', account: NIGHTLY_ACCOUNTS.evidence}),
+const CANONICAL_DEFAULT_DIRS = Object.freeze({
+  admission: path.resolve(NIGHTLY_ADMISSIONS_DIRECTORY),
+  observations: path.resolve(NIGHTLY_OBSERVATIONS_DIRECTORY),
+  custody: path.resolve(NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY),
+});
+const ROLE_UID_SPECS = Object.freeze([
+  Object.freeze({
+    uidKey: 'admissionUid',
+    pathKey: 'admissionDirectory',
+    defaultKey: 'admission',
+    canonicalDir: CANONICAL_DEFAULT_DIRS.admission,
+    account: NIGHTLY_ACCOUNTS.admission,
+  }),
+  Object.freeze({
+    uidKey: 'observerUid',
+    pathKey: 'observationsDirectory',
+    defaultKey: 'observations',
+    canonicalDir: CANONICAL_DEFAULT_DIRS.observations,
+    account: NIGHTLY_ACCOUNTS.observer,
+  }),
+  Object.freeze({
+    uidKey: 'evidenceUid',
+    pathKey: 'custodyDirectory',
+    defaultKey: 'custody',
+    canonicalDir: CANONICAL_DEFAULT_DIRS.custody,
+    account: NIGHTLY_ACCOUNTS.evidence,
+  }),
 ]);
 
 const STATUS_CLI_SPEC = Object.freeze({
@@ -80,7 +103,7 @@ const STATUS_CLI_SPEC = Object.freeze({
   valueFlags: Object.freeze({
     '--since': Object.freeze({key: 'sinceDate', kind: VALUE_KIND.STRING}),
     '--lookback': Object.freeze({key: 'lookbackNights', kind: VALUE_KIND.POSITIVE_INT}),
-    '--admissions': Object.freeze({key: ADMISSION_DIR_OPTION_KEY, kind: VALUE_KIND.STRING}),
+    '--admissions': Object.freeze({key: 'admissionDirectory', kind: VALUE_KIND.STRING}),
     '--observations': Object.freeze({key: 'observationsDirectory', kind: VALUE_KIND.STRING}),
     '--custody': Object.freeze({key: 'custodyDirectory', kind: VALUE_KIND.STRING}),
     '--repo': Object.freeze({key: 'repoRoot', kind: VALUE_KIND.STRING}),
@@ -191,61 +214,119 @@ function probeAdmissionDirectory(admissionDirectory, statFn, accessFn) {
   return {ok: true};
 }
 
-function resolveControllerUids({
-  admissionUid, observerUid, evidenceUid, usingDefaultPaths, lookupUid,
-}) {
-  const explicit = {admissionUid, observerUid, evidenceUid};
-  if (!usingDefaultPaths) {
-    const uid = process.getuid();
-    return {ok: true, resolvedUids: {
-      admissionUid: isValidUid(admissionUid) ? admissionUid : uid,
-      observerUid: isValidUid(observerUid) ? observerUid : uid,
-      evidenceUid: isValidUid(evidenceUid) ? evidenceUid : uid,
-    }};
+function isCanonicalDefaultPath(candidatePath, canonicalDir) {
+  return typeof candidatePath === 'string' && candidatePath.length > 0 &&
+    path.resolve(candidatePath) === canonicalDir;
+}
+
+function resolveEffectiveDirectories(options) {
+  return {
+    admissionDirectory: options.admissionDirectory === undefined ?
+      NIGHTLY_ADMISSIONS_DIRECTORY : options.admissionDirectory,
+    observationsDirectory: options.observationsDirectory === undefined ?
+      (options.observationDirectory ?? NIGHTLY_OBSERVATIONS_DIRECTORY) :
+      options.observationsDirectory,
+    custodyDirectory: options.custodyDirectory === undefined ?
+      NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY : options.custodyDirectory,
+  };
+}
+
+function resolveSingleRoleUid(spec, dirPath, provided, lookup, callerUid) {
+  if (dirPath === null) {
+    return {uid: isValidUid(provided) ? provided : NO_UID, usesDefault: false, missing: false};
   }
-  const resolved = {};
-  const missing = [];
-  for (const spec of SERVICE_ACCOUNT_SPECS) {
-    const provided = explicit[spec.key];
-    const resolvedUid = isValidUid(provided) ? provided : lookupUid(spec.account);
-    if (isValidUid(resolvedUid)) resolved[spec.key] = resolvedUid;
-    else missing.push(spec.account);
+  const usesDefault = isCanonicalDefaultPath(dirPath, spec.canonicalDir);
+  if (isValidUid(provided)) return {uid: provided, usesDefault, missing: false};
+  if (!usesDefault) return {uid: callerUid, usesDefault, missing: false};
+  const lookedUp = lookup(spec.account);
+  return isValidUid(lookedUp) ?
+    {uid: lookedUp, usesDefault, missing: false} :
+    {uid: NO_UID, usesDefault, missing: true};
+}
+
+/**
+ * Resolve expected owner UIDs for each nightly controller directory
+ * independently from its normalized effective path. Canonical default
+ * controller paths resolve their dedicated service-account UID (never
+ * falling back to the caller UID); custom fixture paths default to the
+ * caller UID unless an explicit UID override is provided.
+ * @param {Object} [options]
+ * @return {{ok: boolean, resolvedUids: Object, missingAccounts: string[],
+ *   defaultPaths: Object, detail: string|null}}
+ */
+export function resolveNightlyRoleUids(options = {}) {
+  const effectivePaths = resolveEffectiveDirectories(options);
+  const lookup = options.lookupUid ?? defaultLookupServiceAccountUid;
+  const callerUid = process.getuid();
+  const resolvedUids = {...NO_UIDS};
+  const defaultPaths = {admission: false, observations: false, custody: false};
+  const missingAccounts = [];
+  for (const spec of ROLE_UID_SPECS) {
+    const resolved = resolveSingleRoleUid(
+      spec, effectivePaths[spec.pathKey], options[spec.uidKey], lookup, callerUid,
+    );
+    resolvedUids[spec.uidKey] = resolved.uid;
+    defaultPaths[spec.defaultKey] = resolved.usesDefault;
+    if (resolved.missing) missingAccounts.push(spec.account);
   }
-  if (missing.length > 0) {
-    return {ok: false, detail: `${ACCESS_TEXT.ACCOUNT_MISSING}${missing.join(COMMA_SPACE)}`};
-  }
-  return {ok: true, resolvedUids: resolved};
+  const ok = missingAccounts.length === 0;
+  return {
+    ok,
+    resolvedUids,
+    missingAccounts,
+    defaultPaths,
+    detail: ok ? NO_ERROR : `${ACCESS_TEXT.ACCOUNT_MISSING}${missingAccounts.join(COMMA_SPACE)}`,
+  };
+}
+
+function defaultPathFlags({admissionDirectory, observationsDirectory, custodyDirectory}) {
+  return {
+    admission: isCanonicalDefaultPath(admissionDirectory, CANONICAL_DEFAULT_DIRS.admission),
+    observations: isCanonicalDefaultPath(
+      observationsDirectory, CANONICAL_DEFAULT_DIRS.observations,
+    ),
+    custody: isCanonicalDefaultPath(custodyDirectory, CANONICAL_DEFAULT_DIRS.custody),
+  };
 }
 
 function buildAccessRecord(base, state, reason, detail, resolvedUids) {
   return {state, reason, detail, ...base, resolvedUids};
 }
 
+function resolveInspectDirectories(options) {
+  return {
+    admissionDirectory: options.admissionDirectory ?? NIGHTLY_ADMISSIONS_DIRECTORY,
+    observationsDirectory: options.observationsDirectory ??
+      options.observationDirectory ?? NIGHTLY_OBSERVATIONS_DIRECTORY,
+    custodyDirectory: options.custodyDirectory ?? NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
+  };
+}
+
 export function inspectNightlyControllerAccess(options = {}) {
-  const admissionDirectory = options.admissionDirectory ?? NIGHTLY_ADMISSIONS_DIRECTORY;
-  const observationsDirectory = options.observationsDirectory ??
-    options.observationDirectory ?? NIGHTLY_OBSERVATIONS_DIRECTORY;
-  const custodyDirectory = options.custodyDirectory ?? NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY;
-  const usingDefaultPaths = typeof options.usingDefaultPaths === 'boolean' ?
-    options.usingDefaultPaths : admissionDirectory === NIGHTLY_ADMISSIONS_DIRECTORY;
-  const base = {admissionDirectory, observationsDirectory, custodyDirectory, usingDefaultPaths};
+  const dirs = resolveInspectDirectories(options);
+  const checkCustody = options.checkCustody !== false;
+  const defaultPaths = defaultPathFlags(dirs);
+  const usingDefaultPaths = defaultPaths.admission && defaultPaths.observations &&
+    (!checkCustody || defaultPaths.custody);
+  const base = {...dirs, usingDefaultPaths, defaultPaths};
   const probe = probeAdmissionDirectory(
-    admissionDirectory, options.statFn ?? fs.lstatSync, options.accessFn ?? fs.accessSync,
+    dirs.admissionDirectory, options.statFn ?? fs.lstatSync, options.accessFn ?? fs.accessSync,
   );
   if (!probe.ok) {
     return buildAccessRecord(base, probe.state, probe.reason, probe.detail, {...NO_UIDS});
   }
-  const uidResolution = resolveControllerUids({
+  const uidResolution = resolveNightlyRoleUids({
+    ...dirs, custodyDirectory: checkCustody ? dirs.custodyDirectory : null,
     admissionUid: options.admissionUid, observerUid: options.observerUid,
-    evidenceUid: options.evidenceUid, usingDefaultPaths,
+    evidenceUid: options.evidenceUid,
     lookupUid: options.lookupUid ?? defaultLookupServiceAccountUid,
   });
-  if (!uidResolution.ok) {
-    return buildAccessRecord(base, NIGHTLY_CONTROLLER_STATE.UNREADABLE,
+  return uidResolution.ok ?
+    buildAccessRecord(base, NIGHTLY_CONTROLLER_STATE.COMMISSIONED,
+      NIGHTLY_CONTROLLER_REASON.DIRECTORY_PRESENT, ACCESS_TEXT.PRESENT,
+      uidResolution.resolvedUids) :
+    buildAccessRecord(base, NIGHTLY_CONTROLLER_STATE.UNREADABLE,
       NIGHTLY_CONTROLLER_REASON.ACCOUNT_UNAVAILABLE, uidResolution.detail, {...NO_UIDS});
-  }
-  return buildAccessRecord(base, NIGHTLY_CONTROLLER_STATE.COMMISSIONED,
-    NIGHTLY_CONTROLLER_REASON.DIRECTORY_PRESENT, ACCESS_TEXT.PRESENT, uidResolution.resolvedUids);
 }
 
 export function applyControllerAccessOptions(options, merged, skipWhenAdmissionProvided = false) {
@@ -254,13 +335,20 @@ export function applyControllerAccessOptions(options, merged, skipWhenAdmissionP
       admissionDirectory: merged.admissionDirectory,
       observationsDirectory: merged.observationsDirectory,
       custodyDirectory: merged.custodyDirectory,
+      checkCustody: merged.checkCustody,
       admissionUid: options.admissionUid, observerUid: options.observerUid,
-      evidenceUid: options.evidenceUid, usingDefaultPaths: options.usingDefaultPaths,
+      evidenceUid: options.evidenceUid,
       statFn: options.statFn, accessFn: options.accessFn, lookupUid: options.lookupUid,
     }));
-  const uid = process.getuid();
   const uids = controllerAccess?.state === NIGHTLY_CONTROLLER_STATE.COMMISSIONED ?
-    controllerAccess.resolvedUids : {admissionUid: uid, observerUid: uid, evidenceUid: uid};
+    controllerAccess.resolvedUids :
+    resolveNightlyRoleUids({
+      admissionDirectory: merged.admissionDirectory,
+      observationsDirectory: merged.observationsDirectory,
+      custodyDirectory: merged.checkCustody === false ? null : merged.custodyDirectory,
+      admissionUid: options.admissionUid, observerUid: options.observerUid,
+      evidenceUid: options.evidenceUid, lookupUid: options.lookupUid,
+    }).resolvedUids;
   return {
     ...merged,
     admissionUid: options.admissionUid ?? uids.admissionUid,
@@ -369,9 +457,7 @@ function parseStrictNightlyArgs(argv, spec) {
 }
 
 export function parseNightlyCoverageStatusArgs(argv = []) {
-  const parsed = parseStrictNightlyArgs(argv, STATUS_CLI_SPEC);
-  if (!parsed.ok) return parsed;
-  return {...parsed, usingDefaultPaths: !Object.hasOwn(parsed.options, ADMISSION_DIR_OPTION_KEY)};
+  return parseStrictNightlyArgs(argv, STATUS_CLI_SPEC);
 }
 
 export function formatNightlyCoverageStatusHelp() {

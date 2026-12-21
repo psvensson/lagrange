@@ -7,10 +7,13 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {nightlyCheckRoster} from '../../scripts/checks/nightly-static-models.js';
-import {freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
+import {
+  NIGHTLY_ADMISSIONS_DIRECTORY, freezeNightlyAdmission,
+} from '../../scripts/nightly-lab-admission.js';
 import {closeNightlyObservation} from '../../scripts/nightly-lab-observation.js';
 import {runNightlyCatchUpCli} from '../../scripts/lab/nightly-catchup.js';
 import {PROOF, buildReceipt, buildTagBody} from '../../scripts/proof-authority.js';
+import {RELEASE_PROOF_IDENTITY_ALGORITHM} from '../../scripts/release-proof-identity.js';
 import {
   CONTROLLER_STATE, inspectNightlyControllerAccess, parseNightlyCatchUpArgs,
   parseNightlyCoverageStatusArgs,
@@ -67,16 +70,44 @@ function createAdmissions(t) {
   };
 }
 
-function receiptTag(sha, completedAt, execution) {
+const TEST_IDENTITY_DIGEST = '1'.repeat(64);
+const TEST_REPORT_DIGEST = '2'.repeat(64);
+
+function validV1Receipt({proofId = PROOF.CORPUS_FULL, sha, completedAt, retryFiles = []}) {
+  const qualification = retryFiles.map((file) => ({
+    file,
+    attempts: [
+      {attempt: 1, ok: false, assertions: 1, reasons: ['transient retry']},
+      {attempt: 2, ok: true, assertions: 1, reasons: []},
+    ],
+  }));
+  const execution = {
+    reportDigest: TEST_REPORT_DIGEST,
+    producer: {kind: 'local-corpus', id: 'fixture-run'},
+    summary: {
+      planned: 1, executed: 1, assertions: 10, runs: 1,
+      commands: [{label: 'local-corpus', exitStatus: 0}],
+      reusedProofs: [], passedOnRetry: qualification.length,
+    },
+    ...(qualification.length > 0 ? {qualification} : {}),
+  };
+  const identity = proofId === PROOF.RELEASE_FULL ?
+    {algorithm: RELEASE_PROOF_IDENTITY_ALGORITHM, digest: TEST_IDENTITY_DIGEST} : null;
+  return buildReceipt({proofId, sha, completedAt, identity, execution});
+}
+
+function receiptTag(sha, completedAt, retryFiles = []) {
   const proofId = PROOF.CORPUS_FULL;
-  const receipt = buildReceipt({proofId, sha, completedAt, execution});
-  return buildTagBody({proofId, sha, receipt});
+  const receipt = validV1Receipt({proofId, sha, completedAt, retryFiles});
+  return {
+    refName: `refs/lagrange-proofs/${proofId}/${sha}`,
+    body: buildTagBody({proofId, sha, receipt}),
+  };
 }
 
 function recordingGit() {
   const tags = new Map([[QUALIFIED_TAG, receiptTag(
-    QUALIFIED_SHA, '2026-12-17T01:00:00.000Z',
-    {qualification: [{file: 'test/unit/retry.test.js'}]},
+    QUALIFIED_SHA, '2026-12-17T01:00:00.000Z', ['test/unit/retry.test.js'],
   )]]);
   const calls = [];
   const unavailableHeads = new Set();
@@ -88,10 +119,12 @@ function recordingGit() {
       calls.push(args);
       switch (args[0]) {
       case 'for-each-ref':
-        return ok([...tags.keys()].map((oid) => `refs/lagrange-proofs/example/${oid}\t${oid}`)
+        return ok([...tags.entries()].map(([oid, entry]) => `${entry.refName}\t${oid}\ttag`)
           .join('\n'));
       case 'cat-file':
-        return ok(tags.get(args[2]));
+        return args[1] === '-t' ? ok('tag\n') : ok(tags.get(args[2]).body);
+      case 'ls-tree':
+        return ok('');
       case 'diff':
         return unavailableHeads.has(args.at(-1)) ? {status: 128, stdout: ''} : ok(`${DOC_PATH}\n`);
       case 'log': {
@@ -112,17 +145,20 @@ function assertNightlyReportsMatchStandalone(report, options) {
 }
 
 test('nightly status reuses one proof read and identical ranges across distinct admissions', (t) => {
-  const {admissionDirectory, observationsDirectory, admit} = createAdmissions(t);
+  const {admissionDirectory, observationsDirectory, custodyDirectory, admit} = createAdmissions(t);
   const {git, calls, tags, unavailableHeads} = recordingGit();
   const options = {
-    now: NOW, lookbackNights: 4, admissionDirectory, observationsDirectory,
+    now: NOW, lookbackNights: 4, admissionDirectory, observationsDirectory, custodyDirectory,
     repoRoot: REPO_ROOT, readGitProofs: true, git,
   };
   admit('2026-12-15', FIRST_ADMISSION_SHA);
   admit('2026-12-16', FIRST_ADMISSION_SHA);
   admit('2026-12-17', SECOND_ADMISSION_SHA);
   const report = readNightlyCoverageStatus(options);
-  assert.deepEqual(calls.map(([cmd]) => cmd), ['for-each-ref', 'cat-file', 'diff', 'log', 'diff', 'log']);
+  assert.deepEqual(
+    calls.map(([cmd]) => cmd),
+    ['for-each-ref', 'cat-file', 'ls-tree', 'diff', 'log', 'diff', 'log'],
+  );
   assert.equal(report.outstandingChanges.reason,
     NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_BASE_PROOF);
   assert.equal(report.outstandingChanges.baseProofSha, null);
@@ -137,7 +173,7 @@ test('nightly status reuses one proof read and identical ranges across distinct 
   unavailableHeads.add(SECOND_ADMISSION_SHA);
   const refreshed = readNightlyCoverageStatus(options);
   assert.deepEqual(calls.map(([cmd]) => cmd),
-    ['for-each-ref', 'cat-file', 'cat-file', 'diff', 'log', 'diff']);
+    ['for-each-ref', 'cat-file', 'ls-tree', 'cat-file', 'ls-tree', 'diff', 'log', 'diff']);
   assert.equal(refreshed.outstandingChanges.reason,
     NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_HEAD_SHA);
   assert.equal(refreshed.nights[0].outstandingChanges.baseProofSha, CLEAN_SHA);
@@ -148,17 +184,20 @@ test('nightly status reuses one proof read and identical ranges across distinct 
 });
 
 test('nightly status shares identical clean header and explicit-head nightly ranges', (t) => {
-  const {admissionDirectory, observationsDirectory, admit} = createAdmissions(t);
+  const {admissionDirectory, observationsDirectory, custodyDirectory, admit} = createAdmissions(t);
   const {git, calls, tags} = recordingGit();
   tags.set(CLEAN_TAG, receiptTag(CLEAN_SHA, '2026-12-16T01:00:00.000Z'));
   admit('2026-12-17', SECOND_ADMISSION_SHA);
   const options = {
-    now: NOW, lookbackNights: 2, admissionDirectory, observationsDirectory,
+    now: NOW, lookbackNights: 2, admissionDirectory, observationsDirectory, custodyDirectory,
     repoRoot: REPO_ROOT, readGitProofs: true, headSha: FIRST_ADMISSION_SHA, git,
   };
   const report = readNightlyCoverageStatus(options);
-  assert.deepEqual(calls.map(([cmd]) => cmd), ['for-each-ref', 'cat-file', 'cat-file', 'diff', 'log']);
-  assert.deepEqual(calls[3], ['diff', '--name-only', '--no-renames', CLEAN_SHA, FIRST_ADMISSION_SHA]);
+  assert.deepEqual(
+    calls.map(([cmd]) => cmd),
+    ['for-each-ref', 'cat-file', 'ls-tree', 'cat-file', 'ls-tree', 'diff', 'log'],
+  );
+  assert.deepEqual(calls[5], ['diff', '--name-only', '--no-renames', CLEAN_SHA, FIRST_ADMISSION_SHA]);
   assert.equal(report.proofFreshness.lastQualifiedProofSha, QUALIFIED_SHA);
   assert.equal(report.nights[0].sha, SECOND_ADMISSION_SHA);
   assert.deepEqual(report.outstandingChanges, report.nights[0].outstandingChanges);
@@ -366,7 +405,8 @@ test(
     assert.match(rendered, /\[failed-execution\].*2026-12-16 corpus:test\/raft\/quorum\.test\.js\(assertion-failure\)/u);
     assert.match(rendered, /\[delivery-failure\] Retry delivery only for 2026-12-17 without re-executing phases/u);
     assert.match(rendered, /\[unavailable-staff\] Resolve unstaffed roles for 2026-12-15/u);
-    assert.match(rendered, /\[missed-admission\].*bounded catch-up is eligible for 2026-12-18 only.*nightly-catchup\.js --json/u);
+    assert.match(rendered, /\[missed-admission\].*bounded catch-up is eligible for 2026-12-18 only.*reviewed-main-sha.*direct catch-up CLI execution remains parked/u);
+    assert.doesNotMatch(rendered, /nightly-catchup\.js/u);
     assert.match(rendered, /missedAdmissions: 2026-12-18/u);
     assert.match(rendered, /failedExecution: 2026-12-16/u);
     assert.match(rendered, /deliveryFailure: 2026-12-17/u);
@@ -617,7 +657,7 @@ test(
       admissionUid: fx.uid,
       observerUid: fx.uid,
       evidenceUid: fx.uid,
-      proofReceipts: [buildReceipt({
+      proofReceipts: [validV1Receipt({
         proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: '2026-12-17T02:00:00.000Z',
       })],
       headSha: CLEAN_SHA,
@@ -776,7 +816,7 @@ test(
       admissionUid: fx.uid,
       observerUid: fx.uid,
       evidenceUid: fx.uid,
-      proofReceipts: [buildReceipt({
+      proofReceipts: [validV1Receipt({
         proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: '2026-12-18T00:30:00.000Z',
       })],
       headSha: CLEAN_SHA,
@@ -879,8 +919,9 @@ test('absent admissionDirectory reports uncommissioned-host without fabricated m
   // Default paths resolve distinct controller service-account UIDs without throwing when absent.
   const uidMap = {'lagrange-admission': 991, 'lagrange-observer': 992, 'lagrange-evidence': 993};
   const resolvedDefault = inspectNightlyControllerAccess({
-    admissionDirectory: existingEmptyAdmissions,
-    usingDefaultPaths: true,
+    admissionDirectory: NIGHTLY_ADMISSIONS_DIRECTORY,
+    statFn: () => ({isDirectory: () => true}),
+    accessFn: () => {},
     lookupUid: (account) => uidMap[account] ?? null,
   });
   assert.equal(resolvedDefault.state, CONTROLLER_STATE.COMMISSIONED);
@@ -888,8 +929,10 @@ test('absent admissionDirectory reports uncommissioned-host without fabricated m
     admissionUid: 991, observerUid: 992, evidenceUid: 993,
   });
   const uncommissionedDefault = inspectNightlyControllerAccess({
-    admissionDirectory: absentAdmissions,
-    usingDefaultPaths: true,
+    admissionDirectory: NIGHTLY_ADMISSIONS_DIRECTORY,
+    statFn: () => {
+      throw Object.assign(new Error('absent'), {code: 'ENOENT'});
+    },
     lookupUid: () => assert.fail('uncommissioned host must not fail on missing accounts'),
   });
   assert.equal(uncommissionedDefault.state, CONTROLLER_STATE.UNCOMMISSIONED_HOST);
@@ -929,36 +972,39 @@ test('git-range-timeout is distinguished from git-range-unavailable and proof ti
 
   // Deterministic tie-breaking on identical completedAt across subjectSha, proofId, and refName.
   const tiedAt = '2026-12-18T01:00:00.000Z';
-  const rShaA = buildReceipt({proofId: PROOF.CORPUS_FULL, sha: QUALIFIED_SHA, completedAt: tiedAt});
-  const rShaB = buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt});
+  const rShaA = validV1Receipt({
+    proofId: PROOF.CORPUS_FULL, sha: QUALIFIED_SHA, completedAt: tiedAt,
+  });
+  const rShaB = validV1Receipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt});
   const byShaForward = summarizeProofFreshness({now: NOW, proofReceipts: [rShaA, rShaB]});
   const byShaReverse = summarizeProofFreshness({now: NOW, proofReceipts: [rShaB, rShaA]});
   assert.equal(byShaForward.lastCleanProofSha, byShaReverse.lastCleanProofSha);
   assert.equal(byShaForward.lastCleanProofSha, CLEAN_SHA);
 
   const rCorpus = {
-    refName: 'refs/lagrange-proofs/corpus-full-v1/a',
-    receipt: buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+    refName: `refs/lagrange-proofs/corpus-full-v1/${CLEAN_SHA}`,
+    receipt: validV1Receipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
   };
   const rRelease = {
-    refName: 'refs/lagrange-proofs/release-full-v1/a',
-    receipt: buildReceipt({proofId: PROOF.RELEASE_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+    refName: `refs/lagrange-proofs/release-full-v1/${CLEAN_SHA}`,
+    receipt: validV1Receipt({proofId: PROOF.RELEASE_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
   };
   const byProofForward = summarizeProofFreshness({now: NOW, proofReceipts: [rCorpus, rRelease]});
   const byProofReverse = summarizeProofFreshness({now: NOW, proofReceipts: [rRelease, rCorpus]});
   assert.equal(byProofForward.lastCleanProofSha, byProofReverse.lastCleanProofSha);
 
-  const refA = {
-    refName: 'refs/lagrange-proofs/corpus-full-v1/aaa',
-    receipt: buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+  const refExact = {
+    refName: `refs/lagrange-proofs/release-full-v1/${CLEAN_SHA}`,
+    receipt: validV1Receipt({proofId: PROOF.RELEASE_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
   };
-  const refB = {
-    refName: 'refs/lagrange-proofs/corpus-full-v1/zzz',
-    receipt: buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+  const refIdentity = {
+    refName: `refs/lagrange-proofs/release-full-v1/identity/${TEST_IDENTITY_DIGEST}`,
+    receipt: validV1Receipt({proofId: PROOF.RELEASE_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
   };
-  const byRefForward = summarizeProofFreshness({now: NOW, proofReceipts: [refA, refB]});
-  const byRefReverse = summarizeProofFreshness({now: NOW, proofReceipts: [refB, refA]});
+  const byRefForward = summarizeProofFreshness({now: NOW, proofReceipts: [refExact, refIdentity]});
+  const byRefReverse = summarizeProofFreshness({now: NOW, proofReceipts: [refIdentity, refExact]});
   assert.equal(byRefForward.lastCleanProofSha, byRefReverse.lastCleanProofSha);
+  assert.equal(byRefForward.lastCleanProofSha, CLEAN_SHA);
 });
 
 test('nightly-coverage-status and nightly-catchup reject unknown flags and missing values with exit 1 and zero side effects', async (t) => {

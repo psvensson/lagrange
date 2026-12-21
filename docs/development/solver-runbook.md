@@ -700,18 +700,19 @@ timers without commissioning review and operator authority:
 - **Registry blocker** (`deferredWitnesses.registryProblems`): clear test-shard
   metadata first via `npm run test:metadata:refresh` and `npm run audit:shards`
   before admitting a catch-up run.
-- **Missed admission** (`missed-admission`): inspect controller and timer state
-  per [`nightly-controller-install.md`](nightly-controller-install.md). Only
-  when `windowOpen=true`, `catchUpEligible=true`, and registry problems are
-  empty, admit a single fresh run for today inside the `00:00-06:00`
-  Europe/Stockholm window with `node scripts/lab/nightly-catchup.js --json`
-  after confirming `/etc/lagrange-nightly/reviewed-main-sha` matches canonical
-  `main` ([`home-lab.md`](home-lab.md#approve-a-later-canonical-main-sha)).
-  Never backfill prior calendar dates or run catch-up after the window closes.
+- **Missed admission** (`missed-admission`): inspect controller, timer, and
+  reviewed-main approval state per
+  [`nightly-controller-install.md`](nightly-controller-install.md) and
+  [`home-lab.md`](home-lab.md#approve-a-later-canonical-main-sha). Live catch-up
+  CLI execution (`scripts/lab/nightly-catchup.js`) and convergence-probe
+  recording (`scripts/lab/nightly-execution.js`) remain parked pending
+  commissioning review because live catch-up spans distinct controller privilege
+  boundaries (`lagrange-admission`, `lagrange-observer`, and `root`). Never
+  backfill prior calendar dates or run catch-up after the `00:00-06:00`
+  Europe/Stockholm window closes.
 - **Delivery failure** (`delivery-failure`): when execution closed and delivery
   is retryable, retry delivery only without re-executing completed phases via
-  `scripts/solve/nightly-admission-status.js` (`retryNightlyDelivery`) or the
-  dated delivery units in
+  the verified dated delivery systemd units in
   [`home-lab.md`](home-lab.md#commission-inspect-and-recover-a-dated-run). When
   delivery or custody state is invalid (`retryable=false`), inspect and repair
   custody before retrying.
