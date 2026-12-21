@@ -16,13 +16,13 @@ no backward-compatibility guarantee (see `CHANGELOG.md`).
 
 | Trigger | Workflow | What runs |
 | --- | --- | --- |
-| PR / push to `main` | `.github/workflows/ci.yml` | GitHub-hosted CI runs fast static checks and the complete selected integration plan. A change to the proof machinery is proved under its predecessor, the machinery at the range's base, by the local exact-head publication gate before the push to main; no change requires the whole corpus because of what it touches ([`solver-quests.md`](docs/steering/workflow-guidelines/solver-quests.md)). Hosted CI runs the same change proof independently against the pushed SHA. |
-| Push to `main` | `.github/workflows/ci.yml` (`analysis` job) | Whole-repository structural analysis (`test:owner-debt:prepare` → `test:static:from-reports` → `model:contracts`, over the three sealed ratchet reports the `gate` job produced and the job verifies), as its own job after a green `gate` job, with job-level `continue-on-error`. **Not** a required check: structural debt on `main` is work to schedule, not a reason unrelated changes cannot land. |
+| PR / push to `main` | `.github/workflows/ci.yml` (`gate` and `node-floor` jobs) | GitHub-hosted CI runs the Tier 1 daily merge gate (`npm run check:daily`: fast static checks, changed-file and 1-hop/observer tests, developer-smoke contracts, safety spine, changed-source interaction witnesses, and a live local 3-node MovieLens E2E run for non-inert ranges) plus three structural regression ratchets (`test:complexity`, `test:unused:ratchet`, `audit:file-size`). Valid append-only research archive pushes take the `research_archive_only` fast path without minting product proof. A change to the proof machinery is proved under its predecessor at the range's base; no change requires the whole corpus merely because of what it touches ([`solver-quests.md`](docs/steering/workflow-guidelines/solver-quests.md)). In parallel, the `node-floor` job pins Node.js `22.20.0` to verify runtime support gating, WASI worker CPU enforcement, and the WASM scaffold build at the declared engines floor. |
+| Push to `main` | `.github/workflows/ci.yml` (`analysis` job) | Whole-repository structural analysis (`test:owner-debt:prepare` -> `test:static:from-reports` -> `model:contracts`, over the three sealed ratchet reports and validated import graph handed over from `gate`), as its own job after a green non-archive `gate` job, with job-level `continue-on-error`. **Not** a required check: structural debt on `main` is work to schedule, not a reason unrelated changes cannot land. |
 | Manual only | `.github/workflows/formation-health.yml` | `npm run health:formation -- --gcp --trend trend-data/trend.ndjson` (the checkout of the data branch): the MovieLens formation-only phase with one node per GCP VM, its formation verdict appended to the trend on the branch `data/formation-health` (never on main) and uploaded with the node logs. A signal, never a gate. **Coverage gap (owner ruling 2026-12-05):** the nightly schedule that ran this was retired after failing persistently; the branch `data/formation-health` and its trend are retained as historical evidence. Until the native nightly is commissioned, nothing scheduled runs a formation check. The nightly `physical` phase (five independent machines, [`home-lab.md`](docs/development/home-lab.md)) is the phase that will cover it. |
-| Push of `release-publishability/**` | `.github/workflows/release.yml` | Fast GitHub-hosted, non-publishing preflight. It checks current npm package/version state, GitHub OIDC claims for npm trusted publishing, and the current Docker Hub pull+push credential scope. These are freshness-bound external facts and are deliberately **not** permanent proof receipts. |
-| Manual / `release-proof/**` branch | `.github/workflows/full-gate.yml` | The fallback when no local machine can prove the release (step 4 proves it locally first). It asks the durable proof authority whether `release-full-v1` already proves this exact SHA. If yes, GCP is not woken and the proof is reused. If not, the controlled GCP runner executes the complete release proof once; after success a separate GitHub-hosted recorder persists the proof receipt. |
-| Manual only | `.github/workflows/full-corpus-canary.yml` | The whole corpus on a hosted runner, by hand only. After every publish whose gate proved a cone, the publisher proves the rest of the corpus locally (placed across the lab machines) and records the whole-corpus receipt; the next publish reports a red one first. |
-| Push of a `v*` tag | `.github/workflows/release.yml` | Rechecks freshness-bound publication prerequisites → requires the durable `release-full-v1` receipt for the tagged SHA → builds and qualifies **every** candidate artifact first (isolated npm tarball consumer SQL/tx over Admin WebSocket `/api/admin/stream` + restart/service journey, SEA binaries, Helm chart, `SHA256SUMS`, and `linux/amd64` non-root Docker SQL/tx over Admin WebSocket `/api/admin/stream` + restart qualification via `scripts/release-docker-smoke.js`) → publishes the exact verified npm tarball **first** (bound by SHA-512 integrity) → pushes the exact verified Docker image (bound by OCI image ID, recording the distinct post-push registry manifest digest) → updates the Docker Hub overview (best-effort) → verifies `SHA256SUMS` digest and checksums and publishes GitHub release assets and notes. The application proof is never rerun by the tag workflow. |
+| Push of `release-publishability/**` | `.github/workflows/release.yml` (`prepare` job, 45m) | GitHub-hosted, non-mutating pre-tag preparation (`scripts/release-preflight.js prepare --live`). Checks live npm package/version state, GitHub OIDC claims for npm trusted publishing, and Docker Hub pull+push credential scope fail-first, then builds and qualifies the entire candidate bundle once using a commit-anchored `BUILD_DATE` (release notes, rendered `DOCKERHUB.md`, npm tarball + isolated consumer runtime smoke, SEA binaries, Helm chart, `SHA256SUMS`, and `linux/amd64` non-root Docker image + smoke via `scripts/release-docker-smoke.js`, archived via `docker save`), uploads the 30-day GitHub Actions bundle artifact, and records the permanent `refs/lagrange-proofs/release-artifact-v1/<sha>` receipt. Performs zero external registry mutations. |
+| Manual / `release-proof/**` branch | `.github/workflows/full-gate.yml` | The fallback when no local machine can prove the release (step 4 proves it locally first). Requires a green `release-publishability/**` run for the exact SHA, then asks the durable proof authority whether `release-full-v1` already proves that SHA. If yes, GCP is not woken and the proof is reused. If not, the controlled GCP runner executes the complete release proof once; after success a separate GitHub-hosted recorder persists the proof receipt. |
+| Manual only | `.github/workflows/full-corpus-canary.yml` | The whole behavioural corpus on a hosted runner, dispatched by hand only (`--force`). Normal `npm run publish` does not auto-spawn a detached remainder-corpus run; broad runs are explicit (Tier 2 nightly runs, `npm run publish -- --post-merge <sha>`, `LAGRANGE_PUSH_FULL_CORPUS=1`, or manual dispatch of `full-corpus-canary.yml` / `full-gate.yml`). |
+| Push of a `v*` tag | `.github/workflows/release.yml` (`release` / `publish` job, 30m) | Never rebuilds post-tag and never reruns `check:release` or `test:ci`. Verifies the annotated tag targets an exact `origin/main` ancestor matching `package.json`, checks **both** durable proofs (`release-full-v1` and `release-artifact-v1`), downloads the pre-staged Actions bundle artifact, byte-verifies every file plus `DOCKERHUB.md` and the loaded Docker OCI `Id`/`RootFS`, enforces pre-mutation and point-of-mutation stable version ordering across all channels (git tags, npm, Docker `:latest`, GitHub `releases/latest`), and reconciles channels idempotently via `scripts/release-preflight.js publish` (npm -> Docker Hub + overview -> GitHub Releases -> `release-receipt.json` uploaded to the GitHub Release). |
 
 A reviewed main commit can pass integration with its complete scoped proof.
 Only the proof authority can establish `corpus-full-v1` for that exact SHA.
@@ -35,32 +35,51 @@ The durable proof design is specified in
 
 ## Release exit
 
-A head may be tagged when, and only when, six checks hold. `npm run
-release:preflight` evaluates them and prints the two commands that perform the
-release; it never tags.
+A head may be tagged when, and only when, **nine checks** hold.
+`npm run release:preflight` (`scripts/release-preflight.js`) evaluates all nine
+and prints the two tag commands only when every check passes; it never tags.
 
-1. The release content is clean (porcelain status outside `solve/`).
-2. HEAD is on `origin/main` history.
-3. The proof authority reports a valid durable `release-full-v1` receipt for
-   this exact 40-character commit SHA.
-4. Every version literal agrees (`package.json`, top-level and root package in
-   `package-lock.json`, `CLI_VERSION`, `ENTRYPOINT_VERSION`, Helm chart
-   `version` and `appVersion`) and `CHANGELOG.md` carries a non-empty, dated
-   section for the version.
-5. No local or remote tag exists for the version yet.
-6. The target version is not yet published on npm (`lagrange-server`).
+1. `clean_release_content`: the release content is clean (porcelain status
+   outside `solve/`).
+2. `head_on_remote_main`: `HEAD` is on `origin/main` history.
+3. `durable_release_proof_for_exact_sha`: the proof authority reports a valid
+   durable `release-full-v1` receipt for this exact 40-character commit SHA
+   (or registered release-content identity), surfacing `passed-qualified`
+   effective verdicts and first-failure summaries when retry qualifications
+   exist.
+4. `versions_and_changelog_agree`: every version literal agrees (`package.json`,
+   top-level and root package in `package-lock.json`, `CLI_VERSION`,
+   `ENTRYPOINT_VERSION`, Helm chart `version` and `appVersion`) and
+   `CHANGELOG.md` carries a non-empty, dated section for the version (and
+   renders `docs/dockerhub-overview.md` cleanly).
+5. `tag_absent`: no local or remote tag exists for the version yet.
+6. `npm_version_available`: the target version is not yet published on npm
+   (`lagrange-server`).
+7. `durable_artifact_proof_for_exact_sha`: the proof authority reports a valid
+   durable `release-artifact-v1` receipt for this exact 40-character commit SHA
+   produced by pre-tag `prepare`.
+8. `candidate_bundle_available_and_verified`: the 30-day GitHub Actions
+   candidate bundle artifact cited by `release-artifact-v1` is still retained
+   (not missing or expired), downloads into a disposable temp directory, and
+   passes full manifest and on-disk byte verification via
+   `scripts/release/bundle-availability.js`.
+9. `release_version_ordering`: no newer stable release already exists in git
+   tags or on npm (`scripts/release/channel-ordering.js`), preventing
+   out-of-order stable tagging.
 
 Workflow history is **not** proof authority. A remembered green run, a branch
 name, an Actions status, or a local report cannot substitute for the durable
-receipt. The workflow that establishes a missing proof records the receipt once;
-all later consumers ask the same authority.
+receipts (`release-full-v1` and `release-artifact-v1`). The workflow or local
+owner that establishes a missing proof records the receipt once; all later
+consumers ask the same authority.
 
-Everything after the tag consumes the already-established content proof. The
-tag workflow proves only facts that can have changed since that proof — for
-example registry availability and credentials — plus the release artifacts it
-constructs from the immutable tagged tree. Five-node formation timing is a
-measured number quoted in the notes from the formation health trend (below),
-never a release gate.
+Everything after the tag consumes the already-established source and artifact
+proofs without rebuilding. The tag workflow downloads the staged candidate
+bundle, byte-verifies every artifact and Docker OCI identity, checks
+freshness-bound channel ordering and state across all channels, and reconciles
+publication through `scripts/release-preflight.js publish`. Five-node formation
+timing is a measured number quoted in the notes from the formation health trend
+(below), never a release gate.
 
 ## Cutting a release
 
@@ -79,24 +98,37 @@ instead of frozen. A patch release for one fix follows the same steps.
    `test/release/version-single-source.test.js` enforces agreement); quote
    the current `npm run health:formation -- --summary --fetch` line in the notes.
    Keep the _Known limitations_ section honest about convergence (below).
-3. **Land it through the ordinary publish gate** (`npm run publish`). Then
-   point `release-publishability/<version>` at that exact main SHA. This fast
-   hosted check must be green before the expensive release proof is attempted.
+3. **Land it through the ordinary publish gate (`npm run publish`), then
+   prepare the candidate bundle.** Normal `npm run publish` runs the local
+   exact-candidate gate and pushes to `main` without auto-spawning a detached
+   remainder-corpus run (broad runs are explicit: Tier 2 nightly runs,
+   `npm run publish -- --post-merge <sha>`, `LAGRANGE_PUSH_FULL_CORPUS=1`, or
+   manual `full-corpus-canary.yml` / `full-gate.yml`). Next, push
+   `release-publishability/<version>` pointing at that exact `main` SHA: the
+   `prepare` job in `.github/workflows/release.yml` checks live npm/OIDC/Docker
+   publishability, builds and qualifies the entire candidate bundle once,
+   uploads the 30-day Actions artifact, and records
+   `refs/lagrange-proofs/release-artifact-v1/<sha>`.
 4. **Establish or reuse the release proof - locally.** The corpus is never
    run remotely while a local alternative exists (owner rule, 2026-09-18).
    Prove the exact SHA on the local machines, where the corpus is placed across
-   the lab, and record the receipt. Let a local corpus a publish started finish
-   first (its log is named on the publish's `local corpus started` line), so
-   two heavy runs never share the machine:
+   the lab, and record the receipt. If an explicit local corpus run is already
+   active, let it finish first so two heavy runs never share the controller:
    ```sh
    node scripts/checks/wait-for-thermal-headroom.js \
      && node scripts/checks/push-gate-corpus-worktree.js --gate <sha> --run sh -c \
        'npm run check:release && node scripts/proof-authority.js record release-full-v1 <sha> --report test-output/reports/execution-report.json'
    ```
    The `&&` is the point: a red proof must never be recorded. The receipt is
-   recorded inside the exact checkout, from the execution report the proof
-   run wrote there; the authority refuses a missing, partial or failing
-   report, and a file green only on its retry.
+   recorded inside the exact checkout from the execution report written there;
+   the authority refuses a missing, partial, or failing report. Under
+   `semanticsVersion: 2` (`scripts/proof-authority.js` and
+   `scripts/release-proof-obligations.js`), `release-full-v1` and
+   `corpus-full-v1` admit retry-qualified passes as `passed-qualified` receipts
+   (never disguised as clean `passed`), propagate inherited retry
+   qualifications from any cited `corpus-full-v1` receipt onto the release
+   receipt, display the effective verdict in preflight, and preserve links to
+   the first failures.
    `full-gate` then finds `release-full-v1` recorded and exits without waking
    GCP. Only when no local machine can run the proof, run `full-gate` for that
    exact SHA (manual dispatch or a `release-proof/**` ref): GCP runs the proof
@@ -107,27 +139,41 @@ instead of frozen. A patch release for one fix follows the same steps.
    git tag -a vx.y.z -m "lagrange-server x.y.z" <sha>
    git push origin vx.y.z
    ```
-   `release.yml` consumes that same durable proof receipt; it does not repeat
-   the corpus. Every candidate artifact (isolated npm tarball consumer journey,
-   SEA binaries, Helm chart, `SHA256SUMS`, and `linux/amd64` non-root Docker
-   image SQL/transaction/restart qualification) is built and verified **before**
-   the first irreversible registry mutation so a broken Docker image or SEA/Helm
-   artifact can never strand a published npm version. Once all candidate
-   artifacts pass, npm publication remains the first mutating release channel
-   (bound by verified tarball SHA-512 integrity), followed by pushing the exact
-   qualified Docker image (bound by OCI image ID, distinct from the post-push
-   registry manifest digest) and publishing GitHub Release assets. The workflow
-   serializes releases and refuses to publish an older tag after a newer `v*`
-   tag exists, preventing a rerun from moving `latest` backward. A
-   partial-channel failure is repaired forward with a new patch version; a tag
-   is never moved.
-6. **Docker Hub overview updates itself and is verified.**
+   `npm run release:preflight` verifies all 9 checks (including unexpired,
+   byte-verified candidate bundle availability and monotonic version ordering)
+   before printing the tag commands. `release.yml` consumes both durable
+   receipts (`release-full-v1` and `release-artifact-v1`) and downloads the
+   pre-staged bundle with **zero rebuilds** post-tag. `scripts/release-preflight.js publish`
+   (which `npm run publish:npm` also routes through, while `npm run package:npm`
+   retains non-mutating build, inspect, and consumer verification) enforces
+   `ActionAuthority`, Phase 0 cross-channel pre-mutation checks, and
+   point-of-mutation stable version ordering across git tags, npm, Docker
+   `:latest`, and GitHub `releases/latest` before reconciling channels in order:
+   npm (bound by verified tarball SHA-512 integrity) -> Docker Hub (bound by
+   verified OCI image ID and `RootFS` digest, plus best-effort overview update)
+   -> GitHub Releases (draft, asset verification, publish) -> observed
+   publication receipt (`release-receipt.json` uploaded to the GitHub Release).
+6. **Partial-publication and expired-bundle recovery:**
+   `scripts/release/channel-reconciler.js` models each channel in four states
+   (`ABSENT`, `MATCHES_CANDIDATE`, `CONFLICT`, `UNAVAILABLE`) and idempotently
+   resumes exact verified candidate matches across npm, Docker Hub, GitHub
+   Releases, and receipts (including ambiguous-response reconciliation when a
+   publish call fails after the registry already accepted the exact candidate).
+   Never move an immutable `v*` tag. A forward patch release on a new commit is
+   required whenever:
+   - any channel reports a `CONFLICT` (conflicting content, commit, or asset);
+   - the source itself is defective; or
+   - the 30-day GitHub Actions bundle cited by an immutable
+     `refs/lagrange-proofs/release-artifact-v1/<sha>` has expired or its bytes
+     are unavailable (prepare a fresh candidate on a new commit rather than
+     trying to rewrite the immutable proof ref).
+7. **Docker Hub overview updates itself and is verified.**
    [`docs/dockerhub-overview.md`](docs/dockerhub-overview.md) is a template:
-   `release.yml` renders it with a generated per-release "Release notes"
-   section (from `CHANGELOG.md`), filtered to start at the target release version,
-   and updates the repository description. The release publication gate verifies
-   the rendered overview via
-   `node scripts/checks/release-publication-receipt.js --dockerhub-overview-file dist/release/DOCKERHUB.md`,
+   `prepare` renders it into the staged bundle as `DOCKERHUB.md` with a
+   generated per-release "Release notes" section (from `CHANGELOG.md`) filtered
+   to start at the target release version, and the `release` job updates the
+   repository description and verifies the rendered file via
+   `node scripts/checks/release-publication-receipt.js --dockerhub-overview-file "$BUNDLE_DIR/DOCKERHUB.md"`,
    confirming that it is non-empty, contains the target release version heading,
    and does not leak newer changelog sections. Manual fallback if needed:
    `npm run release:notes -- --mode overview --version x.y.z` and paste the
@@ -135,61 +181,67 @@ instead of frozen. A patch release for one fix follows the same steps.
    never hand-edit between the `RELEASE-NOTES` markers.
 
 
-The release owner's one post-publish action: after a release publishes under
-`latest`, move `next` onto it by hand so `lagrange-server@next` never installs
-something older than `latest`:
+### Receipt storage and the `next` dist-tag
+
+The tag publication workflow writes the observed publication receipt and
+uploads it as `release-receipt.json` on the GitHub Release (it does **not**
+automatically commit `data/releases/<tag>.json` back to `main`). When a local
+receipt copy is needed for follow-up accounting, record or update it explicitly
+rather than expecting `release.yml` to push to `main`.
+
+Moving the npm `next` dist-tag onto a newly published stable release remains an
+explicit operator policy decision (owner decision 2026-09-13): trusted
+publishing authenticates `publish` only, and keeping a long-lived npm write
+token out of automatic publication paths is preferred over automatic `next`
+updates. Leave `next` untouched until the operator decides to move it. When you
+do move `next` explicitly, either run locally:
 
 ```sh
 npm dist-tag add lagrange-server@<version> next
-node scripts/checks/release-publication-receipt.js --reobserve-next
-git add data/releases/v<version>.json && git commit -m "release: next observed on <version>"
-npm run publish
 ```
 
-The second command reads npm's dist-tags again and records `next` as now
-observed in the release receipt; the consolidation budget row "npm next lags
-latest" reads that record, so it clears from evidence and never by hand.
-
-Without a local npm login, run the move from the Actions page instead:
-workflow `release`, "Run workflow", input `move_next_to` = the version and
-`otp` = a fresh code from your npm authenticator (the account enforces 2FA for
-a dist-tag change). That job is the only one reading the `NPM_TOKEN` secret
-and runs only by hand; the re-observe and commit above still follow locally.
-
-The move stays manual on purpose (owner decision 2026-09-13): a long-lived npm
-write token in CI is a larger risk than a lagging `next` at this release
-cadence; trusted publishing authenticates `publish` only. The publication
-receipt records `next` as observed and `nextLagging: true` when it trails
-`latest`, and the consolidation budget reads that flag. Revisit if releases
-become weekly.
+or dispatch the manual `move-next` job in `.github/workflows/release.yml`
+("Run workflow", input `move_next_to` = `<version>`, and `otp` when 2FA is
+enforced), which is the sole reader of `NPM_TOKEN` and refuses to move `next`
+below `latest`. If you maintain a local `data/releases/v<version>.json`
+receipt, re-observe dist-tags with
+`node scripts/checks/release-publication-receipt.js --reobserve-next`.
 
 ## Proof once per exact SHA
 
-The release-wide content proof has one semantic owner:
+The release-wide content and candidate-artifact proofs share one semantic owner:
 `scripts/proof-authority.js`.
 
-The first registered permanent contract is `release-full-v1`. Its durable key
-is the pair:
+Registered permanent contracts are `release-full-v1`, `corpus-full-v1`, and
+`release-artifact-v1`. Each durable key is the pair:
 
 ```text
-(release-full-v1, <exact 40-character commit SHA>)
+(<proof-id>, <exact 40-character commit SHA>)
 ```
 
 A successful receipt is stored outside normal source history under:
 
 ```text
-refs/lagrange-proofs/release-full-v1/<sha>
+refs/lagrange-proofs/<proof-id>/<sha>
 ```
 
+For example: `refs/lagrange-proofs/release-full-v1/<sha>` and
+`refs/lagrange-proofs/release-artifact-v1/<sha>`.
+
 The ref points to an annotated Git object that targets the proven commit and
-contains the versioned receipt. This makes the fact independent of the workflow
-or host that happened to establish it and independent of GitHub Actions log or
-artifact retention.
+contains the versioned receipt (`passed` or `passed-qualified` with
+`semanticsVersion: 2` inherited retry-qualification metadata for test proofs,
+or the verified artifact manifest digest for `release-artifact-v1`). This makes
+the fact independent of the workflow or host that happened to establish it and
+independent of GitHub Actions log retention (note: the 30-day Actions bundle
+bytes referenced by `release-artifact-v1` are still checked for availability
+and byte integrity by `release-preflight.js` before tagging).
 
 Any consumer can ask:
 
 ```sh
 node scripts/proof-authority.js check release-full-v1 <sha>
+node scripts/proof-authority.js check release-artifact-v1 <sha>
 ```
 
 Exit status `0` means proven and reusable, `1` means authoritatively unproven,
@@ -199,8 +251,9 @@ proof-aware runner, so a previously proven SHA skips the expensive work even
 when invoked from a different process or machine.
 
 The proof contract is part of identity. If a future release policy deliberately
-strengthens the meaning of the full proof in a way that must invalidate old
-receipts, introduce `release-full-v2`; never reinterpret `release-full-v1`.
+strengthens the meaning of a proof in a way that must invalidate old receipts,
+introduce a new versioned contract (such as `release-full-v2`); never
+reinterpret an existing contract.
 
 ### What is not cached forever
 

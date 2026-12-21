@@ -8,7 +8,7 @@ The command is `lagrange-admin`.
 
 ## System Requirements
 
-- **Node.js**: v22.12.0 or higher
+- **Node.js**: 22 LTS (`>=22.20.0 <23.0.0`, required for Node 22.19+ worker CPU enforcement APIs, `@napi-rs/lzma` `^22.20`, and `better-sqlite3@11`)
 - **Terminal**: Any terminal emulator with ANSI color support
 - **Operating System**: Linux, macOS, or Windows (with WSL recommended)
 - **Network**: WebSocket connectivity to database nodes

@@ -17,9 +17,13 @@ exercise runs locally without a server or credentials.
 
 ## Generate and test the service
 
-Use Git, Node.js 22.12 or newer, npm and a POSIX shell on Linux. Start in an
-empty evaluation directory. If you already ran the README commands and are
-inside the generated `amounts` directory, continue at the next section.
+Use Git, Node.js 22 LTS (`>=22.20.0 <23.0.0`), npm and a POSIX shell on Linux.
+Lagrange requires Node.js 22.20.0 or a newer 22.x LTS release because the
+worker CPU enforcement APIs (`process.threadCpuUsage` and
+`Worker.prototype.cpuUsage`) arrived in Node 22.19.0, `@napi-rs/lzma` requires
+`^22.20`, and `better-sqlite3@11` targets Node 22 LTS. Start in an empty
+evaluation directory. If you already ran the README commands and are inside the
+generated `amounts` directory, continue at the next section.
 
 ```sh
 git clone --branch main https://github.com/psvensson/lagrange.git lagrange
@@ -125,20 +129,23 @@ component bytes for publication.
 
 ## Try publication and invocation on main
 
-On [`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515),
-the source node started and returned the expected totals through SQL.
-Publishing the first component then failed with SQLSTATE `08P01`. The CLI
-sends the entire base64-encoded component in one PostgreSQL-wire message.
-The [deployment guide](../service-deployment-guide.md#publish-and-deploy)
-gives the measured size and the server limit. The commands below reproduce
-the attempt. The deploy, HTTP and update steps depend on publication succeeding.
+On current `main` (verified end-to-end on pinned `origin/main` `897224897`),
+the source node starts, serves the SQL baseline, publishes the ~13.3 MB Hono
+WASI component over PostgreSQL-wire in 1 MiB chunks (`begin`, 13 `chunk`
+uploads, and `seal`), deploys v0.1.0, serves authenticated HTTP Basic
+`POST /amounts/summary`, upgrades to v0.1.1 at the same endpoint (adding
+`"needsReview": true` and rejecting `{}` with HTTP 400 `invalid_account_id`),
+and removes the service cleanly. See the
+[deployment guide](../service-deployment-guide.md#publish-and-deploy) for
+chunked publication and canonical server-derived tenant/package receipt
+details.
 
-This optional diagnostic and conditional continuation uses the source node
-from the same checkout as the authoring tools. It requires Git, npm, Bash,
-curl, jq, the PostgreSQL clients `psql` and `pg_isready`, GNU `timeout`,
-and Linux `unshare` and `ip`. The host must allow unprivileged user and
-network namespaces. The server runs in a private loopback network with fresh
-storage and disposable credentials. See [security](../security.md).
+This end-to-end local exercise uses the source node from the same checkout as
+the authoring tools. It requires Git, npm, Bash, curl, jq, the PostgreSQL
+clients `psql` and `pg_isready`, GNU `timeout`, and Linux `unshare` and `ip`.
+The host must allow unprivileged user and network namespaces. The server runs
+in a private loopback network with fresh storage and disposable credentials.
+See [security](../security.md).
 
 Start inside the edited `amounts` project, with the original build saved
 as above. Use the same checkout, without changing its revision.
@@ -152,10 +159,13 @@ git -C "$lagrange_dir" rev-parse HEAD
 printf 'Disposable storage and logs in %s\n' "$run_dir"
 ```
 
-The block creates the fixture through SQL, attempts publication, and
-continues to deploy and invoke each version only if the previous step succeeds.
-An install acknowledgement or a ready node alone cannot tell you when the
-account endpoint is usable.
+The block creates the fixture through SQL, publishes v0.1.0 in 1 MiB chunks,
+deploys and waits for `service inspect amounts` to report `ready: true`, calls
+`POST /amounts/summary` with HTTP Basic auth, repeats the lifecycle for v0.1.1
+to verify the updated response and HTTP 400 validation, and removes the
+service. An install acknowledgement or a ready node alone cannot tell you when
+the account endpoint is usable; wait for `service inspect` readiness and verify
+the live HTTP response.
 
 ```bash
 unshare --user --map-root-user --net bash <<'SH'
@@ -225,15 +235,16 @@ node "$cli" service remove amounts --idempotency-key amounts-remove
 SH
 ```
 
-If publication fails with SQLSTATE `08P01`, stop at that failure. No successful
-deployment has been demonstrated. A readiness failure or a missing receipt
-also stops the exercise. Check the printed directory's `node.log` and, if
-present, `inspect.json`. The block sends SIGINT to the node on exit. Remove
-only your disposable evaluation directory when finished.
+If any step fails (readiness timeout, publication refusal, or missing receipt),
+stop and inspect the printed directory's `node.log` and, if present,
+`inspect.json`. Expect `pg_isready` to settle a few seconds after scaling
+`sys-postgres-wire` (~6 s observed) and `service inspect` to converge after
+each deploy (~12-14 s observed). The block sends `SIGINT` to the node on exit.
+Remove only your disposable evaluation directory when finished.
 
-When the entire block succeeds, the expected observations are:
+Observed end-to-end results on pinned `origin/main` `897224897`:
 
-| Request at `POST /amounts/summary` | Expected observation |
+| Request at `POST /amounts/summary` | Verified observation |
 | --- | --- |
 | 0.1.0, account 101 | HTTP 200, three transactions, 4,000 cents |
 | 0.1.0, account 202 | HTTP 200, one transaction, 4,200 cents |
@@ -241,29 +252,53 @@ When the entire block succeeds, the expected observations are:
 | 0.1.1, empty object | HTTP 400, `{"error":"invalid_account_id"}` |
 
 This local exercise uses one node and one fixture partition, not a physical
-multi-host deployment. Removal records lifecycle intent.
+multi-host deployment. Removal records lifecycle intent (`desired_state: "removed"`).
 
 ## Evidence and released artifacts
 
-On Linux with Node.js 22.23.2, a clean checkout of
+Keep source-checkout evidence, locally packed consumer tarball evidence, and
+previously published npm registry releases strictly separate:
+
+- **Current-main source checkout (`897224897`, Linux, Node.js 22.23.2):**
+  a clean non-git `git archive` export passed the full tutorial end-to-end:
+  `npm ci`, `service init amounts --framework hono`, `npm test`, `service generate .`,
+  and `service build .` produced two distinct ~13.3 MB WASI components (both
+  passing `wasm-tools validate`); the `unshare` single-node run reached
+  `TRAFFIC_READY`, served the `psql` baseline, published both v0.1.0 and v0.1.1
+  in 13 chunks (`chunkCount: 13`, `tenantId: "postgres"`), converged through
+  `service deploy` and `service inspect`, served the verified v0.1.0 and v0.1.1
+  authenticated HTTP responses (`needsReview: true` and HTTP 400
+  `invalid_account_id`), and completed `service remove amounts` cleanly.
+- **Locally packed npm tarball consumer (`lagrange-server-0.4.5.tgz` packed from `897224897`, separate from registry `0.4.5`):**
+  a tarball built locally with `npm pack` from `897224897` (not the earlier npm
+  registry `0.4.5` artifact published from `9e176795`) was installed into a
+  clean consumer directory (`npm install ../lagrange-server-0.4.5.tgz`) and
+  passed the identical end-to-end lifecycle (`lagrange service init pkg-amounts --framework hono`,
+  `generate`, `build`, 13-chunk `publish`, `deploy`, `inspect`, v0.1.0 and
+  v0.1.1 HTTP verification, and `remove`). A supplemental startup probe from an
+  empty working directory with no `package-lock.json` present also reached
+  `TRAFFIC_READY`, confirming the historical 0.4.2 missing-lockfile startup
+  failure is resolved on current `main`.
+
+**Historical baseline and released artifacts:**
+On Linux with Node.js 22.23.2, an earlier clean checkout of
 [`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
 generated the service, passed its route tests before and after the edit, and
-built two distinct components. Both passed `wasm-tools validate`. The
-one-node exercise reached SQL fixture readback and stopped at the first
-publish. No receipt was written. The HTTP responses above remain expectations
-for this revision. [PR #252](https://github.com/psvensson/lagrange/pull/252)
-records the separate packed-consumer authoring check.
+built two distinct `wasm-tools validate`-verified components, then stopped at
+the first publish with SQLSTATE `08P01` because single-message base64 upload
+exceeded the 16 MiB PostgreSQL-wire limit prior to chunked publication.
+[PR #252](https://github.com/psvensson/lagrange/pull/252) records that earlier
+packed-consumer authoring check.
 
 The earlier [two-revision HTTP walkthrough](https://github.com/psvensson/lagrange/pull/250)
 used 0.4.2 author tools with a different, unmerged server revision and a
-different fixture. It establishes real invocation on that composition,
-not successful publication or deployment on current main.
+different fixture.
 
 For an installed release, use the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases).
 The historical [0.4.2 evaluation](https://github.com/psvensson/lagrange/pull/247)
-records two separate attempts. The installed 0.4.2 server stopped during
-startup because its package lock was missing. With a server started from the
-`v0.4.2` source tag, the installed CLI reached publication and received
+records two separate attempts: the installed 0.4.2 server stopped during
+startup because its package lock was missing, and with a server started from
+the `v0.4.2` source tag the installed CLI reached publication and received
 SQLSTATE `08P01`.
 
 See the [JavaScript service reference](../reference/javascript-service-reference.md)

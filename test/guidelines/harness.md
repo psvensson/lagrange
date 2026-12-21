@@ -144,10 +144,13 @@ When running tests during task execution:
    `scripts/run-classified-test-files.js`, which owns placement and resource
    policy and delegates TAP validation to `scripts/run-test-files.js`.
    Empty TAP streams, skips and todos fail. Raw `npx tap` does not establish
-   the same guarantees. Do NOT use
-   `npm test -- <file>` or `npm test -- --grep "pattern"`: the `test` script is
-   the change-proof orchestrator and silently ignores extra arguments, so those
-   forms prove the change rather than the file you named.
+   the same guarantees. Do NOT pass test file paths or `--grep` to `npm test`:
+   `scripts/select-change-tests.js`, `scripts/checks/push-gate-change-proof.js`,
+   and `scripts/check-fast-static.js` enforce strict fail-closed CLI validation
+   (`scripts/checks/change-selection-cli.js`) and exit `1` before running git,
+   mutating `proof-scope.json`, or dispatching tests on positional arguments,
+   misspelled preview switches (such as `--dry-run` or `--plan`), unknown
+   flags, missing flag values, or conflicting mode flags.
 
 This targeted-run guidance governs iteration. The scoped static guardrails and
 closure review in [`proof-ladders.md`](proof-ladders.md) still apply. Preserve
@@ -158,14 +161,26 @@ Final landing, publication, and release checks retain their exact-candidate bar.
 
 ## What The Four Commands Prove
 
-`npm test` is NOT the complete suite. It is the change-proof orchestrator: the
-unconditional safety spine plus whatever this change requires, and it FAILS
-CLOSED - an unclassifiable change refuses with `MODULAR PROOF NOT SAFE` and a
-reason code rather than proving a convenient subset.
+`npm test` is NOT the complete suite. It is the developer change-proof
+orchestrator: the unconditional safety spine plus whatever this change
+requires, and it FAILS CLOSED - an unclassifiable change refuses with
+`MODULAR PROOF NOT SAFE` and a reason code rather than proving a convenient
+subset.
+
+Keep the two no-execution preview surfaces distinct:
+- **Effective daily gate preview** (`npm run test:plan` / `npm run test:plan:json`):
+  invokes `scripts/checks/push-gate-change-proof.js` with `--plan-summary` or
+  `--plan-json` (accepting `-- --base <sha>` or `LAGRANGE_CHECK_BASE=<sha>`)
+  to inspect the exact Tier 1 daily gate plan, predecessor union, obligations,
+  and refusals without running tests or mutating `proof-scope.json`.
+- **Developer selection preview** (`npm test -- --explain` or `npm test -- --list`):
+  invokes `scripts/select-change-tests.js` without executing tests (`--explain`
+  and `--list` are mutually exclusive; `--explain` exits `1` on refusal).
 
 | Command | Proves |
 | --- | --- |
-| `npm test` | safety spine + the changed subsystem(s) and their witnesses |
+| `npm run test:plan` / `npm run test:plan:json` | Read-only preview of the effective Tier 1 daily push gate (`--plan-summary` / `--plan-json`); runs no tests |
+| `npm test` | safety spine + the changed subsystem(s) and their witnesses (`--explain` / `--list` for developer selection preview only) |
 | `npm run check` | fast static over the changed paths, then `npm test` |
 | `npm run check:subsystem -- <id>` | one whole subsystem, explicitly |
 | `npm run check:release` | everything |

@@ -94,7 +94,7 @@ built.
 
 ## Prerequisites
 
-- Node.js 22.12 or newer;
+- Node.js 22 LTS (`>=22.20.0 <23.0.0`);
 - repository dependencies installed with `npm install`; and
 - [`wasm-tools`](https://github.com/bytecodealliance/wasm-tools) on `PATH`
   (the runner uses `wasm-tools parse` to build the committed WAT source).

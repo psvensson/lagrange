@@ -8,11 +8,14 @@ SQL query is a good starting comparison.
 ## Build your first service
 
 Follow the [account-summary tutorial](tutorials/first-hour.md) with Git,
-Node.js 22.12 or newer and npm. Use one checkout of current main for the CLI,
-compiler and source server. Generate a Hono endpoint and partition operation,
-run the generated route tests, change the policy and build the component.
-You can complete the authoring steps without a cluster. The guide identifies
-the source deployment boundary and the scope of original proof.
+Node.js 22 LTS (`>=22.20.0 <23.0.0`) and npm. Use one checkout of current
+`main` for the CLI, compiler and source server. Generate a Hono endpoint and
+partition operation, run the generated route tests, change the policy and build
+the component. You can complete the authoring steps without a cluster, then
+follow the verified end-to-end single-node flow (chunked publication,
+deployment, authenticated HTTP invocation across a v0.1.0 to v0.1.1 update, and
+removal). The tutorial keeps source-checkout evidence separate from packaged
+consumer evidence.
 For a published package or image, see its [release notes and tagged source](https://github.com/psvensson/lagrange/releases).
 
 ## Choose a second step

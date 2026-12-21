@@ -1,10 +1,11 @@
 # Building and deploying a service
 
-This page describes the checked-in service CLI on main. The
-[first-hour guide](tutorials/first-hour.md) establishes the source-checkout
-layout and explains the scope of original proof. Use the CLI from the same
-revision as the target server. A running SQL endpoint and an activated service
-are different prerequisites.
+This page describes the checked-in service CLI on `main` (requiring Node.js 22
+LTS, `>=22.20.0 <23.0.0`). The [first-hour guide](tutorials/first-hour.md)
+establishes the source-checkout layout and separates source-checkout evidence
+from packed-consumer evidence. Use the CLI from the same revision as the target
+server. A running SQL endpoint and an activated service are different
+prerequisites.
 
 ## Scaffold and author
 
@@ -51,37 +52,35 @@ endpoint with `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`,
 and use the TLS settings required by the deployment. These client settings
 do not start or configure a server listener.
 
-Attempt publication with the source CLI:
+Publish the built component with the source CLI:
 
 ```sh
 node ../lagrange/src/sea-entry.js service publish .
 ```
 
-**Current source boundary.** At main commit
-[cbbe002aa](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
-the original tutorial component was 13,290,666 bytes. The CLI encoded it
-as 17,720,888 bytes of base64 in one SQL parameter. The server accepts at
-most 16,777,216 bytes per PostgreSQL-wire message. In the
-[first-hour walkthrough](tutorials/first-hour.md#try-publication-and-invocation-on-main)
-the source node served SQL, then refused the first publish with SQLSTATE
-`08P01`. Deployment stopped there.
+**Chunked publication and sealed receipt.** `service publish` streams the
+compiled WASI component over PostgreSQL-wire using chunked
+`PUBLISH SERVICE ARTIFACT` (`begin`, 1 MiB `chunk` uploads, and `seal` - 13
+chunks for the ~13.3 MB Hono scaffold), staying below the 16 MiB per-message
+PostgreSQL-wire ceiling that blocked pre-chunking revisions (such as
+[`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
+with SQLSTATE `08P01`). On seal, the server returns the canonical authenticated
+`tenantId`, `packageId`, `manifestDigest`, and `payloadDigest`, and the CLI
+writes `.lagrange/publish-receipt.json` containing that server-derived package
+identity along with the manifest, bindings, and access policies.
 
-On a deployment where publication succeeds, the CLI writes a receipt
-containing the package identity, manifest, bindings and access policies. These
-are the subsequent CLI stages, conditional on that receipt:
+Deploy and inspect using that receipt:
 
 ```sh
 node ../lagrange/src/sea-entry.js service deploy .lagrange/publish-receipt.json --idempotency-key account-summary-v1
 node ../lagrange/src/sea-entry.js service inspect account-summary
 ```
 
-Pass the publish receipt as the positional deploy argument. The current CLI
-does not accept a package ID alone. Deploy requests installation and applies
-the bindings and access policies. Publication currently derives its receipt
-package ID using the default tenant, while installation can return a different
-authenticated tenant identity. Do not treat a receipt as proof of clean remote,
-identity-only deployment. Reuse an idempotency key only for the same intended
-operation.
+Pass the publish receipt as the positional deploy argument (the CLI does not
+accept a bare package ID alone). `service deploy` installs the sealed package
+under its canonical server-derived tenant/package identity and applies the
+declared bindings and access policies. Reuse an idempotency key only for the
+same intended operation.
 
 ## Observe readiness
 
@@ -100,13 +99,19 @@ the actual output for two different valid inputs and for an input the route
 should refuse. A direct SQL `CALL BINDING` can exercise a distributed operation
 but does not pass through the application's HTTP validation.
 
-An update should produce a different build digest, an active new revision and
-a changed result for the same request at the original endpoint. The full
-current-main journey remains unqualified at the publication boundary. The source CLI's `deploy`
-submits install, binding and access requests; a new deployment key by itself
-does not establish that the active revision changed. Verify the served result
-and current installation before claiming an update. The
-[execution contract](execution-semantics.md) describes replay and revision
+An update produces a different build digest, an active new revision, and a
+changed result for the same request at the original endpoint. On pinned
+`origin/main` `897224897`, the full single-node v0.1.0 to v0.1.1 update journey
+(chunked `publish`, `deploy`, `inspect` convergence, changed response
+`"needsReview": true` and HTTP 400 `invalid_account_id` at
+`POST /amounts/summary`, and `remove`) passed end-to-end on both a clean source
+checkout and a locally packed tarball consumer (`lagrange-server-0.4.5.tgz`
+packed from `897224897`, separate from the earlier registry `0.4.5` release cut
+from `9e176795`). Because `service deploy` submits install, binding, and access
+requests asynchronously, a new deployment key by itself does not establish that
+the active revision changed: wait for `service inspect` to report `ready: true`
+on the new version and verify the served HTTP result before claiming an update.
+The [execution contract](execution-semantics.md) describes replay and revision
 boundaries.
 
 To request removal of this example installation:

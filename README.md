@@ -37,9 +37,10 @@ Each partition reads independently. A failed shard fails the operation.
 ## Try an account-summary service
 
 This guide follows the current `main` branch, not the last published npm
-package. With Git, Node.js 22.12 or newer and npm on Linux, start in an empty
-directory. Use the CLI from your checkout to generate a Hono service and run
-its application tests:
+package. With Git, Node.js 22 LTS (`>=22.20.0 <23.0.0`, required for Node
+22.19+ worker CPU enforcement APIs, `@napi-rs/lzma` `^22.20`, and
+`better-sqlite3@11`) and npm on Linux, start in an empty directory. Use the CLI
+from your checkout to generate a Hono service and run its application tests:
 
 ```sh
 git clone --branch main https://github.com/psvensson/lagrange.git lagrange
@@ -65,11 +66,13 @@ node ../lagrange/src/sea-entry.js service build .
 ```
 
 [Continue the account-summary tutorial](docs/tutorials/first-hour.md) to
-change the policy and rebuild. The tutorial also shows how to start a source
-node, query the payments through SQL and reproduce the message-size failure
-that currently blocks publishing this service.
+change the policy, rebuild, and run the verified end-to-end local flow on
+current `main` (starting a single-node server, querying the payments through
+SQL, publishing the ~13.3 MB Hono WASI component in 1 MiB chunks, deploying
+and invoking v0.1.0 and v0.1.1 over authenticated HTTP at
+`POST /amounts/summary`, and removing the service).
 For packaged distributions, see the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases);
-a released package may lag behind this documentation.
+a previously published npm package may lag behind this documentation.
 
 ## When it fits
 

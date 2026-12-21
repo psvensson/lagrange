@@ -12,7 +12,7 @@ agree. You can try the policy before deciding where to run it.
 
 ## Try the ranking rule
 
-From the repository root, with Node.js 22.12 or later and a POSIX shell, run
+From the repository root, with Node.js 22 LTS (`>=22.20.0 <23.0.0`) and a POSIX shell, run
 this exercise. It calls the example's JavaScript reference calculation on a
 small in-memory fixture. It needs no database, downloaded dataset or cluster.
 

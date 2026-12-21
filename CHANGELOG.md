@@ -10,6 +10,32 @@ releases without a compatibility guarantee.
 
 ## [Unreleased]
 
+### Added
+- **Nightly coverage visibility, missing-night status, delivery retry, and bounded catch-up (`scripts/solve/`, `scripts/lab/nightly-catchup.js`):**
+  adds calendar-based independent nightly coverage inspection across expected Europe/Stockholm nights (`nightly-coverage-status.js`), structured per-night summaries and human action guidance, delivery-only retry without phase re-execution, and bounded catch-up admission.
+- **Effective push-gate plan preview, single-item board detail, predecessor progress recovery, and narrow research-archive route (`scripts/checks/`, `scripts/solve/board-detail.js`, `.github/workflows/ci.yml`):**
+  adds `--plan-summary` and `--plan-json` previews of the effective Tier 1 gate plan, targeted single-record `board --id` detail inspection, validated atomic predecessor progress persistence and recovery, monotonic selection-gap closure (`audit:selection:compare`), and a narrowly classified append-only research-archive push route with batched freshness checks and advisory CI timing/tool caches.
+- **PID-2 subreaper zombie prevention, `harnessd` placement routing, and batch-aware lab scheduling (`scripts/lab/`):**
+  routes clean large Lagrange test placement through `harnessd` with a PID-2 subreaper (`placement-subreaper.py`), batch-aware scheduling, and native preflight checks.
+- **17 Dec GCP Scenario A and 7-node Scenario B v3 research results (`docs/benchmarks/`, `data/tidb-comparison/`):**
+  archives matched GCP Scenario A and 7-node Scenario B v3 raw telemetry and reproduction documentation at commit `579cd83a7`.
+
+### Changed
+- **Service call activation, binding route caching, and Raft/partial hot paths (`src/service/`, `src/rebalancer/`, `src/raft/`):**
+  parallelizes disjoint-host runtime-service `ADD` operations and wakes activation waits on `SERVICES ACTIVE` CDC, wires `CallBindingRouteResolver` to `BindingRouteProjectionCache` (PR #267), avoids temporary UTF-8 encoding in canonical partial byte counting, and reduces repeated descriptor traversal on empty Raft snapshot entries.
+- **MovieLens 3-node E2E and Scenario B contract execution (`examples/service-data-affinity/`, `scripts/checks/`):**
+  instruments MovieLens E2E substeps, reuses PostgreSQL sessions, overlaps isolated artifact builds, and expands verified desktop thermal batch continuity.
+
+### Fixed
+- **Rebalancer readiness/topology wakes and runtime-service `ADD` occupancy authority (`src/rebalancer/`, `src/node/`):**
+  exempts legitimately cleared readiness and topology wakes from the cadence floor (PR #269), coalesces in-flight `SERVICES ACTIVE` CDC wakes onto an owner-held pending-wake set, keeps priority-partition checks lazy when `pendingCount=0`, stamps competing `REMOVE` rows at insertion, and enforces occupancy authority on fresh runtime-service `ADD`.
+- **Proof-gate verdict integrity, semantic invocation identity, and release-tail verification (`scripts/`):**
+  enforces invocation-level execution plans, preserves semantic invocation identity across delta continuation and runners, validates release-tail child commands and artifact digests, and reconciles cross-commit research archive payloads.
+- **Benchmark telemetry custody, transaction window cutoffs, and GCP host bootstrap (`test/distributed/harness/`):**
+  enforces strict telemetry cursor identity, page continuity, warmup statement custody, and pre-window cursor fencing (PR #266), honors Scenario B transaction window cutoffs, adds canonical GCP host bootstrap and bounded shallow commit placement, and distinguishes unavailable lab telemetry from exhausted thermal headroom.
+- **Test and harness determinism (`test/`):**
+  decouples `fallback-branch-census` buffer and timeout checks (PR #265), awaits settled slot-pool scale-down in nested-call R4 (PR #268), uses atomic synthetic sensor updates in thermal supervision tests (PR #270), replaces timer races in benchmark cancellation tests with deterministic barriers, and rechecks the last file after asynchronous worker admission.
+
 ## [0.4.5] — 2026-12-14
 
 ### Added

@@ -59,9 +59,9 @@ its predecessor before stacking dependent work.
 | Goal | Shortest useful check |
 | --- | --- |
 | Run named tests | `npm run test:file -- <file> [file ...]` runs explicit files. Reproduce the first failure with its original inputs, then add affected caller and control witnesses. |
-| Run change-selected tests | `npm test` runs the working-tree selection and safety spine. Use it when that broader feedback is needed. Passing file names leaves selection unchanged. |
-| Preview a gate | Use the effective plan below to inspect the clean candidate's exact range, execution route, refusals and obligations. |
-| Publish | After required independent review and within destination authority, `npm run publish` runs the exact-candidate gate and pushes if it passes. Use the [docs-only PR route](#documentation-only-publication) for eligible prose. |
+| Preview the effective daily gate | `npm run test:plan` (`--plan-summary`) or `npm run test:plan:json` (`--plan-json`) inspects the clean candidate's exact range, execution route, refusals and obligations without running tests or modifying `proof-scope.json` (pass `-- --base "$base"` or `LAGRANGE_CHECK_BASE="$base"`). |
+| Run or preview developer change selection | `npm test` runs the working-tree selection and safety spine (`npm test -- --explain` or `npm test -- --list` previews developer selection without running tests; distinct from `npm run test:plan`). |
+| Publish | After required independent review and within destination authority, `npm run publish` runs the exact-candidate gate and pushes if it passes (required for prepared Quests). Use the [reviewed GitHub PR route](#integration-paths-and-documentation-only-publication) when integrating eligible non-Quest changes or docs-only prose. |
 
 Use the [lab locks and thermal controls](home-lab.md#sharing-the-lab-between-agents-and-projects)
 for execution. For example, to check worker admission and its caller on an
@@ -75,10 +75,11 @@ LAGRANGE_PLACEMENT=local LAGRANGE_RETRY_FAILED_ONCE=0 npm run test:file -- \
   test/scripts/worker-thermal-supervision.test.js test/scripts/run-test-files.test.js
 ```
 
-From the clean committed candidate, preview without starting tests or pushing.
-The summary checks for nonignored untracked files as well as tracked changes.
-In the machine plan, `range.clean` reflects tracked changes outside `solve/`
-in the execution checkout.
+From the clean committed candidate, preview the effective daily gate without
+starting tests, mutating `proof-scope.json`, or pushing. The summary checks for
+nonignored untracked files as well as tracked changes. In the machine plan,
+`range.clean` reflects tracked changes outside `solve/` in the execution
+checkout.
 
 ```sh
 git status --short --branch --untracked-files=normal &&
@@ -88,20 +89,31 @@ git status --short --branch --untracked-files=normal &&
   base=$(git rev-parse FETCH_HEAD) &&
   git merge-base --is-ancestor "$base" HEAD &&
   git diff --stat "$base"..HEAD &&
-  LAGRANGE_CHECK_BASE="$base" node scripts/checks/push-gate-change-proof.js --plan-summary
+  npm run test:plan -- --base "$base"
 ```
 
-Use `--plan-json` in place of `--plan-summary` for the same plan in automation.
+Use `npm run test:plan:json -- --base "$base"` (or `LAGRANGE_CHECK_BASE="$base"
+npm run test:plan:json`) for the same effective plan in automation; both commands
+wrap `scripts/checks/push-gate-change-proof.js` (`--plan-summary` / `--plan-json`).
 The effective plan includes the predecessor union and retained tests when
 required, as well as live and static obligations. `--plan-summary` attributes
 the effective selection to its driving paths, observers and obligations so you
 can inspect base, head, refusals, execution route and unexpectedly wide
 selections before scheduling. The summary lists the selected files' declared
 dataset and tool requirements. Host probing and preparation are execution steps.
-`--explain` is a quick look at the candidate-side decision before the
-predecessor union. It can print a refusal with exit zero. Both previews
-describe planned work. The publisher resolves the real remote base again and
-runs the complete gate once on the exact candidate.
+
+Keep `npm run test:plan` / `npm run test:plan:json` distinct from `npm test`
+(`scripts/select-change-tests.js`, where `--explain` and `--list` preview
+developer working-tree selection before the predecessor union). All three
+selector entrypoints (`scripts/checks/push-gate-change-proof.js`,
+`scripts/select-change-tests.js`, and `scripts/check-fast-static.js`) enforce
+fail-closed CLI validation (`scripts/checks/change-selection-cli.js`):
+misspelled preview flags (such as `--dry-run` or `--plan`), unknown switches,
+missing flag values, positional arguments, and conflicting mode flags exit `1`
+before running git, running tests, or modifying `proof-scope.json`. On
+`push-gate-change-proof.js`, `--explain` also exits `1` on refusal (never `0`).
+Both previews describe planned work; the publisher resolves the real remote base
+again and runs the complete gate once on the exact candidate.
 
 A dirty candidate or a non-ancestor base needs reconciliation before preview.
 If a fresh checkout reports a missing import graph, run
@@ -315,28 +327,46 @@ A refusal names what it wanted. Naming the wrong version, the wrong project or
 the wrong head is a refusal, not a warning: authorizing one thing never
 authorizes another.
 
-## Documentation-Only Publication
+## Integration Paths And Documentation-Only Publication
 
-For documentation-only planning, roadmap and policy changes, apply the
+Two integration paths land work on `main`; choose the one that matches the work
+unit and proof obligations:
+
+- **Prepared Quest + `npm run publish`**: runs the local exact-candidate
+  pre-push gate in a clean detached worktree, pushes fast-forward to
+  `origin/main`, and writes a HEAD-bound local publisher receipt under
+  `.git/publish-receipts/`. This receipt is required for future Quest closure,
+  so always publish a Quest's prepared candidate through `npm run publish`.
+- **Reviewed GitHub PR merge**: integrates an exact-tree branch through a
+  reviewed pull request verified by hosted `.github/workflows/ci.yml` `gate`
+  (`npm run check:daily`). Note that `main` currently has **no active GitHub
+  branch-protection required-check rule**, so operators and reviewers must
+  explicitly verify that the hosted `ci.yml` `gate` job is green on the exact
+  PR head before merging. A GitHub PR merge produces **no** local publisher
+  receipt under `.git/publish-receipts/`, does **not** satisfy Quest closure,
+  and does **not** mint a `corpus-full-v1` receipt (run
+  `npm run publish -- --post-merge <sha>` when corpus proof is required for a
+  merged head).
+
+### Documentation-Only Publication
+
+For documentation-only planning, roadmap and policy changes made outside a
+Quest, apply the
 [documentation-only proof scope](../../test/guidelines/release-gate.md#documentation-only-changes).
-Commit the reviewed candidate to a branch and use a GitHub PR for publication.
+Commit the reviewed candidate to a branch and use the reviewed GitHub PR route.
 Before merging, verify the actual candidate, applicable documentation, rule-set,
-link and generated-consistency checks, required independent review, and ordinary
-GitHub required checks and merge controls. Existing task and destination authority
+link and generated-consistency checks, required independent review, and a green
+hosted `ci.yml` `gate` run on the exact PR head (do not assume branch
+protection enforces it automatically). Existing task and destination authority
 still governs the action. Record the merged SHA and the actual check outcomes.
 
 The current `npm run publish` still runs the static stages for an inert range.
-Use the PR route for the scoped documentation proof. It does not
-bypass a required check, authorize a different execution substrate, or create
-or transfer a runtime/corpus receipt. Accompanying executable behavior or
-acceptance-predicate changes retain their own proof and publication requirements.
-
-Publish a Quest's prepared candidate with `npm run publish`. Its publication
-receipt is the integration evidence required by the inactive closure path.
-The PR route produces no such receipt, and a merge commit created by GitHub
-falls outside any locally gated publication range. Use the PR route for
-eligible documentation changes made outside a Quest. A document can have test
-observers. Check the selection even when the preview says no live run is due.
+Use the PR route for the scoped documentation proof. It does not bypass a
+required check, authorize a different execution substrate, or create or
+transfer a runtime/corpus receipt. Accompanying executable behavior or
+acceptance-predicate changes retain their own proof and publication
+requirements. A document can have test observers; check the selection with
+`npm run test:plan` even when the preview says no live run is due.
 
 ## Publish And Git Exceptions
 
@@ -644,13 +674,28 @@ output starts with a read-only action summary separating `verified`,
 `delivery-failure`, and incomplete or unknown states; `--json` prints the
 structured `nightly-coverage-status/1` report unchanged.
 
+On a developer workstation that lacks the commissioned controller's admission
+directory, `nightly-coverage-status.js` reports `controllerState=uncommissioned-host`
+(a local host absence, **not** a fleet-wide `missed-admission` failure), labels
+proof freshness derived from local Git refs as `localGitProofs`, and points to
+the commissioned controller for authoritative nightly inspection. Before checking
+proof freshness from a workstation or controller whose local proof refs may be
+behind `origin`, refresh read-only Git proof refs explicitly:
+
 ```sh
+git fetch origin 'refs/lagrange-proofs/*:refs/lagrange-proofs/*'
 node scripts/solve/nightly-coverage-status.js --lookback 7
 node scripts/solve/nightly-coverage-status.js --lookback 7 --json
 ```
 
 Act only through the existing nightly owners, and never activate recurring
 timers without commissioning review and operator authority:
+
+- **Uncommissioned workstation (`uncommissioned-host`)**: do not treat local
+  absence of `/var/lib/lagrange-local-corpus/nightly-admissions` as a missed
+  night; inspect nightly coverage directly on the commissioned controller, and
+  use `git fetch origin 'refs/lagrange-proofs/*:refs/lagrange-proofs/*'` to
+  refresh local read-only Git proof receipts (`localGitProofs`).
 
 - **Registry blocker** (`deferredWitnesses.registryProblems`): clear test-shard
   metadata first via `npm run test:metadata:refresh` and `npm run audit:shards`
@@ -686,8 +731,7 @@ timers without commissioning review and operator authority:
 
 The nightly formation-health record (`trend.ndjson`, one JSON line per run; the nightly schedule is retired, so new rows come only from manual dispatch) lives on the branch
 `data/formation-health`, pushed by `.github/workflows/formation-health.yml` into its own checkout of that
-branch. Nothing commits it to main: main requires status checks, which a workflow-token push cannot satisfy
-on a personal repository. This section is the successor policy for the storage path that the solved quest
+branch. Nothing commits it to main: keeping operational telemetry off source history on main ensures workflow-token commits never mutate main (even though main currently has no active GitHub branch-protection required-check rule). This section is the successor policy for the storage path that the solved quest
 `formation-health-verdicts` fixed ("commits it to main with the workflow token"); that quest is sealed and is
 not edited.
 
@@ -739,7 +783,8 @@ not edited.
   and on the data branch (below), not the text test.
 - **Owner actions after the merge** (GitHub settings, not code): a ruleset on exactly
   `refs/heads/data/formation-health` with deletion and non-fast-forward protection (and no required-check
-  rule); and the required `gate` check scoped to the default branch only, so the branch is never covered by it.
+  rule); and, if a required `gate` check rule is configured on `main`, scope it to the default branch only
+  so the data branch is never covered by it (`main` currently has no active branch-protection required-check rule).
 
 ## Partial clones (solve-v2 phase 1)
 

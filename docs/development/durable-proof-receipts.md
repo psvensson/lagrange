@@ -41,8 +41,11 @@ refs/lagrange-proofs/<proof-id>/<40-character-commit-sha>
 
 Each ref points to an annotated Git tag object. The tag object targets the
 proven commit directly and its JSON message records the receipt schema, proof
-contract, exact subject SHA, `passed` outcome, completion time, reuse class,
-and producer provenance.
+contract, exact subject SHA, outcome (`passed` or `passed-qualified`),
+completion time, reuse class, and producer provenance. When a test proof
+contract admits retry-qualified passes under `semanticsVersion: 2`, the receipt
+records own and inherited retry qualifications and first-failure details rather
+than disguising retries as a clean `passed` outcome.
 
 There is deliberately no mutable `proofs.json` ledger and no dependency on
 GitHub Actions retention. The Git object hash protects the receipt contents;
@@ -61,8 +64,9 @@ Current contracts registered in `scripts/proof-authority.js` are:
 
 | Contract | Permitted reuse |
 | --- | --- |
-| `release-full-v1` | Exact SHA, or the release-content identity explicitly computed by `scripts/release-proof-identity.js`. |
-| `corpus-full-v1` | Exact SHA only; release-content equivalence does not cover every assertion in the corpus. |
+| `release-full-v1` | Exact SHA, or the release-content identity explicitly computed by `scripts/release-proof-identity.js`. Admits `passed` and `passed-qualified` (`semanticsVersion: 2`) receipts, propagating inherited retry qualifications from cited `corpus-full-v1` receipts and preserving effective verdicts and first failures. |
+| `corpus-full-v1` | Exact SHA only; release-content equivalence does not cover every assertion in the corpus. Admits `passed` and `passed-qualified` (`semanticsVersion: 2`) receipts. |
+| `release-artifact-v1` | Exact SHA only; release candidate artifacts embed literal version, `gitHead`, OCI labels, and binary digests (`scripts/release/candidate-bundle.js`). |
 
 The release identity has one owner. It masks the release version in the declared
 version-authority files and excludes only the owned non-runtime records named
@@ -114,16 +118,25 @@ save time.
 
 The intended release flow is:
 
-1. Run the fast, freshness-bound npm/Docker/GitHub publication preflight.
+1. Run pre-tag `prepare` (`release-publishability/**` in
+   `.github/workflows/release.yml`), which checks live npm/OIDC/Docker
+   publishability fail-first, builds and qualifies the candidate bundle once,
+   uploads the 30-day Actions bundle artifact, and records
+   `release-artifact-v1` for the exact candidate SHA.
 2. Ask for `release-full-v1` on the exact candidate SHA.
 3. If `proven`, reuse that registered release proof without waking its proof
-   runner. A separate required corpus claim still follows `corpus-full-v1`.
+   runner (retaining any `passed-qualified` effective verdict and inherited
+   retry qualifications). A separate required corpus claim still follows
+   `corpus-full-v1`.
 4. If `unproven`, run the full proof once.
 5. After a successful new proof, a GitHub-hosted recorder with `contents: write`
-   records the durable receipt. The self-hosted proof runner retains read-only
-   repository permissions.
-6. Local release preflight and the tag publication workflow ask the same proof
-   authority. They never recover proof state by searching workflow history.
+   (or an authorized local producer) records the durable receipt. The
+   self-hosted proof runner retains read-only repository permissions.
+6. Local release preflight (`scripts/release-preflight.js`) and the tag
+   publication workflow ask the same proof authority for both `release-full-v1`
+   and `release-artifact-v1` (and verify the retained Actions bundle is
+   unexpired and byte-verified before tagging or publishing). They never
+   recover proof state by searching workflow history.
 
 The recorder is an outward repository mutation and therefore consumes the
 repository ActionAuthority. Recording a successful registered immutable-SHA

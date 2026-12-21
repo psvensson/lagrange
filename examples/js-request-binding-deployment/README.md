@@ -102,7 +102,7 @@ enforced by the component boundary rather than by convention.
 
 ## Prerequisites
 
-- Node.js 22.12 or newer; and
+- Node.js 22 LTS (`>=22.20.0 <23.0.0`); and
 - repository dependencies installed with `npm install` (this pulls in
   `@bytecodealliance/componentize-js`; no `wasm-tools` binary is needed).
 
