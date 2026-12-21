@@ -497,26 +497,31 @@ function writeEffectiveRefusals(effective, write) {
   }
 }
 
+function hasPreDispatchRefusal({plan, decision, sha, ops}) {
+  if (decision.mode === PROOF_MODE.REFUSED) return true;
+  if (plan.refusalCode === REFUSAL_RELEASE_PROOF_REQUIRED &&
+      !releaseProofSatisfiesRefusal(plan, {sha})) {
+    process.stderr.write(RELEASE_RECEIPT_REQUIRED + NEWLINE);
+    return true;
+  }
+  if (ops.effective?.ok === false) {
+    writeEffectiveRefusals(ops.effective, ops.write);
+    return true;
+  }
+  const manifestInfo = readManifestCommandIds(ops.checkoutRoot);
+  if (!manifestInfo.ok) {
+    ops.write(`${LOG_PREFIX} ${manifestInfo.error}${NEWLINE}`);
+    return true;
+  }
+  return false;
+}
+
 export function runDecision(plan, decision, runners = {}) {
   const ops = resolveDecisionRunners(runners);
   const sha = ops.head();
   const fullCorpus = decision.mode === PROOF_MODE.FULL_CORPUS;
   ops.clearScope();
-  if (decision.mode === PROOF_MODE.REFUSED) return EXIT_FAILURE;
-  if (plan.refusalCode === REFUSAL_RELEASE_PROOF_REQUIRED &&
-      !releaseProofSatisfiesRefusal(plan, {sha})) {
-    process.stderr.write(RELEASE_RECEIPT_REQUIRED + NEWLINE);
-    return EXIT_FAILURE;
-  }
-  if (ops.effective?.ok === false) {
-    writeEffectiveRefusals(ops.effective, ops.write);
-    return EXIT_FAILURE;
-  }
-  const manifestInfo = readManifestCommandIds(ops.checkoutRoot);
-  if (!manifestInfo.ok) {
-    ops.write(`${LOG_PREFIX} ${manifestInfo.error}${NEWLINE}`);
-    return EXIT_FAILURE;
-  }
+  if (hasPreDispatchRefusal({plan, decision, sha, ops})) return EXIT_FAILURE;
   const selected = predecessorForRange(plan, ops);
   if (selected !== null && !selected.ready) {
     ops.write(`${LOG_PREFIX} ${selected.blocked}${NEWLINE}`);
