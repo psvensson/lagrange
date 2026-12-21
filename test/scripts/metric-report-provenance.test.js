@@ -17,15 +17,17 @@ import {
   finishMetricMeasurement, readCurrentMetricReport,
 } from '../../scripts/metric-report-provenance.js';
 import {
+  BASELINE_CONCURRENCY,
   addComplexTest,
   cloneMetricFixture,
+  createMetricFixture,
   createSealedMetricBaseline,
   runMetricProducer,
   runScriptAsync,
   runWithConcurrency,
 } from './metric-report-fixture.js';
 
-const CHECKER_CONCURRENCY = 3;
+const CHECKER_CONCURRENCY = BASELINE_CONCURRENCY;
 
 let suiteBaseline = null;
 
@@ -637,3 +639,231 @@ test('tampered shared mirror is rejected fail-closed and never written to local 
   assert.ok(restored, 'live execution replaces tampered mirror with verified seal');
   assert.equal(restored.count, validReport.count, 'live recomputation matches true count');
 });
+
+function writeDrainProbeScripts({
+  sealedRoot, unsealedRoot, probeDir, siblingExitCode, siblingStderr,
+}) {
+  const startedFile = path.join(probeDir, 'sibling-started');
+  const finishedFile = path.join(probeDir, 'sibling-finished.json');
+  const queuedAfterFile = path.join(probeDir, 'queued-after-failure.log');
+  const scriptsDir = path.join(sealedRoot, 'scripts');
+
+  fs.writeFileSync(path.join(scriptsDir, 'probe-fail-fast.js'), [
+    'import fs from \'node:fs\';',
+    `const startedFile = ${JSON.stringify(startedFile)};`,
+    'const deadline = Date.now() + 5000;',
+    'while (!fs.existsSync(startedFile) && Date.now() < deadline) {',
+    '  await new Promise((resolve) => setTimeout(resolve, 10));',
+    '}',
+    'if (!fs.existsSync(startedFile)) {',
+    '  console.error(\'SIBLING_NEVER_STARTED\');',
+    '  process.exit(2);',
+    '}',
+    'console.error(\'FIRST_INJECTED_FAILURE\');',
+    'process.exit(1);',
+  ].join('\n'));
+
+  fs.writeFileSync(path.join(scriptsDir, 'probe-delayed-sibling.js'), [
+    'import fs from \'node:fs\';',
+    `const startedFile = ${JSON.stringify(startedFile)};`,
+    `const finishedFile = ${JSON.stringify(finishedFile)};`,
+    `const sealedRoot = ${JSON.stringify(sealedRoot)};`,
+    `const unsealedRoot = ${JSON.stringify(unsealedRoot)};`,
+    'fs.writeFileSync(startedFile, String(process.pid));',
+    'await new Promise((resolve) => setTimeout(resolve, 180));',
+    'fs.writeFileSync(finishedFile, JSON.stringify({',
+    '  sealedExistedWhileRunning: fs.existsSync(sealedRoot),',
+    '  unsealedExistedWhileRunning: fs.existsSync(unsealedRoot),',
+    '  pid: process.pid,',
+    '}));',
+    ...(siblingStderr ? [`console.error(${JSON.stringify(siblingStderr)});`] : []),
+    `process.exit(${siblingExitCode});`,
+  ].join('\n'));
+
+  for (const name of ['probe-never-3.js', 'probe-never-4.js', 'probe-never-5.js']) {
+    fs.writeFileSync(path.join(scriptsDir, name), [
+      'import fs from \'node:fs\';',
+      `fs.appendFileSync(${JSON.stringify(queuedAfterFile)}, ${JSON.stringify(`${name}\n`)});`,
+      'process.exit(0);',
+    ].join('\n'));
+  }
+
+  return {
+    producers: [
+      'probe-fail-fast.js',
+      'probe-delayed-sibling.js',
+      'probe-never-3.js',
+      'probe-never-4.js',
+      'probe-never-5.js',
+    ],
+    finishedFile,
+    queuedAfterFile,
+  };
+}
+
+test('createSealedMetricBaseline bounds parallelism to BASELINE_CONCURRENCY and validates concurrency',
+  async (t) => {
+    assert.equal(BASELINE_CONCURRENCY, 2);
+    for (const invalid of [0, -1, 1.5, Number.NaN, '2']) {
+      await assert.rejects(
+        () => runWithConcurrency(['a'], invalid, async (item) => item),
+        RangeError,
+        `invalid concurrency ${String(invalid)} must reject with RangeError`,
+      );
+    }
+    assert.deepEqual(await runWithConcurrency([], BASELINE_CONCURRENCY, async () => 1), []);
+
+    const producers = ['p1.js', 'p2.js', 'p3.js', 'p4.js', 'p5.js'];
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let capturedRoots = null;
+    const baseline = await createSealedMetricBaseline({
+      producers,
+      onRootsCreated({unsealedRoot, sealedRoot}) {
+        capturedRoots = {unsealedRoot, sealedRoot};
+        for (const script of producers) {
+          fs.writeFileSync(
+            path.join(sealedRoot, 'scripts', script),
+            'await new Promise((resolve) => setTimeout(resolve, 40));\n',
+          );
+        }
+      },
+      async runProducer(root, scriptPath) {
+        inFlight += 1;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
+        try {
+          return await runScriptAsync(root, scriptPath);
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+    t.after(() => baseline.cleanup());
+
+    assert.equal(peakInFlight, BASELINE_CONCURRENCY,
+      'peak concurrent baseline producers must equal bounded BASELINE_CONCURRENCY (2)');
+    assert.equal(baseline.coldRuns.size, producers.length);
+    baseline.cleanup();
+    assert.equal(fs.existsSync(capturedRoots.unsealedRoot), false);
+    assert.equal(fs.existsSync(capturedRoots.sealedRoot), false);
+  });
+
+test('createSealedMetricBaseline stops queuing after failure, drains delayed sibling child before cleanup, and preserves first failure',
+  async (t) => {
+    const scenarios = [
+      {label: 'delayed sibling fails later', siblingExitCode: 1,
+        siblingStderr: 'SECOND_LATER_FAILURE'},
+      {label: 'delayed sibling exits cleanly', siblingExitCode: 0, siblingStderr: null},
+    ];
+    for (const scenario of scenarios) {
+      const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-drain-probe-'));
+      t.after(() => fs.rmSync(probeDir, {recursive: true, force: true}));
+      let capturedRoots = null;
+      let files = null;
+      const producers = [
+        'probe-fail-fast.js',
+        'probe-delayed-sibling.js',
+        'probe-never-3.js',
+        'probe-never-4.js',
+        'probe-never-5.js',
+      ];
+      await assert.rejects(
+        () => createSealedMetricBaseline({
+          producers,
+          onRootsCreated({unsealedRoot, sealedRoot}) {
+            capturedRoots = {unsealedRoot, sealedRoot};
+            files = writeDrainProbeScripts({
+              sealedRoot,
+              unsealedRoot,
+              probeDir,
+              siblingExitCode: scenario.siblingExitCode,
+              siblingStderr: scenario.siblingStderr,
+            });
+          },
+        }),
+        (error) => {
+          assert.match(error.message, /FIRST_INJECTED_FAILURE/u,
+            `${scenario.label}: must preserve the first injected failure`);
+          assert.doesNotMatch(error.message, /SECOND_LATER_FAILURE/u,
+            `${scenario.label}: later sibling error must not overwrite first failure`);
+          return true;
+        },
+      );
+      assert.equal(fs.existsSync(files.finishedFile), true,
+        `${scenario.label}: delayed sibling child must finish before rejection and cleanup`);
+      const finished = JSON.parse(fs.readFileSync(files.finishedFile, 'utf8'));
+      assert.equal(finished.sealedExistedWhileRunning, true,
+        `${scenario.label}: sealedRoot must remain present until delayed sibling finishes`);
+      assert.equal(finished.unsealedExistedWhileRunning, true,
+        `${scenario.label}: unsealedRoot must remain present until delayed sibling finishes`);
+      assert.equal(fs.existsSync(files.queuedAfterFile), false,
+        `${scenario.label}: producers 3-5 must never start after first failure`);
+      assert.equal(fs.existsSync(capturedRoots.unsealedRoot), false,
+        `${scenario.label}: unsealedRoot must be removed after drain`);
+      assert.equal(fs.existsSync(capturedRoots.sealedRoot), false,
+        `${scenario.label}: sealedRoot must be removed after drain`);
+    }
+  });
+
+test('createMetricFixture and createSealedMetricBaseline remove temporary roots on partial initialization failure',
+  async () => {
+    let fixtureRoot = null;
+    assert.throws(
+      () => createMetricFixture({
+        onRootCreated(root) {
+          fixtureRoot = root;
+          assert.equal(fs.existsSync(root), true);
+        },
+        beforeGitInit() {
+          throw new Error('PARTIAL_FIXTURE_INIT_FAILURE');
+        },
+      }),
+      /PARTIAL_FIXTURE_INIT_FAILURE/u,
+    );
+    assert.ok(fixtureRoot);
+    assert.equal(fs.existsSync(fixtureRoot), false,
+      'createMetricFixture removes root on partial initialization error');
+
+    let baselineRoots = null;
+    let producerInvocations = 0;
+    await assert.rejects(
+      () => createSealedMetricBaseline({
+        onRootsCreated({unsealedRoot, sealedRoot}) {
+          baselineRoots = {unsealedRoot, sealedRoot};
+          assert.equal(fs.existsSync(unsealedRoot), true);
+          assert.equal(fs.existsSync(sealedRoot), true);
+          throw new Error('PARTIAL_BASELINE_INIT_FAILURE');
+        },
+        async runProducer() {
+          producerInvocations += 1;
+          return {status: 0, stdout: '', stderr: ''};
+        },
+      }),
+      /PARTIAL_BASELINE_INIT_FAILURE/u,
+    );
+    assert.equal(producerInvocations, 0,
+      'no producers may start when partial initialization fails');
+    assert.equal(fs.existsSync(baselineRoots.unsealedRoot), false,
+      'unsealedRoot removed on partial baseline initialization failure');
+    assert.equal(fs.existsSync(baselineRoots.sealedRoot), false,
+      'sealedRoot removed on partial baseline initialization failure');
+
+    let postProducerRoots = null;
+    await assert.rejects(
+      () => createSealedMetricBaseline({
+        producers: ['corrupt-git.js'],
+        onRootsCreated({unsealedRoot, sealedRoot}) {
+          postProducerRoots = {unsealedRoot, sealedRoot};
+        },
+        async runProducer(root) {
+          fs.rmSync(path.join(root, '.git'), {recursive: true, force: true});
+          return {status: 0, stdout: '', stderr: ''};
+        },
+      }),
+      /metric fixture git rev-parse HEAD failed/u,
+    );
+    assert.equal(fs.existsSync(postProducerRoots.unsealedRoot), false,
+      'unsealedRoot removed on post-producer snapshot failure');
+    assert.equal(fs.existsSync(postProducerRoots.sealedRoot), false,
+      'sealedRoot removed on post-producer snapshot failure');
+  });

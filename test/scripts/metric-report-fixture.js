@@ -36,8 +36,19 @@ function runFixtureGit(cwd, env, args) {
   return result;
 }
 
-export function createMetricFixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-'));
+function removeRootIfCreated(root) {
+  if (root) fs.rmSync(root, {recursive: true, force: true});
+}
+
+function attachCleanup(target, root) {
+  if (typeof target?.after === 'function') {
+    target.after(() => removeRootIfCreated(root));
+  } else if (typeof target?.teardown === 'function') {
+    target.teardown(() => removeRootIfCreated(root));
+  }
+}
+
+function populateMetricFixtureFiles(root) {
   for (const directory of ['src', 'scripts', 'test']) {
     fs.mkdirSync(path.join(root, directory));
   }
@@ -72,6 +83,9 @@ export function createMetricFixture() {
   fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 1;\n');
   fs.writeFileSync(path.join(root, 'test/subject.test.js'),
     Array.from({length: 30}, (_, index) => `export const value${index} = ${index};`).join('\n'));
+}
+
+function initMetricFixtureGit(root) {
   const env = fixtureEnvironment();
   runFixtureGit(root, env, ['init', '--quiet']);
   runFixtureGit(root, env, ['config', 'maintenance.auto', 'false']);
@@ -80,6 +94,29 @@ export function createMetricFixture() {
   runFixtureGit(root, env, ['config', 'user.email', 'fixture@example.invalid']);
   runFixtureGit(root, env, ['add', '.']);
   runFixtureGit(root, env, ['commit', '--quiet', '-m', 'seed metric fixture']);
+}
+
+function parseMetricFixtureArg(arg) {
+  if (!arg || typeof arg !== 'object') return {testContext: null, options: null};
+  if (typeof arg.after === 'function' || typeof arg.teardown === 'function') {
+    return {testContext: arg, options: null};
+  }
+  return {testContext: null, options: arg};
+}
+
+export function createMetricFixture(testContextOrOptions) {
+  const {testContext, options} = parseMetricFixtureArg(testContextOrOptions);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-'));
+  try {
+    if (options && options.onRootCreated) options.onRootCreated(root);
+    populateMetricFixtureFiles(root);
+    if (options && options.beforeGitInit) options.beforeGitInit(root);
+    initMetricFixtureGit(root);
+  } catch (error) {
+    removeRootIfCreated(root);
+    throw error;
+  }
+  attachCleanup(testContext, root);
   return root;
 }
 
@@ -119,20 +156,36 @@ export function runScriptAsync(root, scriptPath, args = [], extraEnv = {}) {
 }
 
 export async function runWithConcurrency(items, concurrency, worker) {
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new RangeError(`concurrency must be a positive integer (got ${concurrency})`);
+  }
+  if (items.length === 0) return [];
   const results = new Array(items.length);
   let nextIndex = 0;
+  let failed = false;
+  let firstError = null;
   const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(Array.from({length: workerCount}, async () => {
-    while (nextIndex < items.length) {
+  const workers = Array.from({length: workerCount}, async () => {
+    while (!failed && nextIndex < items.length) {
       const current = nextIndex;
       nextIndex += 1;
-      results[current] = await worker(items[current], current);
+      try {
+        results[current] = await worker(items[current], current);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        break;
+      }
     }
-  }));
+  });
+  await Promise.all(workers);
+  if (failed) throw firstError;
   return results;
 }
 
-const BASELINE_CONCURRENCY = 5;
+export const BASELINE_CONCURRENCY = 2;
 
 const PORTABLE_PRODUCERS = Object.freeze([
   'check-complexity.js',
@@ -144,8 +197,13 @@ const PORTABLE_PRODUCERS = Object.freeze([
 
 export function cloneMetricFixture(templateRoot, t, prefix = 'metric-provenance-copy-') {
   const copyRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  fs.cpSync(templateRoot, copyRoot, {recursive: true, verbatimSymlinks: true});
-  if (t) t.after(() => fs.rmSync(copyRoot, {recursive: true, force: true}));
+  try {
+    fs.cpSync(templateRoot, copyRoot, {recursive: true, verbatimSymlinks: true});
+  } catch (error) {
+    removeRootIfCreated(copyRoot);
+    throw error;
+  }
+  attachCleanup(t, copyRoot);
   return copyRoot;
 }
 
@@ -172,30 +230,10 @@ function snapshotSealedArtifactDigests(root) {
   return entries.join('\n');
 }
 
-export async function createSealedMetricBaseline() {
-  const unsealedRoot = createMetricFixture();
-  const sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
-  fs.cpSync(unsealedRoot, sealedRoot, {recursive: true, verbatimSymlinks: true});
-  const env = fixtureEnvironment();
-  const coldRuns = new Map();
-  const runs = await runWithConcurrency(
-    PORTABLE_PRODUCERS,
-    BASELINE_CONCURRENCY,
-    async (script) => {
-      const result = await runScriptAsync(sealedRoot, `scripts/${script}`);
-      if (result.status !== 0) {
-        throw new Error(
-          `sealed baseline producer ${script} failed (${result.status}): ` +
-          `${result.stdout}${result.stderr}`,
-        );
-      }
-      return [script, result];
-    },
-  );
-  for (const [script, result] of runs) coldRuns.set(script, result);
-  const unsealedHead = runFixtureGit(unsealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
-  const sealedHead = runFixtureGit(sealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
-  const sealedArtifactSnapshot = snapshotSealedArtifactDigests(sealedRoot);
+function buildBaselineHandle({
+  unsealedRoot, sealedRoot, coldRuns, env,
+  unsealedHead, sealedHead, sealedArtifactSnapshot,
+}) {
   return {
     unsealedRoot,
     sealedRoot,
@@ -219,10 +257,62 @@ export async function createSealedMetricBaseline() {
       }
     },
     cleanup() {
-      fs.rmSync(sealedRoot, {recursive: true, force: true});
-      fs.rmSync(unsealedRoot, {recursive: true, force: true});
+      removeRootIfCreated(sealedRoot);
+      removeRootIfCreated(unsealedRoot);
     },
   };
+}
+
+export async function createSealedMetricBaseline({
+  producers = PORTABLE_PRODUCERS,
+  concurrency = BASELINE_CONCURRENCY,
+  runProducer = runScriptAsync,
+  onRootsCreated = null,
+  createFixture = createMetricFixture,
+} = {}) {
+  let unsealedRoot = null;
+  let sealedRoot = null;
+  try {
+    unsealedRoot = await createFixture();
+    sealedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sealed-'));
+    fs.cpSync(unsealedRoot, sealedRoot, {recursive: true, verbatimSymlinks: true});
+    if (typeof onRootsCreated === 'function') {
+      await onRootsCreated({unsealedRoot, sealedRoot});
+    }
+    const env = fixtureEnvironment();
+    const coldRuns = new Map();
+    const runs = await runWithConcurrency(
+      producers,
+      concurrency,
+      async (script) => {
+        const result = await runProducer(sealedRoot, `scripts/${script}`);
+        if (result.status !== 0) {
+          throw new Error(
+            `sealed baseline producer ${script} failed (${result.status}): ` +
+            `${result.stdout}${result.stderr}`,
+          );
+        }
+        return [script, result];
+      },
+    );
+    for (const [script, result] of runs) coldRuns.set(script, result);
+    const unsealedHead = runFixtureGit(unsealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
+    const sealedHead = runFixtureGit(sealedRoot, env, ['rev-parse', 'HEAD']).stdout.trim();
+    const sealedArtifactSnapshot = snapshotSealedArtifactDigests(sealedRoot);
+    return buildBaselineHandle({
+      unsealedRoot,
+      sealedRoot,
+      coldRuns,
+      env,
+      unsealedHead,
+      sealedHead,
+      sealedArtifactSnapshot,
+    });
+  } catch (error) {
+    removeRootIfCreated(sealedRoot);
+    removeRootIfCreated(unsealedRoot);
+    throw error;
+  }
 }
 
 export function addComplexTest(root) {
