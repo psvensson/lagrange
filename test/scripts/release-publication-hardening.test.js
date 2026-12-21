@@ -734,7 +734,7 @@ describe('Blocker 1: one explicit full-release entry + strict pre-work CLI valid
       },
       changelog: {present: true, problem: ''},
       localTags: [], remoteTagLines: [], releaseTags: ['v0.4.4'],
-      npmAvailability: defaultNpmVersionChecker({
+      npmAvailability: await defaultNpmVersionChecker({
         packageName: PACKAGE_NAME, version: VERSION, offline: true,
       }),
       bundleAvailability: {outcome: BUNDLE_AVAILABILITY.VERIFIED, runId: '771122', artifactName: 'a'},

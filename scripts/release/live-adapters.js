@@ -25,6 +25,7 @@ import {
   RECEIPT_READ_STATE,
   ReconcileError,
   compareSemver,
+  evaluateChannelOrdering,
   isAuthoritativeGitHubNotFoundError,
   observeNpmState,
   parseSemver,
@@ -68,11 +69,13 @@ const CFG = Object.freeze({
   ERR_DOCKER_CREDS: 'Docker Hub credentials missing',
   ERR_DOCKER_SCOPE: 'Docker scope lacks pull+push',
   ERR_NPM_META_NON_OBJECT: 'npm registry returned malformed non-object metadata',
+  ERR_NPM_PKG_INVALID: 'npm package name must be a non-empty string',
   ERR_REMOTE_RECEIPT_MALFORMED: 'remote release-receipt.json is malformed JSON',
   ERR_LOCAL_RECEIPT_MALFORMED: 'local release receipt is malformed JSON',
   ERR_GITHUB_ADAPTER_REQUIRED: 'remote receipt inspection requires a GitHub adapter',
   TMP_ASSET_PREFIX: 'lagrange-gh-asset-',
   TMP_RECEIPT_PREFIX: 'lagrange-receipt-upload-',
+  NPM_READ_TIMEOUT_MS: 30000,
   NPM_POLL_ATTEMPTS: 40,
   NPM_POLL_DELAY_MS: 15000,
 });
@@ -149,21 +152,92 @@ function decodeJwtPayload(token) {
   return JSON.parse(Buffer.from(parts[1], CFG.BASE64URL).toString(CFG.ENCODING));
 }
 
-async function checkLiveNpm({packageName, version, allowExisting, fetchImpl}) {
-  const res = await fetchImpl(new URL(encodeURIComponent(packageName), CFG.NPM_REG), {
-    cache: CFG.NO_STORE, headers: {[CFG.HDR_ACCEPT]: CFG.MIME_JSON},
+function runBoundedPromise(task, timeoutMs, controller) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return task();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn(value);
+    };
+    timer = setTimeout(() => {
+      controller?.abort();
+      finish(reject, new Error(`npm registry request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    Promise.resolve().then(task).then(
+      (value) => finish(resolve, value),
+      (error) => finish(reject, error),
+    );
   });
-  if (!res.ok) return {id: CFG.CHECK_NPM, ok: false, detail: `npm HTTP ${res.status}`};
-  const meta = await res.json();
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
-    return {id: CFG.CHECK_NPM, ok: false, detail: CFG.ERR_NPM_META_NON_OBJECT};
+}
+
+async function readNpmRegistryMetadata(packageName, {
+  registryUrl = CFG.NPM_REG,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = CFG.NPM_READ_TIMEOUT_MS,
+  allowNotFound = true,
+} = {}) {
+  if (typeof packageName !== 'string' || packageName.trim().length === 0) {
+    throw new Error(CFG.ERR_NPM_PKG_INVALID);
   }
-  const exists = Boolean(meta.versions && meta.versions[version]);
-  const ok = meta.name === packageName && (allowExisting || !exists);
+  const url = new URL(encodeURIComponent(packageName), registryUrl);
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const init = {
+    cache: CFG.NO_STORE,
+    headers: {[CFG.HDR_ACCEPT]: CFG.MIME_JSON, [CFG.HDR_CACHE]: CFG.NO_CACHE},
+    ...(controller ? {signal: controller.signal} : {}),
+  };
+  const readOnce = async () => {
+    const res = await fetchImpl(url, init);
+    if (res.status === CFG.HTTP_404 && allowNotFound) return null;
+    if (!res.ok) {
+      const err = new Error(`npm HTTP ${res.status}`);
+      err.httpStatus = res.status;
+      throw err;
+    }
+    const body = await res.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new Error(CFG.ERR_NPM_META_NON_OBJECT);
+    }
+    return body;
+  };
+  return runBoundedPromise(readOnce, timeoutMs, controller);
+}
+
+async function checkLiveNpm({
+  packageName, version, allowExisting, fetchImpl,
+  registryUrl = CFG.NPM_REG, timeoutMs = CFG.NPM_READ_TIMEOUT_MS,
+}) {
+  let meta;
+  try {
+    meta = await readNpmRegistryMetadata(packageName, {
+      registryUrl, fetchImpl, timeoutMs, allowNotFound: false,
+    });
+  } catch (error) {
+    return {id: CFG.CHECK_NPM, ok: false, detail: error.message};
+  }
+  const ordering = evaluateChannelOrdering({
+    candidate: {version, packageName},
+    releaseTags: [],
+    npmMeta: meta,
+    dockerLatestInfo: null,
+    githubLatestTag: null,
+  });
+  if (!ordering.ok) {
+    return {
+      id: CFG.CHECK_NPM, ok: false, code: ordering.code,
+      detail: `${ordering.code}: ${ordering.detail}`,
+    };
+  }
+  const exists = Object.hasOwn(meta.versions, version);
+  const ok = allowExisting || !exists;
   return {
     id: CFG.CHECK_NPM, ok,
     detail: ok ? `${packageName}@${version} publishable (existing=${exists})` :
-      `${packageName}@${version} rejected (name=${meta.name}, existing=${exists})`,
+      `${packageName}@${version} rejected (existing=${exists})`,
   };
 }
 
@@ -214,9 +288,12 @@ async function checkLiveDocker({dockerRepo, env, fetchImpl}) {
 
 async function runLivePublishabilityChecks({
   packageName = CFG.DEFAULT_PKG, version, dockerRepo = CFG.DEFAULT_REPO,
-  allowExisting = false, env = process.env, fetchImpl = fetch,
+  allowExisting = false, env = process.env, fetchImpl = globalThis.fetch,
+  registryUrl = CFG.NPM_REG, npmTimeoutMs = CFG.NPM_READ_TIMEOUT_MS,
 } = {}) {
-  const checks = [await checkLiveNpm({packageName, version, allowExisting, fetchImpl})];
+  const checks = [await checkLiveNpm({
+    packageName, version, allowExisting, fetchImpl, registryUrl, timeoutMs: npmTimeoutMs,
+  })];
   if (env.GITHUB_ACTIONS === CFG.TRUE_STR) checks.push(await checkLiveOidc({env, fetchImpl}));
   checks.push(await checkLiveDocker({dockerRepo, env, fetchImpl}));
   return {ok: checks.every((c) => c.ok), checks};
@@ -247,25 +324,16 @@ function pollNpmAttempt({readMetadata, candidate, remaining, delayMs, sleep}) {
 
 function createLiveNpmAdapter({
   registryUrl = CFG.NPM_REG,
-  fetchImpl = fetch,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = CFG.NPM_READ_TIMEOUT_MS,
   runTool = runToolChecked,
   pollAttempts = CFG.NPM_POLL_ATTEMPTS,
   pollDelayMs = CFG.NPM_POLL_DELAY_MS,
   sleep = defaultSleep,
 } = {}) {
-  const readMetadata = async (packageName) => {
-    const res = await fetchImpl(new URL(encodeURIComponent(packageName), registryUrl), {
-      cache: CFG.NO_STORE,
-      headers: {[CFG.HDR_ACCEPT]: CFG.MIME_JSON, [CFG.HDR_CACHE]: CFG.NO_CACHE},
-    });
-    if (res.status === CFG.HTTP_404) return null;
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.json();
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new Error(CFG.ERR_NPM_META_NON_OBJECT);
-    }
-    return body;
-  };
+  const readMetadata = (packageName) => readNpmRegistryMetadata(packageName, {
+    registryUrl, fetchImpl, timeoutMs, allowNotFound: true,
+  });
   return {
     readMetadata,
     async publish({tarballPath, distTag}) {
@@ -705,6 +773,7 @@ export {
   createLivePublishAdapters,
   createLiveReceiptStore,
   createLiveReleaseTagsAdapter,
+  readNpmRegistryMetadata,
   runLivePublishabilityChecks,
   runToolChecked,
 };

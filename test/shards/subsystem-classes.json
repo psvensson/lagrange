@@ -28,7 +28,7 @@
   "censusSize": 3155,
   "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-23108113",
+  "observationDigest": "fnv1a32-56a1b992",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -37811,6 +37811,7 @@
       ],
       "env": [
         "GITHUB_RUN_ID",
+        "LAGRANGE_PROBE",
         "LAGRANGE_TEST_MACHINE_FACTOR",
         "LAGRANGE_WORKER_THERMAL_MODE"
       ]

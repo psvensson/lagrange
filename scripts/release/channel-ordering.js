@@ -680,6 +680,7 @@ export {
   evaluateChannelOrdering,
   extractGhDiagnosticText,
   hasMethod,
+  inspectNpmState,
   isAuthoritativeGitHubNotFoundError,
   isValidSha256Digest,
   normalizeRepositoryUrl,

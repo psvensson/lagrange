@@ -6,7 +6,6 @@
  *   node scripts/release-preflight.js publish --authorize-version <semver> --sha <40-char-sha> --bundle-dir <dir> [--remote <name>] [--json]
  */
 
-import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -25,7 +24,7 @@ import {
 } from './release/bundle-availability.js';
 import {prepareCandidateBundle} from './release/candidate-bundle.js';
 import {
-  CANONICAL_PACKAGE_NAME, ORDERING_OUTCOME, evaluateChannelOrdering,
+  CANONICAL_PACKAGE_NAME, ORDERING_OUTCOME, evaluateChannelOrdering, inspectNpmState,
 } from './release/channel-ordering.js';
 import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
 import {
@@ -36,6 +35,7 @@ import {
   createLivePublishAdapters,
   createLiveReceiptStore,
   createLiveReleaseTagsAdapter,
+  readNpmRegistryMetadata,
   runLivePublishabilityChecks,
 } from './release/live-adapters.js';
 import {
@@ -66,23 +66,18 @@ const CFG = Object.freeze({
   OK_MARK: 'ok  ', FAIL_MARK: 'FAIL', READY_HINT:
     'release with (the tag workflow consumes this proof and publishes the rest):',
   BLOCKED_HINT: 'fix the failing checks; nothing was tagged',
-  WIN32: 'win32', NPM_WIN: 'npm.cmd', NPM_POSIX: 'npm', NPM_VIEW: 'view',
-  NPM_NAME: 'name', NPM_VERSIONS: 'versions', NPM_DIST_TAGS: 'dist-tags', NPM_JSON: '--json',
-  NPM_REG_FLAG: '--registry', NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
+  NPM_REG: 'https://registry.npmjs.org/', NPM_TIMEOUT: 30000,
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
-  NPM_VIEW_FAIL: 'npm view failed', NPM_PROBE: 'npm version availability check',
-  NPM_VIEW_MALFORMED: 'npm view returned malformed metadata payload',
+  NPM_READ_FAIL: 'npm registry read failed', NPM_PROBE: 'npm version availability check',
   DEFAULT_REPO: 'psvensson/lagrange',
   GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
   GIT_TAG_GLOB: 'v[0-9]*',
 });
-const NPM_COMMAND = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
 const GIT_FETCH_ARGS = Object.freeze(['fetch', '--quiet']);
 const GIT_STATUS_ARGS = Object.freeze(['status', '--porcelain', '--', '.', CFG.SOLVE_EXCL]);
 const GIT_TAG_LIST_ARGS = Object.freeze(['tag', '--list']);
 const GIT_LS_REMOTE_TAGS_ARGS = Object.freeze(['ls-remote', '--tags']);
 const GIT_LS_REMOTE_TAG_REFS_ARGS = Object.freeze(['ls-remote', '--tags', '--refs']);
-const NPM_VIEW_STDIO = Object.freeze(['ignore', 'pipe', 'pipe']);
 const PATTERNS = Object.freeze({
   CHART_VER: /^version:\s*"?([^"\s]+)"?\s*$/mu,
   CHART_APP: /^appVersion:\s*"?([^"\s]+)"?\s*$/mu,
@@ -146,71 +141,26 @@ function defaultProofResolver({proofId, sha, remote, root}) {
   return resolveProof({proofId, sha, remote, cwd: root});
 }
 
-function isNonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function normalizeNpmViewVersions(rawVersions) {
-  if (isNonEmptyString(rawVersions)) return [rawVersions];
-  if (Array.isArray(rawVersions) && rawVersions.every(isNonEmptyString)) return [...rawVersions];
-  throw new Error(CFG.NPM_VIEW_MALFORMED);
-}
-
-function runNpmViewMetadata(packageName) {
-  refuseUnderProbe(CFG.NPM_PROBE);
-  return execFileSync(
-    NPM_COMMAND,
-    [
-      CFG.NPM_VIEW, packageName, CFG.NPM_NAME, CFG.NPM_VERSIONS, CFG.NPM_DIST_TAGS,
-      CFG.NPM_JSON, CFG.NPM_REG_FLAG, CFG.NPM_REG,
-    ],
-    {encoding: CFG.ENCODING, timeout: CFG.NPM_TIMEOUT, stdio: [...NPM_VIEW_STDIO]},
-  );
-}
-
-function queryNpmPublishedMetadata(packageName, {runNpmView = runNpmViewMetadata} = {}) {
-  const parsed = JSON.parse(runNpmView(packageName));
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(CFG.NPM_VIEW_MALFORMED);
+function classifyNpmRegistryAvailability(packageName, version, npmMeta) {
+  const inspected = inspectNpmState(npmMeta, version, packageName);
+  if (!inspected.ok) {
+    return {
+      outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version,
+      code: inspected.code, because: `${inspected.code}: ${inspected.detail}`, npmMeta,
+    };
   }
-  const name = Object.hasOwn(parsed, CFG.NPM_NAME) ? parsed.name : undefined;
-  const versions = normalizeNpmViewVersions(parsed.versions);
-  const distTags = Object.hasOwn(parsed, CFG.NPM_DIST_TAGS) ?
-    parsed[CFG.NPM_DIST_TAGS] : parsed.distTags;
-  return {name, versions, distTags};
-}
-
-function buildNpmMetaFromFields(versions, distTags, observedName = undefined) {
-  const validVersions = Array.isArray(versions) && versions.every(isNonEmptyString);
-  const versionsMap = validVersions ?
-    Object.fromEntries(versions.map((ver) => [ver, {}])) : null;
-  return {
-    ...(observedName !== undefined ? {name: observedName} : {}),
-    versions: versionsMap,
-    [CFG.NPM_DIST_TAGS]: distTags,
-  };
-}
-
-function buildNpmAvailabilityResult(packageName, version, res) {
-  if (!res || typeof res !== 'object' || Array.isArray(res)) {
-    throw new Error(CFG.NPM_VIEW_MALFORMED);
-  }
-  const {name: observedName, distTags} = res;
-  const versions = normalizeNpmViewVersions(res.versions);
-  const npmMeta = buildNpmMetaFromFields(versions, distTags, observedName);
-  return versions.includes(version) ?
+  const exists = Object.hasOwn(npmMeta.versions, version);
+  return exists ?
+    {outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, version, npmMeta} :
     {
-      outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, observedName, version,
-      versions, distTags, npmMeta,
-    } :
-    {
-      outcome: NPM_AVAILABILITY.AVAILABLE, packageName, observedName, version,
-      existingCount: versions.length, versions, distTags, npmMeta,
+      outcome: NPM_AVAILABILITY.AVAILABLE, packageName, version,
+      existingCount: Object.keys(npmMeta.versions).length, npmMeta,
     };
 }
 
-function defaultNpmVersionChecker({
-  packageName, version, offline = false, queryNpm = null, runNpmView = runNpmViewMetadata,
+async function defaultNpmVersionChecker({
+  packageName, version, offline = false, fetchImpl,
+  registryUrl = CFG.NPM_REG, timeoutMs = CFG.NPM_TIMEOUT,
 }) {
   if (offline) {
     return {
@@ -218,13 +168,14 @@ function defaultNpmVersionChecker({
       because: CFG.NPM_OFFLINE_REASON,
     };
   }
-  if (!queryNpm && runNpmView === runNpmViewMetadata) refuseUnderProbe(CFG.NPM_PROBE);
+  if (!fetchImpl) refuseUnderProbe(CFG.NPM_PROBE);
   try {
-    const res = queryNpm ?
-      queryNpm(packageName) : queryNpmPublishedMetadata(packageName, {runNpmView});
-    return buildNpmAvailabilityResult(packageName, version, res);
+    const npmMeta = await readNpmRegistryMetadata(packageName, {
+      registryUrl, fetchImpl: fetchImpl || globalThis.fetch, timeoutMs, allowNotFound: false,
+    });
+    return classifyNpmRegistryAvailability(packageName, version, npmMeta);
   } catch (error) {
-    const detail = String(error?.stderr || error?.message || CFG.NPM_VIEW_FAIL).trim();
+    const detail = String(error?.message || CFG.NPM_READ_FAIL).trim();
     return {outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version, because: detail};
   }
 }
@@ -280,11 +231,12 @@ function readReleaseManifests(root, sourceVersions) {
   };
 }
 
-function gatherReleaseFacts({
+async function gatherReleaseFacts({
   root = REPO_ROOT, remote = CFG.REMOTE, offline = false,
   git = gitViaChild(root), proofResolver = defaultProofResolver,
   npmVersionChecker = defaultNpmVersionChecker,
   bundleAvailabilityChecker = defaultBundleAvailabilityChecker,
+  fetchImpl, npmTimeoutMs,
   sourceVersions = {cli: CLI_VERSION, entrypoint: ENTRYPOINT_VERSION},
 } = {}) {
   const manifests = readReleaseManifests(root, sourceVersions);
@@ -303,14 +255,17 @@ function gatherReleaseFacts({
   const allRemoteLines = git([...GIT_LS_REMOTE_TAG_REFS_ARGS, remote, CFG.GIT_TAG_GLOB])
     .split(CFG.NL).map((line) => line.trim()).filter(Boolean);
   const releaseTags = [...new Set([...allLocalTags, ...parseRemoteTagEntries(allRemoteLines)])];
+  const npmAvailability = await npmVersionChecker({
+    packageName: manifests.packageName, version: manifests.version, offline,
+    ...(fetchImpl ? {fetchImpl} : {}),
+    ...(npmTimeoutMs !== undefined ? {timeoutMs: npmTimeoutMs} : {}),
+  });
   return {
     ...manifests, remote, headSha, remoteMainSha,
     headMergeBaseWithRemoteMain: git([CFG.GIT_MERGE_BASE, headSha, remoteMainSha]),
     statusLines: git([...GIT_STATUS_ARGS]).split(CFG.NL).map((l) => l.trim()).filter(Boolean),
     releaseProof, artifactProof, localTags, remoteTagLines, releaseTags,
-    npmAvailability: npmVersionChecker({
-      packageName: manifests.packageName, version: manifests.version, offline,
-    }),
+    npmAvailability,
     bundleAvailability: bundleAvailabilityChecker({
       artifactProof, repository: manifests.repository,
       expectedSha: headSha, expectedVersion: manifests.version, offline,
@@ -444,30 +399,74 @@ function buildBundleAvailabilityCheck(facts) {
 }
 
 function npmMetaForOrderingCheck(npmAvailability) {
-  if (!npmAvailability ||
-      npmAvailability.outcome === NPM_AVAILABILITY.OFFLINE_UNVERIFIED ||
-      npmAvailability.outcome === NPM_AVAILABILITY.UNAVAILABLE) {
+  if (!npmAvailability || npmAvailability.outcome === NPM_AVAILABILITY.OFFLINE_UNVERIFIED) {
     return {
       available: false,
       because: npmAvailability?.because || CFG.UNKNOWN_NPM,
       outcome: npmAvailability?.outcome || CFG.ABSENT,
     };
   }
-  if (npmAvailability.npmMeta !== undefined) {
-    return {available: true, npmMeta: npmAvailability.npmMeta};
+  const hasRawDoc = npmAvailability.npmMeta !== undefined && npmAvailability.npmMeta !== null;
+  if (npmAvailability.outcome === NPM_AVAILABILITY.UNAVAILABLE) {
+    return hasRawDoc && npmAvailability.code ?
+      {available: true, npmMeta: npmAvailability.npmMeta} :
+      {
+        available: false,
+        because: npmAvailability.because || CFG.UNKNOWN_NPM,
+        outcome: npmAvailability.outcome,
+      };
   }
-  if (npmAvailability.versions !== undefined || npmAvailability.distTags !== undefined) {
+  return hasRawDoc ?
+    {available: true, npmMeta: npmAvailability.npmMeta} :
+    {
+      available: false,
+      because: CFG.UNKNOWN_NPM,
+      outcome: npmAvailability.outcome || CFG.ABSENT,
+    };
+}
+
+function buildNpmAvailabilityCheck(facts) {
+  const avail = facts.npmAvailability;
+  if (avail?.outcome !== NPM_AVAILABILITY.AVAILABLE) {
     return {
-      available: true,
-      npmMeta: buildNpmMetaFromFields(
-        npmAvailability.versions, npmAvailability.distTags, npmAvailability.observedName,
+      id: CHECK.NPM_VERSION_AVAILABLE, ok: false,
+      detail: npmAvailabilityDetail(avail, facts.version),
+    };
+  }
+  const rawDoc = avail.npmMeta;
+  if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
+    return {
+      id: CHECK.NPM_VERSION_AVAILABLE, ok: false,
+      detail: npmAvailabilityDetail(
+        {outcome: NPM_AVAILABILITY.UNAVAILABLE, because: CFG.UNKNOWN_NPM}, facts.version,
+      ),
+    };
+  }
+  const inspected = inspectNpmState(rawDoc, facts.version, CANONICAL_PACKAGE_NAME);
+  if (!inspected.ok) {
+    return {
+      id: CHECK.NPM_VERSION_AVAILABLE, ok: false,
+      detail: npmAvailabilityDetail(
+        {
+          outcome: NPM_AVAILABILITY.UNAVAILABLE,
+          because: `${inspected.code}: ${inspected.detail}`,
+        },
+        facts.version,
+      ),
+    };
+  }
+  if (Object.hasOwn(rawDoc.versions, facts.version)) {
+    return {
+      id: CHECK.NPM_VERSION_AVAILABLE, ok: false,
+      detail: npmAvailabilityDetail(
+        {outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName: avail.packageName},
+        facts.version,
       ),
     };
   }
   return {
-    available: false,
-    because: CFG.UNKNOWN_NPM,
-    outcome: npmAvailability.outcome || CFG.ABSENT,
+    id: CHECK.NPM_VERSION_AVAILABLE, ok: true,
+    detail: npmAvailabilityDetail(avail, facts.version),
   };
 }
 
@@ -513,7 +512,6 @@ function buildVersionOrderingCheck(facts) {
 function evaluateReleasePreflight(facts) {
   const artifactProofIsValid = facts.artifactProof?.outcome === PROOF_OUTCOME.PROVEN;
   const tagAbsent = facts.localTags.length === 0 && facts.remoteTagLines.length === 0;
-  const npmAvailable = facts.npmAvailability?.outcome === NPM_AVAILABILITY.AVAILABLE;
   const checks = [
     {
       id: CHECK.CLEAN_TREE, ok: facts.statusLines.length === 0,
@@ -531,10 +529,7 @@ function evaluateReleasePreflight(facts) {
         `${facts.tag} already exists (local ${facts.localTags.length}, ` +
           `remote ${facts.remoteTagLines.length})`,
     },
-    {
-      id: CHECK.NPM_VERSION_AVAILABLE, ok: npmAvailable,
-      detail: npmAvailabilityDetail(facts.npmAvailability, facts.version),
-    },
+    buildNpmAvailabilityCheck(facts),
     {
       id: CHECK.ARTIFACT_PROOF, ok: artifactProofIsValid,
       detail: proofDetailFor(PROOF.RELEASE_ARTIFACT, facts.artifactProof, facts.headSha),
@@ -571,10 +566,10 @@ function renderPreflight(result) {
   return lines.join(CFG.NL);
 }
 
-function runReleasePreflight({
+async function runReleasePreflight({
   json = false, log = (line) => process.stdout.write(`${line}${CFG.NL}`), ...gatherOptions
 } = {}) {
-  const result = evaluateReleasePreflight(gatherReleaseFacts(gatherOptions));
+  const result = evaluateReleasePreflight(await gatherReleaseFacts(gatherOptions));
   log(json ? JSON.stringify(result, null, CFG.INDENT) : renderPreflight(result));
   return {exitCode: result.ok ? CFG.EXIT_OK : CFG.EXIT_BLOCKED, result};
 }
@@ -615,6 +610,8 @@ async function runPrepareCommand(options, deps = {}) {
   if (options.live) {
     const live = await runLivePublishabilityChecks({
       packageName: binding.packageName, version: binding.packageVersion, allowExisting: false, env,
+      ...(deps.fetchImpl ? {fetchImpl: deps.fetchImpl} : {}),
+      ...(deps.npmTimeoutMs !== undefined ? {npmTimeoutMs: deps.npmTimeoutMs} : {}),
     });
     if (!live.ok) {
       log(JSON.stringify({ok: false, live}, null, CFG.INDENT));
@@ -728,7 +725,7 @@ export {
   createLiveArtifactStore, createLiveDockerAdapter, createLiveGitHubAdapter,
   createLiveNpmAdapter, createLivePublishAdapters, createLiveReceiptStore,
   createLiveReleaseTagsAdapter, defaultNpmVersionChecker, evaluateReleasePreflight,
-  gatherReleaseFacts, main, parseArguments, parseCommand, queryNpmPublishedMetadata,
+  gatherReleaseFacts, main, parseArguments, parseCommand, readNpmRegistryMetadata,
   renderPreflight, runCli, runLivePublishabilityChecks, runPrepareCommand, runPublishCommand,
   runReleasePreflight,
 };

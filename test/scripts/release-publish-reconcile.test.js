@@ -1043,7 +1043,14 @@ describe('prepare / status / publish CLI contracts and pure state classifiers', 
     const fakeFetch = async (url) => {
       const target = String(url);
       if (target.startsWith('https://registry.npmjs.org/')) {
-        return {ok: true, status: 200, json: async () => ({name: PACKAGE_NAME, versions: {'0.4.4': {}}})};
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            'name': PACKAGE_NAME, 'repository': REPO_URL,
+            'versions': {'0.4.4': {'name': PACKAGE_NAME, 'version': '0.4.4'}},
+            'dist-tags': {latest: '0.4.4'},
+          }),
+        };
       }
       if (target.includes('oidc.local')) {
         return {

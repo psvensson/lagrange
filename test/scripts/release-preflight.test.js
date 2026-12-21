@@ -11,18 +11,22 @@ import path from 'node:path';
 import {test} from '../../src/test-helpers/tap.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
-  CHANNEL_OUTCOME, ORDERING_OUTCOME,
+  CHANNEL_OUTCOME, CHANNEL_STATE, ORDERING_OUTCOME, evaluateChannelOrdering, observeNpmState,
 } from '../../scripts/release/channel-ordering.js';
+import {RECONCILE_OUTCOME, reconcileNpmChannel} from '../../scripts/release/channel-reconciler.js';
 import {
   BUNDLE_AVAILABILITY,
   CHECK,
   NPM_AVAILABILITY,
+  createLiveNpmAdapter,
   defaultNpmVersionChecker,
   evaluateReleasePreflight,
   gatherReleaseFacts,
   parseArguments,
-  queryNpmPublishedMetadata,
+  readNpmRegistryMetadata,
   renderPreflight,
+  runCli,
+  runLivePublishabilityChecks,
   runReleasePreflight,
 } from '../../scripts/release-preflight.js';
 
@@ -51,15 +55,24 @@ function provenArtifactProof() {
   };
 }
 
+function rawNpmDoc(versions = {'0.1.0': {'name': 'lagrange-server', 'version': '0.1.0'}},
+  distTags = {latest: '0.1.0'}, extra = {}) {
+  return {
+    'name': 'lagrange-server',
+    'repository': 'https://github.com/psvensson/lagrange',
+    versions,
+    'dist-tags': distTags,
+    ...extra,
+  };
+}
+
 function availableNpm(overrides = {}) {
   return {
     outcome: NPM_AVAILABILITY.AVAILABLE,
     packageName: 'lagrange-server',
-    observedName: 'lagrange-server',
     version: VERSION,
     existingCount: 1,
-    versions: ['0.1.0'],
-    distTags: {latest: '0.1.0'},
+    npmMeta: rawNpmDoc(),
     ...overrides,
   };
 }
@@ -181,7 +194,7 @@ test('durable receipt is the sole proof authority, not workflow history', (t) =>
   t.end();
 });
 
-test('each fact blocks on its own', (t) => {
+test('each fact blocks on its own', async (t) => {
   t.same(failing(evaluateReleasePreflight(facts({
     statusLines: [' M src/x.js'],
   }))), [CHECK.CLEAN_TREE]);
@@ -239,7 +252,7 @@ test('each fact blocks on its own', (t) => {
     /CHANNEL_STATE_UNKNOWN/u,
   );
   const npmOfflineRes = evaluateReleasePreflight(facts({
-    npmAvailability: defaultNpmVersionChecker({
+    npmAvailability: await defaultNpmVersionChecker({
       packageName: 'lagrange-server', version: VERSION, offline: true,
     }),
   }));
@@ -278,7 +291,11 @@ test('each fact blocks on its own', (t) => {
   }))), [CHECK.VERSION_ORDERING],
   'older candidate than git release tags blocks tagging');
   t.same(failing(evaluateReleasePreflight(facts({
-    npmAvailability: availableNpm({versions: ['0.3.0'], distTags: {latest: '0.3.0'}}),
+    npmAvailability: availableNpm({
+      npmMeta: rawNpmDoc(
+        {'0.3.0': {'name': 'lagrange-server', 'version': '0.3.0'}}, {latest: '0.3.0'},
+      ),
+    }),
   }))), [CHECK.VERSION_ORDERING],
   'older candidate than npm latest blocks tagging');
   const blocked = renderPreflight(evaluateReleasePreflight(facts({
@@ -294,7 +311,7 @@ test('each fact blocks on its own', (t) => {
   t.end();
 });
 
-test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
+test('gatherReleaseFacts reads git and asks the proof authority once', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-preflight-'));
   fs.mkdirSync(path.join(root, 'charts/lagrange-node'), {recursive: true});
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
@@ -340,7 +357,7 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     bundleCalls.push(request);
     return verifiedBundle();
   };
-  const gathered = gatherReleaseFacts({
+  const gathered = await gatherReleaseFacts({
     root, git, proofResolver, npmVersionChecker, bundleAvailabilityChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
   });
@@ -390,7 +407,7 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
   t.equal(bundleCalls[0].expectedSha, HEAD);
   t.equal(bundleCalls[0].expectedVersion, VERSION);
   const lines = [];
-  const run = runReleasePreflight({
+  const run = await runReleasePreflight({
     root, git, proofResolver, npmVersionChecker, bundleAvailabilityChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
     log: (line) => lines.push(line),
@@ -398,7 +415,7 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
   t.equal(run.exitCode, 1, 'the dirty status line blocks');
   t.match(lines.join('\n'), /FAIL clean_release_content/);
   const asJson = [];
-  runReleasePreflight({
+  await runReleasePreflight({
     root,
     git: (args) => (args[0] === 'status' ? '' : git(args)),
     proofResolver,
@@ -415,154 +432,351 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
   t.end();
 });
 
-test('CP5 pre-tag status reads npm name in one query and never infers identity from request', (t) => {
+test('CP6 status, prepare, and post-tag share one raw npm registry record', async (t) => {
+  const pkgName = 'lagrange-server';
+  const candVer = '0.4.5';
+  const prevVer = '0.4.4';
+  const repo = 'psvensson/lagrange';
+  const repoUrl = `https://github.com/${repo}`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-preflight-cp6-'));
+  t.teardown(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.mkdirSync(path.join(root, 'charts/lagrange-node'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: pkgName, version: candVer, repository: {url: `git+${repoUrl}.git`},
+  }));
+  fs.writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+    name: pkgName, version: candVer, packages: {'': {name: pkgName, version: candVer}},
+  }));
+  fs.writeFileSync(
+    path.join(root, 'charts/lagrange-node/Chart.yaml'),
+    `version: ${candVer}\nappVersion: "${candVer}"\n`,
+  );
+  fs.writeFileSync(
+    path.join(root, 'CHANGELOG.md'),
+    `# Changelog\n\n## [Unreleased]\n\n## [${candVer}] — 2026-12-21\n\n### Added\n- test\n`,
+  );
+
+  const makeJwt = (payload) =>
+    `hdr.${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}.sig`;
+  const env = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_REPOSITORY: repo,
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.invalid/tok?x=1',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'req-tok',
+    DOCKERHUB_USERNAME: 'fixture',
+    DOCKERHUB_TOKEN: 'fixture',
+  };
+  const oldManifest = {'name': pkgName, 'version': prevVer};
+  const candManifest = {
+    'name': pkgName, 'version': candVer, 'gitHead': HEAD,
+    'dist': {'integrity': 'sha512-fixture', 'attestations': {}},
+  };
+  const baseDoc = {
+    'name': pkgName, 'repository': repoUrl,
+    'versions': {[prevVer]: oldManifest}, 'dist-tags': {latest: prevVer},
+  };
+  const listed = (entry) => ({
+    ...baseDoc, versions: {[prevVer]: oldManifest, [candVer]: entry},
+  });
+  const missingRootDoc = {
+    'repository': repoUrl,
+    'versions': {[prevVer]: oldManifest}, 'dist-tags': {latest: prevVer},
+  };
+
   const cases = [
     {
-      label: 'canonical array response',
-      payload: {'name': 'lagrange-server', 'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
-      expectReady: true, expectCmds: 2, expectName: 'lagrange-server', expectFailing: [],
+      mode: 'valid-older', doc: baseDoc,
+      expectReady: true, expectCmds: 2, expectPrepare: 'entered-bundle',
+      expectRawOrder: 'ok', expectRawObs: CHANNEL_STATE.ABSENT,
     },
     {
-      label: 'canonical single-version string response',
-      payload: {'name': 'lagrange-server', 'versions': '0.1.0', 'dist-tags': {latest: '0.1.0'}},
-      expectReady: true, expectCmds: 2, expectName: 'lagrange-server', expectFailing: [],
+      mode: 'missing-name-nested-canonical', doc: missingRootDoc,
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
     },
     {
-      label: 'missing name in response',
-      payload: {'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
-      expectReady: false, expectCmds: 0, expectName: undefined,
-      expectFailing: [CHECK.VERSION_ORDERING],
-      expectCode: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      mode: 'null-name-nested-canonical', doc: {...baseDoc, name: null},
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
     },
     {
-      label: 'explicit null name in response',
-      payload: {'name': null, 'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
-      expectReady: false, expectCmds: 0, expectName: null,
-      expectFailing: [CHECK.VERSION_ORDERING],
-      expectCode: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      mode: 'foreign-name-nested-canonical', doc: {...baseDoc, name: 'different-package'},
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+      expectRawObs: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
     },
     {
-      label: 'foreign name in response',
-      payload: {'name': 'unrelated', 'versions': ['0.1.0'], 'dist-tags': {latest: '0.1.0'}},
-      expectReady: false, expectCmds: 0, expectName: 'unrelated',
-      expectFailing: [CHECK.VERSION_ORDERING],
-      expectCode: CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+      mode: 'candidate-listed', doc: listed(candManifest),
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: 'ok', expectRawObs: CHANNEL_OUTCOME.PUBLISHED_CHANNEL_PENDING,
+    },
+    {
+      mode: 'candidate-hidden-by-nested-versions',
+      doc: {
+        ...baseDoc,
+        versions: {
+          [prevVer]: {...oldManifest, versions: [prevVer]},
+          [candVer]: candManifest,
+        },
+      },
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: 'ok', expectRawObs: CHANNEL_OUTCOME.PUBLISHED_CHANNEL_PENDING,
+    },
+    {
+      mode: 'bad-older-entry-null',
+      doc: {...baseDoc, versions: {'0.4.3': null, [prevVer]: oldManifest}},
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      mode: 'bad-candidate-null', doc: listed(null),
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      mode: 'bad-candidate-false', doc: listed(false),
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      mode: 'bad-candidate-empty-string', doc: listed(''),
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      mode: 'missing-versions-map', doc: {'name': pkgName, 'repository': repoUrl},
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+    },
+    {
+      mode: 'array-versions-map', doc: {...baseDoc, versions: []},
+      expectReady: false, expectCmds: 0, expectPrepare: 'refused',
+      expectRawOrder: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
+      expectRawObs: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN,
     },
   ];
+
+  const controls = {
+    root,
+    log: () => {},
+    errLog: () => {},
+    sourceVersions: {cli: candVer, entrypoint: candVer},
+    git: ([verb]) => (['rev-parse', 'merge-base'].includes(verb) ? HEAD : ''),
+    proofResolver: () => ({outcome: PROOF_OUTCOME.PROVEN, objectSha: RECEIPT_OBJECT}),
+    bundleAvailabilityChecker: () => verifiedBundle(),
+  };
+  const postTagCand = {
+    version: candVer, packageName: pkgName, repositoryUrl: repoUrl, sha: HEAD, distTag: 'latest',
+    verifiedCandidate: {npmTarballSha512: 'sha512-fixture'},
+  };
 
   for (const row of cases) {
-    const calls = [];
-    const runNpmView = (pkg) => {
-      calls.push(pkg);
-      return JSON.stringify(row.payload);
+    let statusNpmReads = 0;
+    let prepareNpmReads = 0;
+    let currentPhase = 'status';
+    const seenHeaders = [];
+    const fetchImpl = async (target, init = {}) => {
+      const uri = new URL(target);
+      if (uri.href === `https://registry.npmjs.org/${pkgName}`) {
+        seenHeaders.push({cache: init.cache, headers: init.headers});
+        if (currentPhase === 'status') statusNpmReads += 1;
+        else if (currentPhase === 'prepare') prepareNpmReads += 1;
+        else throw new Error('unexpected npm read');
+        return {ok: true, status: 200, json: async () => structuredClone(row.doc)};
+      }
+      if (uri.host === 'oidc.invalid') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            value: makeJwt({
+              repository: repo,
+              workflow_ref: `${repo}/.github/workflows/release.yml@refs/heads/rel/${candVer}`,
+              runner_environment: 'github-hosted',
+            }),
+          }),
+        };
+      }
+      if (uri.host === 'auth.docker.io') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            token: makeJwt({
+              access: [{name: repo, type: 'repository', actions: ['pull', 'push']}],
+            }),
+          }),
+        };
+      }
+      throw new Error(`unexpected URL ${uri.href}`);
     };
-    const npmAvailability = defaultNpmVersionChecker({
-      packageName: 'lagrange-server', version: VERSION, runNpmView,
-    });
-    t.same(calls, ['lagrange-server'], `${row.label}: exactly one npm view query`);
-    t.equal(npmAvailability.observedName, row.expectName, `${row.label}: observedName`);
-    t.equal(npmAvailability.npmMeta.name, row.expectName, `${row.label}: npmMeta.name`);
-    t.same(npmAvailability.versions, ['0.1.0'], `${row.label}: normalized versions`);
-    const evaluated = evaluateReleasePreflight(facts({npmAvailability}));
-    t.equal(evaluated.ok, row.expectReady, `${row.label}: ready`);
-    t.equal(evaluated.commands.length, row.expectCmds, `${row.label}: commands count`);
-    t.same(failing(evaluated), row.expectFailing, `${row.label}: failing checks`);
-    if (row.expectCode) {
-      const ord = evaluated.checks.find((c) => c.id === CHECK.VERSION_ORDERING);
-      t.equal(ord.code, row.expectCode, `${row.label}: ordering code`);
+
+    currentPhase = 'status';
+    const status = await runCli(['status', '--json'], {...controls, env: {}, fetchImpl});
+    t.equal(statusNpmReads, 1, `${row.mode}: one fresh npm read in status`);
+    t.equal(status.result.ok, row.expectReady, `${row.mode}: status ready`);
+    t.equal(status.result.commands.length, row.expectCmds, `${row.mode}: tag suggestions`);
+    t.equal(status.exitCode, row.expectReady ? 0 : 1, `${row.mode}: status exit code`);
+
+    currentPhase = 'prepare';
+    let bundleLookups = 0;
+    const sentinel = new Error('stop at first bundle proof lookup');
+    let prepareOutcome = 'refused';
+    try {
+      const prep = await runCli(['prepare', '--live'], {
+        ...controls, env, fetchImpl,
+        candidate: {sha: HEAD, clean: true},
+        artifactStore: {},
+        proofAuthority: {
+          resolve() {
+            bundleLookups += 1;
+            throw sentinel;
+          },
+        },
+      });
+      t.equal(prep.exitCode, 1, `${row.mode}: prepare blocked exitCode`);
+      const npmCheck = prep.result.live?.checks.find((c) => c.id === 'live_npm_registry');
+      t.equal(npmCheck?.ok, false, `${row.mode}: live_npm_registry failed`);
+    } catch (error) {
+      if (error !== sentinel) throw error;
+      prepareOutcome = 'entered-bundle';
     }
-  }
+    t.equal(prepareNpmReads, 1, `${row.mode}: one fresh npm read in prepare`);
+    t.equal(prepareOutcome, row.expectPrepare, `${row.mode}: prepare outcome`);
+    t.equal(bundleLookups, row.expectPrepare === 'entered-bundle' ? 1 : 0,
+      `${row.mode}: bundle lookup count`);
+    t.equal(seenHeaders[0].cache, 'no-store', `${row.mode}: status cache no-store`);
+    t.equal(seenHeaders[0].headers['cache-control'], 'no-cache', `${row.mode}: status no-cache`);
 
-  // Malformed non-object JSON and non-string-list versions payloads fail closed in preflight.
-  const badPayloads = [
-    ['json-null', 'null'],
-    ['json-array', '[]'],
-    ['json-string', '"lagrange-server"'],
-    ['json-number', '123'],
-    ['versions-empty-object', JSON.stringify({
-      'name': 'lagrange-server', 'versions': {}, 'dist-tags': {},
-    })],
-    ['versions-object-map-with-candidate', JSON.stringify({
-      'name': 'lagrange-server', 'versions': {'0.1.0': {}, [VERSION]: {}},
-      'dist-tags': {latest: '0.1.0'},
-    })],
-    ['versions-null', JSON.stringify({
-      'name': 'lagrange-server', 'versions': null, 'dist-tags': {latest: '0.1.0'},
-    })],
-    ['versions-false', JSON.stringify({
-      'name': 'lagrange-server', 'versions': false, 'dist-tags': {latest: '0.1.0'},
-    })],
-    ['versions-empty-string', JSON.stringify({
-      'name': 'lagrange-server', 'versions': '', 'dist-tags': {latest: '0.1.0'},
-    })],
-    ['versions-array-with-null', JSON.stringify({
-      'name': 'lagrange-server', 'versions': [null], 'dist-tags': {latest: '0.1.0'},
-    })],
-    ['versions-array-with-empty-string', JSON.stringify({
-      'name': 'lagrange-server', 'versions': [''], 'dist-tags': {latest: '0.1.0'},
-    })],
-  ];
-  for (const [label, badJson] of badPayloads) {
-    t.throws(
-      () => queryNpmPublishedMetadata('lagrange-server', {runNpmView: () => badJson}),
-      /malformed metadata payload/u,
-      `${label}: queryNpmPublishedMetadata throws`,
-    );
-    const badAvail = defaultNpmVersionChecker({
-      packageName: 'lagrange-server', version: VERSION, runNpmView: () => badJson,
+    const order = evaluateChannelOrdering({
+      candidate: postTagCand, releaseTags: [], npmMeta: row.doc,
+      dockerLatestInfo: null, githubLatestTag: null,
     });
-    t.equal(badAvail.outcome, NPM_AVAILABILITY.UNAVAILABLE, `${label}: outcome unavailable`);
-    const evaluated = evaluateReleasePreflight(facts({npmAvailability: badAvail}));
-    t.equal(evaluated.ok, false, `${label}: blocked`);
-    t.equal(evaluated.commands.length, 0, `${label}: zero commands`);
-    t.same(
-      failing(evaluated), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING],
-      `${label}: fails both availability and ordering`,
-    );
+    const obs = observeNpmState(postTagCand, row.doc);
+    t.equal(order.ok ? 'ok' : order.code, row.expectRawOrder, `${row.mode}: raw order`);
+    t.equal(obs.code ?? obs.state, row.expectRawObs, `${row.mode}: raw observed`);
   }
 
-  // Raw npmAvailability without npmMeta never passes object-shaped versions as a valid versionsMap.
-  const rawObjectVersions = evaluateReleasePreflight(facts({
-    npmAvailability: {
-      outcome: NPM_AVAILABILITY.AVAILABLE,
-      packageName: 'lagrange-server',
-      observedName: 'lagrange-server',
-      version: VERSION,
-      versions: {},
-      distTags: {},
+  // Verified candidate match (listed + dist-tags.latest) blocks pre-tag prepare, resumes post-tag.
+  const publishedMatchDoc = {
+    ...listed(candManifest), 'dist-tags': {latest: candVer},
+  };
+  const resumePrepLive = await runLivePublishabilityChecks({
+    packageName: pkgName, version: candVer, dockerRepo: repo, allowExisting: false, env: {},
+    fetchImpl: async (target) => {
+      if (String(target).startsWith('https://registry.npmjs.org/')) {
+        return {ok: true, status: 200, json: async () => structuredClone(publishedMatchDoc)};
+      }
+      return {ok: false, status: 404};
     },
-  }));
-  t.equal(rawObjectVersions.ok, false);
-  t.equal(rawObjectVersions.commands.length, 0);
-  t.same(failing(rawObjectVersions), [CHECK.VERSION_ORDERING]);
+  });
+  t.equal(resumePrepLive.checks[0].ok, false, 'listed verified match still blocks prepare');
+  let resumePublishes = 0;
+  const resumeResult = await reconcileNpmChannel({
+    candidate: postTagCand, authorizedVersion: candVer,
+    actionAuthority: {authorizeAction: () => true, isAuthorized: () => true},
+    npm: {
+      readMetadata: async () => structuredClone(publishedMatchDoc),
+      publish: async () => {
+        resumePublishes += 1;
+      },
+    },
+  });
+  t.equal(resumeResult.outcome, RECONCILE_OUTCOME.ALREADY_PUBLISHED_MATCH);
+  t.equal(resumePublishes, 0, 'verified post-tag match resumes with zero npm publishes');
 
-  // Raw npmAvailability without observedName/npmMeta never infers identity from packageName.
-  const withoutObserved = evaluateReleasePreflight(facts({
+  // Distinct HTTP errors (404/500/503), HTTP 200 non-object JSON, bounded timeout, probe guard,
+  // offline zero reads, publish-phase 404 null, and zero fallback for projected fixtures.
+  for (const statusCode of [404, 500, 503]) {
+    const httpFetch = async () => ({ok: false, status: statusCode, json: async () => ({})});
+    const statusErr = await defaultNpmVersionChecker({
+      packageName: pkgName, version: candVer, fetchImpl: httpFetch,
+    });
+    t.equal(statusErr.outcome, NPM_AVAILABILITY.UNAVAILABLE);
+    t.match(statusErr.because, new RegExp(`npm HTTP ${statusCode}`, 'u'));
+    const prepErr = await runLivePublishabilityChecks({
+      packageName: pkgName, version: candVer, dockerRepo: repo, env: {}, fetchImpl: httpFetch,
+    });
+    t.equal(prepErr.checks[0].ok, false);
+    t.match(prepErr.checks[0].detail, new RegExp(`npm HTTP ${statusCode}`, 'u'));
+  }
+  const pub404 = createLiveNpmAdapter({
+    fetchImpl: async () => ({ok: false, status: 404, json: async () => ({})}),
+  });
+  t.equal(await pub404.readMetadata(pkgName), null, 'publish phase preserves HTTP 404 -> null');
+
+  for (const badBody of [null, [], 'lagrange-server', 123]) {
+    const badFetch = async () => ({ok: true, status: 200, json: async () => badBody});
+    await t.rejects(
+      () => readNpmRegistryMetadata(pkgName, {fetchImpl: badFetch, allowNotFound: false}),
+      /malformed non-object metadata/u,
+    );
+    const badStatus = await defaultNpmVersionChecker({
+      packageName: pkgName, version: candVer, fetchImpl: badFetch,
+    });
+    t.equal(badStatus.outcome, NPM_AVAILABILITY.UNAVAILABLE);
+    const badEval = evaluateReleasePreflight(facts({npmAvailability: badStatus}));
+    t.equal(badEval.ok, false);
+    t.equal(badEval.commands.length, 0);
+  }
+
+  let aborted = false;
+  const hangingFetch = (_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      aborted = true;
+      reject(new Error('aborted'));
+    });
+  });
+  const timedOut = await defaultNpmVersionChecker({
+    packageName: pkgName, version: candVer, fetchImpl: hangingFetch, timeoutMs: 25,
+  });
+  t.equal(timedOut.outcome, NPM_AVAILABILITY.UNAVAILABLE);
+  t.match(timedOut.because, /timed out after 25ms/u);
+  t.equal(aborted, true, 'bounded timeout aborts AbortController');
+
+  const prevProbe = process.env.LAGRANGE_PROBE;
+  process.env.LAGRANGE_PROBE = '1';
+  try {
+    await t.rejects(
+      () => defaultNpmVersionChecker({packageName: pkgName, version: candVer}),
+      /probe/iu,
+      'default live registry read refuses under LAGRANGE_PROBE=1',
+    );
+  } finally {
+    if (prevProbe === undefined) delete process.env.LAGRANGE_PROBE;
+    else process.env.LAGRANGE_PROBE = prevProbe;
+  }
+
+  let offlineReads = 0;
+  const offlineRes = await runCli(['status', '--offline', '--json'], {
+    ...controls, env: {},
+    fetchImpl: async () => {
+      offlineReads += 1;
+      return {ok: true, status: 200, json: async () => baseDoc};
+    },
+  });
+  t.equal(offlineReads, 0, 'offline mode performs zero npm reads');
+  t.equal(offlineRes.exitCode, 1);
+  t.equal(offlineRes.result.commands.length, 0);
+
+  // Obsolete projected-output shape (versions/distTags without raw npmMeta) has zero fallback.
+  const projectedOnly = evaluateReleasePreflight(facts({
     npmAvailability: {
       outcome: NPM_AVAILABILITY.AVAILABLE,
-      packageName: 'lagrange-server',
+      packageName: pkgName,
+      observedName: pkgName,
       version: VERSION,
       versions: ['0.1.0'],
       distTags: {latest: '0.1.0'},
     },
   }));
-  t.equal(withoutObserved.ok, false);
-  t.equal(withoutObserved.commands.length, 0);
-  t.same(failing(withoutObserved), [CHECK.VERSION_ORDERING]);
-
-  // Offline mode never invokes runNpmView and stays unverified/blocked.
-  let offlineCalls = 0;
-  const offlineAvail = defaultNpmVersionChecker({
-    packageName: 'lagrange-server', version: VERSION, offline: true,
-    runNpmView: () => {
-      offlineCalls += 1;
-      return '{}';
-    },
-  });
-  t.equal(offlineCalls, 0);
-  t.equal(offlineAvail.outcome, NPM_AVAILABILITY.OFFLINE_UNVERIFIED);
-  const offlineEval = evaluateReleasePreflight(facts({npmAvailability: offlineAvail}));
-  t.equal(offlineEval.ok, false);
-  t.equal(offlineEval.commands.length, 0);
+  t.equal(projectedOnly.ok, false);
+  t.equal(projectedOnly.commands.length, 0);
+  t.same(failing(projectedOnly), [CHECK.NPM_VERSION_AVAILABLE, CHECK.VERSION_ORDERING]);
   t.end();
 });
