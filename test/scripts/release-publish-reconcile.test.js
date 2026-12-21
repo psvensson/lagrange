@@ -1154,6 +1154,7 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
           return {
             ok: true, status: 200,
             json: async () => ({
+              'name': PACKAGE_NAME,
               'repository': {url: `${REPO_URL}.git`},
               'dist-tags': {latest: '0.4.4'},
               'versions': {},
@@ -1164,6 +1165,7 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
         return {
           ok: true, status: 200,
           json: async () => ({
+            'name': PACKAGE_NAME,
             'repository': {url: `${REPO_URL}.git`},
             'dist-tags': {latest: VERSION},
             'versions': {[VERSION]: {gitHead: SHA, dist: {integrity, attestations: {url: 'https://att'}}}},
@@ -1191,6 +1193,7 @@ describe('live adapter hardening (npm polling, receipt custody, draft assets, GH
         return {
           ok: true, status: 200,
           json: async () => ({
+            'name': PACKAGE_NAME,
             'repository': {url: `${REPO_URL}.git`},
             'dist-tags': {latest: VERSION},
             'versions': {[VERSION]: {gitHead: SHA, dist: {integrity: 'sha512-wrong', attestations: {}}}},

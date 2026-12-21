@@ -28,7 +28,7 @@
   "censusSize": 3155,
   "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ad114797",
+  "observationDigest": "fnv1a32-23108113",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -37891,10 +37891,36 @@
         "CHANGELOG.md",
         "data/releases/v0.4.3.json",
         "docs/dockerhub-overview.md",
-        "package.json"
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/run-golden-capability-guard-scenarios.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/proof-authority.js",
+        "scripts/release-docker-smoke.js",
+        "scripts/release-notes.js",
+        "scripts/release-npm-package.js",
+        "scripts/release-preflight.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/shards/primary-classes.json",
+        "test/shards/retry-dispositions.json",
+        "test/shards/safety-spine.json"
       ],
       "directories": [
-        "data/releases"
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
+      ],
+      "env": [
+        "GITHUB_RUN_ID",
+        "LAGRANGE_TEST_MACHINE_FACTOR",
+        "LAGRANGE_WORKER_THERMAL_MODE"
       ]
     },
     "test/scripts/release-publish-reconcile.test.js": {

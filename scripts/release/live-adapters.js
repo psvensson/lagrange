@@ -67,6 +67,7 @@ const CFG = Object.freeze({
   ERR_OIDC_MISMATCH: 'OIDC claims mismatch',
   ERR_DOCKER_CREDS: 'Docker Hub credentials missing',
   ERR_DOCKER_SCOPE: 'Docker scope lacks pull+push',
+  ERR_NPM_META_NON_OBJECT: 'npm registry returned malformed non-object metadata',
   ERR_REMOTE_RECEIPT_MALFORMED: 'remote release-receipt.json is malformed JSON',
   ERR_LOCAL_RECEIPT_MALFORMED: 'local release receipt is malformed JSON',
   ERR_GITHUB_ADAPTER_REQUIRED: 'remote receipt inspection requires a GitHub adapter',
@@ -154,6 +155,9 @@ async function checkLiveNpm({packageName, version, allowExisting, fetchImpl}) {
   });
   if (!res.ok) return {id: CFG.CHECK_NPM, ok: false, detail: `npm HTTP ${res.status}`};
   const meta = await res.json();
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    return {id: CFG.CHECK_NPM, ok: false, detail: CFG.ERR_NPM_META_NON_OBJECT};
+  }
   const exists = Boolean(meta.versions && meta.versions[version]);
   const ok = meta.name === packageName && (allowExisting || !exists);
   return {
@@ -256,7 +260,11 @@ function createLiveNpmAdapter({
     });
     if (res.status === CFG.HTTP_404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
+    const body = await res.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new Error(CFG.ERR_NPM_META_NON_OBJECT);
+    }
+    return body;
   };
   return {
     readMetadata,

@@ -152,6 +152,7 @@ const MSG = Object.freeze({
   CANDIDATE_PRERELEASE_CONFLICT: 'candidate prerelease flag disagrees with candidate version',
   GIT_TAGS_UNREADABLE: 'git release tags are unreadable or not an array',
   NPM_META_UNREADABLE: 'npm package metadata is unreadable or malformed',
+  NPM_NAME_MALFORMED: 'npm package metadata is missing a valid package name',
   NPM_VERSIONS_MALFORMED: 'npm package metadata is missing a valid versions map',
   NPM_DIST_TAGS_MALFORMED: 'npm package metadata is missing a valid dist-tags map',
   NPM_STABLE_WITHOUT_LATEST: 'npm has published stable versions without a valid dist-tags.latest',
@@ -376,7 +377,7 @@ function inspectNpmNextDistTag(distTags) {
   return {ok: true, npmNext};
 }
 
-function inspectNpmState(npmMeta, candidateVersion) {
+function inspectNpmState(npmMeta, candidateVersion, expectedPackageName = CANONICAL_PACKAGE_NAME) {
   if (npmMeta === null) {
     return {
       ok: true, npmLatest: null, npmHighestStable: null, npmHighestAny: null, npmNext: null,
@@ -384,6 +385,16 @@ function inspectNpmState(npmMeta, candidateVersion) {
   }
   if (!isPlainObject(npmMeta)) {
     return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_META_UNREADABLE);
+  }
+  if (typeof npmMeta.name !== 'string' || npmMeta.name.trim().length === 0) {
+    return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_NAME_MALFORMED);
+  }
+  if (npmMeta.name !== CANONICAL_PACKAGE_NAME ||
+      (expectedPackageName && npmMeta.name !== expectedPackageName)) {
+    return failOrdering(
+      CHANNEL_OUTCOME.OCCUPIED_FOREIGN,
+      `npm package metadata name "${npmMeta.name}" does not match "${expectedPackageName}"`,
+    );
   }
   if (!isPlainObject(npmMeta.versions)) {
     return failOrdering(ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN, MSG.NPM_VERSIONS_MALFORMED);
@@ -491,7 +502,9 @@ function evaluateChannelOrdering({
   if (!cand.ok) return cand;
   const gitState = inspectGitReleaseTags(releaseTags);
   if (!gitState.ok) return gitState;
-  const npmState = inspectNpmState(npmMeta, cand.parsed.raw);
+  const npmState = inspectNpmState(
+    npmMeta, cand.parsed.raw, candidate?.packageName || CANONICAL_PACKAGE_NAME,
+  );
   if (!npmState.ok) return npmState;
   const dockerState = inspectDockerLatest(dockerLatestInfo);
   if (!dockerState.ok) return dockerState;
@@ -555,14 +568,24 @@ function observeNpmVersionMatch(entry, candidate, metadata) {
 }
 
 function observeNpmState(candidate, metadata) {
-  const expectedRepo = metadata ? normalizeRepositoryUrl(candidate.repositoryUrl) : null;
-  const actualRepo = metadata ? normalizeRepositoryUrl(metadata.repository) : null;
-  const nameMismatch = metadata?.name !== undefined && metadata.name !== candidate.packageName;
-  const entry = metadata?.versions?.[candidate.version];
-  if (!metadata) {
+  const expectedRepo = isPlainObject(metadata) ?
+    normalizeRepositoryUrl(candidate.repositoryUrl) : null;
+  const actualRepo = isPlainObject(metadata) ?
+    normalizeRepositoryUrl(metadata.repository) : null;
+  const entry = isPlainObject(metadata) && isPlainObject(metadata.versions) ?
+    metadata.versions[candidate.version] : undefined;
+  if (metadata === null) {
     return {state: CHANNEL_STATE.ABSENT};
-  } else if (nameMismatch || !expectedRepo || expectedRepo !== actualRepo) {
+  } else if (!isPlainObject(metadata)) {
+    return {state: CHANNEL_STATE.UNAVAILABLE, code: CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE};
+  } else if (typeof metadata.name !== 'string' || metadata.name.trim().length === 0) {
+    return {state: CHANNEL_STATE.CONFLICT, code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN};
+  } else if (metadata.name !== CANONICAL_PACKAGE_NAME ||
+      (candidate?.packageName && metadata.name !== candidate.packageName) ||
+      !expectedRepo || expectedRepo !== actualRepo) {
     return {state: CHANNEL_STATE.CONFLICT, code: CHANNEL_OUTCOME.OCCUPIED_FOREIGN};
+  } else if (!isPlainObject(metadata.versions)) {
+    return {state: CHANNEL_STATE.CONFLICT, code: ORDERING_OUTCOME.CHANNEL_STATE_UNKNOWN};
   } else if (!entry) {
     return {state: CHANNEL_STATE.ABSENT};
   } else {

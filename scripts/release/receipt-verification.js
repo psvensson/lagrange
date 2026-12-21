@@ -129,6 +129,12 @@ async function inspectGitHubReleaseState({candidate, github, readChannel}) {
       state: CHANNEL_STATE.CONFLICT, code: CHANNEL_OUTCOME.GITHUB_RELEASE_COMMIT_CONFLICT,
       detail: `release targets ${release.commitSha}, expected ${candidate.sha}`,
     };
+  } else if (!release.isDraft && release.url !== expectedGitHubUrl(candidate)) {
+    return {
+      state: CHANNEL_STATE.CONFLICT, code: CHANNEL_OUTCOME.GITHUB_RELEASE_FAILED,
+      detail: `public release URL ${String(release.url)} does not match ` +
+        expectedGitHubUrl(candidate),
+    };
   } else return classifyGitHubReleaseAssets(release, expected, candidate, github, readChannel);
 }
 
@@ -142,8 +148,7 @@ function dockerRootFsMatches(remoteInfo, expectedRootFs) {
 function observeDockerTag(candidate, remoteInfo) {
   if (!remoteInfo) return {state: CHANNEL_STATE.ABSENT};
   const labels = remoteInfo.labels || {};
-  const hasDistinctManifest = typeof remoteInfo.manifestDigest === 'string' &&
-    remoteInfo.manifestDigest.startsWith(CFG.SHA256_PREFIX) &&
+  const hasDistinctManifest = isValidSha256Digest(remoteInfo.manifestDigest) &&
     remoteInfo.manifestDigest !== candidate.verifiedCandidate.dockerImageId;
   const matches = remoteInfo.configDigest === candidate.verifiedCandidate.dockerImageId &&
     dockerRootFsMatches(remoteInfo, candidate.verifiedCandidate.dockerRootFsDigest) &&
@@ -174,8 +179,7 @@ function receiptMatchesCandidateAndProofs(receipt, candidate, proofs) {
 function normalizeReceiptReadResult(raw, label) {
   if (!raw || typeof raw !== 'object') {
     throw new ReconcileError(
-      CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE,
-      `${label}: ${MSG.RECEIPT_STORE_MALFORMED}`,
+      CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, `${label}: ${MSG.RECEIPT_STORE_MALFORMED}`,
     );
   } else if (raw.state === RECEIPT_READ_STATE.ABSENT) {
     return {state: RECEIPT_READ_STATE.ABSENT, receipt: null};
@@ -190,25 +194,23 @@ function normalizeReceiptReadResult(raw, label) {
   }
 }
 
-async function readRemoteReceiptChecked(receiptStore, tag, readChannel) {
-  if (!hasMethod(receiptStore, CFG.METHOD_READ_REMOTE)) {
-    throw new ReconcileError(CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RECEIPT_READ_REMOTE_MISSING);
+async function readReceiptFieldChecked(receiptStore, tag, method, missingMsg, label, readChannel) {
+  if (!hasMethod(receiptStore, method)) {
+    throw new ReconcileError(CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, missingMsg);
   }
-  const raw = await readChannel(
-    () => receiptStore.readRemoteReceipt(tag), CFG.LABEL_REMOTE_RECEIPT,
-  );
-  return normalizeReceiptReadResult(raw, CFG.LABEL_REMOTE_RECEIPT);
+  const raw = await readChannel(() => receiptStore[method](tag), label);
+  return normalizeReceiptReadResult(raw, label);
 }
 
-async function readLocalReceiptChecked(receiptStore, tag, readChannel) {
-  if (!hasMethod(receiptStore, CFG.METHOD_READ_LOCAL)) {
-    throw new ReconcileError(CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RECEIPT_READ_LOCAL_MISSING);
-  }
-  const raw = await readChannel(
-    () => receiptStore.readLocalReceipt(tag), CFG.LABEL_LOCAL_RECEIPT,
-  );
-  return normalizeReceiptReadResult(raw, CFG.LABEL_LOCAL_RECEIPT);
-}
+const readRemoteReceiptChecked = (receiptStore, tag, readChannel) => readReceiptFieldChecked(
+  receiptStore, tag, CFG.METHOD_READ_REMOTE, MSG.RECEIPT_READ_REMOTE_MISSING,
+  CFG.LABEL_REMOTE_RECEIPT, readChannel,
+);
+
+const readLocalReceiptChecked = (receiptStore, tag, readChannel) => readReceiptFieldChecked(
+  receiptStore, tag, CFG.METHOD_READ_LOCAL, MSG.RECEIPT_READ_LOCAL_MISSING,
+  CFG.LABEL_LOCAL_RECEIPT, readChannel,
+);
 
 function validateNpmSectionStructure(npmSection, candidate) {
   if (npmSection?.published !== true || !Array.isArray(npmSection.distTags) ||
@@ -276,9 +278,7 @@ function validateReceiptPublishedStructure(receipt, candidate) {
     return {ok: false, detail: MSG.HELM_SECTION_INVALID};
   } else if (!validateGitHubSectionStructure(pub.github, candidate)) {
     return {ok: false, detail: MSG.GITHUB_SECTION_INVALID};
-  } else {
-    return {ok: true};
-  }
+  } else return {ok: true};
 }
 
 function checkPreMutationDockerAgreement(pub, candidate, dockerVerObs, dockerLatestInfo) {
@@ -440,16 +440,23 @@ function validateLiveDockerFinal(candidate, dockerVer, dockerLatest) {
         `final live Docker :latest does not match ${candidate.version} (${dockerVerObs.manifestDigest})`,
       );
     }
-  } else if (dockerLatest?.labels?.[CFG.OCI_VER] === candidate.version) {
+  } else if (dockerLatest?.labels?.[CFG.OCI_VER] === candidate.version ||
+      dockerLatest?.manifestDigest === dockerVerObs.manifestDigest) {
     throw new ReconcileError(
       CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
       `prerelease ${candidate.version} unexpectedly occupies Docker :latest`,
+    );
+  } else if (dockerLatest?.manifestDigest != null &&
+      !isValidSha256Digest(dockerLatest.manifestDigest)) {
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.FINAL_CHANNEL_DRIFT,
+      `final live Docker :latest has malformed digest (${String(dockerLatest.manifestDigest)})`,
     );
   }
 }
 
 function isLiveGitHubReleaseInvalid(ghRelease, candidate) {
-  return !ghRelease || ghRelease.isDraft || !ghRelease.url ||
+  return !ghRelease || ghRelease.isDraft || ghRelease.url !== expectedGitHubUrl(candidate) ||
     Boolean(ghRelease.isPrerelease) !== Boolean(candidate.prerelease) ||
     Boolean(ghRelease.commitSha && ghRelease.commitSha !== candidate.sha);
 }
@@ -498,6 +505,22 @@ function validateLiveFinalChannels({
   validateLiveGitHubFinal(candidate, ghRelease, ghLatestTag, ghAssetsCheck);
 }
 
+function assertGeneratedReceiptValid(liveReceipt, candidate, proofs) {
+  if (!receiptMatchesCandidateAndProofs(liveReceipt, candidate, proofs)) {
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+      `generated receipt for ${candidate.tag} disagrees: ${MSG.IDENTITY_OR_PROOF_DISAGREES}`,
+    );
+  }
+  const structure = validateReceiptPublishedStructure(liveReceipt, candidate);
+  if (!structure.ok) {
+    throw new ReconcileError(
+      CHANNEL_OUTCOME.RECEIPT_CONFLICT,
+      `generated receipt for ${candidate.tag} is invalid: ${structure.detail}`,
+    );
+  }
+}
+
 async function observeAndValidateFinalReleaseState({
   candidate, proofs, npm, docker, github, recheckPostTagIdentity, readChannel,
 }) {
@@ -525,12 +548,9 @@ async function observeAndValidateFinalReleaseState({
   });
 
   const {helm, github: ghEntry} = buildGitHubAndHelmEntries(candidate, ghRelease, ghLatestTag);
-  return {
-    schema: CFG.RECEIPT_SCHEMA,
-    tag: candidate.tag,
-    sha: candidate.sha,
-    version: candidate.version,
-    prerelease: Boolean(candidate.prerelease),
+  const liveReceipt = {
+    schema: CFG.RECEIPT_SCHEMA, tag: candidate.tag, sha: candidate.sha,
+    version: candidate.version, prerelease: Boolean(candidate.prerelease),
     intended: {distTag: candidate.distTag},
     verifiedCandidate: {...candidate.verifiedCandidate},
     proofs: {
@@ -541,10 +561,11 @@ async function observeAndValidateFinalReleaseState({
     published: {
       npm: buildNpmPublishedEntry(candidate, npmMeta),
       docker: buildDockerPublishedEntry(candidate, dockerVer, dockerLatest),
-      helm,
-      github: ghEntry,
+      helm, github: ghEntry,
     },
   };
+  assertGeneratedReceiptValid(liveReceipt, candidate, proofs);
+  return liveReceipt;
 }
 
 function dockerSectionMatchesLive(dockerSection, candidate, liveDocker) {
@@ -573,9 +594,7 @@ function validatePublishedSectionsAgainstLive(receipt, candidate, liveReceipt) {
   } else if (pub.github.latest !== liveReceipt.published.github.latest ||
       pub.github.url !== liveReceipt.published.github.url) {
     return {ok: false, detail: MSG.GITHUB_SECTION_DISAGREES};
-  } else {
-    return {ok: true};
-  }
+  } else return {ok: true};
 }
 
 function validateConfirmedReceiptMatchesLiveState(receipt, candidate, proofs, liveReceipt) {
@@ -661,6 +680,7 @@ async function uploadAndConfirmRemoteReceipt({
       CHANNEL_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RECEIPT_UPLOAD_REMOTE_MISSING,
     );
   }
+  assertGeneratedReceiptValid(liveReceipt, candidate, proofs);
   let firstError = null;
   try {
     await receiptStore.uploadRemoteReceipt(candidate.tag, liveReceipt);
@@ -707,10 +727,7 @@ async function uploadAndConfirmRemoteReceipt({
   await syncLocalReceiptAfterRemoteConfirmation({
     receiptStore, tag: candidate.tag, receipt: verifiedRemote.receipt, readChannel,
   });
-  return {
-    receipt: verifiedRemote.receipt,
-    recoveredAfterAmbiguousUpload: Boolean(firstError),
-  };
+  return {receipt: verifiedRemote.receipt, recoveredAfterAmbiguousUpload: Boolean(firstError)};
 }
 
 /**
@@ -763,19 +780,12 @@ async function reconcileReceiptChannelVerified({
 }
 
 export {
-  assertDockerChannelPrerequisiteMatches,
-  assertDockerVersionPrerequisiteMatches,
-  assertNpmPrerequisiteMatches,
-  assertPreMutationReceiptsConsistent,
-  expectedGitHubAssets,
-  inspectGitHubReleaseState,
-  observeAndValidateFinalReleaseState,
-  observeDockerTag,
-  readLocalReceiptChecked,
-  readRemoteReceiptChecked,
-  receiptMatchesCandidateAndProofs,
-  reconcileReceiptChannelVerified,
-  validateConfirmedReceiptMatchesLiveState,
-  validateReceiptPublishedStructure,
+  assertDockerChannelPrerequisiteMatches, assertDockerVersionPrerequisiteMatches,
+  assertNpmPrerequisiteMatches, assertPreMutationReceiptsConsistent,
+  expectedGitHubAssets, inspectGitHubReleaseState, isValidSha256Digest,
+  observeAndValidateFinalReleaseState, observeDockerTag,
+  readLocalReceiptChecked, readRemoteReceiptChecked,
+  receiptMatchesCandidateAndProofs, reconcileReceiptChannelVerified,
+  validateConfirmedReceiptMatchesLiveState, validateReceiptPublishedStructure,
   verifyRemoteGitHubAssets,
 };

@@ -399,7 +399,9 @@ describe('channel-ordering: strict SemVer 2.0.0 and 5-authority monotonicity mat
   const baseSnapshot = () => ({
     candidate: {version: '0.4.5', prerelease: false},
     releaseTags: ['v0.4.4'],
-    npmMeta: {'dist-tags': {latest: '0.4.4', next: '0.4.4'}, 'versions': {'0.4.4': {}}},
+    npmMeta: {
+      'name': PACKAGE_NAME, 'dist-tags': {latest: '0.4.4', next: '0.4.4'}, 'versions': {'0.4.4': {}},
+    },
     dockerLatestInfo: makeDockerInfo('0.4.4'),
     githubLatestTag: 'v0.4.4',
   });

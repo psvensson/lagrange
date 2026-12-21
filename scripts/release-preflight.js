@@ -165,10 +165,14 @@ function queryNpmPublishedMetadata(packageName) {
   return {versions, distTags};
 }
 
-function buildNpmMetaFromFields(versions, distTags) {
+function buildNpmMetaFromFields(versions, distTags, packageName = null) {
   const versionsMap = Array.isArray(versions) ?
     Object.fromEntries(versions.map((ver) => [String(ver), {}])) : versions;
-  return {versions: versionsMap, [CFG.NPM_DIST_TAGS]: distTags};
+  return {
+    ...(typeof packageName === 'string' && packageName.length > 0 ? {name: packageName} : {}),
+    versions: versionsMap,
+    [CFG.NPM_DIST_TAGS]: distTags,
+  };
 }
 
 function defaultNpmVersionChecker({
@@ -182,8 +186,8 @@ function defaultNpmVersionChecker({
   }
   refuseUnderProbe(CFG.NPM_PROBE);
   try {
-    const {versions, distTags} = queryNpm(packageName);
-    const npmMeta = buildNpmMetaFromFields(versions, distTags);
+    const {name, versions, distTags} = queryNpm(packageName);
+    const npmMeta = buildNpmMetaFromFields(versions, distTags, name ?? packageName);
     return Array.isArray(versions) && versions.includes(version) ?
       {
         outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, version,
@@ -430,7 +434,9 @@ function npmMetaForOrderingCheck(npmAvailability) {
   if (npmAvailability.versions !== undefined || npmAvailability.distTags !== undefined) {
     return {
       available: true,
-      npmMeta: buildNpmMetaFromFields(npmAvailability.versions, npmAvailability.distTags),
+      npmMeta: buildNpmMetaFromFields(
+        npmAvailability.versions, npmAvailability.distTags, npmAvailability.packageName,
+      ),
     };
   }
   return {
@@ -453,7 +459,7 @@ function buildVersionOrderingCheck(facts) {
     };
   }
   const ordering = evaluateChannelOrdering({
-    candidate: {version: facts.version},
+    candidate: {version: facts.version, packageName: CANONICAL_PACKAGE_NAME},
     releaseTags: facts.releaseTags,
     npmMeta: npmCheck.npmMeta,
     dockerLatestInfo: null,
