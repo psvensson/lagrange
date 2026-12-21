@@ -1175,48 +1175,11 @@ test('Finding 4A: real npm wrappers and direct npm test refuse pre-separator str
   }
 });
 
-test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORPUS=1 stops before preparation/duplication/E2E/corpus, clears scope on execution, and keeps advisory estimates non-gating', (t) => {
-  // 1. Programmatic runDecision: deleted curated predecessor + LAGRANGE_PUSH_FULL_CORPUS=1.
-  const progEvents = [];
-  const progLines = [];
-  const deletedPred = {
-    base: 'b'.repeat(40),
-    retained: {required: [], outstanding: ['test/alpha.test.js (test/shards/safety-spine.json)']},
-    plan: () => ({tests: [{path: 'test/beta.test.js'}], runLiveE2e: true, refusals: []}),
-    planTestPaths: (p) => p.tests.map((e) => e.path),
-  };
-  const machineryPlan = {
-    kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
-    changedPaths: ['test/shards/safety-spine.json', 'package.json'],
-    tests: [{path: 'test/beta.test.js', reasons: ['safety-spine']}], runLiveE2e: true,
-  };
-  const refusedStatus = runDecision(
-    machineryPlan,
-    {mode: PROOF_MODE.FULL_CORPUS, reasons: [`operator: ${PUSH_FULL_CORPUS_ENV} is set`]},
-    {
-      head: () => 'a'.repeat(40),
-      predecessor: deletedPred,
-      clearScope: () => progEvents.push('clearScope'),
-      prepare: () => assert.fail('must not prepare on predecessor refusal'),
-      runDuplication: () => assert.fail('must not run duplication on predecessor refusal'),
-      runFull: () => assert.fail('must not run full corpus on predecessor refusal'),
-      runCone: () => assert.fail('must not run cone on predecessor refusal'),
-      runLiveE2e: () => assert.fail('must not run live E2E on predecessor refusal'),
-      writeScope: () => assert.fail('must not write scope on predecessor refusal'),
-      record: () => assert.fail('must not record receipt on predecessor refusal'),
-      write: (line) => progLines.push(line),
-    },
-  );
-  assert.equal(refusedStatus, 1);
-  assert.deepEqual(progEvents, ['clearScope']);
-  assert.match(progLines.join(''), /\[push-gate-change-proof\] required at the base and deleted by the candidate.*test\/alpha\.test\.js/u);
-
-  // 2. Real CLI Codex counterexample: disposable repo with tripwires for duplication, preparation,
-  //    classification/runner, live E2E, and corpus + deleted curated predecessor + LAGRANGE_PUSH_FULL_CORPUS=1.
+function createTripwiredGateRepo(t, tripwireName, packageName) {
   const fx = createDisposableGateRepo(t);
   fs.rmSync(path.join(fx.dir, 'scripts'));
   fs.cpSync(path.join(ROOT, 'scripts'), path.join(fx.dir, 'scripts'), {recursive: true});
-  const tripwireFile = path.join(fx.dir, 'test-output', 'codex-4b-tripwires.ndjson');
+  const tripwireFile = path.join(fx.dir, 'test-output', tripwireName);
   const tripSnippet =
     'import fs from \'node:fs\';\nimport path from \'node:path\';\n' +
     `const TRIP_FILE = ${JSON.stringify(tripwireFile)};\n` +
@@ -1243,9 +1206,7 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
     'if (process.argv[1] && process.argv[1].endsWith(\'run-classified-test-files.js\')) { ' +
     'recordTrip(\'run-classified-cli\'); process.exit(42); }\n', UTF8);
   fs.writeFileSync(path.join(fx.dir, 'package.json'), `${JSON.stringify({
-    name: 'lagrange-codex-4b-fixture',
-    type: 'module',
-    engines: {node: '>=22.20.0 <23.0.0'},
+    name: packageName, type: 'module', engines: {node: '>=22.20.0 <23.0.0'},
     scripts: {
       'test': 'node scripts/select-change-tests.js',
       'test:all': 'node scripts/run-classified-test-files.js --primary unit',
@@ -1253,6 +1214,53 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
       'test:plan:json': 'node scripts/checks/push-gate-change-proof.js --plan-json',
     },
   }, null, 2)}\n`, UTF8);
+  const readTrips = () => (fs.existsSync(tripwireFile) ?
+    fs.readFileSync(tripwireFile, UTF8).trim().split('\n').filter(Boolean) : []);
+  const resetState = () => {
+    fs.rmSync(tripwireFile, {force: true});
+    fs.mkdirSync(path.dirname(fx.scopePath), {recursive: true});
+    fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+  };
+  return {fx, tripwireFile, readTrips, resetState};
+}
+
+test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORPUS=1 stops before preparation/duplication/E2E/corpus, clears scope on execution, and keeps advisory estimates non-gating', (t) => {
+  // 1. Programmatic runDecision: deleted curated predecessor + LAGRANGE_PUSH_FULL_CORPUS=1.
+  const progEvents = [];
+  const progLines = [];
+  const deletedPred = {
+    base: 'b'.repeat(40),
+    retained: {required: [], outstanding: ['test/alpha.test.js (test/shards/safety-spine.json)']},
+    plan: () => ({tests: [{path: 'test/beta.test.js'}], runLiveE2e: true, refusals: []}),
+    planTestPaths: (p) => p.tests.map((e) => e.path),
+  };
+  const machineryPlan = {
+    kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+    changedPaths: ['test/shards/safety-spine.json', 'package.json'],
+    tests: [{path: 'test/beta.test.js', reasons: ['safety-spine']}], runLiveE2e: true,
+  };
+  const forbidPred = (step) => () => assert.fail(`must not ${step} on predecessor refusal`);
+  const refusedStatus = runDecision(
+    machineryPlan,
+    {mode: PROOF_MODE.FULL_CORPUS, reasons: [`operator: ${PUSH_FULL_CORPUS_ENV} is set`]},
+    {
+      head: () => 'a'.repeat(40), predecessor: deletedPred,
+      clearScope: () => progEvents.push('clearScope'), write: (line) => progLines.push(line),
+      prepare: forbidPred('prepare'), runDuplication: forbidPred('run duplication'),
+      runFull: forbidPred('run full corpus'), runCone: forbidPred('run cone'),
+      runLiveE2e: forbidPred('run live E2E'), writeScope: forbidPred('write scope'),
+      record: forbidPred('record receipt'),
+    },
+  );
+  assert.equal(refusedStatus, 1);
+  assert.deepEqual(progEvents, ['clearScope']);
+  assert.match(progLines.join(''), /\[push-gate-change-proof\] required at the base and deleted by the candidate.*test\/alpha\.test\.js/u);
+
+  // 2. Real CLI Codex counterexample: disposable repo with tripwires for duplication, preparation,
+  //    classification/runner, live E2E, and corpus + deleted curated predecessor + LAGRANGE_PUSH_FULL_CORPUS=1.
+  const {fx, tripwireFile, readTrips, resetState} = createTripwiredGateRepo(
+    t, 'codex-4b-tripwires.ndjson', 'lagrange-codex-4b-fixture',
+  );
   fx.git(['add', '-A']);
   fx.git(['commit', '--quiet', '-m', 'base with 4B tripwires']);
   const tripBase = fx.git(['rev-parse', 'HEAD']);
@@ -1319,15 +1327,14 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
       totalEstimatedMs: 50, unknownCount: 0,
     }),
   });
-  assert.equal(advisoryThrowing.ok, true);
-  assert.equal(advisoryThrowing.exitCode, 0);
-  assert.equal(advisoryThrowing.route, EXECUTION_ROUTE.CONE);
-  assert.equal(advisoryThrowing.refusalCode, null);
-  assert.deepEqual(advisoryThrowing.refusals, []);
-  assert.equal(advisoryThrowing.laneEstimates.advisory, true);
+  assert.deepEqual(
+    [advisoryThrowing.ok, advisoryThrowing.exitCode, advisoryThrowing.route,
+      advisoryThrowing.refusalCode, advisoryThrowing.refusals,
+      advisoryThrowing.laneEstimates.advisory, advisoryThrowing.advisoryWarnings.length,
+      advisoryThrowing.planDigest],
+    [true, 0, EXECUTION_ROUTE.CONE, null, [], true, 1, advisoryNormal.planDigest],
+  );
   assert.match(advisoryThrowing.laneEstimates.unavailableReason, /advisory-timing-boom/u);
-  assert.equal(advisoryThrowing.advisoryWarnings.length, 1);
-  assert.equal(advisoryThrowing.planDigest, advisoryNormal.planDigest);
   const advisorySummary = renderPushGatePlanSummary(
     advisoryThrowing, {baseCommit: tripBase, exactCheckout: true, checkoutRoot: fx.dir},
   );
@@ -1345,7 +1352,7 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
   );
   assert.equal(advisoryCli.status, 42, `stdout:\n${advisoryCli.stdout}\nstderr:\n${advisoryCli.stderr}`);
   assert.match(advisoryCli.stdout, /planned-route: cone/u);
-  const advisoryTrips = fs.readFileSync(tripwireFile, UTF8).trim().split('\n').filter(Boolean);
+  const advisoryTrips = readTrips();
   assert.ok(advisoryTrips.includes('run-classified-cli'),
     `advisory lane failure must not block cone execution; trips: ${JSON.stringify(advisoryTrips)}`);
 
@@ -1365,15 +1372,11 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
   fx.git(['add', '-A']);
   fx.git(['commit', '--quiet', '-m', 'delete curated spine test']);
 
-  const readTrips = () => (fs.existsSync(tripwireFile) ?
-    fs.readFileSync(tripwireFile, UTF8).trim().split('\n').filter(Boolean) : []);
   const fullEnv = cleanFixtureEnv({[PUSH_FULL_CORPUS_ENV]: '1'});
 
   // Read-only --explain, --plan-summary, --plan-json with LAGRANGE_PUSH_FULL_CORPUS=1 leave proof-scope.json untouched.
   for (const modeFlag of ['--explain', '--plan-summary', '--plan-json']) {
-    fs.rmSync(tripwireFile, {force: true});
-    fs.mkdirSync(path.dirname(fx.scopePath), {recursive: true});
-    fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+    resetState();
     const preview = spawnSync(
       process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', tripBase, modeFlag],
       {cwd: fx.dir, encoding: UTF8, env: fullEnv},
@@ -1384,9 +1387,7 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
   }
 
   // Real execution with LAGRANGE_PUSH_FULL_CORPUS=1 stops early with exit 1, 0 tripwires, and clears stale proof-scope.json!
-  fs.rmSync(tripwireFile, {force: true});
-  fs.mkdirSync(path.dirname(fx.scopePath), {recursive: true});
-  fs.writeFileSync(fx.scopePath, SEEDED_SCOPE_BYTES, UTF8);
+  resetState();
   const execRefused = spawnSync(
     process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', tripBase],
     {cwd: fx.dir, encoding: UTF8, env: fullEnv},
@@ -1398,4 +1399,100 @@ test('Finding 4B: authoritative predecessor refusal with LAGRANGE_PUSH_FULL_CORP
   assert.equal(fs.existsSync(fx.scopePath), false, 'failed execution MUST clear stale proof-scope.json');
   const predDir = path.join(fx.dir, 'test-output', 'predecessor-proof');
   assert.deepEqual(fs.existsSync(predDir) ? fs.readdirSync(predDir) : [], []);
+});
+
+test('CP4 Item 4: malformed post-push manifest in both revisions refuses preview inertly, halts CLI/programmatic execution before dispatch with scope cleared, and preserves predecessor cleanup', (t) => {
+  const {fx, readTrips, resetState} = createTripwiredGateRepo(
+    t, 'cp4-item4-tripwires.ndjson', 'lagrange-cp4-item4-fixture',
+  );
+  // Commit malformed post-push manifest JSON in BOTH base and head so changedPaths stays ordinary.
+  fs.writeFileSync(
+    path.join(fx.dir, 'test/manifests/project-hardening-proof-postpush-manifest.json'),
+    '{not-json', UTF8,
+  );
+  fx.git(['add', '-A']);
+  fx.git(['commit', '--quiet', '-m', 'base with malformed manifest']);
+  const malformedBase = fx.git(['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(fx.dir, 'src/cli/sample.js'), 'export const value = 7;\n', UTF8);
+  fx.git(['add', 'src/cli/sample.js']);
+  fx.git(['commit', '--quiet', '-m', 'ordinary cone change']);
+  const ordinaryHead = fx.git(['rev-parse', 'HEAD']);
+  const env = cleanFixtureEnv();
+
+  // 1. Previews (--plan-summary, --plan-json, --explain): refuse exit 1, 0 tripwires, scope intact.
+  for (const modeFlag of ['--plan-summary', '--plan-json', '--explain']) {
+    resetState();
+    const preview = spawnSync(
+      process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', malformedBase, modeFlag],
+      {cwd: fx.dir, encoding: UTF8, env},
+    );
+    assert.equal(preview.status, 1, `${modeFlag} must exit 1 on malformed manifest`);
+    assert.match(preview.stdout, /MANIFEST_UNREADABLE/u);
+    if (modeFlag === '--plan-json') {
+      const parsed = JSON.parse(preview.stdout);
+      assert.deepEqual(
+        [parsed.ok, parsed.route, parsed.refusalCode, parsed.changedPaths],
+        [false, EXECUTION_ROUTE.REFUSED, 'MANIFEST_UNREADABLE', ['src/cli/sample.js']],
+      );
+    }
+    assert.deepEqual(readTrips(), [], `${modeFlag} must trigger zero tripwires`);
+    assert.equal(fs.readFileSync(fx.scopePath, UTF8), SEEDED_SCOPE_BYTES);
+  }
+
+  // 2. Ordinary cone CLI execution: refuses exit 1, clears stale scope, 0 tripwires.
+  resetState();
+  const coneExec = spawnSync(
+    process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', malformedBase],
+    {cwd: fx.dir, encoding: UTF8, env},
+  );
+  assert.equal(coneExec.status, 1, `stdout:\n${coneExec.stdout}\nstderr:\n${coneExec.stderr}`);
+  for (const pat of [
+    /test stage: change-proof/u, /live-e2e: movielens-3node/u, /planned-route: refused/u,
+    /MANIFEST_UNREADABLE/u, /unreadable manifest .*project-hardening-proof-postpush-manifest\.json/u,
+  ]) assert.match(coneExec.stdout, pat);
+  assert.equal(fs.existsSync(fx.scopePath), false, 'failed execution must clear stale proof-scope.json');
+  assert.deepEqual(readTrips(), [], 'refused execution must trigger zero prepare/duplication/test/live work');
+
+  // 3. Programmatic runDecision parity (Codex observe.mjs scenario): clears scope, 0 downstream calls.
+  const progEvents = [];
+  const progOut = [];
+  const forbidden = (label) => () => assert.fail(`must not run ${label} on unreadable manifest`);
+  const progStatus = runDecision(
+    {
+      kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
+      changedPaths: ['src/cli/sample.js'],
+      tests: [{path: 'test/alpha.test.js', reasons: ['direct']}], runLiveE2e: true,
+    },
+    {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
+    {
+      checkoutRoot: fx.dir, reportRoot: fx.dir, head: () => ordinaryHead,
+      clearScope: () => progEvents.push('clear-scope'),
+      prepare: forbidden('prepare'), runDuplication: forbidden('duplication'),
+      runCone: forbidden('cone'), runFull: forbidden('full'), runLiveE2e: forbidden('live-e2e'),
+      writeScope: forbidden('writeScope'), record: forbidden('record'),
+      write: (line) => progOut.push(line),
+    },
+  );
+  assert.equal(progStatus, 1);
+  assert.deepEqual(progEvents, ['clear-scope']);
+  assert.match(progOut.join(''), /unreadable manifest .*project-hardening-proof-postpush-manifest\.json/u);
+
+  // 4. Proof-machinery change + malformed manifest in both revisions: predecessor extraction cleans up!
+  fs.appendFileSync(path.join(fx.dir, 'scripts/checks/run-check-workflow.js'), '\n// cp4 witness\n', UTF8);
+  fx.git(['add', 'scripts/checks/run-check-workflow.js']);
+  fx.git(['commit', '--quiet', '-m', 'touch proof machinery']);
+  resetState();
+  const machineryExec = spawnSync(
+    process.execPath, ['scripts/checks/push-gate-change-proof.js', '--base', malformedBase],
+    {cwd: fx.dir, encoding: UTF8, env},
+  );
+  assert.equal(machineryExec.status, 1, `stdout:\n${machineryExec.stdout}\nstderr:\n${machineryExec.stderr}`);
+  for (const pat of [/proof machinery changed/u, /planned-route: refused/u, /MANIFEST_UNREADABLE/u]) {
+    assert.match(machineryExec.stdout, pat);
+  }
+  assert.equal(fs.existsSync(fx.scopePath), false, 'failed machinery execution must clear stale scope');
+  assert.deepEqual(readTrips(), [], 'refused machinery execution must trigger zero tripwires');
+  const predDir = path.join(fx.dir, 'test-output', 'predecessor-proof');
+  assert.equal(fs.existsSync(predDir), true, 'predecessor extraction directory should have been created');
+  assert.deepEqual(fs.readdirSync(predDir), [], 'predecessor temporary directory must be cleaned up');
 });

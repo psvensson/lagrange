@@ -117,7 +117,7 @@ export function isDuplicationRequired(fullCorpus, changedPaths = []) {
   return false;
 }
 
-function readManifestCommandIds(root) {
+export function readManifestCommandIds(root) {
   const manifestFile = path.join(root, POSTPUSH_MANIFEST_PATH);
   if (!fs.existsSync(manifestFile)) return {ok: true, commandIds: []};
   try {

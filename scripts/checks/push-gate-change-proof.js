@@ -26,10 +26,7 @@ import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 
 import {
-  clearProofScope,
-  planTestPaths,
-  releaseProofSatisfiesRefusal,
-  writeProofScope,
+  clearProofScope, planTestPaths, releaseProofSatisfiesRefusal, writeProofScope,
 } from '../select-change-tests.js';
 import {canonicalizeDirectoryPath, isDirectExecution} from '../entrypoint-identity.js';
 import {
@@ -39,11 +36,8 @@ import {
   formatPushGateChangeProofHelp, parsePushGateChangeProofArgs, validateNpmConfigEnv,
 } from './change-selection-cli.js';
 import {
-  PROOF_MODE,
-  PUSH_FULL_CORPUS_ENV,
-  REFUSAL_RELEASE_PROOF_REQUIRED,
-  SELECTION_REFUSED,
-  WORKSPACE_INJECTION_ENV,
+  PROOF_MODE, PUSH_FULL_CORPUS_ENV, REFUSAL_RELEASE_PROOF_REQUIRED,
+  SELECTION_REFUSED, WORKSPACE_INJECTION_ENV,
 } from './change-selection-constants.js';
 import {loadResourceManifest} from './test-resource-classification.js';
 import {
@@ -61,15 +55,13 @@ import {
   selectPredecessorProof,
 } from './proof-machinery.js';
 import {
-  buildEffectivePushProofPlan,
-  isDuplicationRequired,
+  buildEffectivePushProofPlan, isDuplicationRequired, readManifestCommandIds,
 } from './push-gate-effective-plan.js';
 import {LIVE_PHASE_STATUS} from '../predecessor-progress-retention.js';
 import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
 import {continuedReportInput, executeWithContinuation} from '../test-execution-retention.js';
 import {
-  groupInvocationsBySemanticContext,
-  invocationContextEnv,
+  groupInvocationsBySemanticContext, invocationContextEnv,
 } from '../test-execution-invocation-dispatch.js';
 import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
 import {CORPUS_FULL_PROOF, validatedExecution} from '../proof-authority.js';
@@ -358,27 +350,18 @@ function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
 function resolveDecisionRunners(runners) {
   const checkoutRoot = runners.checkoutRoot || root;
   const reportRoot = runners.reportRoot || root;
+  const write = runners.write ?? defaultMachinePlanWrite;
   const writeScope = runners.writeScope ||
     ((scope) => writeProofScope({...scope, scopeRoot: reportRoot}));
   const clearScope = runners.clearScope ||
     (runners.writeScope ? () => {} : () => clearProofScope({scopeRoot: reportRoot}));
   return {
-    checkoutRoot,
-    runFull: runFullCorpus,
-    runDuplication: checkDuplication,
-    runCone: runClassifiedCone,
-    runLiveE2e: runMovielens3NodeE2e,
+    checkoutRoot, runFull: runFullCorpus, runDuplication: checkDuplication,
+    runCone: runClassifiedCone, runLiveE2e: runMovielens3NodeE2e,
     prepare: (files) => prepareSelectedObligations(files, {root: checkoutRoot}),
-    record: recordCorpusProof,
-    head: headRevision,
-    waitForLoad: waitForLoadHeadroomSync,
-    classifyDelta: classifyDeltaCandidate,
-    now: Date.now,
-    log: (line) => process.stdout.write(line),
-    ...runners,
-    reportRoot,
-    writeScope,
-    clearScope,
+    record: recordCorpusProof, head: headRevision, waitForLoad: waitForLoadHeadroomSync,
+    classifyDelta: classifyDeltaCandidate, now: Date.now,
+    log: defaultMachinePlanWrite, ...runners, reportRoot, write, writeScope, clearScope,
   };
 }
 
@@ -427,8 +410,7 @@ function prepareDecision({plan, ops, selected}) {
   const here = machinery ? union : [MOVIELENS_3NODE_E2E_SCRIPT];
   const refused = refusalsHere(ops.prepare(union).refusals, here);
   if (refused.length === 0) return EXIT_SUCCESS;
-  const write = ops.write ?? ((text) => process.stdout.write(text));
-  return reportRefusals(write, refused);
+  return reportRefusals(ops.write, refused);
 }
 
 function executeAdditiveFullCorpus(ops, env) {
@@ -506,6 +488,15 @@ function executeProof(ops) {
  * @param {Object} [runners]
  * @return {number} the exit status
  */
+function writeEffectiveRefusals(effective, write) {
+  const code = effective.refusalCode ? ` (${effective.refusalCode})` : EMPTY_TEXT;
+  const refusals = Array.isArray(effective.refusals) && effective.refusals.length > 0 ?
+    effective.refusals : [EMPTY_REASON];
+  for (let index = 0; index < refusals.length; index += 1) {
+    write(`${LOG_PREFIX}${code} ${refusals[index]}${NEWLINE}`);
+  }
+}
+
 export function runDecision(plan, decision, runners = {}) {
   const ops = resolveDecisionRunners(runners);
   const sha = ops.head();
@@ -517,10 +508,18 @@ export function runDecision(plan, decision, runners = {}) {
     process.stderr.write(RELEASE_RECEIPT_REQUIRED + NEWLINE);
     return EXIT_FAILURE;
   }
+  if (ops.effective?.ok === false) {
+    writeEffectiveRefusals(ops.effective, ops.write);
+    return EXIT_FAILURE;
+  }
+  const manifestInfo = readManifestCommandIds(ops.checkoutRoot);
+  if (!manifestInfo.ok) {
+    ops.write(`${LOG_PREFIX} ${manifestInfo.error}${NEWLINE}`);
+    return EXIT_FAILURE;
+  }
   const selected = predecessorForRange(plan, ops);
   if (selected !== null && !selected.ready) {
-    const write = ops.write ?? ((text) => process.stdout.write(text));
-    write(`${LOG_PREFIX} ${selected.blocked}${NEWLINE}`);
+    ops.write(`${LOG_PREFIX} ${selected.blocked}${NEWLINE}`);
     return EXIT_FAILURE;
   }
   const preparedStatus = prepareDecision({plan, ops, selected});
@@ -754,7 +753,7 @@ async function executeGateDecision(range, records, plan, decision) {
       resourceClasses: manifest.ok ? manifest.manifest.classes : null,
       requestedPlacement,
     }));
-    process.exitCode = runDecision(plan, decision, {predecessor: loaded.predecessor});
+    process.exitCode = runDecision(plan, decision, {predecessor: loaded.predecessor, effective});
   } finally {
     loaded.predecessor?.remove();
   }
