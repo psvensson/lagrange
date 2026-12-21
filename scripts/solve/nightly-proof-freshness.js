@@ -10,7 +10,8 @@ import {
   CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CITATION_STATUS, NIGHTLY_EARLY_WARNING_HOURS,
   NIGHTLY_FRESHNESS_STATE, NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_OUTSTANDING_COMMITS,
   NIGHTLY_MAX_OUTSTANDING_PATHS, NIGHTLY_MS_PER_HOUR, NIGHTLY_OUTSTANDING_CHANGES_REASON,
-  NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_PROOF_OUTCOME_QUALIFIED, NIGHTLY_WITNESS_STATE,
+  NIGHTLY_PROOF_OUTCOME_CLEAN, NIGHTLY_PROOF_OUTCOME_QUALIFIED, NIGHTLY_PROOF_SOURCE,
+  NIGHTLY_WITNESS_STATE,
 } from './nightly-coverage-constants.js';
 import {CONVERGENCE_PROBES_SHARD_PATH} from '../checks/test-primary-classification-constants.js';
 import {isInertPath, subsystemForSourcePath} from '../checks/change-selection.js';
@@ -38,8 +39,11 @@ const GIT_LIST_PROOFS = Object.freeze([
 const GIT_CAT_TAG = Object.freeze(['cat-file', 'tag']);
 const GIT_REV_PARSE_HEAD = Object.freeze(['rev-parse', 'HEAD']);
 const GIT_LOG_FORMAT = '--format=%x1e%H%x09%cI%x09%s';
-const GIT_LOG_ARGS = Object.freeze(['log', GIT_LOG_FORMAT, '--name-only']);
-const GIT_DIFF_NAME_ONLY = Object.freeze(['diff', '--name-only']);
+const GIT_LOG_ARGS = Object.freeze(['log', GIT_LOG_FORMAT, '--name-only', '--no-renames']);
+const GIT_DIFF_NAME_ONLY = Object.freeze(['diff', '--name-only', '--no-renames']);
+const GIT_TIMEOUT_ERROR_CODE = 'ETIMEDOUT';
+const GIT_TIMEOUT_SIGNAL = 'SIGTERM';
+const UNKNOWN_REF_COUNT = null;
 const GIT_RECORD_SEPARATOR = '\x1e';
 const GIT_RANGE_DOTS = '..';
 const GIT_ENV = Object.freeze({
@@ -140,14 +144,17 @@ function loadGitTagObject(objectSha, repoRoot, git) {
 
 function extractReceiptCandidate(entry) {
   if (!isPlainObject(entry)) return null;
+  const refName = typeof entry.refName === 'string' ? entry.refName : '';
   if (isPlainObject(entry.receipt)) {
     return {
       objectSha: isValidSha(entry.objectSha) ? entry.objectSha : null,
+      refName,
       receipt: entry.receipt,
     };
   }
   return {
     objectSha: isValidSha(entry.objectSha) ? entry.objectSha : null,
+    refName,
     receipt: entry,
   };
 }
@@ -274,6 +281,7 @@ function resolveValidatedReceipt(candidate, store, nowMs, visiting) {
     normalized: {
       proofId: receipt.proofId,
       sha: receipt.subjectSha,
+      refName: typeof candidate?.refName === 'string' ? candidate.refName : '',
       outcome: isQualified ? NIGHTLY_PROOF_OUTCOME_QUALIFIED : NIGHTLY_PROOF_OUTCOME_CLEAN,
       completedAt: new Date(info.completedMs).toISOString(),
       completedMs: info.completedMs,
@@ -309,19 +317,25 @@ function evaluateCandidateStore(entries, store, nowMs) {
 
 function readGitTagEntries(repoRoot, git) {
   const listed = git(GIT_LIST_PROOFS, {cwd: repoRoot});
-  if (listed.status !== 0 || typeof listed.stdout !== 'string') return null;
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') {
+    return {entries: null, proofRefCount: UNKNOWN_REF_COUNT};
+  }
   const seenOids = new Set();
   const entries = [];
+  let proofRefCount = 0;
   for (const line of listed.stdout.split(NEWLINE)) {
     if (!line.trim()) continue;
     const parts = line.split(TAB);
+    const refName = parts.length === 2 ? parts[0] : '';
     const objectSha = parts.length === 2 ? parts[1] : null;
-    if (!isValidSha(objectSha) || seenOids.has(objectSha)) continue;
+    if (!isValidSha(objectSha)) continue;
+    proofRefCount += 1;
+    if (seenOids.has(objectSha)) continue;
     seenOids.add(objectSha);
     const loaded = loadGitTagObject(objectSha, repoRoot, git);
-    if (loaded) entries.push(loaded);
+    if (loaded) entries.push({...loaded, refName});
   }
-  return entries;
+  return {entries, proofRefCount};
 }
 
 const PROOF_FRESHNESS_DEFAULTS = Object.freeze({
@@ -332,36 +346,67 @@ const PROOF_FRESHNESS_DEFAULTS = Object.freeze({
   git: defaultGit,
 });
 
-function loadValidatedReceipts(opts, nowMs) {
-  if (Array.isArray(opts.proofReceipts)) {
-    const entries = opts.proofReceipts.map(extractReceiptCandidate).filter(Boolean);
-    const store = createReceiptStore({entries, repoRoot: opts.repoRoot, git: opts.git});
-    return evaluateCandidateStore(entries, store, nowMs);
-  }
-  if (opts.readGitProofs && typeof opts.repoRoot === 'string' && opts.repoRoot.length > 0) {
-    const entries = readGitTagEntries(opts.repoRoot, opts.git);
-    if (entries === null) {
-      return {
-        receipts: [],
-        incompleteCitations: [],
-        citationStatus: NIGHTLY_CITATION_STATUS.UNKNOWN,
-      };
-    }
-    const store = createReceiptStore({entries, repoRoot: opts.repoRoot, git: opts.git});
-    return evaluateCandidateStore(entries, store, nowMs);
-  }
+function buildProofInventory(evaluated, proofSource, proofRefCount) {
+  return {...evaluated, proofSource, proofRefCount};
+}
+
+function emptyProofInventory(proofSource, proofRefCount) {
   return {
     receipts: [],
     incompleteCitations: [],
     citationStatus: NIGHTLY_CITATION_STATUS.UNKNOWN,
+    proofSource,
+    proofRefCount,
   };
+}
+
+function loadValidatedReceipts(opts, nowMs) {
+  if (Array.isArray(opts.proofReceipts)) {
+    const entries = opts.proofReceipts.map(extractReceiptCandidate).filter(Boolean);
+    const store = createReceiptStore({entries, repoRoot: opts.repoRoot, git: opts.git});
+    return buildProofInventory(
+      evaluateCandidateStore(entries, store, nowMs),
+      NIGHTLY_PROOF_SOURCE.EXPLICIT_RECEIPTS,
+      opts.proofReceipts.length,
+    );
+  }
+  if (opts.readGitProofs && typeof opts.repoRoot === 'string' && opts.repoRoot.length > 0) {
+    const {entries, proofRefCount} = readGitTagEntries(opts.repoRoot, opts.git);
+    if (entries === null) {
+      return emptyProofInventory(NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS, UNKNOWN_REF_COUNT);
+    }
+    const store = createReceiptStore({entries, repoRoot: opts.repoRoot, git: opts.git});
+    return buildProofInventory(
+      evaluateCandidateStore(entries, store, nowMs),
+      NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS,
+      proofRefCount,
+    );
+  }
+  return emptyProofInventory(NIGHTLY_PROOF_SOURCE.NONE, 0);
+}
+
+function compareLexical(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function isNewerReceipt(candidate, current) {
+  if (!current) return true;
+  if (candidate.completedMs !== current.completedMs) {
+    return candidate.completedMs > current.completedMs;
+  }
+  const shaOrder = compareLexical(candidate.sha, current.sha);
+  if (shaOrder !== 0) return shaOrder > 0;
+  const proofIdOrder = compareLexical(candidate.proofId, current.proofId);
+  if (proofIdOrder !== 0) return proofIdOrder > 0;
+  return compareLexical(candidate.refName ?? '', current.refName ?? '') > 0;
 }
 
 function newestReceipt(receipts, filterFn) {
   let newest = null;
   for (const receipt of receipts) {
     if (!filterFn(receipt)) continue;
-    if (!newest || receipt.completedMs > newest.completedMs) newest = receipt;
+    if (isNewerReceipt(receipt, newest)) newest = receipt;
   }
   return newest;
 }
@@ -395,7 +440,9 @@ function mergeDefined(defaults, options) {
 export function summarizeProofFreshness(options = {}) {
   const opts = mergeDefined(PROOF_FRESHNESS_DEFAULTS, options);
   const nowMs = toInstantDate(opts.now).getTime();
-  const {receipts, incompleteCitations, citationStatus} = loadValidatedReceipts(opts, nowMs);
+  const {
+    receipts, incompleteCitations, citationStatus, proofSource, proofRefCount,
+  } = loadValidatedReceipts(opts, nowMs);
   const clean = formatProofWindow(
     newestReceipt(receipts, (r) => r.outcome === NIGHTLY_PROOF_OUTCOME_CLEAN), nowMs,
   );
@@ -413,6 +460,8 @@ export function summarizeProofFreshness(options = {}) {
     staleQualifiedProof: qualified.stale,
     citationStatus,
     incompleteCitations,
+    proofSource,
+    proofRefCount,
   };
 }
 
@@ -477,20 +526,38 @@ function parseGitCommitRecord(chunk) {
   };
 }
 
+function isGitTimeoutResult(result) {
+  return result?.error?.code === GIT_TIMEOUT_ERROR_CODE ||
+    result?.signal === GIT_TIMEOUT_SIGNAL;
+}
+
+function gitRangeFailure(result) {
+  return {
+    ok: false,
+    reason: isGitTimeoutResult(result) ?
+      NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_TIMEOUT :
+      NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE,
+  };
+}
+
 function readGitOutstandingData({repoRoot, baseProofSha, headSha, git}) {
   const range = `${baseProofSha}${GIT_RANGE_DOTS}${headSha}`;
   const diffResult = git([...GIT_DIFF_NAME_ONLY, baseProofSha, headSha], {cwd: repoRoot});
-  if (diffResult.status !== 0 || typeof diffResult.stdout !== 'string') return null;
+  if (diffResult.status !== 0 || typeof diffResult.stdout !== 'string') {
+    return gitRangeFailure(diffResult);
+  }
   const paths = diffResult.stdout.split(NEWLINE).map((line) => line.trim()).filter(Boolean);
   const logResult = git([...GIT_LOG_ARGS, range], {cwd: repoRoot});
-  if (logResult.status !== 0 || typeof logResult.stdout !== 'string') return null;
+  if (logResult.status !== 0 || typeof logResult.stdout !== 'string') {
+    return gitRangeFailure(logResult);
+  }
   const commits = [];
   for (const chunk of logResult.stdout.split(GIT_RECORD_SEPARATOR)) {
     if (!chunk.trim()) continue;
     const record = parseGitCommitRecord(chunk);
     if (record) commits.push(record);
   }
-  return {commits, paths};
+  return {ok: true, commits, paths};
 }
 
 function assembleOutstandingChanges({baseProofSha, headSha, commits, paths, nowMs}) {
@@ -573,15 +640,13 @@ export function summarizeOutstandingChanges(options = {}) {
     );
   }
   const observed = readGitOutstandingData(opts);
-  if (observed) {
+  if (observed.ok) {
     return assembleOutstandingChanges({
       baseProofSha: opts.baseProofSha, headSha: opts.headSha,
       commits: observed.commits, paths: observed.paths, nowMs,
     });
   }
-  return unknownOutstandingChanges(
-    opts.baseProofSha, opts.headSha, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE,
-  );
+  return unknownOutstandingChanges(opts.baseProofSha, opts.headSha, observed.reason);
 }
 
 function summarizeCoupledPairObligations(repoRoot, behavioralPaths, corpusComplete) {

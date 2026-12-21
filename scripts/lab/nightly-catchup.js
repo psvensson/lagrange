@@ -36,6 +36,9 @@ import {
   NIGHTLY_CATCHUP_REASON, NIGHTLY_CATCHUP_RESULT_SCHEMA, NIGHTLY_EARLY_WARNING_HOURS,
   NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_WINDOW_CLOSE_HOUR,
 } from '../solve/nightly-coverage-constants.js';
+import {
+  formatNightlyCatchUpHelp, parseNightlyCatchUpArgs,
+} from '../solve/nightly-controller-access.js';
 
 const APPROVAL_PATH = '/etc/lagrange-nightly/reviewed-main-sha';
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
@@ -58,13 +61,10 @@ const NEWLINE = '\n';
 const LOCK_MAX_BYTES = 512;
 const INVALID_DATE_ERROR = 'invalid-nightly-catchup-date';
 const CANONICAL_MAIN_UNAVAILABLE_MESSAGE = 'nightly-admission-canonical-main-unavailable';
-const CLI_FLAG = Object.freeze({
-  JSON: '--json', ADMISSIONS: '--admissions', OBSERVATIONS: '--observations',
-  LOCKS: '--locks', APPROVAL: '--approval', DATE: '--date',
-});
 const JSON_INDENT = 2;
 const EXIT_SUCCESS = 0;
 const EXIT_REFUSED = 1;
+const NO_CATCHUP_RESULT = null;
 const SSH_PROBE = Object.freeze({
   BIN: '/usr/bin/ssh',
   ENV: Object.freeze({PATH: '/usr/bin:/bin', HOME: '/nonexistent'}),
@@ -757,28 +757,21 @@ export async function runNightlyControllerCatchUp(options = {}) {
   });
 }
 
-function parseCatchUpCliArgs(argv) {
-  const parsed = {json: false, options: {}};
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === CLI_FLAG.JSON) parsed.json = true;
-    else if (arg === CLI_FLAG.ADMISSIONS) parsed.options.directory = argv[++index];
-    else if (arg === CLI_FLAG.OBSERVATIONS) parsed.options.observationsDirectory = argv[++index];
-    else if (arg === CLI_FLAG.LOCKS) parsed.options.lockDirectory = argv[++index];
-    else if (arg === CLI_FLAG.APPROVAL) parsed.options.approval = argv[++index];
-    else if (arg === CLI_FLAG.DATE) parsed.options.targetDate = argv[++index];
-  }
-  return parsed;
-}
-
 /**
  * CLI wrapper for the controller catch-up entrypoint.
  * @param {string[]} [argv]
  * @param {Object} [overrides]
- * @return {Promise<{result: Object, exitCode: number, output: string}>}
+ * @return {Promise<{result: Object|null, exitCode: number, output: string}>}
  */
 export async function runNightlyCatchUpCli(argv = process.argv.slice(2), overrides = {}) {
-  const {json, options} = parseCatchUpCliArgs(argv);
+  const parsed = parseNightlyCatchUpArgs(argv);
+  if (!parsed.ok) {
+    return {result: NO_CATCHUP_RESULT, exitCode: EXIT_REFUSED, output: `${parsed.error}${NEWLINE}`};
+  }
+  if (parsed.help) {
+    return {result: NO_CATCHUP_RESULT, exitCode: EXIT_SUCCESS, output: formatNightlyCatchUpHelp()};
+  }
+  const {json, options} = parsed;
   const result = await runNightlyControllerCatchUp({...options, ...overrides});
   const exitCode = result.decision === NIGHTLY_CATCHUP_DECISION.REFUSED ?
     EXIT_REFUSED : EXIT_SUCCESS;
@@ -790,7 +783,9 @@ export async function runNightlyCatchUpCli(argv = process.argv.slice(2), overrid
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) {
-  const {exitCode, output} = await runNightlyCatchUpCli(process.argv.slice(2));
-  process.stdout.write(output);
+  const {exitCode, output, result} = await runNightlyCatchUpCli(process.argv.slice(2));
+  const stream = result === NO_CATCHUP_RESULT && exitCode !== EXIT_SUCCESS ?
+    process.stderr : process.stdout;
+  stream.write(output);
   process.exitCode = exitCode;
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,18 +9,27 @@ import {fileURLToPath} from 'node:url';
 import {nightlyCheckRoster} from '../../scripts/checks/nightly-static-models.js';
 import {freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
 import {closeNightlyObservation} from '../../scripts/nightly-lab-observation.js';
+import {runNightlyCatchUpCli} from '../../scripts/lab/nightly-catchup.js';
 import {PROOF, buildReceipt, buildTagBody} from '../../scripts/proof-authority.js';
+import {
+  CONTROLLER_STATE, inspectNightlyControllerAccess, parseNightlyCatchUpArgs,
+  parseNightlyCoverageStatusArgs,
+} from '../../scripts/solve/nightly-controller-access.js';
 import {
   NIGHTLY_CITATION_STATUS, NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DISPOSITION,
   NIGHTLY_FRESHNESS_STATE, NIGHTLY_OUTSTANDING_CHANGES_REASON, NIGHTLY_PHASE_DISPOSITION,
+  NIGHTLY_PROOF_SOURCE,
 } from '../../scripts/solve/nightly-coverage-constants.js';
 import {
   buildNightlyActionSummary, formatNightlyActionSummary,
 } from '../../scripts/solve/nightly-coverage-guidance.js';
 import {
-  formatNightlyCoverageStatus, readNightlyCoverageStatus,
+  formatNightlyCoverageStatus, readNightlyCoverageStatus, runNightlyCoverageStatusCli,
 } from '../../scripts/solve/nightly-coverage-status.js';
 import {buildNightlySummary} from '../../scripts/solve/nightly-coverage-summary.js';
+import {
+  summarizeOutstandingChanges, summarizeProofFreshness,
+} from '../../scripts/solve/nightly-proof-freshness.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const NOW = new Date('2026-12-18T07:00:00.000Z');
@@ -83,9 +93,9 @@ function recordingGit() {
       case 'cat-file':
         return ok(tags.get(args[2]));
       case 'diff':
-        return unavailableHeads.has(args[3]) ? {status: 128, stdout: ''} : ok(`${DOC_PATH}\n`);
+        return unavailableHeads.has(args.at(-1)) ? {status: 128, stdout: ''} : ok(`${DOC_PATH}\n`);
       case 'log': {
-        const head = args[3].split('..').at(-1);
+        const head = args.at(-1).split('..').at(-1);
         return ok(`\x1e${head}\t2026-12-17T10:00:00Z\tmanual update\n${DOC_PATH}\n`);
       }
       default:
@@ -148,7 +158,7 @@ test('nightly status shares identical clean header and explicit-head nightly ran
   };
   const report = readNightlyCoverageStatus(options);
   assert.deepEqual(calls.map(([cmd]) => cmd), ['for-each-ref', 'cat-file', 'cat-file', 'diff', 'log']);
-  assert.deepEqual(calls[3], ['diff', '--name-only', CLEAN_SHA, FIRST_ADMISSION_SHA]);
+  assert.deepEqual(calls[3], ['diff', '--name-only', '--no-renames', CLEAN_SHA, FIRST_ADMISSION_SHA]);
   assert.equal(report.proofFreshness.lastQualifiedProofSha, QUALIFIED_SHA);
   assert.equal(report.nights[0].sha, SECOND_ADMISSION_SHA);
   assert.deepEqual(report.outstandingChanges, report.nights[0].outstandingChanges);
@@ -793,3 +803,217 @@ test(
     assert.doesNotMatch(rendered, /\[window-closed\]/u);
     assert.doesNotMatch(rendered, /nightly-catchup\.js/u);
   });
+
+test('absent admissionDirectory reports uncommissioned-host without fabricated missed nights while empty existing dir still reports missed-admission', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-controller-access-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const absentAdmissions = path.join(root, 'absent-admissions');
+  const existingEmptyAdmissions = path.join(root, 'empty-admissions');
+  fs.mkdirSync(existingEmptyAdmissions, {mode: 0o700});
+
+  const {git, tags} = recordingGit();
+  tags.set(CLEAN_TAG, receiptTag(CLEAN_SHA, '2026-12-18T01:00:00.000Z'));
+
+  const uncommissioned = readNightlyCoverageStatus({
+    now: NOW,
+    lookbackNights: 7,
+    admissionDirectory: absentAdmissions,
+    observationsDirectory: path.join(root, 'absent-observations'),
+    custodyDirectory: path.join(root, 'absent-custody'),
+    repoRoot: REPO_ROOT,
+    readGitProofs: true,
+    headSha: CLEAN_SHA,
+    git,
+  });
+  assert.equal(uncommissioned.controllerState, CONTROLLER_STATE.UNCOMMISSIONED_HOST);
+  assert.equal(uncommissioned.controllerAccess.reason, 'controller-directory-absent');
+  assert.deepEqual(uncommissioned.nights, []);
+  assert.deepEqual(uncommissioned.missedAdmissions, []);
+  assert.equal(uncommissioned.counts.missedAdmission, 0);
+  assert.equal(uncommissioned.investigationRequired, false);
+  assert.equal(uncommissioned.catchUpEligible, false);
+  assert.equal(uncommissioned.proofFreshness.proofSource, NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS);
+  assert.equal(uncommissioned.proofFreshness.proofRefCount, 2);
+
+  const summary = buildNightlyActionSummary(uncommissioned);
+  assert.equal(summary.status, CONTROLLER_STATE.UNCOMMISSIONED_HOST);
+  assert.equal(summary.canSuggestCatchUp, false);
+  const rendered = formatNightlyCoverageStatus(uncommissioned);
+  assert.match(rendered, /controllerState=uncommissioned-host/u);
+  assert.match(rendered, /localGitProofs\(refs=2\)/u);
+  assert.match(rendered, /\[uncommissioned-host\].*not a fleet-wide missed-admission failure/u);
+  assert.match(rendered, /git fetch origin 'refs\/lagrange-proofs\/\*:refs\/lagrange-proofs\/\*'/u);
+  assert.doesNotMatch(rendered, /nightly-catchup\.js/u);
+
+  const unreadable = readNightlyCoverageStatus({
+    now: NOW,
+    lookbackNights: 3,
+    admissionDirectory: existingEmptyAdmissions,
+    observationsDirectory: path.join(root, 'obs'),
+    custodyDirectory: path.join(root, 'custody'),
+    accessFn: () => {
+      throw Object.assign(new Error('permission denied'), {code: 'EACCES'});
+    },
+  });
+  assert.equal(unreadable.controllerState, CONTROLLER_STATE.UNREADABLE);
+  assert.equal(unreadable.controllerAccess.reason, 'controller-directory-unreadable');
+  assert.deepEqual(unreadable.nights, []);
+  assert.equal(unreadable.investigationRequired, false);
+  const unreadableText = formatNightlyCoverageStatus(unreadable);
+  assert.match(unreadableText, /\[controller-unreadable\]/u);
+  assert.match(unreadableText, /git fetch origin 'refs\/lagrange-proofs\/\*:refs\/lagrange-proofs\/\*'/u);
+
+  // Existing EMPTY admissionDirectory STILL reports every expected night as missed-admission.
+  const emptyCommissioned = readNightlyCoverageStatus({
+    now: NOW,
+    lookbackNights: 3,
+    admissionDirectory: existingEmptyAdmissions,
+    observationsDirectory: path.join(root, 'obs'),
+    custodyDirectory: path.join(root, 'custody'),
+  });
+  assert.equal(emptyCommissioned.controllerState, CONTROLLER_STATE.COMMISSIONED);
+  assert.equal(emptyCommissioned.missedAdmissions.length, 3);
+  assert.equal(emptyCommissioned.counts.missedAdmission, 3);
+  assert.equal(emptyCommissioned.investigationRequired, true);
+
+  // Default paths resolve distinct controller service-account UIDs without throwing when absent.
+  const uidMap = {'lagrange-admission': 991, 'lagrange-observer': 992, 'lagrange-evidence': 993};
+  const resolvedDefault = inspectNightlyControllerAccess({
+    admissionDirectory: existingEmptyAdmissions,
+    usingDefaultPaths: true,
+    lookupUid: (account) => uidMap[account] ?? null,
+  });
+  assert.equal(resolvedDefault.state, CONTROLLER_STATE.COMMISSIONED);
+  assert.deepEqual(resolvedDefault.resolvedUids, {
+    admissionUid: 991, observerUid: 992, evidenceUid: 993,
+  });
+  const uncommissionedDefault = inspectNightlyControllerAccess({
+    admissionDirectory: absentAdmissions,
+    usingDefaultPaths: true,
+    lookupUid: () => assert.fail('uncommissioned host must not fail on missing accounts'),
+  });
+  assert.equal(uncommissionedDefault.state, CONTROLLER_STATE.UNCOMMISSIONED_HOST);
+});
+
+test('git-range-timeout is distinguished from git-range-unavailable and proof tie-breaking is deterministic', () => {
+  const timedOutDiff = summarizeOutstandingChanges({
+    repoRoot: REPO_ROOT,
+    baseProofSha: CLEAN_SHA,
+    headSha: FIRST_ADMISSION_SHA,
+    now: NOW,
+    git: () => ({status: null, error: {code: 'ETIMEDOUT'}, stdout: ''}),
+  });
+  assert.equal(timedOutDiff.state, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+  assert.equal(timedOutDiff.reason, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_TIMEOUT);
+
+  const sigtermLog = summarizeOutstandingChanges({
+    repoRoot: REPO_ROOT,
+    baseProofSha: CLEAN_SHA,
+    headSha: FIRST_ADMISSION_SHA,
+    now: NOW,
+    git: (args) => (args[0] === 'diff' ?
+      {status: 0, stdout: `${DOC_PATH}\n`} :
+      {status: null, signal: 'SIGTERM', stdout: ''}),
+  });
+  assert.equal(sigtermLog.state, NIGHTLY_FRESHNESS_STATE.UNKNOWN);
+  assert.equal(sigtermLog.reason, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_TIMEOUT);
+
+  const unavailableDiff = summarizeOutstandingChanges({
+    repoRoot: REPO_ROOT,
+    baseProofSha: CLEAN_SHA,
+    headSha: FIRST_ADMISSION_SHA,
+    now: NOW,
+    git: () => ({status: 128, stdout: ''}),
+  });
+  assert.equal(unavailableDiff.reason, NIGHTLY_OUTSTANDING_CHANGES_REASON.GIT_RANGE_UNAVAILABLE);
+
+  // Deterministic tie-breaking on identical completedAt across subjectSha, proofId, and refName.
+  const tiedAt = '2026-12-18T01:00:00.000Z';
+  const rShaA = buildReceipt({proofId: PROOF.CORPUS_FULL, sha: QUALIFIED_SHA, completedAt: tiedAt});
+  const rShaB = buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt});
+  const byShaForward = summarizeProofFreshness({now: NOW, proofReceipts: [rShaA, rShaB]});
+  const byShaReverse = summarizeProofFreshness({now: NOW, proofReceipts: [rShaB, rShaA]});
+  assert.equal(byShaForward.lastCleanProofSha, byShaReverse.lastCleanProofSha);
+  assert.equal(byShaForward.lastCleanProofSha, CLEAN_SHA);
+
+  const rCorpus = {
+    refName: 'refs/lagrange-proofs/corpus-full-v1/a',
+    receipt: buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+  };
+  const rRelease = {
+    refName: 'refs/lagrange-proofs/release-full-v1/a',
+    receipt: buildReceipt({proofId: PROOF.RELEASE_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+  };
+  const byProofForward = summarizeProofFreshness({now: NOW, proofReceipts: [rCorpus, rRelease]});
+  const byProofReverse = summarizeProofFreshness({now: NOW, proofReceipts: [rRelease, rCorpus]});
+  assert.equal(byProofForward.lastCleanProofSha, byProofReverse.lastCleanProofSha);
+
+  const refA = {
+    refName: 'refs/lagrange-proofs/corpus-full-v1/aaa',
+    receipt: buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+  };
+  const refB = {
+    refName: 'refs/lagrange-proofs/corpus-full-v1/zzz',
+    receipt: buildReceipt({proofId: PROOF.CORPUS_FULL, sha: CLEAN_SHA, completedAt: tiedAt}),
+  };
+  const byRefForward = summarizeProofFreshness({now: NOW, proofReceipts: [refA, refB]});
+  const byRefReverse = summarizeProofFreshness({now: NOW, proofReceipts: [refB, refA]});
+  assert.equal(byRefForward.lastCleanProofSha, byRefReverse.lastCleanProofSha);
+});
+
+test('nightly-coverage-status and nightly-catchup reject unknown flags and missing values with exit 1 and zero side effects', async (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-cli-strict-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  const locks = path.join(scratch, 'locks');
+  const admissions = path.join(scratch, 'admissions');
+  fs.mkdirSync(locks, {mode: 0o700});
+  fs.mkdirSync(admissions, {mode: 0o700});
+
+  for (const bad of [
+    ['--dry-run'], ['--unknown'], ['--lookback', '--json'], ['--lookback'],
+    ['--lookback', '0'], ['--lookback', 'abc'], ['--since='], ['--json=true'],
+    ['--lookback', '3', '--lookback', '5'], ['unexpected-arg'], ['--', 'arg'],
+  ]) {
+    assert.equal(parseNightlyCoverageStatusArgs(bad).ok, false, bad.join(' '));
+    const cli = runNightlyCoverageStatusCli(bad);
+    assert.equal(cli.exitCode, 1);
+    assert.equal(cli.report, null);
+  }
+  assert.equal(runNightlyCoverageStatusCli(['--help']).exitCode, 0);
+  const statusProc = spawnSync(
+    process.execPath, ['scripts/solve/nightly-coverage-status.js', '--lookback', '--json'],
+    {cwd: REPO_ROOT, encoding: 'utf8'},
+  );
+  assert.equal(statusProc.status, 1);
+
+  for (const bad of [
+    ['--dry-run'], ['--unknown'], ['--date', '--json'], ['--date'], ['--admissions='],
+    ['--json=true'], ['--date', '2026-12-18', '--date', '2026-12-19'], ['pos-arg'],
+  ]) {
+    assert.equal(parseNightlyCatchUpArgs(bad).ok, false, bad.join(' '));
+    const res = await runNightlyCatchUpCli(bad, {
+      directory: admissions,
+      lockDirectory: locks,
+      readWorkers: () => assert.fail('invalid catchup CLI must never read workers'),
+      dispatch: () => assert.fail('invalid catchup CLI must never dispatch'),
+    });
+    assert.equal(res.exitCode, 1);
+    assert.equal(res.result, null);
+  }
+  assert.match(parseNightlyCatchUpArgs(['--dry-run']).error, /nightly-coverage-status\.js/u);
+  const catchupHelp = await runNightlyCatchUpCli(['--help'], {
+    directory: path.join(scratch, 'nonexistent-admissions'),
+    readWorkers: () => assert.fail('--help must never read workers'),
+  });
+  assert.equal(catchupHelp.exitCode, 0);
+  assert.equal(catchupHelp.result, null);
+  assert.deepEqual(fs.readdirSync(locks), []);
+  assert.deepEqual(fs.readdirSync(admissions), []);
+
+  const catchupProc = spawnSync(
+    process.execPath, ['scripts/lab/nightly-catchup.js', '--dry-run'],
+    {cwd: REPO_ROOT, encoding: 'utf8'},
+  );
+  assert.equal(catchupProc.status, 1);
+  assert.match(catchupProc.stderr, /--dry-run/u);
+});

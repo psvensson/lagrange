@@ -5,8 +5,9 @@
  * altering JSON output, history, or activation semantics.
  */
 import {
-  NIGHTLY_CITATION_STATUS, NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DISPOSITION,
-  NIGHTLY_FRESHNESS_STATE, NIGHTLY_PHASE_DISPOSITION,
+  NIGHTLY_CITATION_STATUS, NIGHTLY_CONTROLLER_STATE, NIGHTLY_DELIVERY_DISPOSITION,
+  NIGHTLY_DISPOSITION, NIGHTLY_FRESHNESS_STATE, NIGHTLY_PHASE_DISPOSITION,
+  NIGHTLY_PROOF_SOURCE,
 } from './nightly-coverage-constants.js';
 
 const NEWLINE = '\n';
@@ -37,6 +38,7 @@ const LABEL = Object.freeze({
 const ACTION_STATUS = Object.freeze({
   ATTENTION_REQUIRED: 'attention-required',
   IN_PROGRESS: 'in-progress',
+  UNCOMMISSIONED_HOST: 'uncommissioned-host',
   GREEN: 'green',
 });
 const CATCHUP_STATE = Object.freeze({
@@ -84,6 +86,7 @@ const OWNER_REF = Object.freeze({
   DELIVERY_SCRIPT: 'scripts/solve/nightly-admission-status.js',
   CATCHUP_CMD: 'node scripts/lab/nightly-catchup.js --json',
   STATUS_CMD: 'node scripts/solve/nightly-coverage-status.js --json',
+  PROOF_FETCH_CMD: 'git fetch origin \'refs/lagrange-proofs/*:refs/lagrange-proofs/*\'',
   METADATA_CMDS: '`npm run test:metadata:refresh` and `npm run audit:shards`',
   FLEET_CMD: 'node scripts/lab.js fleet',
   APPROVAL_FILE: '/etc/lagrange-nightly/reviewed-main-sha',
@@ -98,6 +101,9 @@ const BLOCKER_TEXT = Object.freeze({
   CATCHUP_INELIGIBLE: 'catchUpEligible=false (no immediate run; never backfill prior nights)',
   WINDOW_CLOSED: 'window-closed (no immediate run; never backfill prior nights)',
   NEVER_BACKFILL_TAIL: '; never backfill prior nights)',
+  UNCOMMISSIONED_HOST:
+    'uncommissioned-host (local workstation has no nightly controller admission directory; ' +
+    'not a fleet-wide missed-admission failure)',
 });
 const GUIDANCE_TEXT = Object.freeze({
   REGISTRY_HOLD: 'do not admit a catch-up run until registry problems are empty.',
@@ -113,8 +119,21 @@ const GUIDANCE_TEXT = Object.freeze({
   IN_PROGRESS_TAIL: 'settle (do not admit a duplicate; if interrupted after close see ',
   GREEN_NO_ACTION: 'no immediate recovery action required.',
   FALLBACK_TAIL: 'outstanding warnings or deferred witnesses.',
+  UNCOMMISSIONED_PREFIX:
+    '[uncommissioned-host] This workstation is not a commissioned nightly controller ' +
+    '(local host absence, not a fleet-wide missed-admission failure); inspect nightly coverage ' +
+    'directly on the commissioned controller via ',
+  UNREADABLE_PREFIX:
+    '[controller-unreadable] Nightly controller directory is unreadable by this account; ' +
+    'inspect coverage as an authorized reader on the commissioned controller (',
+  PROOF_REF_SYNC_PREFIX:
+    '[proof-refs] Refresh read-only local Git proof receipts before inspecting proof freshness: ',
 });
 const CATCHUP_RULES = Object.freeze([
+  {
+    matches: (ctx) => ctx.isNonCommissionedController,
+    value: CATCHUP_STATE.INELIGIBLE,
+  },
   {
     matches: (ctx) => bucketDates(ctx.buckets, BUCKET_KEY.MISSED_ADMISSION).length === 0 &&
       !ctx.reportCatchUpEligible,
@@ -132,7 +151,11 @@ const CATCHUP_RULES = Object.freeze([
 ]);
 const STATUS_RULES = Object.freeze([
   {
-    matches: (ctx) => ctx.hasAttentionSignal,
+    matches: (ctx) => ctx.isUncommissionedHost,
+    value: ACTION_STATUS.UNCOMMISSIONED_HOST,
+  },
+  {
+    matches: (ctx) => ctx.isControllerUnreadable || ctx.hasAttentionSignal,
     value: ACTION_STATUS.ATTENTION_REQUIRED,
   },
   {
@@ -339,10 +362,23 @@ function needsAttention(report, nights, collected, freshness) {
   return checks.some(Boolean);
 }
 
+function deriveControllerFlags(report) {
+  const controllerState = report?.controllerState ?? NIGHTLY_CONTROLLER_STATE.COMMISSIONED;
+  const isUncommissionedHost = controllerState === NIGHTLY_CONTROLLER_STATE.UNCOMMISSIONED_HOST;
+  const isControllerUnreadable = controllerState === NIGHTLY_CONTROLLER_STATE.UNREADABLE;
+  return {
+    controllerState,
+    isUncommissionedHost,
+    isControllerUnreadable,
+    isNonCommissionedController: isUncommissionedHost || isControllerUnreadable,
+  };
+}
+
 function deriveContext(report) {
   const nights = Array.isArray(report?.nights) ? report.nights : [];
   const collected = collectNightBuckets(nights);
   const freshness = readFreshnessSignals(report, nights);
+  const controller = deriveControllerFlags(report);
   const windowOpen = report?.windowOpen === true;
   const reportCatchUpEligible = report?.catchUpEligible === true;
   const todayNight = nights.find((night) => night?.date === report?.stockholmToday) ?? null;
@@ -353,7 +389,8 @@ function deriveContext(report) {
     todayNight && !todayMissedAdmission && !todayHasAdmission,
   );
   const canSuggestCatchUp = Boolean(
-    windowOpen && reportCatchUpEligible && !freshness.hasRegistryBlockers && todayMissedAdmission,
+    !controller.isNonCommissionedController && windowOpen && reportCatchUpEligible &&
+    !freshness.hasRegistryBlockers && todayMissedAdmission,
   );
   const incompleteOrUnknown = bucketDates(collected.buckets, BUCKET_KEY.IN_PROGRESS).length +
     bucketDates(collected.buckets, BUCKET_KEY.UNRECOGNIZED).length;
@@ -362,6 +399,7 @@ function deriveContext(report) {
     nights,
     ...collected,
     ...freshness,
+    ...controller,
     windowOpen,
     reportCatchUpEligible,
     todayNight,
@@ -374,11 +412,25 @@ function deriveContext(report) {
   };
 }
 
+function collectControllerAndProofSignals(ctx) {
+  const signals = [];
+  if (ctx.isNonCommissionedController) {
+    signals.push(`controllerState=${ctx.controllerState}`);
+  }
+  const freshness = ctx.report?.proofFreshness;
+  if (freshness?.proofSource === NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS) {
+    const refs = freshness.proofRefCount ?? LABEL.UNKNOWN;
+    signals.push(`localGitProofs(refs=${refs})`);
+  }
+  return signals;
+}
+
 function collectSignals(ctx) {
   const {report, buckets} = ctx;
   const inProgress = bucketDates(buckets, BUCKET_KEY.IN_PROGRESS);
   const unrecognized = bucketDates(buckets, BUCKET_KEY.UNRECOGNIZED);
   const candidates = [
+    ...collectControllerAndProofSignals(ctx),
     report?.earlyWarning === true ?
       `earlyWarning=${report.earlyWarningReason ?? LABEL.UNKNOWN}` : null,
     report?.investigationRequired === true ?
@@ -404,6 +456,15 @@ function collectSignals(ctx) {
 
 function collectBlockers(ctx) {
   const blockers = [];
+  if (ctx.isUncommissionedHost) {
+    blockers.push(BLOCKER_TEXT.UNCOMMISSIONED_HOST);
+    return blockers;
+  }
+  if (ctx.isControllerUnreadable) {
+    const detail = ctx.report?.controllerAccess?.detail ?? LABEL.UNKNOWN;
+    blockers.push(`controller-unreadable (${detail})`);
+    return blockers;
+  }
   if (ctx.hasRegistryBlockers) {
     blockers.push(
       `registry-problems (${ctx.registryProblems.length}): ` +
@@ -542,7 +603,22 @@ function hasUnknownCoverageState(ctx) {
     ctx.citationIncomplete || ctx.citationUnknown;
 }
 
+function appendNonCommissionedControllerActions(ctx, actions) {
+  if (ctx.isUncommissionedHost) {
+    actions.push(`${GUIDANCE_TEXT.UNCOMMISSIONED_PREFIX}\`${OWNER_REF.STATUS_CMD}\`.`);
+  } else {
+    actions.push(
+      `${GUIDANCE_TEXT.UNREADABLE_PREFIX}${OWNER_REF.INSTALL_DOC}) via \`${OWNER_REF.STATUS_CMD}\`.`,
+    );
+  }
+  actions.push(`${GUIDANCE_TEXT.PROOF_REF_SYNC_PREFIX}\`${OWNER_REF.PROOF_FETCH_CMD}\`.`);
+}
+
 function appendIncompleteActions(ctx, actions) {
+  if (ctx.isNonCommissionedController) {
+    appendNonCommissionedControllerActions(ctx, actions);
+    return;
+  }
   const inProgress = bucketDates(ctx.buckets, BUCKET_KEY.IN_PROGRESS);
   if (inProgress.length > 0) {
     actions.push(

@@ -19,13 +19,14 @@ import {
 } from './nightly-evidence.js';
 import {classifyNightlyObservationExecution} from './nightly-admission-status.js';
 import {
-  CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CUSTODY_STATE, NIGHTLY_DELIVERY_DISPOSITION,
-  NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION, NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
-  NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_FIRST_FAILURES, NIGHTLY_NOT_OBSERVED_REASON,
-  NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_STAFF_UNAVAILABLE_REASONS,
-  NIGHTLY_SUMMARY_SCHEMA, NIGHTLY_UNSTAFFED_REASONS, NIGHTLY_VALIDATED_CORPUS_PROOF,
-  NIGHTLY_WINDOW_CLOSE_HOUR,
+  CONVERGENCE_PROBE_DISPOSITION, NIGHTLY_CONTROLLER_STATE, NIGHTLY_CUSTODY_STATE,
+  NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DELIVERY_STAGE, NIGHTLY_DISPOSITION,
+  NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY, NIGHTLY_MAX_EXCERPT_CHARS, NIGHTLY_MAX_FIRST_FAILURES,
+  NIGHTLY_NOT_OBSERVED_REASON, NIGHTLY_PHASE_DISPOSITION, NIGHTLY_PHYSICAL_HOSTS_DEFAULT,
+  NIGHTLY_STAFF_UNAVAILABLE_REASONS, NIGHTLY_SUMMARY_SCHEMA, NIGHTLY_UNSTAFFED_REASONS,
+  NIGHTLY_VALIDATED_CORPUS_PROOF, NIGHTLY_WINDOW_CLOSE_HOUR,
 } from './nightly-coverage-constants.js';
+import {applyControllerAccessOptions} from './nightly-controller-access.js';
 import {
   loadCanonicalConvergenceProbes, summarizeDeferredWitnesses, summarizeOutstandingChanges,
   summarizeProofFreshness,
@@ -615,14 +616,7 @@ const SUMMARY_DEFAULTS = Object.freeze({
 });
 
 function summaryOptionsWithDefaults(options) {
-  const uid = process.getuid();
-  return {
-    ...SUMMARY_DEFAULTS,
-    admissionUid: uid,
-    observerUid: uid,
-    evidenceUid: uid,
-    ...options,
-  };
+  return applyControllerAccessOptions(options, {...SUMMARY_DEFAULTS, ...options}, true);
 }
 
 function buildObservedPhases(publicEvidence) {
@@ -717,8 +711,18 @@ function summarizeMissingObservation({date, admission, evidenceState, ctx, opts}
  */
 export function buildNightlySummary(options, proofContext) {
   const opts = summaryOptionsWithDefaults(options);
-  const {date} = opts;
+  const {date, controllerAccess} = opts;
   const ctx = resolveNightlyContext(opts, proofContext);
+  if (!opts.admission && controllerAccess &&
+      controllerAccess.state !== NIGHTLY_CONTROLLER_STATE.COMMISSIONED) {
+    return buildIncompleteNightSummary({
+      date, admission: null, ctx, repoRoot: opts.repoRoot, workers: opts.workers,
+      physicalHostsRequired: opts.physicalHostsRequired,
+      executionDisposition: controllerAccess.state, phaseReason: controllerAccess.reason,
+      phaseOutcome: NIGHTLY_PHASE_DISPOSITION.OUTSTANDING,
+      deliveryDisposition: NIGHTLY_DELIVERY_DISPOSITION.NOT_APPLICABLE,
+    });
+  }
   const admissionResult = opts.admission ? readOutcome(PRESENT_STATE, opts.admission) :
     optionalRead(() => readNightlyAdmission(opts.admissionDirectory, date, opts.admissionUid));
   if (admissionResult.state !== PRESENT_STATE) {

@@ -22,11 +22,16 @@ import {isDirectExecution} from '../entrypoint-identity.js';
 import {NIGHTLY_ADMISSIONS_DIRECTORY, stockholmDate} from '../nightly-lab-admission.js';
 import {NIGHTLY_OBSERVATIONS_DIRECTORY} from '../nightly-lab-observation.js';
 import {
-  NIGHTLY_COVERAGE_STATUS_SCHEMA, NIGHTLY_DEFAULT_LOOKBACK_NIGHTS, NIGHTLY_DELIVERY_DISPOSITION,
-  NIGHTLY_DISPOSITION, NIGHTLY_EARLY_WARNING_HOURS, NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY,
-  NIGHTLY_FRESHNESS_STATE, NIGHTLY_INVESTIGATION_MISSED_NIGHTS, NIGHTLY_INVESTIGATION_REASON,
-  NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_WARNING_REASON, NIGHTLY_WINDOW_CLOSE_HOUR,
+  NIGHTLY_CONTROLLER_STATE, NIGHTLY_COVERAGE_STATUS_SCHEMA, NIGHTLY_DEFAULT_LOOKBACK_NIGHTS,
+  NIGHTLY_DELIVERY_DISPOSITION, NIGHTLY_DISPOSITION, NIGHTLY_EARLY_WARNING_HOURS,
+  NIGHTLY_EVIDENCE_CUSTODY_DIRECTORY, NIGHTLY_FRESHNESS_STATE,
+  NIGHTLY_INVESTIGATION_MISSED_NIGHTS, NIGHTLY_INVESTIGATION_REASON,
+  NIGHTLY_PHYSICAL_HOSTS_DEFAULT, NIGHTLY_PROOF_SOURCE, NIGHTLY_WARNING_REASON,
+  NIGHTLY_WINDOW_CLOSE_HOUR,
 } from './nightly-coverage-constants.js';
+import {
+  applyControllerAccessOptions, formatNightlyCoverageStatusHelp, parseNightlyCoverageStatusArgs,
+} from './nightly-controller-access.js';
 import {
   buildNightlySummary, formatNightlySummary,
 } from './nightly-coverage-summary.js';
@@ -52,15 +57,13 @@ const NEWLINE = '\n';
 const COMMA_SPACE = ', ';
 const LABEL_NONE = 'none';
 const LABEL_UNKNOWN = 'unknown';
-const FLAG_JSON = '--json';
-const FLAG_SINCE = '--since';
-const FLAG_LOOKBACK = '--lookback';
-const FLAG_ADMISSIONS = '--admissions';
-const FLAG_OBSERVATIONS = '--observations';
-const FLAG_CUSTODY = '--custody';
-const FLAG_REPO = '--repo';
-const FLAG_HEAD = '--head';
+const LOCAL_GIT_PROOFS_LABEL = 'localGitProofs';
 const JSON_INDENT = 2;
+const EXIT_SUCCESS = 0;
+const EXIT_FAILURE = 1;
+const NO_REPORT = null;
+const NO_INVESTIGATION_REASON = null;
+const NO_DEFERRED_WITNESSES = null;
 const NO_EARLY_WARNING_REASON = null;
 const EARLY_WARNING_RULES = Object.freeze([
   {
@@ -237,14 +240,7 @@ const COVERAGE_STATUS_DEFAULTS = Object.freeze({
 });
 
 function coverageStatusOptions(options) {
-  const uid = process.getuid();
-  return {
-    ...COVERAGE_STATUS_DEFAULTS,
-    admissionUid: uid,
-    observerUid: uid,
-    evidenceUid: uid,
-    ...options,
-  };
+  return applyControllerAccessOptions(options, {...COVERAGE_STATUS_DEFAULTS, ...options});
 }
 
 function datesMatchingDisposition(nights, disposition) {
@@ -291,10 +287,16 @@ export function readNightlyCoverageStatus(options = {}) {
   const resolveChanges = statusChangeResolver(opts, nowDate);
   const outstandingChanges = resolveChanges(proofFreshness.lastCleanProofSha, opts.headSha);
   const proofContext = {proofFreshness, resolveChanges};
-  const nights = dates.map((date) =>
-    buildNightlySummary({...opts, date, now: nowDate}, proofContext));
-  const streak = trailingUnverifiedStreak(nights, stockholmToday, windowOpen);
-  const investigationRequired =
+  const {controllerAccess} = opts;
+  const commissioned = controllerAccess.state === NIGHTLY_CONTROLLER_STATE.COMMISSIONED;
+  const nights = commissioned ?
+    dates.map((date) => buildNightlySummary({...opts, date, now: nowDate}, proofContext)) : [];
+  const streak = commissioned ? trailingUnverifiedStreak(nights, stockholmToday, windowOpen) : {
+    consecutiveUnverifiedNights: 0,
+    consecutiveMissedAdmissionNights: 0,
+    investigationDates: [],
+  };
+  const investigationRequired = commissioned &&
     streak.consecutiveUnverifiedNights >= NIGHTLY_INVESTIGATION_MISSED_NIGHTS;
   const warning = evaluateEarlyWarning({outstandingChanges, proofFreshness});
   const todayNight = nights.find((night) => night.date === stockholmToday);
@@ -303,6 +305,8 @@ export function readNightlyCoverageStatus(options = {}) {
     schema: NIGHTLY_COVERAGE_STATUS_SCHEMA,
     evaluatedAt: nowDate.toISOString(),
     stockholmToday,
+    controllerState: controllerAccess.state,
+    controllerAccess,
     windowOpen,
     expectedDates: dates,
     nights,
@@ -321,16 +325,16 @@ export function readNightlyCoverageStatus(options = {}) {
     staleQualifiedProof: proofFreshness.staleQualifiedProof,
     proofFreshness,
     outstandingChanges,
-    deferredWitnesses: latestNight ? latestNight.deferredWitnesses : null,
+    deferredWitnesses: latestNight ? latestNight.deferredWitnesses : NO_DEFERRED_WITNESSES,
     earlyWarning: warning.earlyWarning,
     earlyWarningReason: warning.earlyWarningReason,
     consecutiveUnverifiedNights: streak.consecutiveUnverifiedNights,
     consecutiveMissedAdmissionNights: streak.consecutiveMissedAdmissionNights,
     investigationRequired,
     investigationReason: investigationRequired ?
-      NIGHTLY_INVESTIGATION_REASON.CONSECUTIVE_UNVERIFIED_NIGHTS : null,
+      NIGHTLY_INVESTIGATION_REASON.CONSECUTIVE_UNVERIFIED_NIGHTS : NO_INVESTIGATION_REASON,
     investigationDates: investigationRequired ? streak.investigationDates : [],
-    catchUpEligible: Boolean(windowOpen &&
+    catchUpEligible: Boolean(commissioned && windowOpen &&
       todayNight?.disposition === NIGHTLY_DISPOSITION.MISSED_ADMISSION),
   };
 }
@@ -340,6 +344,13 @@ function formatOutstandingChangesSummary(changes) {
     return `${LABEL_UNKNOWN}(${changes?.reason ?? LABEL_UNKNOWN})`;
   }
   return `known(behavioral=${changes.hasBehavioralChanges},paths=${changes.behavioralPathCount})`;
+}
+
+function formatProofSourceSegment(proofFreshness) {
+  if (proofFreshness?.proofSource !== NIGHTLY_PROOF_SOURCE.LOCAL_GIT_REFS) return '';
+  const refs = proofFreshness.proofRefCount === null || proofFreshness.proofRefCount === undefined ?
+    LABEL_UNKNOWN : String(proofFreshness.proofRefCount);
+  return `proofSource=${LOCAL_GIT_PROOFS_LABEL}(refs=${refs}) `;
 }
 
 /**
@@ -354,40 +365,50 @@ export function formatNightlyCoverageStatus(report) {
     `${report.lastQualifiedProofAgeHours}h`;
   const warningSuffix = report.earlyWarningReason ? `(${report.earlyWarningReason})` : '';
   const changesText = formatOutstandingChangesSummary(report.outstandingChanges);
+  const controllerState = report.controllerState ?? NIGHTLY_CONTROLLER_STATE.COMMISSIONED;
+  const proofSourceText = formatProofSourceSegment(report.proofFreshness);
   const lines = [
     `Nightly coverage as of ${report.evaluatedAt} (Stockholm ${report.stockholmToday}, ` +
-      `windowOpen=${report.windowOpen}, catchUpEligible=${report.catchUpEligible})`,
+      `controllerState=${controllerState}, windowOpen=${report.windowOpen}, ` +
+      `catchUpEligible=${report.catchUpEligible})`,
     `  proofAge: clean=${cleanAge} qualified=${qualifiedAge} ` +
+      `${proofSourceText}` +
       `outstandingChanges=${changesText} ` +
       `earlyWarning=${report.earlyWarning}${warningSuffix} ` +
       `investigationRequired=${report.investigationRequired} ` +
       `consecutiveUnverified=${report.consecutiveUnverifiedNights}`,
+  ];
+  if (controllerState !== NIGHTLY_CONTROLLER_STATE.COMMISSIONED) {
+    lines.push(
+      `  controllerAccess: ${controllerState} ` +
+      `(${report.controllerAccess?.reason ?? LABEL_UNKNOWN}: ` +
+      `${report.controllerAccess?.detail ?? LABEL_UNKNOWN})`,
+    );
+  }
+  lines.push(
     `  missedAdmissions: ${report.missedAdmissions.join(COMMA_SPACE) || LABEL_NONE}`,
     `  unavailableStaff: ${report.unavailableStaffNights.join(COMMA_SPACE) || LABEL_NONE}`,
     `  failedExecution: ${report.failedExecutionNights.join(COMMA_SPACE) || LABEL_NONE}`,
     `  deliveryFailure: ${report.deliveryFailureNights.join(COMMA_SPACE) || LABEL_NONE}`,
     `  complete: ${report.completeNights.join(COMMA_SPACE) || LABEL_NONE}`,
-  ];
+  );
   for (const night of report.nights) {
     lines.push(formatNightlySummary(night).trimEnd());
   }
   return formatNightlyActionSummary(report) + lines.join(NEWLINE) + NEWLINE;
 }
 
-function parseCliArgs(argv) {
-  const parsed = {json: false, options: {}};
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === FLAG_JSON) parsed.json = true;
-    else if (arg === FLAG_SINCE) parsed.options.sinceDate = argv[++index];
-    else if (arg === FLAG_LOOKBACK) parsed.options.lookbackNights = Number(argv[++index]);
-    else if (arg === FLAG_ADMISSIONS) parsed.options.admissionDirectory = argv[++index];
-    else if (arg === FLAG_OBSERVATIONS) parsed.options.observationsDirectory = argv[++index];
-    else if (arg === FLAG_CUSTODY) parsed.options.custodyDirectory = argv[++index];
-    else if (arg === FLAG_REPO) parsed.options.repoRoot = argv[++index];
-    else if (arg === FLAG_HEAD) parsed.options.headSha = argv[++index];
+function resolveCliDefaultPaths(overrides, parsedDefaultPaths) {
+  if (overrides.usingDefaultPaths !== undefined) return overrides.usingDefaultPaths;
+  if (overrides.admissionDirectory !== undefined) {
+    return overrides.admissionDirectory === NIGHTLY_ADMISSIONS_DIRECTORY;
   }
-  return parsed;
+  return parsedDefaultPaths;
+}
+
+function resolveCliHeadSha(overrides, options, repoRoot) {
+  if (overrides.headSha !== undefined) return overrides.headSha;
+  return options.headSha ?? resolveGitHeadSha({repoRoot, git: overrides.git});
 }
 
 /**
@@ -395,28 +416,39 @@ function parseCliArgs(argv) {
  * history (`readGitProofs: true`) and canonical `HEAD` resolved from `repoRoot`.
  * @param {string[]} [argv]
  * @param {Object} [overrides]
- * @return {{report: Object, output: string, json: boolean}}
+ * @return {{report: Object|null, output: string, json: boolean, exitCode: number}}
  */
 export function runNightlyCoverageStatusCli(argv = process.argv.slice(2), overrides = {}) {
-  const {json, options} = parseCliArgs(argv);
+  const parsed = parseNightlyCoverageStatusArgs(argv);
+  if (!parsed.ok) {
+    return {
+      report: NO_REPORT, output: `${parsed.error}${NEWLINE}`, json: false, exitCode: EXIT_FAILURE,
+    };
+  }
+  if (parsed.help) {
+    return {
+      report: NO_REPORT, output: formatNightlyCoverageStatusHelp(), json: false,
+      exitCode: EXIT_SUCCESS,
+    };
+  }
+  const {json, options, usingDefaultPaths} = parsed;
   const repoRoot = overrides.repoRoot ?? options.repoRoot ?? REPO_ROOT;
-  const headSha = overrides.headSha !== undefined ?
-    overrides.headSha :
-    (options.headSha ?? resolveGitHeadSha({repoRoot, git: overrides.git}));
-  const readGitProofs = overrides.readGitProofs !== undefined ? overrides.readGitProofs : true;
   const report = readNightlyCoverageStatus({
     ...options,
     ...overrides,
+    usingDefaultPaths: resolveCliDefaultPaths(overrides, usingDefaultPaths),
     repoRoot,
-    readGitProofs,
-    headSha,
+    readGitProofs: overrides.readGitProofs ?? true,
+    headSha: resolveCliHeadSha(overrides, options, repoRoot),
   });
   const output = json ? JSON.stringify(report, null, JSON_INDENT) + NEWLINE :
     formatNightlyCoverageStatus(report);
-  return {report, output, json};
+  return {report, output, json, exitCode: EXIT_SUCCESS};
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) {
-  const {output} = runNightlyCoverageStatusCli(process.argv.slice(2));
-  process.stdout.write(output);
+  const result = runNightlyCoverageStatusCli(process.argv.slice(2));
+  const stream = result.exitCode === EXIT_SUCCESS ? process.stdout : process.stderr;
+  stream.write(result.output);
+  process.exitCode = result.exitCode;
 }

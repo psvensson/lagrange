@@ -54,6 +54,25 @@ export const NIGHTLY_CUSTODY_STATE = Object.freeze({
   INVALID: 'invalid',
 });
 
+export const NIGHTLY_CONTROLLER_STATE = Object.freeze({
+  COMMISSIONED: 'commissioned',
+  UNCOMMISSIONED_HOST: 'uncommissioned-host',
+  UNREADABLE: 'unreadable',
+});
+
+export const NIGHTLY_CONTROLLER_REASON = Object.freeze({
+  DIRECTORY_PRESENT: 'controller-directory-present',
+  DIRECTORY_ABSENT: 'controller-directory-absent',
+  DIRECTORY_UNREADABLE: 'controller-directory-unreadable',
+  ACCOUNT_UNAVAILABLE: 'controller-account-unavailable',
+});
+
+export const NIGHTLY_PROOF_SOURCE = Object.freeze({
+  LOCAL_GIT_REFS: 'local-git-refs',
+  EXPLICIT_RECEIPTS: 'explicit-receipts',
+  NONE: 'none',
+});
+
 export const NIGHTLY_FRESHNESS_STATE = Object.freeze({
   KNOWN: 'known',
   UNKNOWN: 'unknown',
@@ -70,6 +89,7 @@ export const NIGHTLY_OUTSTANDING_CHANGES_REASON = Object.freeze({
   MISSING_HEAD_SHA: 'missing-head-sha',
   MISSING_REPO_ROOT: 'missing-repo-root',
   GIT_RANGE_UNAVAILABLE: 'git-range-unavailable',
+  GIT_RANGE_TIMEOUT: 'git-range-timeout',
 });
 
 export const NIGHTLY_CATCHUP_DECISION = Object.freeze({

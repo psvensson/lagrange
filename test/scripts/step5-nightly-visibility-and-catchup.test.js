@@ -1379,7 +1379,9 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     assert.equal(noProofs.report.outstandingChanges.reason,
       NIGHTLY_OUTSTANDING_CHANGES_REASON.MISSING_BASE_PROOF);
     assert.equal(noProofs.report.earlyWarning, true);
-    assert.equal(noProofs.report.earlyWarningReason, NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY);
+    const pf = noProofs.report.proofFreshness;
+    assert.deepEqual([noProofs.report.earlyWarningReason, pf.proofSource, pf.proofRefCount],
+      [NIGHTLY_WARNING_REASON.UNKNOWN_CHANGE_HISTORY, 'local-git-refs', 0]);
     assert.match(noProofs.output, /outstandingChanges=unknown\(missing-base-proof-sha\)/u);
 
     // Qualified-only proof at HEAD (zero clean proofs): MUST NOT silence earlyWarning!
@@ -1400,6 +1402,7 @@ test('item 4.2: coverage CLI defaults to canonical HEAD + verified Git proofs an
     assert.equal(atCleanHead.report.outstandingChanges.hasBehavioralChanges, false);
     assert.equal(atCleanHead.report.earlyWarning, false);
     assert.equal(atCleanHead.report.proofFreshness.lastCleanProofSha, baseSha);
+    assert.match(atCleanHead.output, /localGitProofs\(refs=1\)/u);
     assert.match(atCleanHead.output, /outstandingChanges=known\(behavioral=false,paths=0\)/u);
 
     // Behavioral commit >24h old triggers 24h warning; 2 missed closed nights keep investigation escalation.
@@ -1490,4 +1493,6 @@ test('item 4.3: controller-wired catch-up probes workers by default and enforces
     assert.equal(slept.decision, NIGHTLY_CATCHUP_DECISION.ADMIT);
     assert.equal(slept.reason, NIGHTLY_CATCHUP_REASON.SLEPT_THROUGH_MIDNIGHT);
     assert.deepEqual(dispatched, [{date: '2026-12-18', sha: SHA_A}, {date: '2026-12-20', sha: SHA_A}]);
+    assert.equal((await runNightlyCatchUpCli(['--dry-run'],
+      {...baseOpts, readWorkers: () => assert.fail('invalid flag')})).exitCode, 1);
   });
