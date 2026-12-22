@@ -1,0 +1,71 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "5bd4863579a795d331e3f0fb80a30c8df14ba832",
+  "generatedAt": "2026-12-22T11:11:34.033Z",
+  "productionFileDigests": {
+    "src/bootstrap/shared/control-plane-setup.js": "cac8d97017405e2281602d6a381197c65f59d93e47cf9ca65f3704e985090df7",
+    "src/bootstrap/shared/replica-handler-setup.js": "af42058cda5d033b9859a7fdde0e49c406502f4ad55d6fd0ba4206cd8a1ef981",
+    "src/node/replica-handler-create-status-methods.js": "0b707ea6f89e3a9fbdf23ef9bc790d23737db6a0e144aba2747967c83995367f",
+    "src/node/replica-handler-lifecycle-methods.js": "761ed3a47d14e4a2b53f85af0c03e7ca67bd719ed9f9e4e6d96e7fd60b3dd8c2",
+    "src/node/replica-handler-voter-readiness-methods.js": "ebef520a01483f479cd5b73f630da55caf178ed630fc71d13634968d1402c095",
+    "src/node/replica-state-machine-create-persistence.js": "bd8b7821a6afa9942d46ee3fa1350ff9f56ff717048c61c98848408eebae3d96",
+    "src/node/replica-state-machine-durability.js": "159213fc305c7ce8b9046ad77be5fe0fa13d5b7706c26af396b8e8497ece88ad",
+    "src/node/replica-state-machine-lifecycle-observation.js": "bf98c33a2526081763239c57d9fe10b857a1bd44e477cff89ca9040e9b03a38d",
+    "src/rebalancer/priority-publication-safety-topology.js": "1c025742314d8ad53603943e6fbada9f15743f31b727bce5ad5409bfc4a32c54",
+    "src/rebalancer/priority-recovery-superseded-target.js": "2af7c20654257df4fe1e1d66695046fc885707797e228b6fe57bc16b74cdbd6b",
+    "src/rebalancer/rebalance-coordinator-ledger-interlock-admission.js": "5d6342f270a79d8069e4a6cb7fd13ed1b9fbcb79399503a507488c8e2b3341f2",
+    "src/rebalancer/rebalance-coordinator-operation-creation.js": "878dc1202b0fb8bc9ff8f4b1939326124f284d0987d2b2a02982f3ef55c76021",
+    "src/rebalancer/rebalance-coordinator-owner-facade.js": "5e69fa6102248844260dedc4c6535afa7d56e1c9f5c48d7e04f5e3246c2e19a3",
+    "src/rebalancer/replica-placement-cure-policy.js": "0a8f3861a6db6da20c92baef8af25aa42a6efcfae7355fdf65b57e16d98954af",
+    "src/rebalancer/unified-rebalancer-budget-planning.js": "3739f4a843a0d64e17c3e9c4c61608f6847acab798d8f48948fa2a3ac5bf9db5",
+    "src/rebalancer/unified-rebalancer-follow-up-move.js": "51c9a4d46f139396782c939273bfa97959e91a9827a52d92c2980b0d20eb0074",
+    "src/rebalancer/unified-rebalancer-move-execution.js": "e27244624a1d4cf300b7475c076349cb77fdd789c6d3d7e51a78f3a2727c93fa",
+    "src/rebalancer/unified-rebalancer-rebalance-loop.js": "ee02981b3a7217b025f46c5de019fecca4f326870c4283bfa6ddb44fe3131c3b"
+  },
+  "testFileDigests": {
+    "test/bootstrap/shared/control-plane-setup.test.js": "e201ace38a39bdbb8a60ce5b39fa6bf154c4d9415add5c346a23bde259fa1fb0",
+    "test/bootstrap/shared/replica-handler-setup.test.js": "75f9423c95051900812163808b3fc8c888ced33178c9d17d4d0c2981496738e0",
+    "test/control-plane/cl-035-voter-ready-row-seed.test.js": "5a9f673bf2ceb3f1d42992ec36ca915726c02decd6caba52094bd6f0544dfda0",
+    "test/node/replica-handler-replica-membership.test.js": "d107cf803308dbdecbf6215a42986915bfb3627bb58b97f1e34a026c6aedf899",
+    "test/node/replica-local-only-row-convergence.test.js": "3daecd742726f771368b1100d23b46c31fe0f4d5b9f1c72f72d9a1c383112159",
+    "test/rebalancer/coordinator-created-operation-admission.test.js": "7d9303de5a7bd02869c13a423e175f10b9f72312e4acfac5f8d24e0620469ff6",
+    "test/rebalancer/critical-spread-terminal-stall-repro.test.js": "a8bcbfc6de81c164c62811e225cb13b646b82191b212cdb417650fdcd44dec4c",
+    "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js": "af8fd01e2b7385bd488385f95debac1d5a9e0de6d995bb1acce20430f0935b89",
+    "test/rebalancer/rebalance-coordinator-operation-ownership.test.js": "f7da98ea047dda4f6159fddca32aa8a8e9d22619345bb47959b65ee14675093b",
+    "test/rebalancer/replace-source-removal-owner.test.js": "5b702c9fced2588536344ffb43356cf58b4a73105ca1a799a0c2f19084492d44",
+    "test/rebalancer/spread-cure-at-target-minting-gap.test.js": "a44f71232e6cc9e32210e40f98faffd705325a1690d4ccee54ed884b22195b76",
+    "test/scripts/selection-golden-corpus.test.js": "3d2156d8fadc9707860988136f13d6199b6537956ebf00c626dad588fd33a74c",
+    "test/shards/impact-contracts.json": "aa9d8f5eb9282efe6078c8a355fe1c0b1ee688d41b3275d43d6fc72eebe30ebb",
+    "test/shards/impact-graph-seal.json": "f26a9c10a32412c75f5820f0f524302eb2e9c7fae4e327bf0091ee02cc816ff3",
+    "test/shards/selection-golden-corpus.json": "b36838d366ad9761907b932e04a6ea9f601890f12e83e5d41a9eb1a5ef15bcad",
+    "test/shards/subsystem-classes.json": "5df0542c56927dc72b768810f1976662d2a5adc1c3d94a4782230cae6db8e4a5"
+  },
+  "receipts": [
+    {
+      "id": "reconciliation-and-baseline-replays",
+      "passed": true,
+      "evidence": "Reconciled all 55 CP14 proposed omissions (93 evaluations, 83 paths, 113 path/test pairs, 43/55 developer recovery, 15-vs-17 prose correction: 9 required, 21 already-covered-by-equivalent-detector, 13 irrelevant, 12 unresolved) and ran 24 baseline vs 26 post-change Tier 1 + effective push plan replays in /tmp/lagrange-process-agent-20261221-cp15/reconciliation-55-omissions.{json,tsv}, baseline-replays.json, and post-change-replays.json."
+    },
+    {
+      "id": "behavioral-defect-detection-proofs",
+      "passed": true,
+      "evidence": "Verified 18/18 isolated disposable-sandbox RED-on-broken-premise / GREEN-on-unmodified behavioral defect-detection proofs plus 3/3 empirical non-detection controls (confirming zero selection theater and zero mutation of real checkout src/) in /tmp/lagrange-process-agent-20261221-cp15/defect-proofs/results.json."
+    },
+    {
+      "id": "targeted-selector-coverage-repairs",
+      "passed": true,
+      "evidence": "Added minimal precise impact-contracts.json owners/coupledPairs (CL-035 + cl-035-voter-ready-seed-remove-safety, CL-038 facade, CL-043, priority-spread-planner-admission/hold 5 verified owners, priority-services-marker-reconcile 3 post-1aea11baf6 split files); audit:impact-contracts PASS (119 contracts, 94 coupled pairs), audit:shards PASS, zero widening on inert/unrelated controls (+0 tests/+0ms)."
+    },
+    {
+      "id": "production-wiring-caller-witnesses",
+      "passed": true,
+      "evidence": "Added 4 focused behavioral witnesses in already-selected test files: control-plane-setup.test.js (attachReplicaConsensusEvents + shutdown detach), replica-handler-setup.test.js (systemTableCache wiring + CL-021 raft_role/group_id preservation), replica-handler-replica-membership.test.js (RETIRE_REPLICA_PEER routing), coordinator-created-operation-admission.test.js (CL-043 stale dependent exclusion in ensureOperationLedgerSelfMoveSerialized); all 4 pass and proven RED/GREEN in isolated sandbox."
+    },
+    {
+      "id": "selection-regression-and-negative-controls",
+      "passed": true,
+      "evidence": "Added 22 dailyFixtures (5 historical-source-only, 14 isolated-current-path, 2 inert controls, 1 unrelated behavioral source control) plus 17 route-removal negative controls (10 contract-sole, 3 redundant-route with explicit redundancy assertions, 4 wiring-witness all-routes-removed) in test/shards/selection-golden-corpus.json and test/scripts/selection-golden-corpus.test.js; 20/20 focused verification checks + lint + guideline audits PASS in /tmp/lagrange-process-agent-20261221-cp15/focused-verification-ledger.json."
+    }
+  ]
+}

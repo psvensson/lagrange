@@ -6,6 +6,10 @@
 
 import {describe, it, beforeEach, afterEach} from 'node:test';
 import assert from 'node:assert';
+import {SERVICE_TYPE, TABLES} from '../../../src/constants/index.js';
+import {CACHE_CDC_OPERATIONS} from '../../../src/cache/cache-constants.js';
+import {RAFT_ROLE} from '../../../src/raft/constants.js';
+import {ReplicaStatus} from '../../../src/rebalancer/replica-status.js';
 import {SystemTableCache} from '../../../src/cache/system-table-cache.js';
 import {ReplicaHandlerSetup} from '../../../src/bootstrap/shared/replica-handler-setup.js';
 import {DependencyError} from '../../../src/bootstrap/bootstrap-errors.js';
@@ -309,6 +313,68 @@ describe('ReplicaHandlerSetup', () => {
       assert.strictEqual(
         result.replicaHandler.executorOutcomeEmitter,
         executorOutcomeEmitter,
+      );
+    });
+
+    it('should wire systemTableCache into ReplicaStateMachine so cached ' +
+      'service role and group metadata are preserved', () => {
+      const serviceId = 'p-cache-wire-r1';
+      mockSystemTableCache.applySystemTableChange(
+        TABLES.SERVICES,
+        CACHE_CDC_OPERATIONS.INSERT,
+        {
+          service_id: serviceId,
+          replica_id: serviceId,
+          partition_id: 'p-cache-wire',
+          node_id: TEST_NODE_ID,
+          service_type: SERVICE_TYPE.PARTITION,
+          group_id: 'group-seeded-cl021',
+          status: ReplicaStatus.ACTIVE,
+          raft_role: RAFT_ROLE.FOLLOWER,
+          created_at: 1000,
+          updated_at: 1000,
+        },
+      );
+
+      const result = ReplicaHandlerSetup.create({
+        nodeId: TEST_NODE_ID,
+        messageRouter: mockMessageRouter,
+        cdcIntegrationService: mockCdcIntegrationService,
+        systemTableCache: mockSystemTableCache,
+        createPartitionService: mockCreatePartitionService,
+      });
+
+      createdStateMachines.push(result.replicaStateMachine);
+
+      assert.strictEqual(
+        result.replicaStateMachine.systemTableCache,
+        mockSystemTableCache,
+        'ReplicaStateMachine must receive systemTableCache from setup',
+      );
+      const cdcData = result.replicaStateMachine._buildCreateCdcData(
+        {
+          replicaId: serviceId,
+          replicaIdentity: serviceId,
+          serviceId,
+          partitionId: 'p-cache-wire',
+          nodeId: TEST_NODE_ID,
+          state: ReplicaStatus.ACTIVE,
+          createdAt: 1000,
+          stateEnteredAt: 1000,
+        },
+        serviceId,
+        SERVICE_TYPE.PARTITION,
+        `${TEST_NODE_ID}/partition/${serviceId}`,
+      );
+      assert.strictEqual(
+        cdcData.raft_role,
+        RAFT_ROLE.FOLLOWER,
+        'cached raft_role must be preserved through wired systemTableCache',
+      );
+      assert.strictEqual(
+        cdcData.group_id,
+        'group-seeded-cl021',
+        'cached group_id must be preserved through wired systemTableCache',
       );
     });
   });

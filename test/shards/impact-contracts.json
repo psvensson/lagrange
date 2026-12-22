@@ -161,10 +161,15 @@
       ]
     },
     "priority-spread-planner-admission": {
-      "description": "Priority spread-cure retention and coordinator admission remain mutually compatible.",
+      "description": "Priority spread-cure retention, cure typing, UnifiedRebalancer move execution handoff, and coordinator admission remain mutually compatible.",
       "owners": [
         "src/rebalancer/move-planner-priority-spread-cure.js",
         "src/rebalancer/move-planner-move-calculation-methods.js",
+        "src/rebalancer/replica-placement-cure-policy.js",
+        "src/rebalancer/unified-rebalancer-move-execution.js",
+        "src/rebalancer/unified-rebalancer-rebalance-loop.js",
+        "src/rebalancer/unified-rebalancer-follow-up-move.js",
+        "src/rebalancer/unified-rebalancer-budget-planning.js",
         "src/rebalancer/rebalance-coordinator-priority-budget-admission.js"
       ],
       "tests": [
@@ -185,9 +190,12 @@
       ]
     },
     "priority-services-marker-reconcile": {
-      "description": "Local-only SERVICES-row marker clearing and reconciliation converge as one retry contract.",
+      "description": "Local-only SERVICES-row marker clearing, durability confirmation, cached role preservation, and retry reconciliation converge as one retry contract.",
       "owners": [
         "src/node/replica-state-machine-transition.js",
+        "src/node/replica-state-machine-durability.js",
+        "src/node/replica-state-machine-create-persistence.js",
+        "src/node/replica-state-machine-lifecycle-observation.js",
         "src/node/replica-state-machine.js",
         "src/node/replica-state-machine-timeouts.js"
       ],
@@ -472,12 +480,25 @@
         "test/closure/CL-042.repro.test.js"
       ]
     },
+    "CL-043": {
+      "description": "Stale concurrent partition operations past their step timeout do not indefinitely defer critical REMOVE/REPLACE remove-safety evaluation (CL-043).",
+      "owners": [
+        "src/rebalancer/operation-workflow-remove-safety-evaluator.js",
+        "src/rebalancer/operation-workflow-recovery-timeout.js",
+        "src/rebalancer/replica-operation-repository-entity-read-methods.js",
+        "src/rebalancer/priority-recovery-superseded-target.js"
+      ],
+      "tests": [
+        "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js"
+      ]
+    },
     "CL-038": {
-      "description": "A surplus-drain REPLACE whose declared source replica is already removed terminalizes (reaches SAFE) instead of re-dispatching a source-leader handoff to a replica that no longer exists (CL-038).",
+      "description": "A surplus-drain REPLACE whose declared source replica is already removed terminalizes (reaches SAFE) instead of re-dispatching a source-leader handoff to a replica that no longer exists, and the coordinator owner facade forwards consensus relay subscription to the REPLACE owner (CL-038).",
       "owners": [
         "src/rebalancer/priority-publication-leader-safety.js",
         "src/rebalancer/priority-publication-safety-shared.js",
-        "src/rebalancer/operation-workflow-replace-owner.js"
+        "src/rebalancer/operation-workflow-replace-owner.js",
+        "src/rebalancer/rebalance-coordinator-owner-facade.js"
       ],
       "tests": [
         "test/rebalancer/replace-source-removal-owner.test.js"
@@ -487,6 +508,8 @@
       "description": "A replica's committed learner-to-voter raft promotion is seeded into its own node's local SERVICES row at voter-ready activation, so the REPLACE remove-safety gate observes the promotion instead of deferring on a stale learner/null raft_role forever (CL-035).",
       "owners": [
         "src/node/replica-handler.js",
+        "src/node/replica-handler-create-status-methods.js",
+        "src/node/replica-handler-voter-readiness-methods.js",
         "src/rebalancer/priority-publication-safety-topology.js"
       ],
       "tests": [
@@ -2802,13 +2825,18 @@
       ]
     },
     "priority-spread-planner-retention-admission-hold": {
-      "description": "The planner must retain the same over-target spread cure that coordinator admission permits.",
+      "description": "The planner, cure typing, and UnifiedRebalancer execution handoff must retain and deliver the same over-target spread cure that coordinator admission permits.",
       "endpoints": [
         {
           "id": "planner-retention",
           "owners": [
             "src/rebalancer/move-planner-priority-spread-cure.js",
-            "src/rebalancer/move-planner-move-calculation-methods.js"
+            "src/rebalancer/move-planner-move-calculation-methods.js",
+            "src/rebalancer/replica-placement-cure-policy.js",
+            "src/rebalancer/unified-rebalancer-move-execution.js",
+            "src/rebalancer/unified-rebalancer-rebalance-loop.js",
+            "src/rebalancer/unified-rebalancer-follow-up-move.js",
+            "src/rebalancer/unified-rebalancer-budget-planning.js"
           ]
         },
         {
@@ -2822,6 +2850,29 @@
       "witnessTests": [
         "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
         "test/rebalancer/spread-cure-at-target-minting-gap.test.js"
+      ]
+    },
+    "cl-035-voter-ready-seed-remove-safety": {
+      "description": "Voter-ready activation must seed the replica's local SERVICES raft_role in the exact vocabulary that the remove-safety topology predicate accepts.",
+      "endpoints": [
+        {
+          "id": "voter-ready-local-row-seed",
+          "owners": [
+            "src/node/replica-handler.js",
+            "src/node/replica-handler-create-status-methods.js",
+            "src/node/replica-handler-voter-readiness-methods.js"
+          ]
+        },
+        {
+          "id": "remove-safety-topology-consumer",
+          "owners": [
+            "src/rebalancer/priority-publication-safety-topology.js"
+          ]
+        }
+      ],
+      "contract": "CL-035",
+      "witnessTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js"
       ]
     },
     "priority-services-row-publication-census": {
@@ -2853,14 +2904,17 @@
         {
           "id": "marker-clear",
           "owners": [
-            "src/node/replica-state-machine-transition.js"
+            "src/node/replica-state-machine-transition.js",
+            "src/node/replica-state-machine-durability.js"
           ]
         },
         {
           "id": "reconcile",
           "owners": [
             "src/node/replica-state-machine.js",
-            "src/node/replica-state-machine-timeouts.js"
+            "src/node/replica-state-machine-timeouts.js",
+            "src/node/replica-state-machine-create-persistence.js",
+            "src/node/replica-state-machine-lifecycle-observation.js"
           ]
         }
       ],

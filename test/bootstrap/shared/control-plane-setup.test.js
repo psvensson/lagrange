@@ -330,6 +330,64 @@ describe('ControlPlaneSetup', () => {
         );
       });
 
+    it('should attach replicaConsensusEvents relay to RebalanceCoordinator ' +
+      'and detach on shutdown',
+    async () => {
+      const listeners = new Set();
+      let unsubscribedCount = 0;
+      const replicaConsensusEvents = {
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => {
+            unsubscribedCount += 1;
+            listeners.delete(listener);
+          };
+        },
+      };
+
+      const result = await ControlPlaneSetup.create({
+        bootIncarnation: TEST_BOOT_INCARNATION,
+        nodeId: TEST_NODE_ID,
+        nodeAddress: TEST_NODE_ADDRESS,
+        messageRouter: mockMessageRouter,
+        cdcIntegrationService: mockCdcIntegrationService,
+        systemTableCache: mockSystemTableCache,
+        tablePolicyService: mockTablePolicyService,
+        replicaConsensusEvents,
+      });
+
+      try {
+        assert.strictEqual(
+          result.rebalanceCoordinator.workflowOwner.replicaConsensusEvents,
+          replicaConsensusEvents,
+          'workflow owner must receive the node replicaConsensusEvents relay',
+        );
+        assert.strictEqual(
+          listeners.size,
+          1,
+          'ControlPlaneSetup must subscribe RebalanceCoordinator to the relay',
+        );
+        for (const listener of listeners) {
+          listener({
+            partitionId: 'p-relay-wiring',
+            replicaId: 'p-relay-wiring-r1',
+            confState: {voters: ['p-relay-wiring-r1'], learners: []},
+            leaderId: 'p-relay-wiring-r1',
+            term: 2,
+          });
+        }
+      } finally {
+        await shutdownControlPlaneResult(result);
+      }
+
+      assert.strictEqual(
+        unsubscribedCount,
+        1,
+        'coordinator shutdown must detach the replicaConsensusEvents listener',
+      );
+      assert.strictEqual(listeners.size, 0);
+    });
+
     it('should return decomposed services and coordinator',
       async () => {
         let componentArtifactLoader = null;

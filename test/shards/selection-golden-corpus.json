@@ -161,5 +161,461 @@
       ],
       "why": "the opposite endpoint lives in src/workflow, a different subsystem, so this fixture proves cross-subsystem coupling rather than same-subsystem coupling"
     }
-  ]
+  ],
+  "dailyFixtures": [
+    {
+      "id": "daily-hist-cl035-voter-ready-seed-source-only",
+      "caseKind": "historical-source-only",
+      "provenance": "CL-035 corrective commits e76f0ac09 / b03731d00 mapped to current split owners (seedLocalReplicaVoterRaftRole + waitForVoterReadyActivation)",
+      "changed": [
+        "src/node/replica-handler-create-status-methods.js",
+        "src/node/replica-handler-voter-readiness-methods.js"
+      ],
+      "mustIncludeTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js"
+      ],
+      "why": "CL-035 source-only changes to voter-ready local SERVICES seeding must select the CL-035 behavioral witness under Tier 1 publication selection"
+    },
+    {
+      "id": "daily-hist-cl016-021-marker-convergence-source-only",
+      "caseKind": "historical-source-only",
+      "provenance": "CL-016 / CL-021 local-only SERVICES convergence split across 1aea11baf6 plus ReplicaHandlerSetup systemTableCache wiring",
+      "changed": [
+        "src/node/replica-state-machine-create-persistence.js",
+        "src/node/replica-state-machine-durability.js",
+        "src/node/replica-state-machine-lifecycle-observation.js",
+        "src/bootstrap/shared/replica-handler-setup.js"
+      ],
+      "mustIncludeTests": [
+        "test/node/replica-local-only-row-convergence.test.js",
+        "test/bootstrap/shared/replica-handler-setup.test.js"
+      ],
+      "why": "CL-016/021 durability, marker reconciliation, role preservation, and setup cache-wiring source-only changes must select both behavioral witnesses"
+    },
+    {
+      "id": "daily-hist-cl038-replace-owner-source-only",
+      "caseKind": "historical-source-only",
+      "provenance": "CL-038 and quest replace-source-removal-owner: owner facade relay forwarding, ControlPlaneSetup relay attachment, and RETIRE_REPLICA_PEER dispatch routing",
+      "changed": [
+        "src/rebalancer/rebalance-coordinator-owner-facade.js",
+        "src/bootstrap/shared/control-plane-setup.js",
+        "src/node/replica-handler-lifecycle-methods.js",
+        "src/rebalancer/operation-workflow-replace-owner.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/replace-source-removal-owner.test.js",
+        "test/bootstrap/shared/control-plane-setup.test.js",
+        "test/node/replica-handler-replica-membership.test.js"
+      ],
+      "why": "CL-038 / REPLACE owner source-only changes must select the owner witness, bootstrap relay wiring witness, and RETIRE_REPLICA_PEER routing witness"
+    },
+    {
+      "id": "daily-hist-cl043-stale-concurrent-phantom-source-only",
+      "caseKind": "historical-source-only",
+      "provenance": "CL-043 stale concurrent operation exclusion across remove-safety evaluator, superseded-target facade, and ledger interlock caller",
+      "changed": [
+        "src/rebalancer/operation-workflow-remove-safety-evaluator.js",
+        "src/rebalancer/operation-workflow-recovery-timeout.js",
+        "src/rebalancer/priority-recovery-superseded-target.js",
+        "src/rebalancer/rebalance-coordinator-ledger-interlock-admission.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js",
+        "test/rebalancer/coordinator-created-operation-admission.test.js"
+      ],
+      "why": "CL-043 source-only changes must select both the remove-safety concurrent-stale witness and the ledger interlock caller witness"
+    },
+    {
+      "id": "daily-hist-814f547e0-ff1-spread-retention-source-only",
+      "caseKind": "historical-source-only",
+      "provenance": "commit 814f547e0 (FF-1) / d999ca2d4: priority over-target spread-cure retention, cure typing, UnifiedRebalancer move handoff, and budget admission",
+      "changed": [
+        "src/rebalancer/move-planner-priority-spread-cure.js",
+        "src/rebalancer/rebalance-coordinator-priority-budget-admission.js",
+        "src/rebalancer/replica-placement-cure-policy.js",
+        "src/rebalancer/unified-rebalancer-move-execution.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
+        "test/rebalancer/spread-cure-at-target-minting-gap.test.js"
+      ],
+      "why": "FF-1 planner-retention vs admission source-only changes must select both spread-cure behavioral witnesses"
+    },
+    {
+      "id": "daily-iso-cl035-seed-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-035 isolated seed implementation path (seedLocalReplicaVoterRaftRole)",
+      "changed": [
+        "src/node/replica-handler-create-status-methods.js"
+      ],
+      "mustIncludeTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js"
+      ],
+      "why": "breaking seedLocalReplicaVoterRaftRole alone must be caught by CL-035 witness"
+    },
+    {
+      "id": "daily-iso-cl035-activation-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-035 isolated activation caller path (waitForVoterReadyActivation)",
+      "changed": [
+        "src/node/replica-handler-voter-readiness-methods.js"
+      ],
+      "mustIncludeTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js"
+      ],
+      "why": "omitting seedLocalReplicaVoterRaftRole at voter-ready activation alone must be caught by CL-035 witness"
+    },
+    {
+      "id": "daily-iso-cl016-021-setup-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-016/021 isolated bootstrap wiring caller (ReplicaHandlerSetup.createReplicaStateMachine systemTableCache)",
+      "changed": [
+        "src/bootstrap/shared/replica-handler-setup.js"
+      ],
+      "mustIncludeTests": [
+        "test/bootstrap/shared/replica-handler-setup.test.js"
+      ],
+      "why": "omitting systemTableCache from ReplicaStateMachine setup alone must be caught by its production-setup witness"
+    },
+    {
+      "id": "daily-iso-cl038-owner-facade-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-038 isolated coordinator owner facade (attachReplicaConsensusEvents)",
+      "changed": [
+        "src/rebalancer/rebalance-coordinator-owner-facade.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/replace-source-removal-owner.test.js"
+      ],
+      "why": "breaking coordinator.attachReplicaConsensusEvents forwarding alone must be caught by W7"
+    },
+    {
+      "id": "daily-iso-cl038-bootstrap-wiring-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-038 isolated ControlPlaneSetup caller attaching replicaConsensusEvents relay",
+      "changed": [
+        "src/bootstrap/shared/control-plane-setup.js"
+      ],
+      "mustIncludeTests": [
+        "test/bootstrap/shared/control-plane-setup.test.js"
+      ],
+      "why": "W7 attaches a fake relay directly; breaking ControlPlaneSetup wiring alone must be caught by control-plane-setup.test.js"
+    },
+    {
+      "id": "daily-iso-cl038-lifecycle-routing-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-038 isolated ReplicaHandler message dispatch table (RETIRE_REPLICA_PEER)",
+      "changed": [
+        "src/node/replica-handler-lifecycle-methods.js"
+      ],
+      "mustIncludeTests": [
+        "test/node/replica-handler-replica-membership.test.js"
+      ],
+      "why": "breaking RETIRE_REPLICA_PEER routing alone must be caught by replica-handler-replica-membership.test.js"
+    },
+    {
+      "id": "daily-iso-cl043-superseded-target-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-043 isolated evaluateRemoveSafety entry point in priority-recovery-superseded-target.js",
+      "changed": [
+        "src/rebalancer/priority-recovery-superseded-target.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js"
+      ],
+      "why": "breaking evaluateRemoveSafety delegation alone must be caught by the CL-043 concurrent-stale witness"
+    },
+    {
+      "id": "daily-iso-cl043-ledger-caller-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "CL-043 isolated ledger-interlock caller (isLiveOperationLedgerInterlockOperation)",
+      "changed": [
+        "src/rebalancer/rebalance-coordinator-ledger-interlock-admission.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/coordinator-created-operation-admission.test.js"
+      ],
+      "why": "breaking CL-043 stale-dependent exclusion in the ledger interlock caller alone must be caught by coordinator-created-operation-admission.test.js"
+    },
+    {
+      "id": "daily-iso-ff1-cure-policy-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "814f547e0 / d999ca2d4 isolated cure-policy typing (PRIORITY_OVER_TARGET_SPREAD_CURE.moveReason)",
+      "changed": [
+        "src/rebalancer/replica-placement-cure-policy.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "replica-placement-cure-policy.test.js does not assert PRIORITY_OVER_TARGET_SPREAD_CURE.moveReason; critical-spread-terminal-stall-repro.test.js catches the deadlock"
+    },
+    {
+      "id": "daily-iso-ff1-unified-move-execution-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "814f547e0 isolated UnifiedRebalancer move-execution bridge forwarding moveReason: move.reason",
+      "changed": [
+        "src/rebalancer/unified-rebalancer-move-execution.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "dropping moveReason on coordinator handoff alone stalls over-target spread cure and is caught by critical-spread-terminal-stall-repro.test.js"
+    },
+    {
+      "id": "daily-iso-ff1-unified-rebalance-loop-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "814f547e0 isolated UnifiedRebalancer rebalance loop executing planned moves",
+      "changed": [
+        "src/rebalancer/unified-rebalancer-rebalance-loop.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "breaking UnifiedRebalancer.rebalance move execution dispatch alone must select critical-spread-terminal-stall-repro.test.js"
+    },
+    {
+      "id": "daily-iso-ff1-unified-follow-up-move-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "814f547e0 isolated UnifiedRebalancer executeMove coordinator handoff",
+      "changed": [
+        "src/rebalancer/unified-rebalancer-follow-up-move.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "breaking UnifiedRebalancer.executeMove alone must select critical-spread-terminal-stall-repro.test.js"
+    },
+    {
+      "id": "daily-iso-ff1-unified-budget-planning-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "814f547e0 isolated UnifiedRebalancerBudgetPlanning operation-type mapping",
+      "changed": [
+        "src/rebalancer/unified-rebalancer-budget-planning.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "breaking UnifiedRebalancerBudgetPlanning alone must select critical-spread-terminal-stall-repro.test.js"
+    },
+    {
+      "id": "daily-iso-gp2-creation-order-alone",
+      "caseKind": "isolated-current-path",
+      "provenance": "GP-2 isolated createOperation gate ordering (critical create lane before topology guard)",
+      "changed": [
+        "src/rebalancer/rebalance-coordinator-operation-creation.js"
+      ],
+      "mustIncludeTests": [
+        "test/rebalancer/rebalance-coordinator-operation-ownership.test.js"
+      ],
+      "why": "swapping critical create admission and topology guard in createOperation alone must select rebalance-coordinator-operation-ownership.test.js"
+    },
+    {
+      "id": "daily-control-inert-unobserved-doc",
+      "caseKind": "inert-control",
+      "provenance": "policy: unobserved inert prose documentation stays fully inert (0 tests, runLiveE2e=false) and never pulls golden-guard witnesses",
+      "changed": [
+        "CONTRIBUTING.md"
+      ],
+      "expectInert": true,
+      "expectRunLiveE2e": false,
+      "mustExcludeTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js",
+        "test/node/replica-local-only-row-convergence.test.js",
+        "test/rebalancer/replace-source-removal-owner.test.js",
+        "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js",
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "unobserved inert prose edits must remain zero-test inert plans"
+    },
+    {
+      "id": "daily-control-inert-observed-doc",
+      "caseKind": "inert-control",
+      "provenance": "policy: observed steering prose runs only its document observers (runLiveE2e=false) and never pulls targeted golden-guard witnesses",
+      "changed": [
+        "docs/steering/rules.md"
+      ],
+      "expectInert": false,
+      "expectRunLiveE2e": false,
+      "mustExcludeTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js",
+        "test/node/replica-local-only-row-convergence.test.js",
+        "test/rebalancer/replace-source-removal-owner.test.js",
+        "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js",
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "observed prose edits stay observer-only and must never widen into runtime golden-guard witnesses"
+    },
+    {
+      "id": "daily-control-unrelated-cli-source",
+      "caseKind": "unrelated-control",
+      "provenance": "policy: unrelated behavioral source edits stay non-inert (runLiveE2e=true) yet never pull targeted golden-guard witnesses",
+      "changed": [
+        "src/cli/cli-constants.js"
+      ],
+      "expectInert": false,
+      "expectRunLiveE2e": true,
+      "mustExcludeTests": [
+        "test/control-plane/cl-035-voter-ready-row-seed.test.js",
+        "test/node/replica-local-only-row-convergence.test.js",
+        "test/rebalancer/replace-source-removal-owner.test.js",
+        "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js",
+        "test/rebalancer/critical-spread-terminal-stall-repro.test.js"
+      ],
+      "why": "distinct from inert docs: behavioral edits outside the golden-guard owners must not suffer contract over-widening"
+    }
+  ],
+  "dailyRouteControls": {
+    "contractSoleCases": [
+      {
+        "changedPath": "src/node/replica-handler-create-status-methods.js",
+        "witnessTest": "test/control-plane/cl-035-voter-ready-row-seed.test.js",
+        "contract": "CL-035",
+        "pairs": [
+          "cl-035-voter-ready-seed-remove-safety"
+        ]
+      },
+      {
+        "changedPath": "src/node/replica-handler-voter-readiness-methods.js",
+        "witnessTest": "test/control-plane/cl-035-voter-ready-row-seed.test.js",
+        "contract": "CL-035",
+        "pairs": [
+          "cl-035-voter-ready-seed-remove-safety"
+        ]
+      },
+      {
+        "changedPath": "src/node/replica-state-machine-durability.js",
+        "witnessTest": "test/node/replica-local-only-row-convergence.test.js",
+        "contract": "priority-services-marker-reconcile",
+        "pairs": [
+          "priority-services-marker-reconcile"
+        ]
+      },
+      {
+        "changedPath": "src/rebalancer/rebalance-coordinator-owner-facade.js",
+        "witnessTest": "test/rebalancer/replace-source-removal-owner.test.js",
+        "contract": "CL-038",
+        "pairs": []
+      },
+      {
+        "changedPath": "src/rebalancer/priority-recovery-superseded-target.js",
+        "witnessTest": "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js",
+        "contract": "CL-043",
+        "pairs": []
+      },
+      {
+        "changedPath": "src/rebalancer/replica-placement-cure-policy.js",
+        "witnessTest": "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
+        "contract": "priority-spread-planner-admission",
+        "pairs": [
+          "priority-spread-planner-retention-admission-hold"
+        ]
+      },
+      {
+        "changedPath": "src/rebalancer/unified-rebalancer-move-execution.js",
+        "witnessTest": "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
+        "contract": "priority-spread-planner-admission",
+        "pairs": [
+          "priority-spread-planner-retention-admission-hold"
+        ]
+      },
+      {
+        "changedPath": "src/rebalancer/unified-rebalancer-rebalance-loop.js",
+        "witnessTest": "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
+        "contract": "priority-spread-planner-admission",
+        "pairs": [
+          "priority-spread-planner-retention-admission-hold"
+        ]
+      },
+      {
+        "changedPath": "src/rebalancer/unified-rebalancer-follow-up-move.js",
+        "witnessTest": "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
+        "contract": "priority-spread-planner-admission",
+        "pairs": [
+          "priority-spread-planner-retention-admission-hold"
+        ]
+      },
+      {
+        "changedPath": "src/rebalancer/unified-rebalancer-budget-planning.js",
+        "witnessTest": "test/rebalancer/critical-spread-terminal-stall-repro.test.js",
+        "contract": "priority-spread-planner-admission",
+        "pairs": [
+          "priority-spread-planner-retention-admission-hold"
+        ]
+      }
+    ],
+    "redundantCases": [
+      {
+        "changedPath": "src/node/replica-state-machine-create-persistence.js",
+        "witnessTest": "test/node/replica-local-only-row-convergence.test.js",
+        "contract": "priority-services-marker-reconcile",
+        "pairs": [
+          "priority-services-marker-reconcile"
+        ],
+        "redundantPrefix": "same-dir-parent-importer:"
+      },
+      {
+        "changedPath": "src/node/replica-state-machine-lifecycle-observation.js",
+        "witnessTest": "test/node/replica-local-only-row-convergence.test.js",
+        "contract": "priority-services-marker-reconcile",
+        "pairs": [
+          "priority-services-marker-reconcile"
+        ],
+        "redundantPrefix": "same-dir-parent-importer:"
+      },
+      {
+        "changedPath": "src/rebalancer/rebalance-coordinator-operation-creation.js",
+        "witnessTest": "test/rebalancer/rebalance-coordinator-operation-ownership.test.js",
+        "contract": "critical-create-admission-topology-ordering",
+        "pairs": [
+          "critical-create-hold-topology-guard-order"
+        ],
+        "redundantPrefix": "same-dir-parent-importer:"
+      }
+    ],
+    "wiringWitnessCases": [
+      {
+        "changedPath": "src/bootstrap/shared/control-plane-setup.js",
+        "witnessTest": "test/bootstrap/shared/control-plane-setup.test.js",
+        "removeContracts": [
+          "bootstrap-contract",
+          "runtime-definition-create-authority"
+        ],
+        "removePairs": [
+          "runtime-definition-create-authority"
+        ],
+        "removeStaticImport": true,
+        "removeObserver": true
+      },
+      {
+        "changedPath": "src/bootstrap/shared/replica-handler-setup.js",
+        "witnessTest": "test/bootstrap/shared/replica-handler-setup.test.js",
+        "removeContracts": [
+          "bootstrap-contract"
+        ],
+        "removePairs": [],
+        "removeStaticImport": true,
+        "removeObserver": true
+      },
+      {
+        "changedPath": "src/node/replica-handler-lifecycle-methods.js",
+        "witnessTest": "test/node/replica-handler-replica-membership.test.js",
+        "removeContracts": [
+          "raft-rs-runtime-application-transaction"
+        ],
+        "removePairs": [
+          "raft-rs-runtime-application-transaction"
+        ],
+        "removeStaticImport": true,
+        "removeObserver": true
+      },
+      {
+        "changedPath": "src/rebalancer/rebalance-coordinator-ledger-interlock-admission.js",
+        "witnessTest": "test/rebalancer/coordinator-created-operation-admission.test.js",
+        "removeContracts": [],
+        "removePairs": [],
+        "removeStaticImport": true,
+        "removeObserver": true
+      }
+    ]
+  }
 }

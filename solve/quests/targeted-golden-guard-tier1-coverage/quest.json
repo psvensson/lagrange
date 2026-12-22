@@ -1,0 +1,38 @@
+{
+  "schema": "solve-quest/2",
+  "id": "targeted-golden-guard-tier1-coverage",
+  "class": "fix",
+  "statement": "Establish and verify targeted Tier 1 publication-selector regression coverage and real behavioral defect detection for the historical golden-capability invariants (CL-016/021, CL-035, CL-038/REPLACE owner, CL-043, and 814f547e0 over-target hold vs planner retention) before any future retirement of the unconditional ordinary-push golden guard step. Close verified Tier 1 selection gaps with minimal precise impact-contract and coupled-pair entries, add focused production-wiring witnesses where no test in the repository detects broken wiring or caller behavior, add independent Tier 1 selection regression checks and route-removal negative controls in existing selection owners, and keep all three hardening manifests, proof-obligations.json, project-hardening-contracts.test.js, runtime behavior, and timeouts completely unchanged.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/targeted-golden-guard-tier1-coverage/evidence/receipt.json",
+      "requiredReceipts": [
+        "reconciliation-and-baseline-replays",
+        "behavioral-defect-detection-proofs",
+        "targeted-selector-coverage-repairs",
+        "production-wiring-caller-witnesses",
+        "selection-regression-and-negative-controls"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "keep-push-guard-active",
+      "statement": "Keep project-hardening-proof-manifest.json, project-hardening-proof-postpush-manifest.json, project-hardening-proof-release-tail-manifest.json, proof-obligations.json, run-golden-capability-guard-scenarios.js, and project-hardening-contracts.test.js completely unchanged in CP15."
+    },
+    {
+      "id": "no-runtime-or-timeout-changes",
+      "statement": "Make zero changes under src/, zero timeout changes, zero broad directory contract expansions, zero parallel selectors, zero new always-run selector sweeps in project-hardening-contracts.test.js, and zero reopening of closed historical epic or Quest records."
+    },
+    {
+      "id": "behavioral-not-theater",
+      "statement": "Every targeted selection obligation must point to a test proven to execute the owning code and fail when its premise is broken (verified in isolated disposable fixtures without mutating the real checkout to seed defects)."
+    },
+    {
+      "id": "local-only-bounded-verification",
+      "statement": "Verify using focused local checks under the bounded machine lock and thermal headroom checks. No publication, push, PR, Nightly, shared Lab, or heavy full-corpus runs."
+    }
+  ],
+  "sealedAt": "5bd4863579a795d331e3f0fb80a30c8df14ba832"
+}

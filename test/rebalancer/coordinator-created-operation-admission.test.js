@@ -923,3 +923,79 @@ async (t) => {
     await coordinator.shutdown();
   }
 });
+
+test('ensureOperationLedgerSelfMoveSerialized excludes stale dependent ' +
+  'operations past step timeout (CL-043) while holding on fresh dependent ' +
+  'operations', async (t) => {
+  const coordinator = createAdmissionCoordinator();
+  const nowMs = 10_000_000;
+  const staleAgeMs = 3_600_000;
+  const freshAgeMs = 1_000;
+  coordinator.timeSource = {now: () => nowMs};
+  coordinator.getIncompleteOperationObservation = () => ({
+    deferredOutcome: null,
+  });
+
+  const makeDependentOp = (operationId, ageMs) => ({
+    operationId,
+    type: OperationType.ADD,
+    partitionId: 'user_orders-p1',
+    replicaId: 'user_orders-p1-r4',
+    targetNodeId: 'node-4',
+    status: ReplicaStatus.PENDING,
+    workflowStep: WORKFLOW_STEP.SENDING,
+    createdAt: nowMs - ageMs,
+    updatedAt: nowMs - ageMs,
+    completedAt: null,
+    stepsHistory: [{step: WORKFLOW_STEP.SENDING, timestamp: nowMs - ageMs}],
+  });
+
+  const freshOp = makeDependentOp('op-dependent-fresh', freshAgeMs);
+  const staleOp = makeDependentOp('op-dependent-stale', staleAgeMs);
+  const selfMoveContext = {
+    normalizedMoveType: OperationType.REPLACE,
+    partitionId: 'replica_operations-p1',
+    move: {operationId: 'op-ledger-self-move'},
+  };
+
+  try {
+    t.equal(
+      coordinator.workflowOwner.isConcurrentOperationStalePastStepTimeout(
+        freshOp,
+        nowMs,
+      ),
+      false,
+      'fresh dependent operation must remain inside its step timeout',
+    );
+    t.equal(
+      coordinator.workflowOwner.isConcurrentOperationStalePastStepTimeout(
+        staleOp,
+        nowMs,
+      ),
+      true,
+      'expired dependent operation must classify as stale past step timeout',
+    );
+
+    coordinator.queryIncompleteOperations = async () => [freshOp];
+    let freshRejection = null;
+    try {
+      await coordinator.ensureOperationLedgerSelfMoveSerialized(selfMoveContext);
+    } catch (error) {
+      freshRejection = error;
+    }
+    t.ok(freshRejection,
+      'fresh dependent operation must block disruptive ledger self-move');
+    t.equal(
+      freshRejection?.admissionResult?.reason,
+      'operation_ledger_self_move_waiting_for_idle_ledger',
+    );
+
+    coordinator.queryIncompleteOperations = async () => [staleOp];
+    await coordinator.ensureOperationLedgerSelfMoveSerialized(selfMoveContext);
+    t.pass(
+      'stale dependent operation past step timeout yields to ledger self-move',
+    );
+  } finally {
+    await coordinator.shutdown();
+  }
+});

@@ -28,7 +28,7 @@
   "censusSize": 3155,
   "digest": "fnv1a32-190ee525",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e03a9bdb",
+  "observationDigest": "fnv1a32-542dbaac",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -38557,12 +38557,14 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/node/lost-joiner-write-pause-bounded.test.js",
         "test/partition/learner-promoted-pending-admission-settlement.test.js",
         "test/partition/participant-release-protocol.test.js",
         "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/scripts/proof-authority.test.js",
+        "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json",
         "test/shards/retry-dispositions.json",
         "test/shards/safety-spine.json",
@@ -38571,6 +38573,7 @@
       "directories": [
         "data",
         "scripts",
+        "scripts/checks",
         "solve/quests",
         "src/test-helpers"
       ],
