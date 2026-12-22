@@ -617,7 +617,7 @@ jobs:
           LAGRANGE_PLACEMENT: 'local'
         run: |
           node --version
-          npm run test:file -- \
+          npm run test:file \
             test/boot/node-runtime-support.test.js \
             test/runtime/wasi-component-startup-budget.test.js \
             test/runtime/wasi-component-runtime-warm-efficiency.test.js \
