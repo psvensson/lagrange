@@ -56,6 +56,9 @@ import {
   cancelNativeRequest, discoverNative, isolatedCommand, nativeStatus, observeNativeFleet,
   reconcileNativeRequest,
 } from '../../scripts/lab/harnessd.js';
+import {
+  fleetMachineFitsCost, machineFitsCost, planFleetShards,
+} from '../../scripts/lab/placement-batches.js';
 
 const ROOT = process.cwd();
 const HEAD_SHA = '2d19c0f90c3729f7376bee5bc6f4a4542b206a3e';
@@ -1444,4 +1447,28 @@ test('prepareFleetSessionCached, reobserveFreeEligiblePeer, and runFleetJobWave 
   });
   assert.equal(wavePostPrep.ok, true);
   assert.deepEqual(dispatchedPostPrep, ['adams-gamla', 'adams-gamla']);
+});
+
+test('fleetMachineFitsCost and planFleetShards place slow-governor scarce files up to 15m fleet fit ceiling', () => {
+  const paced = {
+    name: 'adam-laptop', host: 'adam-laptop', controller: false, speed: 7.5, factor: 7.5,
+    cores: 8, memKiB: 16_000_000, cpuSampleMs: 1211, avoid: [],
+    capability: {thermal: 'measured', tools: {git: true}}, waitMs: 0, tier: 0,
+  };
+  const peer = {
+    name: 'adams-gamla', host: 'adams-gamla', controller: false, speed: 2.5, factor: 2.5,
+    cores: 4, memKiB: 16_000_000, cpuSampleMs: 401, avoid: ['test/scripts/test-placement.test.js'],
+    capability: {thermal: 'measured', tools: {git: true}}, waitMs: 0, tier: 0,
+  };
+  const scarceCost = {file: 'test/scripts/test-placement.test.js', lane: 'ordinary', jobs: 4, ms: 63_876};
+  const tooSlowCost = {file: 'test/scripts/huge.test.js', lane: 'ordinary', jobs: 4, ms: 150_000};
+  // Hybrid 5-minute cutoff rejects 479s paced estimate, whereas fleet-only 15-minute ceiling admits it
+  assert.equal(machineFitsCost(paced, scarceCost), false);
+  assert.equal(fleetMachineFitsCost(paced, scarceCost), true);
+  assert.equal(fleetMachineFitsCost(paced, tooSlowCost), false);
+  const planned = planFleetShards([scarceCost], [paced, peer]);
+  assert.deepEqual(planned.outstanding, []);
+  assert.deepEqual(planned.shards.map((s) => [s.machine.name, s.files]), [
+    ['adam-laptop', ['test/scripts/test-placement.test.js']],
+  ]);
 });

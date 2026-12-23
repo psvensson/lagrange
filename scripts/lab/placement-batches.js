@@ -43,6 +43,7 @@ const MAX_FILES = DEFAULT_MAX_FILES_PER_BATCH;
 const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60 * MS_PER_SECOND;
 const DEFAULT_PLACEMENT_FILE_FIT_MS = 5 * MS_PER_MINUTE;
+const FLEET_PLACEMENT_FILE_FIT_MS = 15 * MS_PER_MINUTE;
 const DEFAULT_REMOTE_SETUP_MS = 30 * MS_PER_SECOND;
 const WARM_SETUP_RATIO = 0.5;
 const DEFAULT_CONTROLLER_CPU_MS = 162;
@@ -165,6 +166,10 @@ function machineFitsCost(machine, cost, maxFileFitMs = DEFAULT_PLACEMENT_FILE_FI
   }
   return !machine.avoid?.includes(cost.file) &&
     effectiveFileMs(cost) * effectiveSpeedForCost(machine, cost) <= maxFileFitMs;
+}
+
+function fleetMachineFitsCost(machine, cost) {
+  return machineFitsCost(machine, cost, FLEET_PLACEMENT_FILE_FIT_MS);
 }
 
 function refusalCapabilityForCost(machines, cost) {
@@ -529,7 +534,7 @@ function classifyProjectedFleetNodes(state, env) {
 
 function shardFilesFitElsewhere(shard, candidates, byFile) {
   return shard.files.every((file) =>
-    candidates.some((m) => m !== shard.machine && machineFitsCost(m, byFile.get(file))));
+    candidates.some((m) => m !== shard.machine && fleetMachineFitsCost(m, byFile.get(file))));
 }
 
 function formatRefusalList(candidates, refused) {
@@ -552,7 +557,7 @@ function planFleetShards(costs, machines, {
   let candidates = machines;
   for (;;) {
     const {shards, refused} = assignShardsBySchedule(costs, candidates, {
-      fits: machineFitsCost, jobsOn: machineJobsOn, coldSetupMs: setupMs, costOn,
+      fits: fleetMachineFitsCost, jobsOn: machineJobsOn, coldSetupMs: setupMs, costOn,
     });
     if (refused.length > 0) {
       return {shards: [], ...formatRefusalList(candidates, refused)};
@@ -578,7 +583,7 @@ function summarizeProjectedFleetShards(
 ) {
   const eligibleCountByFile = new Map(costs.map((cost) => [
     cost.file,
-    projectedMachines.filter((machine) => machineFitsCost(machine, cost)).length,
+    projectedMachines.filter((machine) => fleetMachineFitsCost(machine, cost)).length,
   ]));
   const warmSetupMs = Math.round(setupMs * WARM_SETUP_RATIO);
   const shardsByHost = {};
@@ -609,6 +614,7 @@ export {
   compareWaveWorkers,
   describePlacementRefusals,
   finishLocally,
+  fleetMachineFitsCost,
   isWorkerThermallyHot,
   machineFitsCost,
   machineJobsOn,

@@ -28,7 +28,7 @@
   "censusSize": 3158,
   "digest": "fnv1a32-d10e37fa",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-54781d20",
+  "observationDigest": "fnv1a32-78b8003e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -35747,6 +35747,7 @@
         "test/partition/participant-release-protocol.test.js",
         "test/partition/partition-cdc-owed-admission-native.test.js",
         "test/scripts/proof-authority.test.js",
+        "test/scripts/test-placement.test.js",
         "test/shards/primary-classes.json",
         "test/shards/retry-dispositions.json",
         "test/shards/safety-spine.json"

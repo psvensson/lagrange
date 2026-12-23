@@ -40,7 +40,7 @@ import {
   DEFAULT_REMOTE_SETUP_MS,
   buildFleetSchedulerMachines,
   classifyFleetFileCosts,
-  machineFitsCost,
+  fleetMachineFitsCost,
   machineJobsOn,
   planFleetShards,
   runBatches,
@@ -94,6 +94,7 @@ const STAGE = Object.freeze({
 const PREDECESSOR_MIN_TIMEOUT_S = 900;
 const PREDECESSOR_MAX_TIMEOUT_S = 3600;
 const PREDECESSOR_PER_FILE_S = 60;
+const PREDECESSOR_LOAD_TIMEOUT_MULTIPLIER = 2;
 const METRIC_ID_FILE_SIZE = 'fileSize';
 const BUSY_NO_PEER_REASON = 'PROVEN_BUSY with no eligible peer remaining';
 const UNCLAIMED_BATCH_REASON = 'unclaimed after fleet worker failure';
@@ -561,7 +562,7 @@ function safePrepareTiming(root, env, files, sha, now) {
   }
 }
 
-function buildPredecessorBatchSpec(ctx, machine, files, invId, attemptNumber) {
+function buildPredecessorBatchSpec(ctx, machine, files, invId, attemptNumber, loadMs = 0) {
   const jobsCap = remoteWorkerJobsCap(machine) ?? 1;
   const machineFactor = machine.factor ?? 1;
   const uid = randomUUID().slice(0, UUID_PREFIX_LEN);
@@ -570,11 +571,14 @@ function buildPredecessorBatchSpec(ctx, machine, files, invId, attemptNumber) {
     `lagrange-pred-${invId}-a${attemptNumber}-${process.pid}-${uid}.ndjson`,
   );
   ctx.tmpRelays.push(relayFile);
+  const loadTimeoutS = Number.isFinite(loadMs) && loadMs > 0 ?
+    Math.ceil((loadMs * PREDECESSOR_LOAD_TIMEOUT_MULTIPLIER) / MS_PER_SECOND) : 0;
   ctx.write(
     `[predecessor-fleet] dispatching intact base ${ctx.shortBase} on ${machine.name} ` +
     `(${invId} attempt ${attemptNumber}): ${files.length} test(s) ` +
     `(jobsCap=${jobsCap}, factor=${machineFactor})`,
   );
+  const rawTimeoutS = Math.max(files.length * PREDECESSOR_PER_FILE_S, loadTimeoutS);
   return {
     worker: machine.worker, root: ctx.checkoutRoot, sha: ctx.sha, tree: ctx.tree,
     base: ctx.predecessorBase, stage: STAGE.PREDECESSOR, invocationId: invId, files,
@@ -596,21 +600,21 @@ function buildPredecessorBatchSpec(ctx, machine, files, invId, attemptNumber) {
     artifactDestinations: {[PRED_SECTIONS_REMOTE]: relayFile},
     timeoutSeconds: Math.max(
       PREDECESSOR_MIN_TIMEOUT_S,
-      Math.min(PREDECESSOR_MAX_TIMEOUT_S, files.length * PREDECESSOR_PER_FILE_S),
+      Math.min(PREDECESSOR_MAX_TIMEOUT_S, rawTimeoutS),
     ),
     attemptNumber, ...ctx.identity, ledgerEnv: ctx.env, call: ctx.call, contract: ctx.contract,
   };
 }
 
-async function dispatchPredecessorBatch(ctx, machine, files) {
+async function dispatchPredecessorBatch(ctx, machine, files, loadMs = 0) {
   ctx.batchSeq += 1;
   const invId = `predecessor-base-batch-${ctx.batchSeq}`;
   const candidates = ctx.machines.filter((m) =>
-    files.every((file) => machineFitsCost(m, ctx.byFile.get(file))));
+    files.every((file) => fleetMachineFitsCost(m, ctx.byFile.get(file))));
   const outcome = await runFleetJobWithBusyReroute({
     initialWorker: machine, candidates, runJob: runFleetJob,
     buildJobOptions: (targetMachine, attemptNumber) =>
-      buildPredecessorBatchSpec(ctx, targetMachine, files, invId, attemptNumber),
+      buildPredecessorBatchSpec(ctx, targetMachine, files, invId, attemptNumber, loadMs),
     call: ctx.call, env: ctx.env, contract: ctx.contract,
   });
   if (outcome.exhaustedBusy) {
@@ -670,9 +674,9 @@ async function runBaseOwnedPredecessorOnFleet({
   };
   try {
     const pending = await runBatches({
-      shards, costs, fits: machineFitsCost, jobsOn: machineJobsOn,
+      shards, costs, fits: fleetMachineFitsCost, jobsOn: machineJobsOn,
       setupMs: DEFAULT_REMOTE_SETUP_MS,
-      run: (batch) => dispatchPredecessorBatch(ctx, batch.machine, batch.files),
+      run: (batch) => dispatchPredecessorBatch(ctx, batch.machine, batch.files, batch.loadMs),
       cancelled: () => false,
     });
     for (const file of pending) {
