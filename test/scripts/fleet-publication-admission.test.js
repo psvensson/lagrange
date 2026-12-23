@@ -17,74 +17,39 @@ import zlib from 'node:zlib';
 
 import {PROOF_MODE, RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
-import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH}
-  from '../../scripts/checks/impact-proof-cone-constants.js';
+import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH} from '../../scripts/checks/impact-proof-cone-constants.js';
 import {runDecision} from '../../scripts/checks/push-gate-change-proof.js';
 import {buildEffectivePushProofPlan} from '../../scripts/checks/push-gate-effective-plan.js';
 import {METRIC_REPORTS} from '../../scripts/metric-report-constants.js';
-import {beginMetricMeasurement, finishMetricMeasurement}
-  from '../../scripts/metric-report-provenance.js';
+import {beginMetricMeasurement, finishMetricMeasurement} from '../../scripts/metric-report-provenance.js';
 import {
-  EXECUTION_REPORT_PATH,
-  buildExecutionReport,
-  fileResultRecord,
-  writeExecutionReport,
+  EXECUTION_REPORT_PATH, buildExecutionReport, fileResultRecord, writeExecutionReport,
 } from '../../scripts/test-execution-report.js';
 import {
-  FLEET_ACCOUNTING_ENV,
-  FLEET_ACCOUNTING_SCHEMA,
-  FLEET_ATTEMPT_ENV,
-  FLEET_EXPECTATIONS_ENV,
-  FLEET_PLAN_DIGEST_ENV,
-  appendReconciliationToEnvLedger,
-  computeRecordDigest,
-  createFleetAccountingLedger,
-  formatAccountingSummary,
-  readFleetAccountingLedger,
-  recordFleetInvocation,
-  recordToEnvLedger,
-  sha256Hex,
-  verifyFleetAccounting,
+  FLEET_ACCOUNTING_ENV, FLEET_ACCOUNTING_SCHEMA, FLEET_ATTEMPT_ENV, FLEET_EXPECTATIONS_ENV,
+  FLEET_PLAN_DIGEST_ENV, appendReconciliationToEnvLedger, computeRecordDigest,
+  createFleetAccountingLedger, formatAccountingSummary, readFleetAccountingLedger,
+  recordFleetInvocation, recordToEnvLedger, sha256Hex, verifyFleetAccounting,
 } from '../../scripts/lab/fleet-accounting.js';
 import {
-  ARTIFACT_KIND,
-  DEFAULT_MAX_ARTIFACT_BYTES,
-  buildExpectedArtifactsSpec,
-  cleanupStagingDir,
-  promoteStagedArtifacts,
-  stageAndVerifyRelayedArtifacts,
+  ARTIFACT_KIND, DEFAULT_MAX_ARTIFACT_BYTES, buildExpectedArtifactsSpec, cleanupStagingDir,
+  promoteStagedArtifacts, stageAndVerifyRelayedArtifacts,
 } from '../../scripts/lab/fleet-artifact-relay.js';
 import {
-  cleanupEphemeralIndexCommit,
-  materializeEphemeralIndexCommit,
-  runFleetCanonicalImportGraphCheck,
-  runFleetCanonicalImportGraphCheckSync,
-  runFleetIntegrationMetadataRefresh,
-  runFleetIntegrationMetadataRefreshSync,
-  runFleetPreCommitChecks,
+  cleanupEphemeralIndexCommit, materializeEphemeralIndexCommit, runFleetCanonicalImportGraphCheck,
+  runFleetCanonicalImportGraphCheckSync, runFleetIntegrationMetadataRefresh,
+  runFleetIntegrationMetadataRefreshSync, runFleetPreCommitChecks,
 } from '../../scripts/lab/fleet-landing-checks.js';
 import {OBSERVE_SCOPE} from '../../scripts/lab/fleet-native-contract.js';
 import {
-  FLEET_FORBIDDEN_AMBIENT_ENVS,
-  FLEET_REFUSAL_CODE,
-  FleetOnlyRefusalError,
-  GATE_RED_MAIN_CHECKED_ENV,
-  PLACEMENT_ENV,
-  PLACEMENT_MODE,
-  PUSH_ON_RED_ENV,
+  FLEET_FORBIDDEN_AMBIENT_ENVS, FLEET_REFUSAL_CODE, FleetOnlyRefusalError,
+  GATE_RED_MAIN_CHECKED_ENV, PLACEMENT_ENV, PLACEMENT_MODE, PUSH_ON_RED_ENV,
 } from '../../scripts/lab/fleet-policy.js';
-import {runNonPushingGateRehearsal}
-  from '../../scripts/lab/fleet-prepush-orchestrator.js';
+import {runNonPushingGateRehearsal} from '../../scripts/lab/fleet-prepush-orchestrator.js';
 import {
-  CANONICAL_PREPUSH_STAGES,
-  FLEET_PREPUSH_RESULT_DIR_ENV,
-  buildAttemptExpectationManifest,
-  createDefaultGitTransport,
-  diffControllerCpuMs,
-  discoverEligibleFleetWorkers,
-  rejectForbiddenFleetAmbientEnvs,
-  runFleetPublicationAdmission,
-  sampleControllerCpuMs,
+  CANONICAL_PREPUSH_STAGES, FLEET_PREPUSH_RESULT_DIR_ENV, buildAttemptExpectationManifest,
+  createDefaultGitTransport, diffControllerCpuMs, discoverEligibleFleetWorkers,
+  rejectForbiddenFleetAmbientEnvs, runFleetPublicationAdmission, sampleControllerCpuMs,
 } from '../../scripts/lab/fleet-publication-admission.js';
 import {parsePublishArgs, publishHead} from '../../scripts/publish-head.js';
 
@@ -1316,4 +1281,209 @@ test('15 & 16. HIGH-5 COOLING allowedHosts & MEDIUM-1a proof-obligations fail-cl
       err.code === FLEET_REFUSAL_CODE.ACCOUNTING_INVALID &&
       /proof-obligations\.json/u.test(err.message),
   );
+});
+
+test('17. Item 4 pre-dispatch admission refuses capability gaps, missing owed routing, drift, cancellation & partial results with 0 pushes', async (t) => {
+  const fx = createRepoFixture(t);
+  const fullRouting = {
+    'duplication': null, 'movielens-3node': null,
+    'manifestCommands': {'model-contracts': WORKER_HOST, 'change-proof': WORKER_HOST},
+  };
+  const runExpectZeroPush = async (overrideOpts, pattern) => {
+    const tx = makeFakeTransport(fx.base);
+    let hookRan = false;
+    await assert.rejects(
+      () => publishHead({
+        ...makeAdmissionBaseOptions(fx, tx.transport, (...args) => {
+          hookRan = true;
+          return greenHook()(...args);
+        }),
+        ...overrideOpts, rehearse: false,
+      }),
+      pattern,
+    );
+    assert.equal(tx.pushCalls.length, 0);
+    return {hookRan};
+  };
+  const planWith = (fn) => ({computeEffectivePlan: (p) => fn(makeFakePlan(p))});
+
+  // (a) plan.ok === false, (b) fleetPlan.capabilityRefusals, (c) missing owed commandRouting -> 0 hook, 0 push
+  for (const [opts, re] of [
+    [planWith((p) => ({
+      ...p, ok: false, route: 'refused',
+      refusalCode: FLEET_REFUSAL_CODE.PREDECESSOR_CLOSURE_UNPLACEABLE,
+      refusals: ['fleet capability refusal (REQUIRES_DOCKER): test/docker/need.test.js'],
+    })), /official plan refused/u],
+    [planWith((p) => ({
+      ...p, fleetPlan: {
+        capabilityRefusals: [{
+          capability: 'REQUIRES_DOCKER', reason: 'native-sandbox-no-docker-socket',
+          files: ['test/docker/need.test.js'],
+        }],
+        commandRouting: fullRouting,
+      },
+    })), /deterministic capability refusal/u],
+    [planWith((p) => ({
+      ...p, staticObligations: {...p.staticObligations, duplicationRequired: true},
+      fleetPlan: {capabilityRefusals: [], commandRouting: fullRouting},
+    })), /duplication/u],
+    [planWith((p) => ({
+      ...p, liveChecks: ['movielens-3node'],
+      fleetPlan: {capabilityRefusals: [], commandRouting: fullRouting},
+    })), /movielens-3node/u],
+    [planWith((p) => ({
+      ...p, fleetPlan: {
+        capabilityRefusals: [],
+        commandRouting: {...fullRouting, manifestCommands: {'model-contracts': null, 'change-proof': WORKER_HOST}},
+      },
+    })), /manifest:model-contracts/u],
+  ]) {
+    assert.equal((await runExpectZeroPush(opts, re)).hookRan, false);
+  }
+
+  // (d) Remote main drift after green hook & (e) Cancellation (SIGTERM) -> 0 pushes
+  const driftTx = makeFakeTransport(fx.base);
+  let tipReads = 0;
+  driftTx.transport.remoteMainSha = () => (++tipReads >= 2 ? 'f'.repeat(40) : fx.base);
+  await assert.rejects(
+    () => publishHead({
+      ...makeAdmissionBaseOptions(fx, driftTx.transport, greenHook()),
+      rehearse: false,
+    }),
+    /remote main drifted/u,
+  );
+  assert.equal(driftTx.pushCalls.length, 0);
+
+  const cancelTx = makeFakeTransport(fx.base);
+  const sigtermHook = () => ({status: null, signal: 'SIGTERM', stdout: '', stderr: ''});
+  await assert.rejects(
+    () => publishHead({
+      ...makeAdmissionBaseOptions(fx, cancelTx.transport, sigtermHook),
+      rehearse: false,
+    }),
+    /killed by SIGTERM/u,
+  );
+  assert.equal(cancelTx.pushCalls.length, 0);
+
+  // (f) Unowed null routing keys (duplicationRequired=false, liveChecks=[]) with valid manifest routing -> admitted!
+  const okTx = makeFakeTransport(fx.base);
+  const okRes = await publishHead({
+    ...makeAdmissionBaseOptions(fx, okTx.transport, greenHook()),
+    ...planWith((p) => ({...p, fleetPlan: {capabilityRefusals: [], commandRouting: fullRouting}})),
+    rehearse: false,
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.pushed, true);
+  assert.equal(okTx.pushCalls.length, 1);
+});
+
+test('18. STATE.BUSY contiguous reroute admits with firstFailure:null & persists durable accounting outside /tmp and test-output/', async (t) => {
+  const fx = createRepoFixture(t);
+  const nativeDir = path.join(fx.parent, 'busy-native-work');
+  const busyReqId = makeUuid(601);
+  const passReqId = makeUuid(602);
+  let seenAttemptDir = null;
+
+  const busyThenPassHook = (_cmd, _args, opts) => {
+    seenAttemptDir = path.dirname(opts.env[FLEET_ACCOUNTING_ENV]);
+    const res = greenHook()(_cmd, _args, opts);
+    // Replace manifest:model-contracts? Instead add optional proof-checkout:import-graph with BUSY attempt 1 -> COMPLETE attempt 2
+    writeNativePair(nativeDir, busyReqId, {
+      state: 'BUSY', exit_code: null, retryable: true, reason: 'PHYSICAL_LOCK_BUSY',
+      workload_started: false, source_execution_started: false,
+      lease_acquired: false, lease_released: true, execution_scope_closed: true,
+    });
+    writeNativePair(nativeDir, passReqId);
+    for (let i = 1; i <= 7; i += 1) writeNativePair(nativeDir, makeUuid(i));
+    appendReconciliationToEnvLedger({
+      requestId: busyReqId, host: WORKER_HOST, state: 'BUSY', reason: 'PHYSICAL_LOCK_BUSY',
+      executionScopeClosed: true, outcomeClass: 'PROVEN_BUSY', retryable: true,
+      busyVerified: true, workloadStarted: false, leaseReleased: true,
+    }, opts.env);
+    recordToEnvLedger(makeInvocation({
+      stage: 'proof-checkout-preparation', invocationId: 'proof-checkout:import-graph',
+      requestId: busyReqId, attemptNumber: 1, terminalState: 'BUSY', exitCode: null,
+      workloadStarted: false, retryable: true, failureReason: 'PHYSICAL_LOCK_BUSY',
+      commands: [{id: 'import-graph', executable: 'node', argv: [], exitCode: null}],
+    }), opts.env);
+    recordToEnvLedger(makeInvocation({
+      stage: 'proof-checkout-preparation', invocationId: 'proof-checkout:import-graph',
+      requestId: passReqId, attemptNumber: 2, terminalState: COMPLETE_STATE, exitCode: 0,
+      commands: [{id: 'import-graph', executable: 'node', argv: [], exitCode: 0}],
+    }), opts.env);
+    return res;
+  };
+
+  const tx = makeFakeTransport(fx.base);
+  const res = await publishHead({
+    ...makeAdmissionBaseOptions(fx, tx.transport, busyThenPassHook),
+    nativeStateDir: nativeDir,
+    verifyNativeBindings: true,
+    rehearse: false,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.pushed, true);
+  assert.equal(res.firstFailure, null, 'superseded STATE.BUSY attempt must yield firstFailure: null');
+  assert.equal(tx.pushCalls.length, 1);
+
+  // Temp attempt dir was deleted by finally, yet durable retained accounting persists under <gitCommonDir>/publish-receipts/!
+  assert.equal(fs.existsSync(seenAttemptDir), false, 'finally must delete /tmp/lagrange-fleet-attempt-*');
+  const expectedDir = path.join(fx.root, '.git', 'publish-receipts');
+  assert.equal(res.retainedAccounting.dir, expectedDir);
+  assert.equal(res.retainedAccounting.ledgerPath, path.join(expectedDir, `${fx.head}.fleet-accounting.ndjson`));
+  assert.equal(res.retainedAccounting.expectationsPath, path.join(expectedDir, `${fx.head}.fleet-expectations.json`));
+  assert.equal(res.retainedAccounting.ledgerPath.includes('test-output'), false);
+  assert.equal(res.retainedAccounting.ledgerPath.includes('lagrange-fleet-attempt-'), false);
+  assert.equal(fs.existsSync(res.retainedAccounting.ledgerPath), true);
+  assert.equal(fs.existsSync(res.retainedAccounting.expectationsPath), true);
+
+  const retainedExp = JSON.parse(fs.readFileSync(res.retainedAccounting.expectationsPath, UTF8));
+  assert.equal(retainedExp.retainedAccounting.head, fx.head);
+  assert.equal(retainedExp.retainedAccounting.summary.ok, true);
+  assert.equal(retainedExp.remoteRef, undefined, 'must not masquerade as push-range receipt JSON');
+  const verifiedRetained = verifyFleetAccounting({
+    ledgerPath: res.retainedAccounting.ledgerPath, expectedHead: fx.head, expectedTree: fx.tree,
+    expectedBase: fx.base, expectedAttemptId: res.attemptId, expectedPlanDigest: PLAN_DIGEST,
+    allowedHosts: [WORKER_HOST], expectations: retainedExp,
+    nativeStateDir: nativeDir, verifyNativeBindings: true,
+  });
+  assert.equal(verifiedRetained.ok, true, verifiedRetained.problems.join('; '));
+  assert.equal(verifiedRetained.firstFailure, null);
+
+  // Forged STATE.BUSY terminal (workload_started: true) MUST fail closed
+  writeNativePair(nativeDir, busyReqId, {
+    state: 'BUSY', exit_code: null, retryable: true, workload_started: true,
+    source_execution_started: false, lease_acquired: false, lease_released: true,
+    execution_scope_closed: true,
+  });
+  const forged = verifyFleetAccounting({
+    ledgerPath: res.retainedAccounting.ledgerPath, expectedHead: fx.head, expectedTree: fx.tree,
+    expectedBase: fx.base, expectedAttemptId: res.attemptId, expectedPlanDigest: PLAN_DIGEST,
+    allowedHosts: [WORKER_HOST], expectations: retainedExp,
+    nativeStateDir: nativeDir, verifyNativeBindings: true,
+  });
+  assert.equal(forged.ok, false);
+  assert.ok(forged.problems.some((p) => p.includes('native terminal mismatch')));
+
+  // STATE.BUSY with non-null exitCode or COMPLETE with null exitCode MUST fail closure validation
+  const badBusyLedger = createFleetAccountingLedger({
+    attemptId: makeUuid(610), head: fx.head, tree: fx.tree, base: fx.base,
+    planDigest: PLAN_DIGEST, allowedHosts: [WORKER_HOST], expectations: {invocations: ['i']},
+  });
+  badBusyLedger.recordInvocation(makeInvocation({
+    stage: 's', invocationId: 'i', requestId: makeUuid(611),
+    terminalState: 'BUSY', exitCode: 0, workloadStarted: false, retryable: true,
+  }));
+  badBusyLedger.recordInvocation(makeInvocation({
+    stage: 's', invocationId: 'i', requestId: makeUuid(612), attemptNumber: 2,
+    terminalState: COMPLETE_STATE, exitCode: null,
+  }));
+  const badClosure = verifyFleetAccounting({
+    ledger: badBusyLedger.finalize(), expectedHead: fx.head, expectedTree: fx.tree,
+    expectedBase: fx.base, expectedPlanDigest: PLAN_DIGEST, allowedHosts: [WORKER_HOST],
+    expectations: {invocations: ['i']},
+  });
+  assert.equal(badClosure.ok, false);
+  assert.ok(badClosure.problems.some((p) => p.includes('invalid exitCode (0)')));
+  assert.ok(badClosure.problems.some((p) => p.includes('invalid exitCode (null)')));
 });

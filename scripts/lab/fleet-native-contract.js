@@ -337,6 +337,21 @@ function classifyObservedHostScope(entry, {allowUnmeasurable, contractEligible})
   return classifyObservedReadiness(entry, mode, contractEligible);
 }
 
+function isSafeThermalRefreshCandidate(entry) {
+  if (EXCLUDED_HOSTS_SET.has(entry.host) || !nonEmptyText(entry.endpoint)) return false;
+  const ctrlOk = entry.state === OBSERVE_STATE.READY || entry.state === NATIVE_STATE.COOLING;
+  const workerOk = entry.workerState === OBSERVE_STATE.READY ||
+    entry.workerState === NATIVE_STATE.COOLING;
+  if (!ctrlOk || !workerOk || entry.target != null) return false;
+  if (entry.state !== NATIVE_STATE.COOLING && entry.workerState !== NATIVE_STATE.COOLING) {
+    return false;
+  }
+  if (entry.generationMatch !== true) return false;
+  if (entry.executionPolicy?.mode !== OBSERVE_MODE.SENSOR_REQUIRED) return false;
+  if (entry.thermal?.outcome !== OBSERVE_STATE.READY) return false;
+  return entry.occupancy?.state !== OBSERVE_STATE.BUSY;
+}
+
 function normalizeObservedHost(entry, generation, options) {
   const normalized = {
     host: entry.host,
@@ -354,14 +369,24 @@ function normalizeObservedHost(entry, generation, options) {
       entry.executionPolicy : null,
     thermal: entry.thermal && typeof entry.thermal === 'object' ? entry.thermal : null,
     thermalReason: nonEmptyText(entry.thermalReason) ? entry.thermalReason : null,
+    storedThermalReason: pickString(
+      entry.storedThermalReason, entry.stored_thermal_reason,
+      entry.thermal?.storedReason, entry.thermal?.stored_reason,
+    ),
     occupancy: entry.occupancy && typeof entry.occupancy === 'object' ? entry.occupancy : null,
   };
+  const explicitRefresh = optionalBool(
+    entry.thermalRefreshNeeded ?? entry.thermal_refresh_needed,
+  );
+  const thermalRefreshNeeded = explicitRefresh === false ?
+    false : isSafeThermalRefreshCandidate(normalized);
   const contractEligible = checkObservedContractEligibility(normalized, options.contract);
   const verdict = classifyObservedHostScope(normalized, {
     allowUnmeasurable: options.allowUnmeasurable, contractEligible,
   });
   return {
     ...normalized,
+    thermalRefreshNeeded,
     eligible: normalized.eligible && contractEligible,
     scope: verdict.scope,
     exclusionReason: verdict.exclusionReason,
@@ -442,7 +467,12 @@ function buildClassification({
     ),
     executionScopeClosed: terminal?.execution_scope_closed === true,
     workloadStarted: pickBoolean(terminal?.workload_started, envelope?.workload_started),
+    sourceExecutionStarted: pickBoolean(
+      terminal?.source_execution_started, envelope?.source_execution_started,
+    ),
+    leaseAcquired: pickBoolean(terminal?.lease_acquired, envelope?.lease_acquired),
     leaseReleased: pickBoolean(terminal?.lease_released, envelope?.lease_released),
+    terminalRetained: pickBoolean(envelope?.terminalRetained, error?.terminalRetained),
     terminal: terminal ?? null,
   };
 }

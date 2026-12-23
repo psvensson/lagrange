@@ -29,13 +29,15 @@ import {
   createFleetAccountingLedger, formatAccountingSummary, verifyFleetAccounting,
 } from './fleet-accounting.js';
 import {
+  persistRetainedFleetAccounting, validateFleetPublicationPlanForDispatch,
+} from './fleet-busy-reroute.js';
+import {
   EXCLUDED_FLEET_HOSTS, FLEET_REFUSAL_CODE, FLEET_SESSION_CACHE_ENV, FleetOnlyRefusalError,
   GATE_RED_MAIN_CHECKED_ENV, PLACEMENT_ENV, PLACEMENT_MODE, PUSH_ON_RED_ENV,
   findForbiddenFleetAmbientEnvs,
 } from './fleet-policy.js';
 import {OBSERVE_SCOPE, callHarnessdNative, observeNativeFleet} from './harnessd.js';
 import {loadState} from './state.js';
-
 const CANONICAL_PREPUSH_STAGES = Object.freeze([
   'unused-files', 'lint', 'corpus-ratchets', 'circular-dependencies', 'unused-exports',
 ]);
@@ -52,15 +54,14 @@ const SCHEMA = Object.freeze({
 const CFG = Object.freeze({
   REHEARSE: 'rehearse', PUBLISH: 'publish', DIR_MODE: 0o700, FILE_MODE: 0o600,
   CLK_TCK: 100, MS_PER_S: 1000, PROC_STAT: '/proc/self/stat', CLOSE_PAREN: ')',
-  CPU_UNAVAIL: 'unavailable', LIST_SEP: ', ', SEMI_SEP: '; ',
-  STATIC_POSTPUSH: 'static-analysis-postpush', HEAD: 'HEAD', COMMIT_SFX: '^{commit}',
-  TREE_SFX: '^{tree}', ERR_LBL: 'error', UTF8: 'utf8', NL: '\n', EMPTY: '', ON: '1',
-  COMMA: ',', SPACE: ' ', ORIGIN: 'origin', MAIN: 'main', MAIN_REF: 'refs/heads/main',
-  GITHUB: 'github', HOOK: '.githooks/pre-push', BASH: 'bash',
-  PLAN_SCRIPT: 'scripts/checks/push-gate-change-proof.js', PLAN_JSON: '--plan-json',
-  HEAD_FLAG: '--head', BASE_FLAG: '--base', COMMITTED_FLAG: '--committed',
-  READY: 'READY', FREE: 'FREE', COOLING: 'COOLING', QUARANTINED: 'QUARANTINED',
-  UNSUPPORTED: 'UNSUPPORTED', SENSOR_REQ: 'sensor-required', DIR_LINK: 'dir', FILE_LINK: 'file',
+  CPU_UNAVAIL: 'unavailable', LIST_SEP: ', ', STATIC_POSTPUSH: 'static-analysis-postpush',
+  HEAD: 'HEAD', COMMIT_SFX: '^{commit}', TREE_SFX: '^{tree}', ERR_LBL: 'error',
+  UTF8: 'utf8', NL: '\n', EMPTY: '', ON: '1', COMMA: ',', SPACE: ' ', ORIGIN: 'origin',
+  MAIN: 'main', MAIN_REF: 'refs/heads/main', GITHUB: 'github', HOOK: '.githooks/pre-push',
+  BASH: 'bash', PLAN_SCRIPT: 'scripts/checks/push-gate-change-proof.js', PLAN_JSON: '--plan-json',
+  HEAD_FLAG: '--head', BASE_FLAG: '--base', COMMITTED_FLAG: '--committed', READY: 'READY',
+  FREE: 'FREE', COOLING: 'COOLING', QUARANTINED: 'QUARANTINED', UNSUPPORTED: 'UNSUPPORTED',
+  SENSOR_REQ: 'sensor-required', DIR_LINK: 'dir', FILE_LINK: 'file',
   LINK_ERR: 'publish: pre-push gate mutated the temporary dependency link',
   DIAG_DIR: path.join('test-output', 'push-gate'), DIAG_KEEP: 5,
   DIAG_REPLACED: ' (replacing an earlier failed run of this sha)',
@@ -76,7 +77,7 @@ const CFG = Object.freeze({
 const HOOK_STDIO = Object.freeze(['pipe', 'inherit', 'inherit']);
 const MSG = Object.freeze({
   GH_RUNNER_REQ: 'publish: integration CI requires a GitHub-hosted runner',
-  NOT_FF: 'publish: HEAD is not a fast-forward of origin/main', PLAN_REFUSED: 'refused',
+  NOT_FF: 'publish: HEAD is not a fast-forward of origin/main',
   NO_WORKER: 'no eligible observed fleet worker', PREPUSH_NOT_OK: 'pre-push summary ok is not true',
   PREPUSH_BASE_MISMATCH: 'pre-push summary base mismatch',
   PREPUSH_ATTEMPT_MISMATCH: 'pre-push summary attemptId mismatch',
@@ -84,8 +85,7 @@ const MSG = Object.freeze({
   PREPUSH_OUTSTANDING: 'pre-push has outstanding items',
   ACC_MISSING: 'missing acceptance manifest report under test-output/acceptance',
   ACC_NOT_PASSED: 'acceptance manifest report is not cleanly passed',
-  PLAN_DIRTY: 'official plan reports dirty worktree',
-  PLAN_MISMATCH: 'official plan head/tree mismatch',
+  PLAN_DIRTY: 'official plan reports dirty worktree', PLAN_MISMATCH: 'official plan head/tree mismatch',
 });
 const STAT_IDX = Object.freeze({UTIME: 11, STIME: 12, CUTIME: 13, CSTIME: 14});
 const WT_PARENT = Object.freeze(['test-output', 'publish-worktrees']);
@@ -97,9 +97,10 @@ const DISALLOWED_SCOPES = Object.freeze(new Set([
 ]));
 const FILE_SIZE_REL = METRIC_REPORTS.fileSize.reportPath;
 const ZERO_SHA = '0'.repeat(40);
-const SHA40_RE = /^[0-9a-f]{40}$/u;
-const SHA256_RE = /^[0-9a-f]{64}$/u;
-const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+const RE = Object.freeze({
+  SHA40: /^[0-9a-f]{40}$/u, SHA256: /^[0-9a-f]{64}$/u,
+  UUID: /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u,
+});
 const GIT = Object.freeze({
   LS_MAIN: Object.freeze(['ls-remote', CFG.ORIGIN, CFG.MAIN_REF]),
   FETCH: Object.freeze(['fetch', '--quiet', CFG.ORIGIN, CFG.MAIN]),
@@ -110,8 +111,8 @@ const GIT = Object.freeze({
   REV_PARSE: Object.freeze(['rev-parse', '--verify', '--quiet']), PUSH: 'push',
 });
 const DEFAULT_OPTS = Object.freeze({
-  throwOnFailure: true, run: spawnSync, call: callHarnessdNative, state: null,
-  observeFleet: null, computeEffectivePlan: null, checkStatus: null, removeWorktreeFn: null,
+  throwOnFailure: true, run: spawnSync, call: callHarnessdNative, state: null, observeFleet: null,
+  computeEffectivePlan: null, checkStatus: null, removeWorktreeFn: null,
   skipProofCheckoutPrep: false, nativeStateDir: null, reservationDir: undefined,
   reservationOptions: Object.freeze({}), worktreeParent: null, keepAttemptDir: false,
 });
@@ -126,7 +127,6 @@ const writePrivateJson = (filePath, value) => {
     {encoding: CFG.UTF8, mode: CFG.FILE_MODE});
   fs.chmodSync(filePath, CFG.FILE_MODE);
 };
-
 function linkWorkspaceDependencies(root, worktree) {
   const links = [];
   for (const directory of GATE_WORKSPACE_DIRECTORIES) {
@@ -165,8 +165,7 @@ function retainGateDiagnostics(root, worktree, head) {
     const source = path.join(worktree, CFG.ACC_DIR);
     const newest = fs.readdirSync(source).filter((n) => n.endsWith(CFG.REPORT_SFX)).sort().at(-1);
     if (!newest) return null;
-    const parent = path.join(root, CFG.DIAG_DIR);
-    const dest = path.join(parent, head);
+    const [parent, dest] = [path.join(root, CFG.DIAG_DIR), path.join(root, CFG.DIAG_DIR, head)];
     const replaced = fs.existsSync(dest);
     fs.rmSync(dest, {recursive: true, force: true});
     fs.mkdirSync(dest, {recursive: true});
@@ -210,10 +209,10 @@ function diffControllerCpuMs(before, after) {
     };
   }
   const d = (a, b) => Math.max(0, a - b);
-  const selfUserMs = d(after.selfUserMs, before.selfUserMs);
-  const selfSysMs = d(after.selfSysMs, before.selfSysMs);
-  const childrenUserMs = d(after.childrenUserMs, before.childrenUserMs);
-  const childrenSysMs = d(after.childrenSysMs, before.childrenSysMs);
+  const [selfUserMs, selfSysMs, childrenUserMs, childrenSysMs] = [
+    d(after.selfUserMs, before.selfUserMs), d(after.selfSysMs, before.selfSysMs),
+    d(after.childrenUserMs, before.childrenUserMs), d(after.childrenSysMs, before.childrenSysMs),
+  ];
   const [totalUserMs, totalSysMs] = [selfUserMs + childrenUserMs, selfSysMs + childrenSysMs];
   return {
     selfUserMs, selfSysMs, childrenUserMs, childrenSysMs,
@@ -252,7 +251,7 @@ function createDefaultGitTransport() {
 function resolveGitSha(root, rev, suffix) {
   const res = gitSync(root, [...GIT.REV_PARSE, `${rev}${suffix}`]);
   const sha = !res.error && res.status === 0 ? String(res.stdout || CFG.EMPTY).trim() : CFG.EMPTY;
-  return SHA40_RE.test(sha) ? sha : null;
+  return RE.SHA40.test(sha) ? sha : null;
 }
 function validatePublishAuthorization({runner, fixesRed, reason, remoteSha, rehearse}) {
   if (runner && runner !== CFG.GITHUB) throw new Error(MSG.GH_RUNNER_REQ);
@@ -285,8 +284,8 @@ function assertFastForwardCommit(root, base, head, gitTransport) {
   if (res.error || res.status !== 0) throw new Error(MSG.NOT_FF);
 }
 function isDirectObservedWorkerReady(entry) {
-  const hasIds = UUID_RE.test(String(entry.worker || CFG.EMPTY)) &&
-    UUID_RE.test(String(entry.generation || CFG.EMPTY));
+  const hasIds = RE.UUID.test(String(entry.worker || CFG.EMPTY)) &&
+    RE.UUID.test(String(entry.generation || CFG.EMPTY));
   if (!hasIds || entry.generationMatch === false || entry.eligible === false) return false;
   if (entry.workerState && entry.workerState !== CFG.READY) return false;
   return entry.thermal?.outcome === CFG.READY;
@@ -338,12 +337,13 @@ function resolveOwedStaticLeaves(worktree, changedPaths) {
       `failed to load proof-obligations.json: ${error?.message || String(error)}`,
     );
   }
-  const byCmd = new Map((cfg.registry.obligations || [])
-    .filter((o) => isText(o.command) && Array.isArray(o.inputs))
-    .map((o) => [o.command, {inputs: o.inputs, wholeTree: o.wholeTree === true}]));
-  const paths = Array.isArray(changedPaths) ? changedPaths : null;
-  const maySkip = skippingIsAdmissible(paths, byCmd);
-  const leaves = [];
+  const [byCmd, paths] = [
+    new Map((cfg.registry.obligations || [])
+      .filter((o) => isText(o.command) && Array.isArray(o.inputs))
+      .map((o) => [o.command, {inputs: o.inputs, wholeTree: o.wholeTree === true}])),
+    Array.isArray(changedPaths) ? changedPaths : null,
+  ];
+  const [maySkip, leaves] = [skippingIsAdmissible(paths, byCmd), []];
   for (const name of cfg.staticAuditScripts || STATIC_AUDIT_SCRIPTS) {
     if (maySkip && !auditIsOwed(byCmd.get(`${CFG.NPM_RUN}${name}`), paths)) continue;
     const subs = cfg.compositeSubtasks?.[name] || COMPOSITE_SUBTASKS[name];
@@ -352,7 +352,6 @@ function resolveOwedStaticLeaves(worktree, changedPaths) {
   }
   return leaves;
 }
-
 function buildAttemptExpectationManifest({
   attemptId, head, tree, base, baseTree, plan, allowedHosts, worktree,
 }) {
@@ -377,10 +376,9 @@ function buildAttemptExpectationManifest({
     })),
   ];
   return {
-    schema: SCHEMA.EXPECTATIONS, attemptId, head, tree, base, baseTree,
-    planDigest: plan.planDigest, allowedHosts: [...allowedHosts],
-    prepushStages: [...CANONICAL_PREPUSH_STAGES], manifestCommands, owedStaticLeaves,
-    invocations, optionalInvocations: [CFG.PROOF_PREP_INV], expectedTests,
+    schema: SCHEMA.EXPECTATIONS, attemptId, head, tree, base, baseTree, planDigest: plan.planDigest,
+    allowedHosts: [...allowedHosts], prepushStages: [...CANONICAL_PREPUSH_STAGES], manifestCommands,
+    owedStaticLeaves, invocations, optionalInvocations: [CFG.PROOF_PREP_INV], expectedTests,
     duplicationRequired, liveChecks, inert: plan.inert === true,
     requiredArtifacts: {[CFG.CORPUS_STAGE]: [FILE_SIZE_REL]},
   };
@@ -462,11 +460,9 @@ function validateAcceptanceAndExecutionReports(worktree, {head, tree, plan, expe
   let executionSummary = null;
   if (expectations.expectedTests.length > 0 || plan.inert !== true) {
     const checked = executionReportProblems(
-      readExecutionReport(path.join(worktree, EXECUTION_REPORT_PATH)),
-      {
-        sha: head, tree, requiredFiles: expectations.expectedTests,
-        retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowPlacement: true,
-        requireClean: true, root: worktree,
+      readExecutionReport(path.join(worktree, EXECUTION_REPORT_PATH)), {
+        sha: head, tree, requiredFiles: expectations.expectedTests, allowPlacement: true,
+        retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, requireClean: true, root: worktree,
       },
     );
     executionSummary = checked.summary;
@@ -491,16 +487,12 @@ function computeOfficialPlanInWorktree(worktree, {head, tree, base, env, compute
   const plan = typeof computeEffectivePlan === 'function' ?
     computeEffectivePlan({worktree, head, tree, base, env}) :
     parseOfficialPlanSubprocess(worktree, head, base, env);
-  if (!isObj(plan) || plan.ok !== true) {
-    const detail = Array.isArray(plan?.refusals) ?
-      plan.refusals.join(CFG.SEMI_SEP) : MSG.PLAN_REFUSED;
-    throw refusal(FLEET_REFUSAL_CODE.ACCOUNTING_INVALID, `official plan refused: ${detail}`);
-  }
+  validateFleetPublicationPlanForDispatch(plan);
   if (plan.range?.clean !== true) throw refusal(FLEET_REFUSAL_CODE.DIRTY_CHECKOUT, MSG.PLAN_DIRTY);
   if (plan.range?.head !== head || plan.range?.headTree !== tree) {
     throw refusal(FLEET_REFUSAL_CODE.ACCOUNTING_INVALID, MSG.PLAN_MISMATCH);
   }
-  if (!SHA256_RE.test(String(plan.planDigest || CFG.EMPTY))) {
+  if (!RE.SHA256.test(String(plan.planDigest || CFG.EMPTY))) {
     throw refusal(FLEET_REFUSAL_CODE.ACCOUNTING_INVALID, `invalid planDigest (${plan.planDigest})`);
   }
   return plan;
@@ -561,13 +553,13 @@ function evaluatePostHookEvidence(ctx) {
     ctx.root, ctx.worktree, ctx.head, ctx.dependencyLinks, ctx.hookResult, ctx.checkStatus,
   );
   const prepushCheck = validatePrepushSummaryDir(
-    ctx.prepushResultDir, {head: ctx.head, base: ctx.base, attemptId: ctx.attemptId},
+    ctx.attempt.prepushResultDir, {head: ctx.head, base: ctx.base, attemptId: ctx.attemptId},
   );
   const reportsCheck = validateAcceptanceAndExecutionReports(ctx.worktree, ctx);
   const accountingCheck = verifyFleetAccounting({
-    ledgerPath: ctx.ledgerPath, expectedHead: ctx.head, expectedTree: ctx.tree,
+    ledgerPath: ctx.attempt.ledgerPath, expectedHead: ctx.head, expectedTree: ctx.tree,
     expectedBase: ctx.base, expectedAttemptId: ctx.attemptId,
-    expectedPlanDigest: ctx.plan.planDigest, allowedHosts: ctx.allowedHosts,
+    expectedPlanDigest: ctx.plan.planDigest, allowedHosts: ctx.discovery.allowedHosts,
     expectations: ctx.expectations, nativeStateDir: ctx.nativeStateDir,
     verifyNativeBindings: ctx.verifyNativeBindings,
   });
@@ -582,18 +574,7 @@ function evaluatePostHookEvidence(ctx) {
     executionSummary: reportsCheck.executionSummary, accountingCheck,
   };
 }
-function finalizeAdmissionOutcome({
-  rehearse, throwOnFailure, reportPath, report, problems, root, head, base, gateEnv, gitTransport,
-}) {
-  if (rehearse && isText(reportPath)) {
-    fs.mkdirSync(path.dirname(reportPath), {recursive: true});
-    fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}${CFG.NL}`, CFG.UTF8);
-  }
-  if (problems.length > 0) {
-    if (!throwOnFailure) return report;
-    throw Object.assign(new Error(`fleet admission refused: ${problems[0]}`), {problems, report});
-  }
-  if (rehearse) return {...report, rehearsed: true, pushed: false};
+function pushVerifiedHead({root, head, base, gateEnv, gitTransport}) {
   const remoteNow = gitTransport.remoteMainSha(root);
   if (remoteNow !== base) throw new Error(`publish: remote main drifted (${base} -> ${remoteNow})`);
   const pushAuth = authorizeAction({action: ACTION.PUBLISH_HEAD});
@@ -606,7 +587,33 @@ function finalizeAdmissionOutcome({
   });
   const remoteAfter = gitTransport.remoteMainSha(root);
   if (remoteAfter !== head) throw new Error(`publish: remote mismatch (${head} !== ${remoteAfter})`);
-  return {...report, pushed: true, remoteBefore: base, remoteAfter};
+  return remoteAfter;
+}
+function finalizeAdmissionOutcome({
+  rehearse, throwOnFailure, reportPath, report, problems, root, head, base, gateEnv, gitTransport,
+  attempt,
+}) {
+  const retain = () => persistRetainedFleetAccounting({
+    root, head, base, attemptId: report.attemptId, planDigest: report.planDigest,
+    ledgerPath: attempt.ledgerPath, expectationsPath: attempt.expectationsPath, report,
+  });
+  const writeRep = (payload) => {
+    if (!isText(reportPath)) return;
+    fs.mkdirSync(path.dirname(reportPath), {recursive: true});
+    fs.writeFileSync(reportPath, `${JSON.stringify(payload, null, 2)}${CFG.NL}`, CFG.UTF8);
+  };
+  if (problems.length > 0) {
+    if (rehearse) writeRep(report);
+    if (!throwOnFailure) return report;
+    throw Object.assign(new Error(`fleet admission refused: ${problems[0]}`), {problems, report});
+  }
+  if (rehearse) {
+    const out = {...report, retainedAccounting: retain(), rehearsed: true, pushed: false};
+    writeRep(out);
+    return out;
+  }
+  const remoteAfter = pushVerifiedHead({root, head, base, gateEnv, gitTransport});
+  return {...report, retainedAccounting: retain(), pushed: true, remoteBefore: base, remoteAfter};
 }
 function resolveImmutableRefs(root, args, gitTransport) {
   const head = resolveGitSha(root, args.head || CFG.HEAD, CFG.COMMIT_SFX);
@@ -637,8 +644,7 @@ function buildPlanAndGateEnvs(ctx) {
     LAGRANGE_GATE_PUSHED_SHA: ctx.head, LAGRANGE_GATE_PUSHED_REF: CFG.MAIN_REF,
     LAGRANGE_CHECK_BASE: ctx.base, [FLEET_SESSION_CACHE_ENV]: ctx.attempt.sessionCachePath,
     [ENV_KEY.NO_SHARED_CACHE]: CFG.ON, [ENV_KEY.NO_REUSE]: CFG.ON,
-    LAGRANGE_DISABLE_TELEMETRY: CFG.ON,
-    LC_ALL: CFG.LOCALE, LANG: CFG.LOCALE, TZ: CFG.TZ_UTC,
+    LAGRANGE_DISABLE_TELEMETRY: CFG.ON, LC_ALL: CFG.LOCALE, LANG: CFG.LOCALE, TZ: CFG.TZ_UTC,
   };
   delete planEnv[PUSH_ON_RED_ENV];
   delete planEnv[GATE_RED_MAIN_CHECKED_ENV];
@@ -655,17 +661,17 @@ function buildPlanAndGateEnvs(ctx) {
     attemptId: ctx.attemptId, head: ctx.head, tree: ctx.tree, base: ctx.base,
     baseTree: ctx.baseTree, plan, allowedHosts: ctx.discovery.allowedHosts, worktree: ctx.worktree,
   });
-  writePrivateJson(ctx.attempt.expectationsPath, expectations);
+  const {attempt} = ctx;
+  writePrivateJson(attempt.expectationsPath, expectations);
   createFleetAccountingLedger({
     attemptId: ctx.attemptId, head: ctx.head, tree: ctx.tree, base: ctx.base,
     baseTree: ctx.baseTree, planDigest: plan.planDigest,
-    allowedHosts: ctx.discovery.allowedHosts, expectations, outputPath: ctx.attempt.ledgerPath,
+    allowedHosts: ctx.discovery.allowedHosts, expectations, outputPath: attempt.ledgerPath,
   });
   const gateEnv = {
-    ...planEnv, [FLEET_ACCOUNTING_ENV]: ctx.attempt.ledgerPath, [FLEET_ATTEMPT_ENV]: ctx.attemptId,
-    [FLEET_PLAN_DIGEST_ENV]: plan.planDigest,
-    [FLEET_EXPECTATIONS_ENV]: ctx.attempt.expectationsPath,
-    [FLEET_PREPUSH_RESULT_DIR_ENV]: ctx.attempt.prepushResultDir,
+    ...planEnv, [FLEET_ACCOUNTING_ENV]: attempt.ledgerPath, [FLEET_ATTEMPT_ENV]: ctx.attemptId,
+    [FLEET_PLAN_DIGEST_ENV]: plan.planDigest, [FLEET_EXPECTATIONS_ENV]: attempt.expectationsPath,
+    [FLEET_PREPUSH_RESULT_DIR_ENV]: attempt.prepushResultDir,
   };
   return {plan, expectations, gateEnv};
 }
@@ -699,9 +705,7 @@ function executeAdmissionAttempt(ctx) {
   });
   const controllerCpuMs = diffControllerCpuMs(cpuBefore, sampleControllerCpuMs());
   const evidence = evaluatePostHookEvidence({
-    ...ctx, dependencyLinks, hookResult, prepushResultDir: ctx.attempt.prepushResultDir,
-    ledgerPath: ctx.attempt.ledgerPath, plan, allowedHosts: ctx.discovery.allowedHosts,
-    expectations,
+    ...ctx, dependencyLinks, hookResult, plan, expectations,
   });
   const scopeRead = readRegularJsonStrict(path.join(ctx.worktree, PROOF_SCOPE_PATH));
   const cleanup = removeAndVerifyWorktree(ctx.root, ctx.worktree, ctx.removeWorktreeFn);
@@ -715,10 +719,10 @@ function executeAdmissionAttempt(ctx) {
     rehearse: ctx.rehearse, throwOnFailure: ctx.throwOnFailure,
     reportPath: ctx.args.reportPath || ctx.args.report || null, report,
     problems: evidence.problems, root: ctx.root, head: ctx.head, base: ctx.base,
-    gateEnv, gitTransport: ctx.gitTransport,
+    gateEnv, gitTransport: ctx.gitTransport, attempt: ctx.attempt,
   });
 }
-function acquirePublicationLease(head, reservationDir, reservationOptions) {
+function acquirePublicationLease(head, {reservationDir, reservationOptions}) {
   const reservation = acquireExclusiveControllerLease({
     kind: CONTROLLER_RESERVATION_KIND.PUBLICATION,
     purpose: `publish ${head.slice(0, CFG.SHORT_SHA)}`, sha: head,
@@ -735,10 +739,10 @@ function acquirePublicationLease(head, reservationDir, reservationOptions) {
 const normalizeOpts = (options) => {
   const args = options.args || {};
   const run = options.run || DEFAULT_OPTS.run;
-  const verifyNativeBindings = options.verifyNativeBindings === undefined ?
-    run === spawnSync : options.verifyNativeBindings === true;
   return {
-    ...DEFAULT_OPTS, ...options, args, run, verifyNativeBindings,
+    ...DEFAULT_OPTS, ...options, args, run,
+    verifyNativeBindings: options.verifyNativeBindings === undefined ?
+      run === spawnSync : options.verifyNativeBindings === true,
     root: options.root || process.cwd(), env: options.env || process.env,
     rehearse: options.rehearse ?? (args.rehearse === true || args.dryRun === true),
     gitTransport: options.gitTransport || createDefaultGitTransport(),
@@ -758,25 +762,20 @@ async function runFleetPublicationAdmission(options = {}) {
     assertFastForwardCommit(opts.root, refs.base, refs.head, opts.gitTransport);
     validateRerunRequest(opts.root, refs.head, args.rerunOutstanding);
   }
-  const reservation = acquirePublicationLease(
-    refs.head, opts.reservationDir, opts.reservationOptions,
-  );
+  const reservation = acquirePublicationLease(refs.head, opts);
   const attemptId = randomUUID();
-  let attempt = null;
-  let worktree = null;
-  let worktreeRemoved = false;
+  let [attempt, worktree, worktreeRemoved] = [null, null, false];
   try {
     const discovery = await discoverEligibleFleetWorkers({
       call: opts.call, state: opts.state, observeFleet: opts.observeFleet, env: opts.env,
     });
     attempt = preparePrivateAttempt();
     worktree = createDetachedWorktree(opts.root, refs.head, opts.worktreeParent);
-    const markRemoved = (removed) => {
-      worktreeRemoved = removed;
-    };
     return executeAdmissionAttempt({
       ...opts, ...refs, redRepairAuthorized, reservation, attemptId, discovery, attempt, worktree,
-      startedAtMs, onWorktreeRemoved: markRemoved,
+      startedAtMs, onWorktreeRemoved: (removed) => {
+        worktreeRemoved = removed;
+      },
     });
   } finally {
     reservation.release();
@@ -789,7 +788,6 @@ async function runFleetPublicationAdmission(options = {}) {
     }
   }
 }
-
 export {
   CANONICAL_PREPUSH_STAGES, FLEET_PREPUSH_RESULT_DIR_ENV, GATE_WORKSPACE_DIRECTORIES,
   assertWorkspaceDependencyLinks, buildAttemptExpectationManifest, createDefaultGitTransport,

@@ -37,6 +37,7 @@ import {
   FleetOnlyRefusalError,
   formatOutstandingObligations,
 } from './fleet-policy.js';
+import {runFleetJobWithBusyReroute} from './fleet-busy-reroute.js';
 import {prepareFleetSession, runFleetJob} from './fleet-job-runner.js';
 import {selectPreferredWorker} from './placement-batches.js';
 
@@ -306,7 +307,7 @@ function resolveFleetBaseCommit(root, parentHead, env) {
 }
 
 async function runFleetPreCommitChecks({
-  root = process.cwd(), env = process.env, call = undefined,
+  root = process.cwd(), env = process.env, call = undefined, contract = null,
 } = {}) {
   const files = readStagedCheckFiles(root, env);
   if (files.staged.length === 0) return buildPreCommitResult([]);
@@ -315,7 +316,7 @@ async function runFleetPreCommitChecks({
   const fleetBase = resolveFleetBaseCommit(root, ephemeral.parentHead, env);
   try {
     const session = await prepareFleetSession({
-      root, sha: ephemeral.sha, base: fleetBase, env, call,
+      root, sha: ephemeral.sha, base: fleetBase, env, call, contract,
     });
     if (session.workers.length === 0) {
       throw new FleetOnlyRefusalError(
@@ -323,11 +324,16 @@ async function runFleetPreCommitChecks({
         MSG.NO_WORKER_PRE_COMMIT,
       );
     }
-    const outcome = await runFleetJob({
-      worker: selectPreferredWorker(session.workers), root, sha: ephemeral.sha,
-      tree: ephemeral.tree, base: fleetBase, stage: STAGE.PRE_COMMIT,
-      invocationId: STAGE.PRE_COMMIT, commands, ledgerEnv: env, failFast: false,
-      timeoutSeconds: TIMEOUT_SECONDS, call,
+    const outcome = await runFleetJobWithBusyReroute({
+      initialWorker: selectPreferredWorker(session.workers),
+      candidates: session.workers,
+      runJob: runFleetJob,
+      buildJobOptions: (worker, attemptNumber) => ({
+        worker, root, sha: ephemeral.sha, tree: ephemeral.tree, base: fleetBase,
+        stage: STAGE.PRE_COMMIT, invocationId: STAGE.PRE_COMMIT, commands, ledgerEnv: env,
+        failFast: false, timeoutSeconds: TIMEOUT_SECONDS, attemptNumber, call, contract,
+      }),
+      call, env, contract,
     });
     return buildPreCommitResult(collectPreCommitFailures(outcome));
   } finally {
@@ -339,33 +345,33 @@ async function runFleetCanonicalImportGraphCheck({
   root = process.cwd(),
   env = process.env,
   call = undefined,
+  contract = null,
 } = {}) {
   const ephemeral = materializeEphemeralIndexCommit(root, env);
   const fleetBase = resolveFleetBaseCommit(root, ephemeral.parentHead, env);
   try {
     const session = await prepareFleetSession({
-      root, sha: ephemeral.sha, base: fleetBase, env, call,
+      root, sha: ephemeral.sha, base: fleetBase, env, call, contract,
     });
     if (session.workers.length === 0) {
       return `${IMPORT_GRAPH_PROBLEM_PREFIX}no eligible fleet worker available`;
     }
-    const outcome = await runFleetJob({
-      worker: selectPreferredWorker(session.workers),
-      root,
-      sha: ephemeral.sha,
-      tree: ephemeral.tree,
-      base: fleetBase,
-      stage: STAGE.VERIFY_IMPORT_GRAPH,
-      invocationId: STAGE.VERIFY_IMPORT_GRAPH,
-      prepareImportGraph: true,
-      commands: [{
-        id: STAGE.VERIFY_IMPORT_GRAPH,
-        executable: EXEC.NODE,
-        argv: [EXEC.IMPORT_GRAPH_PRODUCER, EXEC.VERIFY_IMPORT_GRAPH_FLAG],
-      }],
-      ledgerEnv: env,
-      timeoutSeconds: TIMEOUT_SECONDS,
-      call,
+    const outcome = await runFleetJobWithBusyReroute({
+      initialWorker: selectPreferredWorker(session.workers),
+      candidates: session.workers,
+      runJob: runFleetJob,
+      buildJobOptions: (worker, attemptNumber) => ({
+        worker, root, sha: ephemeral.sha, tree: ephemeral.tree, base: fleetBase,
+        stage: STAGE.VERIFY_IMPORT_GRAPH, invocationId: STAGE.VERIFY_IMPORT_GRAPH,
+        prepareImportGraph: true,
+        commands: [{
+          id: STAGE.VERIFY_IMPORT_GRAPH,
+          executable: EXEC.NODE,
+          argv: [EXEC.IMPORT_GRAPH_PRODUCER, EXEC.VERIFY_IMPORT_GRAPH_FLAG],
+        }],
+        ledgerEnv: env, timeoutSeconds: TIMEOUT_SECONDS, attemptNumber, call, contract,
+      }),
+      call, env, contract,
     });
     if (outcome.ok) return null;
     const cmd = outcome.results?.[0];
@@ -429,7 +435,7 @@ function relayVerifiedImportGraph(root, stagedGraphPath, {sha, tree, base}) {
 }
 
 async function runFleetIntegrationMetadataRefresh({
-  root = process.cwd(), env = process.env, call = undefined,
+  root = process.cwd(), env = process.env, call = undefined, contract = null,
 } = {}) {
   const ephemeral = materializeEphemeralIndexCommit(root, env);
   const fleetBase = resolveFleetBaseCommit(root, ephemeral.parentHead, env);
@@ -439,25 +445,30 @@ async function runFleetIntegrationMetadataRefresh({
   const graphDest = path.join(relayDir, GRAPH_FILE_NAME);
   try {
     const session = await prepareFleetSession({
-      root, sha: ephemeral.sha, base: fleetBase, env, call,
+      root, sha: ephemeral.sha, base: fleetBase, env, call, contract,
     });
     if (session.workers.length === 0) {
       throw new FleetOnlyRefusalError(
         FLEET_REFUSAL_CODE.NO_ELIGIBLE_HOST, MSG.NO_WORKER_REFRESH,
       );
     }
-    const outcome = await runFleetJob({
-      worker: selectPreferredWorker(session.workers), root, sha: ephemeral.sha,
-      tree: ephemeral.tree, base: fleetBase, stage: STAGE.REFRESH_METADATA,
-      invocationId: STAGE.REFRESH_METADATA,
-      commands: [{
-        id: STAGE.REFRESH_METADATA, executable: EXEC.SHELL,
-        argv: [EXEC.SHELL_C, METADATA_REFRESH_WORKER_SCRIPT],
-      }],
-      ledgerEnv: env,
-      relayArtifacts: [REMOTE_PATCH_PATH, REMOTE_GRAPH_PATH],
-      artifactDestinations: {[REMOTE_PATCH_PATH]: patchDest, [REMOTE_GRAPH_PATH]: graphDest},
-      timeoutSeconds: TIMEOUT_SECONDS, call,
+    const outcome = await runFleetJobWithBusyReroute({
+      initialWorker: selectPreferredWorker(session.workers),
+      candidates: session.workers,
+      runJob: runFleetJob,
+      buildJobOptions: (worker, attemptNumber) => ({
+        worker, root, sha: ephemeral.sha, tree: ephemeral.tree, base: fleetBase,
+        stage: STAGE.REFRESH_METADATA, invocationId: STAGE.REFRESH_METADATA,
+        commands: [{
+          id: STAGE.REFRESH_METADATA, executable: EXEC.SHELL,
+          argv: [EXEC.SHELL_C, METADATA_REFRESH_WORKER_SCRIPT],
+        }],
+        ledgerEnv: env,
+        relayArtifacts: [REMOTE_PATCH_PATH, REMOTE_GRAPH_PATH],
+        artifactDestinations: {[REMOTE_PATCH_PATH]: patchDest, [REMOTE_GRAPH_PATH]: graphDest},
+        timeoutSeconds: TIMEOUT_SECONDS, attemptNumber, call, contract,
+      }),
+      call, env, contract,
     });
     if (!outcome.ok) {
       throw new Error(`fleet metadata refresh failed: ${outcome.error || outcome.exitCode}`);

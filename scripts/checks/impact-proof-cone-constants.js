@@ -60,6 +60,7 @@ export const SELECTOR_SELF_PATHS = Object.freeze([
   'scripts/lab/state.js',
   'scripts/lab/fleet-accounting.js',
   'scripts/lab/fleet-artifact-relay.js',
+  'scripts/lab/fleet-busy-reroute.js',
   'scripts/lab/fleet-gate-dispatch.js',
   'scripts/lab/fleet-job-runner.js',
   'scripts/lab/fleet-native-contract.js',

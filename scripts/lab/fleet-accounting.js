@@ -14,6 +14,10 @@ const FLEET_ATTEMPT_ENV = FLEET_ATTEMPT_ID_ENV;
 const FLEET_PLAN_DIGEST_ENV = 'LAGRANGE_FLEET_PLAN_DIGEST';
 const FLEET_EXPECTATIONS_ENV = 'LAGRANGE_FLEET_EXPECTATIONS_PATH';
 const RECONCILE_PHASE_PROBE = 'preparation-probe';
+const RE = Object.freeze({
+  UUID: /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u,
+  SHA40: /^[a-f0-9]{40}$/u, SHA256: /^[a-f0-9]{64}$/u,
+});
 const CFG = Object.freeze({
   SCHEMA_VERSION: 2, HASH_ALG: 'sha256', HASH_ENC: 'hex', UTF8: 'utf8', NEWLINE: '\n',
   EMPTY: '', COMMA: ',', COLON: ':', SEMI: '; ', FILE_MODE: 0o600, LOCK_EXT: '.lock',
@@ -26,7 +30,9 @@ const KIND = Object.freeze({
   HEADER: 'header', INVOCATION: 'invocation', RECONCILIATION: 'reconciliation',
   PREPARATION: 'preparation', OUTSTANDING: 'outstanding',
 });
-const STATE = Object.freeze({COMPLETE: 'COMPLETE', FAILED: 'FAILED', CANCELLED: 'CANCELLED'});
+const STATE = Object.freeze({
+  COMPLETE: 'COMPLETE', FAILED: 'FAILED', CANCELLED: 'CANCELLED', BUSY: 'BUSY',
+});
 const VALID_STATES = Object.freeze(new Set(Object.values(STATE)));
 const RETRY_CLASSES = Object.freeze(new Set(['PROVEN_BUSY', 'RETRYABLE_BUSY']));
 const STAGE = Object.freeze({
@@ -64,9 +70,6 @@ const MSG = Object.freeze({
   LBL_PREPUSH: 'pre-push stage', LBL_MANIFEST: 'manifest command',
   LBL_DUP: 'duplication check', LBL_LIVE: 'live check',
 });
-const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
-const SHA40_RE = /^[a-f0-9]{40}$/u;
-const SHA256_RE = /^[a-f0-9]{64}$/u;
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(CFG.LOCK_BYTES));
 const EXCLUDED_HOSTS = Object.freeze(new Set(EXCLUDED_FLEET_HOSTS));
 const APPEND_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW;
@@ -96,18 +99,18 @@ function canonicalJson(value) {
   const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}${CFG.COLON}${canonicalJson(value[k])}`).join(CFG.COMMA)}}`;
 }
-const computeRecordDigest = (record) => {
-  if (!isObj(record)) return null;
-  const {recordDigest: _rd, entryDigest: _ed, seq: _seq, prevDigest: _prev, ...payload} = record;
+const computeRecordDigest = (r) => {
+  if (!isObj(r)) return null;
+  const {recordDigest: _rd, entryDigest: _ed, seq: _seq, prevDigest: _prev, ...payload} = r;
   return sha256Hex(canonicalJson(payload));
 };
-const computeEntryDigest = (entry) => {
-  if (!isObj(entry)) return null;
-  const {entryDigest: _ed, ...withoutEntry} = entry;
+const computeEntryDigest = (e) => {
+  if (!isObj(e)) return null;
+  const {entryDigest: _ed, ...withoutEntry} = e;
   return sha256Hex(canonicalJson(withoutEntry));
 };
-const sealRecordEntry = (baseRecord) => {
-  const withRecord = {...baseRecord, recordDigest: computeRecordDigest(baseRecord)};
+const sealRecordEntry = (base) => {
+  const withRecord = {...base, recordDigest: computeRecordDigest(base)};
   return {...withRecord, entryDigest: computeEntryDigest(withRecord)};
 };
 function isPidDead(pid) {
@@ -188,14 +191,13 @@ function writeChainedLine(filePath, entry, createNew) {
   if (createNew) fs.chmodSync(filePath, CFG.FILE_MODE);
 }
 function normalizeCommands(commands) {
-  if (!Array.isArray(commands)) return [];
-  return commands.map((cmd) => ({
+  return Array.isArray(commands) ? commands.map((cmd) => ({
     id: isText(cmd?.id) ? cmd.id : null,
     executable: isText(cmd?.executable) ? cmd.executable : null,
     argv: arrCopy(cmd?.argv), exitCode: intOr(cmd?.exitCode, null),
     durationMs: Number.isFinite(cmd?.durationMs) ? cmd.durationMs :
       (Number.isFinite(cmd?.wallMs) ? cmd.wallMs : null),
-  }));
+  })) : [];
 }
 function deriveWorkerCpuMs(input) {
   if (Number.isFinite(input.workerCpuMs)) return input.workerCpuMs;
@@ -205,11 +207,10 @@ function deriveWorkerCpuMs(input) {
     (Number.isFinite(t.workerSysCpuMs) ? t.workerSysCpuMs : 0);
   return sum > 0 ? sum : null;
 }
-
-function buildHeaderEntry({
+const buildHeaderEntry = ({
   attemptId, head, tree, base = null, baseTree = null,
   planDigest = null, allowedHosts = [], expectations = null,
-}) {
+}) => {
   const header = {
     schema: FLEET_ACCOUNTING_SCHEMA, schemaVersion: CFG.SCHEMA_VERSION, kind: KIND.HEADER,
     seq: 0, prevDigest: null, attemptId, head, tree, base, baseTree, planDigest,
@@ -217,11 +218,10 @@ function buildHeaderEntry({
     expectations: isObj(expectations) ? expectations : null, createdAt: new Date().toISOString(),
   };
   return {...header, entryDigest: computeEntryDigest(header)};
-}
+};
 function buildInvocationEntry(input, seq, prevDigest) {
   const trackedClean = boolOr(input.trackedClean, input.trackedMutationDetected !== true);
-  const closed = input.executionScopeClosed === true;
-  const tc = objCopy(input.toolchain);
+  const [closed, tc] = [input.executionScopeClosed === true, objCopy(input.toolchain)];
   const files = Array.isArray(input.files) ? [...input.files].sort() : null;
   return sealRecordEntry({
     ...pickNullable(input, INV_NULL_KEYS), kind: KIND.INVOCATION, seq, prevDigest,
@@ -239,9 +239,10 @@ function buildInvocationEntry(input, seq, prevDigest) {
   });
 }
 function buildReconciliationEntry(input, seq, prevDigest) {
-  const outcomeClass = input.outcomeClass ?? input.failureClass ?? null;
-  const closed = input.executionScopeClosed === true;
-  const term = objCopy(input.terminal);
+  const [outcomeClass, closed, term] = [
+    input.outcomeClass ?? input.failureClass ?? null,
+    input.executionScopeClosed === true, objCopy(input.terminal),
+  ];
   return sealRecordEntry({
     ...pickNullable(input, REC_NULL_KEYS), kind: KIND.RECONCILIATION, seq, prevDigest,
     executionScopeClosed: closed, outcomeClass,
@@ -253,10 +254,13 @@ function buildReconciliationEntry(input, seq, prevDigest) {
     recordedAt: input.recordedAt || new Date().toISOString(),
   });
 }
+const isSupersededBusy = (inv, idx, list) => inv.terminalState === STATE.BUSY &&
+  inv.retryable === true && isRetryableSuperseded(inv, idx, list);
 function assembleLedgerFromEntries(entries) {
   const header = entries[0] || null;
   const invocations = entries.filter((e) => e.kind === KIND.INVOCATION);
-  const failed = invocations.find((e) => e.exitCode !== 0);
+  const failed = invocations.find((e, idx) =>
+    e.exitCode !== 0 && !isSupersededBusy(e, idx, invocations));
   const tail = entries.at(-1) || null;
   return {
     ...pickNullable(header, HDR_NULL_KEYS), allowedHosts: arrCopy(header?.allowedHosts),
@@ -275,9 +279,9 @@ function assembleLedgerFromEntries(entries) {
 function verifyChainedEntry(entry, idx, prevDigest) {
   const tag = `line ${idx} (${entry?.invocationId || entry?.kind || CFG.UNKNOWN})`;
   if (!isObj(entry)) return [`${tag}: malformed entry`];
-  const badRecord = !matchesRe(SHA256_RE, entry.recordDigest) ||
+  const badRecord = !matchesRe(RE.SHA256, entry.recordDigest) ||
     computeRecordDigest(entry) !== entry.recordDigest;
-  const badEntry = !matchesRe(SHA256_RE, entry.entryDigest) ||
+  const badEntry = !matchesRe(RE.SHA256, entry.entryDigest) ||
     computeEntryDigest(entry) !== entry.entryDigest;
   return collectChecks([
     [entry.seq !== idx, `${tag}: broken seq (${idx} !== ${entry.seq})`],
@@ -290,7 +294,7 @@ function verifyChainIntegrity(entries) {
   if (!Array.isArray(entries) || entries.length === 0) return [MSG.EMPTY_LEDGER];
   const header = entries[0];
   if (!isObj(header) || header.kind !== KIND.HEADER) return [MSG.HEADER_REQUIRED];
-  const badHdr = !matchesRe(SHA256_RE, header.entryDigest) ||
+  const badHdr = !matchesRe(RE.SHA256, header.entryDigest) ||
     computeEntryDigest(header) !== header.entryDigest;
   const problems = collectChecks([
     [header.schema !== FLEET_ACCOUNTING_SCHEMA, `invalid schema (${String(header.schema)})`],
@@ -304,7 +308,6 @@ function verifyChainIntegrity(entries) {
   }
   return problems;
 }
-
 function readFleetAccountingLedger(ledgerPath) {
   if (!isText(ledgerPath)) throw accountingErr(MSG.LEDGER_PATH_REQ);
   assertRegularNonSymlink(ledgerPath, true);
@@ -340,10 +343,10 @@ function appendEntryToDiskLedger(ledgerPath, builderFn, envCheck = null) {
     return nextEntry;
   });
 }
-
 const invocationBuilder = (entry) => (cur, seq, prev) => buildInvocationEntry({
-  attemptId: cur.attemptId, head: entry.head ?? cur.head, tree: entry.tree ?? cur.tree,
-  base: entry.base ?? cur.base, planDigest: entry.planDigest ?? cur.planDigest, ...entry,
+  ...entry, attemptId: entry.attemptId ?? cur.attemptId, head: entry.head ?? cur.head,
+  tree: entry.tree ?? cur.tree, base: entry.base ?? cur.base,
+  planDigest: entry.planDigest ?? cur.planDigest,
 }, seq, prev);
 const reconciliationBuilder = (entry) => (cur, seq, prev) =>
   buildReconciliationEntry({attemptId: cur.attemptId, ...entry}, seq, prev);
@@ -380,11 +383,11 @@ function createFleetAccountingLedger(opts = {}) {
     read: syncState, finalize: syncState,
   };
 }
-function recordFleetInvocation(target, entry) {
+const recordFleetInvocation = (target, entry) => {
   if (typeof target === 'string') return appendEntryToDiskLedger(target, invocationBuilder(entry));
   if (typeof target?.recordInvocation === 'function') return target.recordInvocation(entry);
   throw accountingErr(MSG.RECORD_TARGET_BAD);
-}
+};
 const recordToEnvLedger = (entry, env = process.env) => (isText(env?.[FLEET_ACCOUNTING_ENV]) ?
   appendEntryToDiskLedger(env[FLEET_ACCOUNTING_ENV], invocationBuilder(entry), envCheckOf(env)) :
   null);
@@ -397,8 +400,7 @@ const checkHeaderAllowedHosts = (headerHosts, allowedSet) => headerHosts
   .map((h) => `header allowedHosts includes unauthorized host: ${h}`);
 function resolveAllowedHostSet(callerHosts, headerHosts) {
   const problems = [];
-  const raw = callerHosts !== null && callerHosts !== undefined ?
-    [...callerHosts] : arrCopy(headerHosts);
+  const raw = callerHosts != null ? [...callerHosts] : arrCopy(headerHosts);
   const set = new Set();
   for (const h of raw) {
     if (!isText(h)) problems.push(MSG.EMPTY_HOST);
@@ -412,21 +414,20 @@ function resolveAllowedHostSet(callerHosts, headerHosts) {
   return {allowedSet: set, problems};
 }
 function validateHeaderFields(h, exp, allowedProblems) {
-  const badPlan = !matchesRe(SHA256_RE, h.planDigest);
+  const badPlan = !matchesRe(RE.SHA256, h.planDigest);
   return [...allowedProblems, ...collectChecks([
-    [!matchesRe(SHA40_RE, exp.head) || h.head !== exp.head, `head mismatch (${h.head})`],
-    [!matchesRe(SHA40_RE, exp.tree) || h.tree !== exp.tree, `tree mismatch (${h.tree})`],
+    [!matchesRe(RE.SHA40, exp.head) || h.head !== exp.head, `head mismatch (${h.head})`],
+    [!matchesRe(RE.SHA40, exp.tree) || h.tree !== exp.tree, `tree mismatch (${h.tree})`],
     [Boolean(exp.base) && h.base !== exp.base, MSG.BASE_MISMATCH],
     [Boolean(exp.attemptId) && h.attemptId !== exp.attemptId, MSG.ATTEMPT_MISMATCH],
     [badPlan, `ledger planDigest missing or invalid (${String(h.planDigest)})`],
     [!badPlan && Boolean(exp.planDigest) && h.planDigest !== exp.planDigest, MSG.PLAN_MISMATCH],
-    [Boolean(exp.planDigest) && !matchesRe(SHA256_RE, exp.planDigest), MSG.EXP_PLAN_BAD],
+    [Boolean(exp.planDigest) && !matchesRe(RE.SHA256, exp.planDigest), MSG.EXP_PLAN_BAD],
   ])];
 }
 function validateInvocationIdentity(inv, exp, seen, tag) {
   const reqId = String(inv.requestId || CFG.EMPTY);
-  const badReq = !UUID_RE.test(reqId);
-  const dupReq = !badReq && seen.has(reqId);
+  const [badReq, dupReq] = [!RE.UUID.test(reqId), RE.UUID.test(reqId) && seen.has(reqId)];
   const replay = !badReq && !dupReq && Boolean(exp.priorRequestIds?.has(reqId));
   if (!badReq && !dupReq && !replay) seen.add(reqId);
   const badHost = !isText(inv.host) || EXCLUDED_HOSTS.has(inv.host) ||
@@ -445,31 +446,33 @@ function validateInvocationIdentity(inv, exp, seen, tag) {
     [replay, `${tag}: replayed historical requestId (${reqId})`],
   ]);
 }
+const isBadExitCode = (inv) => (inv.terminalState === STATE.BUSY ? inv.exitCode !== null :
+  !Number.isInteger(inv.exitCode) || inv.exitCode < CFG.MIN_EXIT || inv.exitCode > CFG.MAX_EXIT);
+const isBadBusyClosure = (inv) => inv.terminalState === STATE.BUSY &&
+  (inv.retryable !== true || inv.workloadStarted !== false ||
+    inv.executionScopeClosed !== true || inv.leaseReleased !== true);
 function validateInvocationClosure(inv, tag) {
-  const badExit = !Number.isInteger(inv.exitCode) ||
-    inv.exitCode < CFG.MIN_EXIT || inv.exitCode > CFG.MAX_EXIT;
   return collectChecks([
-    [!matchesRe(UUID_RE, inv.controllerGeneration), `${tag}: invalid controllerGeneration`],
-    [!matchesRe(UUID_RE, inv.workerGeneration), `${tag}: invalid workerGeneration`],
+    [!matchesRe(RE.UUID, inv.controllerGeneration), `${tag}: invalid controllerGeneration`],
+    [!matchesRe(RE.UUID, inv.workerGeneration), `${tag}: invalid workerGeneration`],
     [!isText(inv.bootId), `${tag}: missing bootId`],
-    [!matchesRe(SHA256_RE, inv.intentDigest), `${tag}: invalid intentDigest`],
+    [!matchesRe(RE.SHA256, inv.intentDigest), `${tag}: invalid intentDigest`],
     [inv.executionScopeClosed !== true || !VALID_STATES.has(inv.terminalState),
       `${tag}: ambiguous or unclosed execution (${inv.terminalState})`],
-    [badExit, `${tag}: invalid exitCode (${inv.exitCode})`],
+    [isBadExitCode(inv), `${tag}: invalid exitCode (${inv.exitCode})`],
+    [isBadBusyClosure(inv), `${tag}: invalid BUSY non-start proof`],
     [inv.trackedClean !== true || inv.trackedMutationDetected === true,
       `${tag}: ${FLEET_REFUSAL_CODE.TRACKED_MUTATION}`],
     [inv.cleanupVerified !== true, `${tag}: cleanup not verified`],
   ]);
 }
-function isAllowedPriorAttempt(prior, recByReq) {
+const isAllowedPriorAttempt = (prior, recByReq) => {
   if (prior.executionScopeClosed !== true || prior.retryable !== true) return false;
   const rec = recByReq.get(prior.requestId);
-  if (rec) {
-    return rec.executionScopeClosed === true && rec.retryable === true &&
-      (rec.busyVerified === true || RETRY_CLASSES.has(rec.outcomeClass));
-  }
-  return prior.leaseReleased === true;
-}
+  return rec ? rec.executionScopeClosed === true && rec.retryable === true &&
+    (rec.busyVerified === true || RETRY_CLASSES.has(rec.outcomeClass)) :
+    prior.leaseReleased === true;
+};
 function isRetryableSuperseded(inv, idx, invocations) {
   const later = invocations.slice(idx + 1).filter(isPass);
   if (isText(inv.invocationId) && later.some((c) => c.invocationId === inv.invocationId)) {
@@ -502,12 +505,10 @@ function checkInvocationGroup(id, list, recByReq, problems, passingById) {
     if (inv.attemptNumber !== idx + 1) {
       problems.push(`${id}: non-contiguous attemptNumber (${inv.attemptNumber} !== ${idx + 1})`);
     }
-    if (idx > 0) {
-      const prior = list[idx - 1];
-      if (isPass(prior)) problems.push(`${id}: retry after passing attempt ${prior.attemptNumber}`);
-      else if (!isAllowedPriorAttempt(prior, recByReq)) {
-        problems.push(`${id}: non-retryable retry on attempt ${inv.attemptNumber}`);
-      }
+    if (idx > 0 && isPass(list[idx - 1])) {
+      problems.push(`${id}: retry after passing attempt ${list[idx - 1].attemptNumber}`);
+    } else if (idx > 0 && !isAllowedPriorAttempt(list[idx - 1], recByReq)) {
+      problems.push(`${id}: non-retryable retry on attempt ${inv.attemptNumber}`);
     }
     if (isPass(inv)) {
       passCount += 1;
@@ -517,9 +518,9 @@ function checkInvocationGroup(id, list, recByReq, problems, passingById) {
   }
 }
 function validateRetriesAndDuplicates(invocations, reconciliations) {
-  const problems = validateFailedInvocations(invocations);
-  const passingById = new Map();
-  const groups = new Map();
+  const [problems, passingById, groups] = [
+    validateFailedInvocations(invocations), new Map(), new Map(),
+  ];
   const recByReq = new Map(
     reconciliations.filter((r) => isText(r.requestId)).map((r) => [r.requestId, r]),
   );
@@ -535,12 +536,13 @@ function validateRetriesAndDuplicates(invocations, reconciliations) {
 }
 function normalizeExpectationSpec(raw, extraArtifacts) {
   if (!isObj(raw)) return {empty: true};
-  const prepushStages = arrCopy(raw.prepushStages);
-  const manifestCommands = arrCopy(raw.manifestCommands);
-  const owedStaticLeaves = arrCopy(raw.owedStaticLeaves);
+  const [prepushStages, manifestCommands, owedStaticLeaves] = [
+    arrCopy(raw.prepushStages), arrCopy(raw.manifestCommands), arrCopy(raw.owedStaticLeaves),
+  ];
   const expectedTests = [...new Set(arrCopy(raw.expectedTests))].sort();
-  const liveChecks = arrCopy(raw.liveChecks);
-  const duplicationRequired = raw.duplicationRequired === true;
+  const [liveChecks, duplicationRequired] = [
+    arrCopy(raw.liveChecks), raw.duplicationRequired === true,
+  ];
   const invocations = new Map();
   for (const item of arrCopy(raw.invocations)) {
     const spec = typeof item === 'string' ? {invocationId: item} : item;
@@ -575,7 +577,6 @@ const isExpectedDynamicInvocation = (inv, spec) => {
   return spec.expectedTests.length > 0 && (inv.stage === STAGE.SHARD ||
     inv.stage === STAGE.PREDECESSOR || (Array.isArray(inv.files) && inv.files.length > 0));
 };
-
 function recordInvStaticLeaves(inv, covered) {
   if (inv.invocationId?.startsWith(PREFIX.STATIC)) {
     covered.add(inv.invocationId.slice(PREFIX.STATIC.length));
@@ -639,9 +640,7 @@ function verifyInvocationSpecs(spec, passingById, problems, outstanding) {
   }
 }
 function verifyExpectations(spec, invocations, passingById) {
-  const problems = [];
-  const outstanding = [];
-  const allowedIds = buildAllowedInvocationIds(spec);
+  const [problems, outstanding, allowedIds] = [[], [], buildAllowedInvocationIds(spec)];
   for (const inv of invocations) {
     const id = inv.invocationId || CFG.UNKNOWN_INV;
     if (!allowedIds.has(id) && !isExpectedDynamicInvocation(inv, spec)) {
@@ -654,14 +653,14 @@ function verifyExpectations(spec, invocations, passingById) {
   const checkArt = (invId, rels) => {
     const inv = passingById.get(invId);
     if (!inv) return;
-    problems.push(...(rels || []).filter((r) => !matchesRe(SHA256_RE, inv.artifactDigests?.[r]))
+    problems.push(...(rels || []).filter((r) => !matchesRe(RE.SHA256, inv.artifactDigests?.[r]))
       .map((r) => `${invId}: missing verified artifact digest for ${r}`));
   };
   for (const [id, rels] of Object.entries(spec.requiredArtifacts)) checkArt(id, rels);
   for (const s of spec.invocations.values()) checkArt(s.invocationId, s.requiredArtifacts);
   return {problems, outstanding};
 }
-function readNativeJsonStrict(filePath) {
+const readNativeJsonStrict = (filePath) => {
   try {
     const stat = fs.lstatSync(filePath);
     const parsed = !stat.isSymbolicLink() && stat.isFile() ?
@@ -670,25 +669,29 @@ function readNativeJsonStrict(filePath) {
   } catch {
     return null;
   }
-}
+};
 const nativeBindingMatches = (b, inv) => b.request?.requestId === inv.requestId &&
   b.request?.host === inv.host && b.request?.generation === inv.controllerGeneration &&
   b.worker === inv.workerGeneration && b.digest === inv.intentDigest;
+const nativeTerminalBaseMatches = (t, inv) => (t.job_id ?? t.requestId) === inv.requestId &&
+  t.host === inv.host && t.generation === inv.workerGeneration &&
+  t.intentDigest === inv.intentDigest && t.execution_scope_closed === true &&
+  t.lease_released === true;
+const nativeBusyTerminalMatches = (t) => t.state === STATE.BUSY && t.exit_code === null &&
+  t.retryable === true && t.workload_started === false &&
+  t.source_execution_started === false && t.lease_acquired === false &&
+  t.lease_released === true && t.execution_scope_closed === true;
 function nativeTerminalMatches(t, inv) {
-  const baseMatch = (t.job_id ?? t.requestId) === inv.requestId &&
-    t.host === inv.host && t.generation === inv.workerGeneration &&
-    t.intentDigest === inv.intentDigest && t.execution_scope_closed === true &&
-    t.lease_released === true;
-  if (!baseMatch) return false;
+  if (!nativeTerminalBaseMatches(t, inv)) return false;
+  if (inv.terminalState === STATE.BUSY) return nativeBusyTerminalMatches(t);
   const expectedState = isText(inv.terminalState) ?
     inv.terminalState : (inv.exitCode === 0 ? STATE.COMPLETE : null);
   if (expectedState === null || t.state !== expectedState) return false;
   return inv.exitCode !== 0 || (t.state === STATE.COMPLETE && t.exit_code === 0);
 }
 function verifySingleNativeBinding(inv, dir) {
-  const reqId = inv.requestId;
-  const tag = inv.invocationId || reqId || CFG.UNKNOWN_INV;
-  if (!matchesRe(UUID_RE, reqId)) return [];
+  const [reqId, tag] = [inv.requestId, inv.invocationId || inv.requestId || CFG.UNKNOWN_INV];
+  if (!matchesRe(RE.UUID, reqId)) return [];
   const b = readNativeJsonStrict(path.join(dir, `${reqId}${NATIVE_EXT.BINDING}`));
   if (!b) return [`${tag}: missing or unreadable native binding for ${reqId}`];
   const t = readNativeJsonStrict(path.join(dir, `${reqId}${NATIVE_EXT.TERMINAL}`));
@@ -708,16 +711,15 @@ function loadVerificationTarget(ledgerPath, ledger) {
       return {loaded: null, loadError: error.message};
     }
   }
-  if (isObj(ledger) && Array.isArray(ledger.entries)) {
-    const chainProblems = verifyChainIntegrity(ledger.entries);
-    const loaded = {...assembleLedgerFromEntries(ledger.entries), chainProblems};
-    return {loaded: {...loaded, chainValid: chainProblems.length === 0}, loadError: null};
+  if (!isObj(ledger) || !Array.isArray(ledger.entries)) {
+    return {loaded: null, loadError: `${FLEET_REFUSAL_CODE.ACCOUNTING_INVALID}: missing ledger`};
   }
-  return {loaded: null, loadError: `${FLEET_REFUSAL_CODE.ACCOUNTING_INVALID}: missing ledger`};
+  const chainProblems = verifyChainIntegrity(ledger.entries);
+  const loaded = {...assembleLedgerFromEntries(ledger.entries), chainProblems};
+  return {loaded: {...loaded, chainValid: chainProblems.length === 0}, loadError: null};
 }
 function verifyRecordsAndNative(loaded, expected, verifyNativeBindings, nativeStateDir) {
-  const problems = [];
-  const seenRequests = new Set();
+  const [problems, seenRequests] = [[], new Set()];
   for (const inv of loaded.invocations) {
     const tag = inv.invocationId || CFG.UNKNOWN_INV;
     problems.push(
@@ -752,17 +754,18 @@ function verifyFleetAccounting({
   if (!loaded) {
     return {ok: false, problems: [loadError], accounted: [], outstanding: [], requestIds: []};
   }
-  const hostCheck = resolveAllowedHostSet(allowedHosts, loaded.allowedHosts);
-  const {allowedSet, problems: hostProblems} = hostCheck;
-  const expected = {
-    attemptId: expectedAttemptId || loaded.attemptId, head: expectedHead, tree: expectedTree,
-    base: expectedBase, planDigest: expectedPlanDigest || loaded.planDigest,
-    lockGraphSha256: expectedLockGraphSha256, allowedSet,
-    priorRequestIds: priorRequestIds ? new Set(priorRequestIds) : null,
-  };
+  const {allowedSet, problems: hostProblems} = resolveAllowedHostSet(
+    allowedHosts, loaded.allowedHosts,
+  );
   const hdrExp = {
     head: expectedHead, tree: expectedTree, base: expectedBase,
     attemptId: expectedAttemptId, planDigest: expectedPlanDigest,
+  };
+  const expected = {
+    ...hdrExp, attemptId: expectedAttemptId || loaded.attemptId,
+    planDigest: expectedPlanDigest || loaded.planDigest,
+    lockGraphSha256: expectedLockGraphSha256, allowedSet,
+    priorRequestIds: priorRequestIds ? new Set(priorRequestIds) : null,
   };
   const spec = normalizeExpectationSpec(expectations || loaded.expectations, requiredArtifacts);
   const rec = verifyRecordsAndNative(loaded, expected, verifyNativeBindings, nativeStateDir);
@@ -780,18 +783,17 @@ function verifyFleetAccounting({
     firstFailure: loaded.firstFailure,
   };
 }
-function formatAccountingSummary(result) {
-  const okLabel = result?.ok ? CFG.PASS : CFG.FAIL;
+const formatAccountingSummary = (result) => {
   const count = result?.invocationCount ?? result?.accounted?.length ?? 0;
   const problems = arrCopy(result?.problems);
-  const line = `fleet-accounting: ${okLabel} (${count} invocation(s), workerCpuMs=${result?.workerCpuMs ?? 0})`;
+  const line = `fleet-accounting: ${result?.ok ? CFG.PASS : CFG.FAIL} (${count} invocation(s), workerCpuMs=${result?.workerCpuMs ?? 0})`;
   return problems.length === 0 ? line : [line, ...problems.map((p) => `  - ${p}`)].join(CFG.NEWLINE);
-}
+};
 const appendInvocationToEnvLedger = recordToEnvLedger;
 export {
   FLEET_ACCOUNTING_ENV, FLEET_ACCOUNTING_SCHEMA, FLEET_ATTEMPT_ENV, FLEET_EXPECTATIONS_ENV,
-  FLEET_PLAN_DIGEST_ENV, RECONCILE_PHASE_PROBE, appendInvocationToEnvLedger,
-  appendReconciliationToEnvLedger, computeRecordDigest, createFleetAccountingLedger,
-  formatAccountingSummary, readFleetAccountingLedger, recordFleetInvocation, recordToEnvLedger,
-  sha256Hex, verifyFleetAccounting,
+  FLEET_PLAN_DIGEST_ENV, RECONCILE_PHASE_PROBE, STATE as FLEET_INVOCATION_STATE,
+  appendInvocationToEnvLedger, appendReconciliationToEnvLedger, computeRecordDigest,
+  createFleetAccountingLedger, formatAccountingSummary, readFleetAccountingLedger,
+  recordFleetInvocation, recordToEnvLedger, sha256Hex, verifyFleetAccounting,
 };

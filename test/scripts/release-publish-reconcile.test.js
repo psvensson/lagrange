@@ -33,39 +33,29 @@ import {
   computeBundleDigest,
 } from '../../scripts/release/artifact-proof-validator.js';
 import {
-  BUNDLE_ERROR,
-  CandidateBundleError,
-  PREPARE_OUTCOME,
-  computeRootFsDigest,
-  prepareCandidateBundle,
-  verifyAndLoadCandidateBundle,
-} from '../../scripts/release/candidate-bundle.js';
+  BUNDLE_ERROR, CandidateBundleError, PREPARE_OUTCOME, computeRootFsDigest,
+  prepareCandidateBundleWithSteps as prepareCandidateBundle,
+  verifyAndLoadCandidateBundleWithLoader as verifyAndLoadCandidateBundle,
+} from '../../scripts/release/candidate-bundle-core.js';
 import {
-  BOUNDARY,
-  RECEIPT_READ_STATE,
-  RECONCILE_OUTCOME,
-  RECONCILE_STATE,
-  ReconcileError,
-  observeDockerTag,
-  observeNpmState,
-  reconcileReleasePublication,
+  BOUNDARY, RECEIPT_READ_STATE, RECONCILE_OUTCOME, RECONCILE_STATE, ReconcileError,
+  observeDockerTag, observeNpmState, reconcileReleasePublication,
 } from '../../scripts/release/channel-reconciler.js';
+import {
+  createLiveArtifactStore, createLiveGitHubAdapter, createLiveNpmAdapter,
+  createLiveReceiptStore, runLivePublishabilityChecks,
+} from '../../scripts/release/live-adapters.js';
 import {TAG_INSPECTION_STATE} from '../../scripts/release/post-tag-identity.js';
 import {
-  COMMAND,
-  createLiveArtifactStore,
-  createLiveGitHubAdapter,
-  createLiveNpmAdapter,
-  createLiveReceiptStore,
-  parseCommand,
-  runLivePublishabilityChecks,
-  runPrepareCommand,
-  runPublishCommand,
-} from '../../scripts/release-preflight.js';
+  COMMAND, parseCommand, runPrepareCommand as runPrepareCommandCore, runPublishCommand,
+} from '../../scripts/release/preflight-core.js';
 import {POST_TAG_OUTCOME} from '../../scripts/release/channel-ordering.js';
 import {
   checkoutExecutionReport, writeTinyReleaseTailManifest,
 } from './execution-report-fixture.js';
+
+const runPrepareCommand = (opts, deps = {}) =>
+  runPrepareCommandCore(opts, {prepareCandidateBundle, ...deps});
 
 const VERSION = '0.4.5';
 const TAG = `v${VERSION}`;

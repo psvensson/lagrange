@@ -515,7 +515,8 @@ test('pre-push static orchestrator enforces canonical stage order, fail-fast can
   // Verify canonical task order, live in-flight peer cancellation, and true first-failure attribution
   const orderedTasks = buildPrepushStaticTasks({base: BASE_SHA});
   assert.deepEqual(orderedTasks.map((task) => task.id), [...CANONICAL_PREPUSH_STAGES]);
-  const cancelledIds = [];
+  const cancelRpcIds = [];
+  const abortedPeers = [];
   const resDir = path.join(tmpDir, 'prepush-res');
   let peerStarted = null;
   const peerReady = new Promise((resolve) => {
@@ -556,12 +557,14 @@ test('pre-push static orchestrator enforces canonical stage order, fail-fast can
     jobCounter += 1;
     if (jobCounter === 1) {
       const rid = '55555555-5555-4555-8555-555555555551';
+      signal?.addEventListener('abort', () => abortedPeers.push(rid), {once: true});
       opts?.onRequest?.(rid);
       await new Promise((resolve) => setTimeout(resolve, 30));
       return makeJobResult(rid, 'unused-files', true);
     }
     if (jobCounter === 2) {
       const rid = '55555555-5555-4555-8555-555555555552';
+      signal?.addEventListener('abort', () => abortedPeers.push(rid), {once: true});
       opts?.onRequest?.(rid);
       await peerReady;
       return makeJobResult(rid, 'lint', false);
@@ -569,7 +572,10 @@ test('pre-push static orchestrator enforces canonical stage order, fail-fast can
     const peerRid = '55555555-5555-4555-8555-555555555553';
     opts?.onRequest?.(peerRid);
     peerStarted();
-    await new Promise((resolve) => signal?.addEventListener('abort', resolve, {once: true}));
+    await new Promise((resolve) => signal?.addEventListener('abort', () => {
+      abortedPeers.push(peerRid);
+      resolve();
+    }, {once: true}));
     return makeJobResult(peerRid, 'corpus-ratchets', false);
   };
   const failRes = await runPrepushStaticOnFleet({
@@ -582,7 +588,7 @@ test('pre-push static orchestrator enforces canonical stage order, fail-fast can
       assert.notEqual(req.op, 'hosts');
       if (req.op === 'occupancy') return makeObservedReply(mockHostSpecs);
       if (req.op === 'cancel') {
-        cancelledIds.push(req.id);
+        cancelRpcIds.push(req.id);
         return {cancelled: true};
       }
       if (req.argv.join(' ').includes(PREP_MARKER)) {
@@ -593,12 +599,14 @@ test('pre-push static orchestrator enforces canonical stage order, fail-fast can
   });
   assert.equal(failRes.ok, false);
   assert.equal(failRes.firstFailedStage, 'lint');
-  assert.ok(cancelledIds.includes('55555555-5555-4555-8555-555555555553'),
-    'later in-flight peer must be cancelled via onRequest');
-  assert.ok(!cancelledIds.includes('55555555-5555-4555-8555-555555555551'),
-    'earlier canonical stage must not be cancelled');
-  assert.ok(!cancelledIds.includes('55555555-5555-4555-8555-555555555552'),
-    'already-settled failing stage must not be cancelled');
+  assert.deepEqual(cancelRpcIds, [],
+    'single cancellation owner: cancelLivePeers must issue 0 duplicate op:cancel RPCs');
+  assert.ok(abortedPeers.includes('55555555-5555-4555-8555-555555555553'),
+    'later in-flight peer must be cancelled via abort signal only');
+  assert.ok(!abortedPeers.includes('55555555-5555-4555-8555-555555555551'),
+    'earlier canonical stage must not be aborted');
+  assert.ok(!abortedPeers.includes('55555555-5555-4555-8555-555555555552'),
+    'already-settled failing stage must not be aborted');
   assert.equal(fs.existsSync(path.join(resDir, 'lint.json')), true);
 });
 
@@ -696,7 +704,7 @@ test('predecessor closure check remains strict and base-owned predecessor fleet 
         status: 0,
         log: JOB_MARKER + JSON.stringify({
           ok: true, exitCode: 0, trackedMutationDetected: false,
-          results: [{id: 'predecessor-base-adam-laptop', exitCode: 0, stdout: '', stderr: ''}],
+          results: [{id: 'predecessor-base-batch-1', exitCode: 0, stdout: '', stderr: ''}],
           artifacts: [{relPath: '/var/tmp/pred-sections.ndjson', sha256: artSha, bytes: sectionLine.length, gzipBase64: gzB64}],
         }),
         result: {
@@ -1072,7 +1080,9 @@ test('runBaseOwnedPredecessorOnFleet uses real scheduler, per-host jobsCap/facto
       const specIdx = req.argv.findIndex((a) => a === BASE_SHA) + 7;
       const spec = JSON.parse(zlib.gunzipSync(Buffer.from(req.argv[specIdx], 'base64')).toString('utf8'));
       const batchFiles = JSON.parse(spec.commands[0].argv[3]);
-      dispatchedSpecs.push({host: req.target.host, env: spec.env, count: batchFiles.length});
+      dispatchedSpecs.push({
+        host: req.target.host, invId: spec.commands[0].id, env: spec.env, count: batchFiles.length,
+      });
       if (!busyInjected && req.target.host === 'tv-dator') {
         busyInjected = true;
         const err = new Error('PHYSICAL_LOCK_BUSY');
@@ -1109,6 +1119,11 @@ test('runBaseOwnedPredecessorOnFleet uses real scheduler, per-host jobsCap/facto
   assert.equal(busyInjected, true, 'tv-dator must trigger PROVEN_BUSY and replan to adam-laptop');
   const tvDispatches = dispatchedSpecs.filter((d) => d.host === 'tv-dator');
   assert.ok(tvDispatches.length >= 1, 'tv-dator must receive flexible files under cost scheduler');
+  assert.ok(dispatchedSpecs.every((d) => /^predecessor-base-batch-\d+$/u.test(d.invId)),
+    'predecessor batches must use host-independent logical invocationIds');
+  const reroutedBatchId = tvDispatches[0].invId;
+  assert.ok(adamDispatches.some((d) => d.invId === reroutedBatchId),
+    'BUSY reroute must preserve the exact logical invocationId across peers');
   assert.equal(tvDispatches[0].env.LAGRANGE_LANE_JOBS_CAP, '2');
   assert.equal(tvDispatches[0].env.LAGRANGE_TEST_MACHINE_FACTOR, '1.5');
 });
@@ -1172,7 +1187,7 @@ test('committedChangedRecords and --committed exclude untracked Quest files whil
   assert.deepEqual(effective.changedPaths, ['docs-note.md']);
 });
 
-test('push-gate-effective-plan under LAGRANGE_PLACEMENT=fleet emits predecessor-fleet-base and fleetPlan excluded from planDigest', (t) => {
+test('push-gate-effective-plan under LAGRANGE_PLACEMENT=fleet emits placeable predecessor-fleet-base AND fails closed on deterministic hard capability refusals', (t) => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-plan-preview-'));
   t.after(() => fs.rmSync(repo, {recursive: true, force: true}));
   const git = (args) => {
@@ -1187,22 +1202,17 @@ test('push-gate-effective-plan under LAGRANGE_PLACEMENT=fleet emits predecessor-
   git(['add', '.']);
   git(['commit', '-q', '-m', 'init']);
   const baseSha = git(['rev-parse', 'HEAD']);
-
-  const fakePred = {
-    base: baseSha,
-    directory: repo,
-    hasPlacedRunner: true,
-    hasProgressSupport: true,
+  const makePred = (paths) => ({
+    base: baseSha, directory: repo, hasPlacedRunner: true, hasProgressSupport: true,
     retained: {required: [], outstanding: []},
-    plan: () => ({
-      tests: [{path: 'test/scripts/proof-authority.test.js'}, {path: 'test/docker/need.test.js'}],
-      runLiveE2e: true,
-      refusals: [],
-    }),
+    plan: () => ({tests: paths.map((p) => ({path: p})), runLiveE2e: true, refusals: []}),
     planTestPaths: (p) => p.tests.map((e) => e.path),
-  };
-  // Write a tiny docker-requiring test fixture so deriveTestRequirements detects REQUIRES_DOCKER
+  });
   fs.mkdirSync(path.join(repo, 'test/docker'), {recursive: true});
+  fs.mkdirSync(path.join(repo, 'test/scripts'), {recursive: true});
+  fs.mkdirSync(path.join(repo, 'test/partition'), {recursive: true});
+  fs.writeFileSync(path.join(repo, 'test/scripts/proof-authority.test.js'), '// stub\n');
+  fs.writeFileSync(path.join(repo, 'test/partition/participant-release-protocol.test.js'), '// stub\n');
   fs.writeFileSync(
     path.join(repo, 'test/docker/need.test.js'),
     'import {spawnSync} from "node:child_process"; spawnSync("docker", ["ps"]);\n',
@@ -1234,12 +1244,10 @@ test('push-gate-effective-plan under LAGRANGE_PLACEMENT=fleet emits predecessor-
   labB.nodes['tv-dator'].testCapability.cpuSampleMs = 400;
   const estimateStub = () => ({
     lanes: [{lane: 'ordinary', jobs: 2, fileCount: 2, estimatedMs: 20_000, unknownCount: 0}],
-    totalEstimatedMs: 20_000,
-    unknownCount: 0,
+    totalEstimatedMs: 20_000, unknownCount: 0,
   });
-  const commonArgs = {
-    root: repo,
-    range: {base: baseSha, source: 'flag'},
+  const baseArgs = {
+    root: repo, range: {base: baseSha, source: 'flag'},
     plan: {
       kind: SELECTION_PRECISE, inert: false, refusalCode: null, refusals: [],
       changedPaths: ['scripts/lab/probe.js'],
@@ -1247,23 +1255,43 @@ test('push-gate-effective-plan under LAGRANGE_PLACEMENT=fleet emits predecessor-
       runLiveE2e: true,
     },
     decision: {mode: PROOF_MODE.CHANGE_PROOF, reasons: []},
-    predecessor: fakePred,
     closureCheck: () => ({identical: false, reason: 'closure-changed: scripts/lab/probe.js'}),
     describeCheckoutFn: () => ({head: baseSha, tree: 'c'.repeat(40), clean: true}),
-    estimateLanes: estimateStub,
-    env: FLEET_ENV,
+    estimateLanes: estimateStub, env: FLEET_ENV,
   };
-  const planA = buildEffectivePushProofPlan({...commonArgs, labState: labA});
-  const planB = buildEffectivePushProofPlan({...commonArgs, labState: labB});
+  // (a) Placeable predecessor plan -> ok: true, predecessor-fleet-base, planDigest labState-invariant
+  const placeablePred = makePred(['test/scripts/proof-authority.test.js']);
+  const placeableBase = {...baseArgs, predecessor: placeablePred};
+  const planA = buildEffectivePushProofPlan({...placeableBase, labState: labA});
+  const planB = buildEffectivePushProofPlan({...placeableBase, labState: labB});
+  assert.equal(planA.ok, true);
+  assert.deepEqual(planA.refusals, []);
   assert.equal(planA.route, EXECUTION_ROUTE.PREDECESSOR_FLEET_BASE);
-  assert.equal(planA.planDigest, planB.planDigest,
-    'fleetPlan projection must be excluded from planDigest');
+  assert.equal(planA.planDigest, planB.planDigest, 'fleetPlan must be excluded from planDigest');
   assert.ok(planA.fleetPlan.excludedWorkers.some((w) => w.host === 'local-workstation'));
   assert.equal(planA.fleetPlan.commandRouting['movielens-3node'], 'tv-dator');
-  assert.ok(planA.fleetPlan.capabilityRefusals.some((r) =>
+  assert.deepEqual(planA.fleetPlan.capabilityRefusals, []);
+
+  // (b) Deterministic hard capability refusals (REQUIRES_DOCKER + controller-timing) -> ok: false, route: refused, planDigest invariant, diagnostic fleetPlan attached
+  const timingFile = 'test/partition/participant-release-protocol.test.js';
+  const refusedPred = makePred([
+    'test/scripts/proof-authority.test.js', 'test/docker/need.test.js', timingFile,
+  ]);
+  const refA = buildEffectivePushProofPlan({...baseArgs, predecessor: refusedPred, labState: labA});
+  const refB = buildEffectivePushProofPlan({...baseArgs, predecessor: refusedPred, labState: labB});
+  assert.equal(refA.ok, false);
+  assert.equal(refA.route, EXECUTION_ROUTE.REFUSED);
+  assert.equal(refA.refusalCode, FLEET_REFUSAL_CODE.PREDECESSOR_CLOSURE_UNPLACEABLE);
+  assert.ok(refA.refusals.some((r) => r.includes('test/docker/need.test.js')));
+  assert.ok(refA.refusals.some((r) => r.includes(timingFile)));
+  assert.equal(refA.planDigest, refB.planDigest, 'hard-refused planDigest must stay labState-invariant');
+  assert.ok(refA.fleetPlan, 'diagnostic fleetPlan must stay attached on hard capability refusal');
+  assert.ok(refA.fleetPlan.capabilityRefusals.some((r) =>
     r.capability === REQUIRES_DOCKER && r.reason === DOCKER_UNAVAILABLE_REASON &&
     r.files.includes('test/docker/need.test.js')));
-  assert.ok(planA.fleetPlan.outstandingFiles.some((o) =>
+  assert.ok(refA.fleetPlan.capabilityRefusals.some((r) =>
+    r.capability === 'controller-timing' && r.files.includes(timingFile)));
+  assert.ok(refA.fleetPlan.outstandingFiles.some((o) =>
     o.file === 'test/docker/need.test.js' && o.reason === DOCKER_UNAVAILABLE_REASON));
 });
 

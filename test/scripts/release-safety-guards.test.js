@@ -20,22 +20,20 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 
-import {
-  OUTCOME as PROOF_OUTCOME, PROOF, runCli,
-} from '../../scripts/proof-authority.js';
+import {OUTCOME as PROOF_OUTCOME, PROOF, runCli} from '../../scripts/proof-authority.js';
 import {
   collectInheritedQualifications, formatQualifiedVerdictLines,
   summarizeEffectiveReceiptVerdict, summarizeVerdictFirstFailures,
 } from '../../scripts/release-proof-obligations.js';
 import {
-  BUNDLE_AVAILABILITY, inspectActionsArtifactMetadata,
-  verifyCandidateBundleAvailability,
+  BUNDLE_AVAILABILITY, inspectActionsArtifactMetadata, verifyCandidateBundleAvailability,
 } from '../../scripts/release/bundle-availability.js';
 import {
   BUNDLE_ERROR, CandidateBundleError, computeRootFsDigest,
-  prepareCandidateBundle, verifyAndLoadCandidateBundle,
+  prepareCandidateBundleWithSteps as prepareCandidateBundle,
+  verifyAndLoadCandidateBundleWithLoader as verifyAndLoadCandidateBundle,
   verifyCandidateBundleOnDisk,
-} from '../../scripts/release/candidate-bundle.js';
+} from '../../scripts/release/candidate-bundle-core.js';
 import {
   ORDERING_OUTCOME, compareSemver, evaluateChannelOrdering,
   isAuthoritativeGitHubNotFoundError, observeNpmState, parseSemver, releaseChannel,
@@ -49,14 +47,16 @@ import {
 } from '../../scripts/release/post-tag-identity.js';
 import {
   createLiveDockerAdapter, createLiveGitHubAdapter, createLiveReleaseTagsAdapter,
+  readNpmRegistryMetadata,
 } from '../../scripts/release/live-adapters.js';
+import {RELEASE_OUTCOME, publishNpmPackage} from '../../scripts/release-npm-package.js';
 import {
-  RELEASE_OUTCOME, publishNpmPackage,
-} from '../../scripts/release-npm-package.js';
-import {
-  CHECK, NPM_AVAILABILITY, createLiveReleaseTagsAdapter as preflightLiveReleaseTagsAdapter,
-  defaultNpmVersionChecker, evaluateReleasePreflight, renderPreflight, runPublishCommand,
-} from '../../scripts/release-preflight.js';
+  CHECK, NPM_AVAILABILITY, defaultNpmVersionChecker as defaultNpmVersionCheckerCore,
+  evaluateReleasePreflight, renderPreflight, runPublishCommand,
+} from '../../scripts/release/preflight-core.js';
+
+const defaultNpmVersionChecker = (o) =>
+  defaultNpmVersionCheckerCore({readNpmMetadata: readNpmRegistryMetadata, ...o});
 
 const VERSION = '0.4.5';
 const TAG = `v${VERSION}`;
@@ -174,32 +174,18 @@ function createRecordingEnv(fixture, overrides = {}) {
   const npmSha512 = artifactReceipt.execution.summary.artifacts.npmTarball.sha512;
 
   const state = {
-    releaseTags: ['v0.4.4', `v${version}`],
-    tagObjectSha: '5'.repeat(40),
-    remoteMainSha: sha,
+    releaseTags: ['v0.4.4', `v${version}`], tagObjectSha: '5'.repeat(40), remoteMainSha: sha,
     npmMeta: {
-      'name': PACKAGE_NAME,
-      'repository': {url: `git+${REPO_URL}.git`},
-      'dist-tags': {latest: '0.4.4', next: '0.4.4'},
-      'versions': {'0.4.4': {}},
+      'name': PACKAGE_NAME, 'repository': {url: `git+${REPO_URL}.git`},
+      'dist-tags': {latest: '0.4.4', next: '0.4.4'}, 'versions': {'0.4.4': {}},
     },
     dockerTags: new Map([
       ['latest', makeDockerInfo('0.4.4', '8'.repeat(40), {manifestDigest: OTHER_MANIFEST_DIGEST})],
     ]),
-    githubRelease: null,
-    githubLatestTag: 'v0.4.4',
-    remoteReceipt: null,
-    localReceipt: null,
+    githubRelease: null, githubLatestTag: 'v0.4.4', remoteReceipt: null, localReceipt: null,
     writes: {
-      npmPublish: 0,
-      dockerPushVersion: 0,
-      dockerPushLatest: 0,
-      dockerOverviewPatch: 0,
-      ghCreateDraft: 0,
-      ghUploads: [],
-      ghFinalize: 0,
-      receiptWrites: 0,
-      localReceiptWrites: 0,
+      npmPublish: 0, dockerPushVersion: 0, dockerPushLatest: 0, dockerOverviewPatch: 0,
+      ghCreateDraft: 0, ghUploads: [], ghFinalize: 0, receiptWrites: 0, localReceiptWrites: 0,
     },
     faults: {...overrides},
   };
@@ -837,7 +823,6 @@ describe('partial resume, prerelease overview skip, ambiguous responses, and liv
       }
       return Buffer.from('v0.4.5\nv0.4.4\n', 'utf8');
     };
-    assert.equal(preflightLiveReleaseTagsAdapter, createLiveReleaseTagsAdapter);
     const tagsAdapter = createLiveReleaseTagsAdapter({
       root: stableFixture.root, remote: 'origin', repository: REPO, gitExec: fakeGit,
     });

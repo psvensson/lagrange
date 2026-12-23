@@ -18,7 +18,7 @@
 import path from 'node:path';
 
 import {nextLagsLatest} from '../checks/release-publication-receipt.js';
-import {computeRootFsDigest} from './candidate-bundle.js';
+import {computeRootFsDigest} from './candidate-bundle-core.js';
 import {
   CHANNEL_OUTCOME,
   CHANNEL_STATE,

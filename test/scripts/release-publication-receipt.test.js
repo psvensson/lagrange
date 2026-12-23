@@ -14,12 +14,12 @@ import {
   CHECK,
   NPM_AVAILABILITY,
   evaluateReleasePreflight,
-} from '../../scripts/release-preflight.js';
+} from '../../scripts/release/preflight-core.js';
 import {
   computeRootFsDigest,
-  prepareCandidateBundle,
-  verifyAndLoadCandidateBundle,
-} from '../../scripts/release/candidate-bundle.js';
+  prepareCandidateBundleWithSteps as prepareCandidateBundle,
+  verifyAndLoadCandidateBundleWithLoader as verifyAndLoadCandidateBundle,
+} from '../../scripts/release/candidate-bundle-core.js';
 import {
   ORDERING_OUTCOME,
   evaluateChannelOrdering,

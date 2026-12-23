@@ -22,12 +22,7 @@ import {METRIC_REPORTS} from '../metric-report-constants.js';
 import {readCurrentMetricReport} from '../metric-report-provenance.js';
 import {isDirectExecution} from '../entrypoint-identity.js';
 import {FLEET_ATTEMPT_ENV, FLEET_PLAN_DIGEST_ENV} from './fleet-accounting.js';
-import {
-  MAX_BUSY_QUEUE_WAIT_MS,
-  MAX_BUSY_RETRIES_PER_TASK,
-  NATIVE_FAILURE_CLASS,
-  classifyNativeFailure,
-} from './fleet-native-contract.js';
+import {runFleetJobWithBusyReroute} from './fleet-busy-reroute.js';
 import {
   FLEET_REFUSAL_CODE,
   FLEET_SESSION_CACHE_ENV,
@@ -41,7 +36,6 @@ import {
   runFleetJobWave,
   selectEligibleWorkers,
 } from './fleet-job-runner.js';
-import {OBSERVE_SCOPE, observeNativeFleet} from './harnessd.js';
 import {
   DEFAULT_REMOTE_SETUP_MS,
   buildFleetSchedulerMachines,
@@ -101,7 +95,6 @@ const PREDECESSOR_MIN_TIMEOUT_S = 900;
 const PREDECESSOR_MAX_TIMEOUT_S = 3600;
 const PREDECESSOR_PER_FILE_S = 60;
 const METRIC_ID_FILE_SIZE = 'fileSize';
-const OCC_FREE = 'FREE';
 const BUSY_NO_PEER_REASON = 'PROVEN_BUSY with no eligible peer remaining';
 const UNCLAIMED_BATCH_REASON = 'unclaimed after fleet worker failure';
 const MANIFEST_ID = Object.freeze({
@@ -330,11 +323,11 @@ async function runStaticAuditsOnFleet({
   root, env = process.env, owed, serialFirstScripts = [], heavyTasks = [],
   regularTasks = [], taskCounts = [], fastFail = false,
   log = (line) => process.stderr.write(`${line}${NEWLINE}`), call = undefined,
-  checkFileSizeReport = readCurrentMetricReport,
+  contract = null, checkFileSizeReport = readCurrentMetricReport,
 }) {
   const range = resolvedCheckRange(null, env, root);
   const session = await prepareFleetSessionCached({
-    root, base: range.base, env, call, ...sessionCacheOptions(env),
+    root, base: range.base, env, call, contract, ...sessionCacheOptions(env),
   });
   if (session.workers.length === 0) {
     throw new FleetOnlyRefusalError(
@@ -354,13 +347,19 @@ async function runStaticAuditsOnFleet({
   for (const serialScript of serialFirstScripts) {
     const parentIndex = owed.indexOf(serialScript);
     if (parentIndex < 0) continue;
-    const outcome = await runFleetJob({
-      worker: serialWorker, root, sha: session.head, tree: session.tree,
-      base: range.base, stage: STAGE.STATIC_SERIAL, invocationId: `static:${serialScript}`,
-      commands: [{
-        id: serialScript, executable: EXEC.NPM, argv: [EXEC.NPM_RUN, EXEC.NPM_SILENT, serialScript],
-      }],
-      env: checkBaseEnv, ledgerEnv: env, prepareImportGraph: false, ...identity, call,
+    const outcome = await runFleetJobWithBusyReroute({
+      initialWorker: serialWorker, candidates: session.workers, runJob: runFleetJob,
+      buildJobOptions: (worker, attemptNumber) => ({
+        worker, root, sha: session.head, tree: session.tree, base: range.base,
+        stage: STAGE.STATIC_SERIAL, invocationId: `static:${serialScript}`,
+        commands: [{
+          id: serialScript, executable: EXEC.NPM,
+          argv: [EXEC.NPM_RUN, EXEC.NPM_SILENT, serialScript],
+        }],
+        env: checkBaseEnv, ledgerEnv: env, prepareImportGraph: false,
+        attemptNumber, ...identity, call, contract,
+      }),
+      call, env, contract,
     });
     const cmdRes = outcome.results[0] ||
       {exitCode: outcome.exitCode || 1, stdout: '', stderr: outcome.error || ''};
@@ -392,7 +391,7 @@ async function runStaticAuditsOnFleet({
   const wave = await runFleetJobWave({
     workers: session.workers, controllerToolDigests: session.controllerToolDigests,
     tasks: allJobs, root, sha: session.head, tree: session.tree,
-    base: range.base, failFast: fastFail, ...identity, env, call,
+    base: range.base, failFast: fastFail, ...identity, env, call, contract,
   });
   if (wave.outstanding.length > 0) {
     throw new FleetOnlyRefusalError(
@@ -408,13 +407,13 @@ function manifestCommandRequirements(commandId) {
 }
 
 async function runManifestCommandOnFleet({
-  root, env = process.env, command, timeoutMs = null, call = undefined,
+  root, env = process.env, command, timeoutMs = null, call = undefined, contract = null,
 }) {
   const spec = manifestCommandRequirements(command.id);
   if (!spec) return null;
   const range = resolvedCheckRange(null, env, root);
   const session = await prepareFleetSessionCached({
-    root, base: range.base, env, call, ...sessionCacheOptions(env),
+    root, base: range.base, env, call, contract, ...sessionCacheOptions(env),
   });
   const {eligible, rejected} = selectEligibleWorkers(
     session.workers, spec.requirements, session.controllerToolDigests,
@@ -433,28 +432,31 @@ async function runManifestCommandOnFleet({
     };
   }
   const effectiveMs = timeoutMs || command.timeoutMs;
-  const chosen = selectPreferredWorker(eligible, {
-    preferHighHeadroom: command.id === MANIFEST_ID.MODEL_CONTRACTS,
-  });
+  const preferHighHeadroom = command.id === MANIFEST_ID.MODEL_CONTRACTS;
+  const chosen = selectPreferredWorker(eligible, {preferHighHeadroom});
   const relayArtifacts = command.id === MANIFEST_ID.OWNER_DEBT &&
     Array.isArray(command.argv) && command.argv.includes(REFRESH_IMPORT_GRAPH_ONLY_FLAG) ?
     [IMPORT_GRAPH_REL] : [...spec.relayArtifacts];
-  const outcome = await runFleetJob({
-    worker: chosen, root, sha: session.head, tree: session.tree, base: range.base,
-    stage: STAGE.MANIFEST, invocationId: `manifest:${command.id}`,
-    commands: [{
-      id: command.id, executable: command.executable, argv: command.argv, timeoutMs: effectiveMs,
-    }],
-    env: {
-      FORCE_COLOR: EXEC.FORCE_COLOR_OFF,
-      ...(range.base ? {LAGRANGE_CHECK_BASE: range.base} : {}),
-      ...(env.LAGRANGE_RETRY_FAILED_ONCE ?
-        {LAGRANGE_RETRY_FAILED_ONCE: env.LAGRANGE_RETRY_FAILED_ONCE} : {}),
-    },
-    prepareImportGraph: spec.prepareImportGraph,
-    relayArtifacts,
-    timeoutSeconds: Math.ceil(effectiveMs / MS_PER_SECOND),
-    ...dispatchIdentityFromEnv(env), ledgerEnv: env, call,
+  const jobEnv = {
+    FORCE_COLOR: EXEC.FORCE_COLOR_OFF,
+    ...(range.base ? {LAGRANGE_CHECK_BASE: range.base} : {}),
+    ...(env.LAGRANGE_RETRY_FAILED_ONCE ?
+      {LAGRANGE_RETRY_FAILED_ONCE: env.LAGRANGE_RETRY_FAILED_ONCE} : {}),
+  };
+  const identity = dispatchIdentityFromEnv(env);
+  const outcome = await runFleetJobWithBusyReroute({
+    initialWorker: chosen, candidates: eligible, runJob: runFleetJob, preferHighHeadroom,
+    buildJobOptions: (worker, attemptNumber) => ({
+      worker, root, sha: session.head, tree: session.tree, base: range.base,
+      stage: STAGE.MANIFEST, invocationId: `manifest:${command.id}`,
+      commands: [{
+        id: command.id, executable: command.executable, argv: command.argv, timeoutMs: effectiveMs,
+      }],
+      env: jobEnv, prepareImportGraph: spec.prepareImportGraph, relayArtifacts,
+      timeoutSeconds: Math.ceil(effectiveMs / MS_PER_SECOND),
+      attemptNumber, ...identity, ledgerEnv: env, call, contract,
+    }),
+    call, env, contract,
   });
   const r = outcome.results[0];
   const errTail = !outcome.ok && outcome.error ? `${NEWLINE}${outcome.error}${NEWLINE}` : '';
@@ -470,11 +472,11 @@ async function runManifestCommandOnFleet({
 async function runSingleCommandOnFleet({
   root, env = process.env, stage, invocationId, executable, argv,
   requirements = {}, timeoutSeconds = DEFAULT_SINGLE_TIMEOUT_SECONDS,
-  prepareImportGraph = false, call = undefined,
+  prepareImportGraph = false, call = undefined, contract = null,
 }) {
   const range = resolvedCheckRange(null, env, root);
   const session = await prepareFleetSessionCached({
-    root, base: range.base, env, call, ...sessionCacheOptions(env),
+    root, base: range.base, env, call, contract, ...sessionCacheOptions(env),
   });
   const {eligible, rejected} = selectEligibleWorkers(
     session.workers, requirements, session.controllerToolDigests,
@@ -490,14 +492,19 @@ async function runSingleCommandOnFleet({
     process.stderr.write(`${formatOutstandingObligations(err)}${NEWLINE}`);
     return 1;
   }
-  const chosen = selectPreferredWorker(eligible, {
-    preferHighHeadroom: Boolean(requirements.requireMovielens),
-  });
-  const outcome = await runFleetJob({
-    worker: chosen, root, sha: session.head, tree: session.tree, base: range.base,
-    stage, invocationId, commands: [{id: invocationId, executable, argv}],
-    env: range.base ? {LAGRANGE_CHECK_BASE: range.base} : {},
-    prepareImportGraph, timeoutSeconds, ...dispatchIdentityFromEnv(env), ledgerEnv: env, call,
+  const preferHighHeadroom = Boolean(requirements.requireMovielens);
+  const chosen = selectPreferredWorker(eligible, {preferHighHeadroom});
+  const identity = dispatchIdentityFromEnv(env);
+  const outcome = await runFleetJobWithBusyReroute({
+    initialWorker: chosen, candidates: eligible, runJob: runFleetJob, preferHighHeadroom,
+    buildJobOptions: (worker, attemptNumber) => ({
+      worker, root, sha: session.head, tree: session.tree, base: range.base,
+      stage, invocationId, commands: [{id: invocationId, executable, argv}],
+      env: range.base ? {LAGRANGE_CHECK_BASE: range.base} : {},
+      prepareImportGraph, timeoutSeconds, attemptNumber, ...identity, ledgerEnv: env,
+      call, contract,
+    }),
+    call, env, contract,
   });
   const r = outcome.results[0];
   if (r?.stdout) process.stdout.write(r.stdout);
@@ -506,45 +513,12 @@ async function runSingleCommandOnFleet({
   return outcome.ok ? 0 : (outcome.exitCode || 1);
 }
 
-function isProvenBusyOutcome(outcome) {
-  if (!outcome || outcome.ok) return false;
-  if (outcome.failureClass === NATIVE_FAILURE_CLASS.PROVEN_BUSY &&
-      outcome.busyVerified === true) {
-    return true;
-  }
-  return classifyNativeFailure({
-    envelope: outcome.envelope ?? null,
-    terminal: outcome.terminal ?? null,
-    error: outcome.error ? {message: outcome.error} : null,
-  }).kind === NATIVE_FAILURE_CLASS.PROVEN_BUSY;
-}
-
-async function pickPredecessorBusyPeer(
-  machines, files, byFile, tried, {call, env, contract = null},
-) {
-  const eligible = machines.filter((m) =>
-    !tried.has(m.name) && files.every((file) => machineFitsCost(m, byFile.get(file))));
-  if (eligible.length === 0) return null;
-  try {
-    const live = await observeNativeFleet({call, env, contract});
-    const byHost = new Map(live.hosts.map((h) => [h.host, h]));
-    const ready = eligible.filter((m) => {
-      const h = byHost.get(m.name);
-      return h && h.scope === OBSERVE_SCOPE.MEASURED && h.eligible;
-    });
-    const free = ready.filter((m) => byHost.get(m.name)?.occupancy?.state === OCC_FREE);
-    return selectPreferredWorker(free.length > 0 ? free : ready);
-  } catch {
-    return null;
-  }
-}
-
 async function runProofCheckoutPreparationOnFleet({
-  root, env = process.env, call = undefined,
+  root, env = process.env, call = undefined, contract = null,
 }) {
   const range = resolvedCheckRange(null, env, root);
   const session = await prepareFleetSessionCached({
-    root, base: range.base, env, call, ...sessionCacheOptions(env),
+    root, base: range.base, env, call, contract, ...sessionCacheOptions(env),
   });
   if (session.workers.length === 0) {
     const err = new FleetOnlyRefusalError(
@@ -560,13 +534,18 @@ async function runProofCheckoutPreparationOnFleet({
     .map((gen) => ({id: gen.name, executable: EXEC.NODE, argv: [gen.producer, ...gen.args]}));
   if (commands.length === 0) return 0;
   const chosen = selectPreferredWorker(session.workers);
-  const outcome = await runFleetJob({
-    worker: chosen, root, sha: session.head, tree: session.tree, base: range.base,
-    stage: STAGE.PROOF_CHECKOUT, invocationId: BRIDGE_INVOCATION.PREPARE_PROOF_CHECKOUT,
-    commands, env: range.base ? {LAGRANGE_CHECK_BASE: range.base} : {},
-    relayArtifacts: [IMPORT_GRAPH_REL],
-    timeoutSeconds: DEFAULT_SINGLE_TIMEOUT_SECONDS,
-    ...dispatchIdentityFromEnv(env), ledgerEnv: env, call,
+  const identity = dispatchIdentityFromEnv(env);
+  const outcome = await runFleetJobWithBusyReroute({
+    initialWorker: chosen, candidates: session.workers, runJob: runFleetJob,
+    buildJobOptions: (worker, attemptNumber) => ({
+      worker, root, sha: session.head, tree: session.tree, base: range.base,
+      stage: STAGE.PROOF_CHECKOUT, invocationId: BRIDGE_INVOCATION.PREPARE_PROOF_CHECKOUT,
+      commands, env: range.base ? {LAGRANGE_CHECK_BASE: range.base} : {},
+      relayArtifacts: [IMPORT_GRAPH_REL],
+      timeoutSeconds: DEFAULT_SINGLE_TIMEOUT_SECONDS,
+      attemptNumber, ...identity, ledgerEnv: env, call, contract,
+    }),
+    call, env, contract,
   });
   if (!outcome.ok && outcome.error) process.stderr.write(`${outcome.error}${NEWLINE}`);
   return outcome.ok ? 0 : (outcome.exitCode || 1);
@@ -580,22 +559,19 @@ function safePrepareTiming(root, env, files, sha, now) {
   }
 }
 
-function buildPredecessorBatchSpec(ctx, machine, files) {
-  const seq = (ctx.hostBatchSeq.get(machine.name) || 0) + 1;
-  ctx.hostBatchSeq.set(machine.name, seq);
-  const invId = seq === 1 ? `predecessor-base-${machine.name}` :
-    `predecessor-base-${machine.name}-b${seq}`;
+function buildPredecessorBatchSpec(ctx, machine, files, invId, attemptNumber) {
   const jobsCap = remoteWorkerJobsCap(machine) ?? 1;
   const machineFactor = machine.factor ?? 1;
   const uid = randomUUID().slice(0, UUID_PREFIX_LEN);
   const relayFile = path.join(
     os.tmpdir(),
-    `lagrange-pred-${machine.name}-${seq}-${process.pid}-${uid}.ndjson`,
+    `lagrange-pred-${invId}-a${attemptNumber}-${process.pid}-${uid}.ndjson`,
   );
   ctx.tmpRelays.push(relayFile);
   ctx.write(
-    `[predecessor-fleet] dispatching intact base ${ctx.shortBase} on ${machine.name}: ` +
-    `${files.length} test(s) (jobsCap=${jobsCap}, factor=${machineFactor})`,
+    `[predecessor-fleet] dispatching intact base ${ctx.shortBase} on ${machine.name} ` +
+    `(${invId} attempt ${attemptNumber}): ${files.length} test(s) ` +
+    `(jobsCap=${jobsCap}, factor=${machineFactor})`,
   );
   return {
     worker: machine.worker, root: ctx.checkoutRoot, sha: ctx.sha, tree: ctx.tree,
@@ -620,23 +596,22 @@ function buildPredecessorBatchSpec(ctx, machine, files) {
       PREDECESSOR_MIN_TIMEOUT_S,
       Math.min(PREDECESSOR_MAX_TIMEOUT_S, files.length * PREDECESSOR_PER_FILE_S),
     ),
-    ...ctx.identity, ledgerEnv: ctx.env, call: ctx.call, contract: ctx.contract,
+    attemptNumber, ...ctx.identity, ledgerEnv: ctx.env, call: ctx.call, contract: ctx.contract,
   };
 }
 
-async function dispatchPredecessorBatch(ctx, machine, files, tried, busyRetries, startedAtMs) {
-  const outcome = await runFleetJob(buildPredecessorBatchSpec(ctx, machine, files));
-  if (isProvenBusyOutcome(outcome)) {
-    tried.add(machine.name);
-    const underCap = busyRetries < MAX_BUSY_RETRIES_PER_TASK &&
-      (Date.now() - startedAtMs) < MAX_BUSY_QUEUE_WAIT_MS;
-    const peer = underCap ? await pickPredecessorBusyPeer(
-      ctx.machines, files, ctx.byFile, tried,
-      {call: ctx.call, env: ctx.env, contract: ctx.contract},
-    ) : null;
-    if (peer) {
-      return dispatchPredecessorBatch(ctx, peer, files, tried, busyRetries + 1, startedAtMs);
-    }
+async function dispatchPredecessorBatch(ctx, machine, files) {
+  ctx.batchSeq += 1;
+  const invId = `predecessor-base-batch-${ctx.batchSeq}`;
+  const candidates = ctx.machines.filter((m) =>
+    files.every((file) => machineFitsCost(m, ctx.byFile.get(file))));
+  const outcome = await runFleetJobWithBusyReroute({
+    initialWorker: machine, candidates, runJob: runFleetJob,
+    buildJobOptions: (targetMachine, attemptNumber) =>
+      buildPredecessorBatchSpec(ctx, targetMachine, files, invId, attemptNumber),
+    call: ctx.call, env: ctx.env, contract: ctx.contract,
+  });
+  if (outcome.exhaustedBusy) {
     for (const file of files) {
       ctx.unprovedOutstanding.push({file, reason: BUSY_NO_PEER_REASON});
     }
@@ -689,15 +664,13 @@ async function runBaseOwnedPredecessorOnFleet({
     byFile: new Map(costs.map((cost) => [cost.file, cost])),
     identity: dispatchIdentityFromEnv(env, attemptId, planDigest),
     shortBase: predecessorBase.slice(0, SHA_PREFIX_LEN),
-    tmpRelays: [], unprovedOutstanding: [], hostBatchSeq: new Map(), firstFailedExit: 0,
+    tmpRelays: [], unprovedOutstanding: [], batchSeq: 0, firstFailedExit: 0,
   };
   try {
     const pending = await runBatches({
       shards, costs, fits: machineFitsCost, jobsOn: machineJobsOn,
       setupMs: DEFAULT_REMOTE_SETUP_MS,
-      run: (batch) => dispatchPredecessorBatch(
-        ctx, batch.machine, batch.files, new Set(), 0, Date.now(),
-      ),
+      run: (batch) => dispatchPredecessorBatch(ctx, batch.machine, batch.files),
       cancelled: () => false,
     });
     for (const file of pending) {

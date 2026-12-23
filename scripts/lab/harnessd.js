@@ -14,92 +14,54 @@ import {THERMAL_SOURCE} from '../checks/wait-for-thermal-headroom.js';
 import {
   DEFAULT_MAX_TELEMETRY_AGE_MS, NATIVE_MAX_BUNDLE_BYTES, preflightNativeShard,
 } from './placement-scheduler.js';
+import {FLEET_REFUSAL_CODE, validateNativeRequestBounds} from './fleet-policy.js';
 import {
-  FLEET_REFUSAL_CODE,
-  validateNativeRequestBounds,
-} from './fleet-policy.js';
-import {
-  NATIVE_FAILURE_CLASS,
-  OBSERVE_SCOPE,
-  normalizeNativeStatusRecord,
-  observeNativeFleetContract,
-  reconcileAndClassifyNativeFailure,
-  withPhysicalHostSlot,
+  NATIVE_FAILURE_CLASS, OBSERVE_SCOPE, normalizeNativeStatusRecord, observeNativeFleetContract,
+  reconcileAndClassifyNativeFailure, withPhysicalHostSlot,
 } from './fleet-native-contract.js';
 import {
-  FLEET_ATTEMPT_ENV,
-  FLEET_PLAN_DIGEST_ENV,
-  recordToEnvLedger,
+  FLEET_ATTEMPT_ENV, FLEET_INVOCATION_STATE, FLEET_PLAN_DIGEST_ENV,
+  appendReconciliationToEnvLedger, recordToEnvLedger,
 } from './fleet-accounting.js';
 
 const CLIENT = '.local/share/harnessd/native-work-v1/scripts/native-lab-work.mjs';
-const OCC_BUSY = 'BUSY';
-const RUN = 'run';
-const STATUS = 'status';
-const CANCEL = 'cancel';
-const RECONCILE_STATE = Object.freeze({
-  INVALID_ID: 'INVALID_ID',
-  ERROR: 'RECONCILE_ERROR',
+const OP = Object.freeze({
+  RUN: 'run', STATUS: 'status', CANCEL: 'cancel', REFRESH_THERMAL: 'refresh-thermal',
 });
-const SIGNAL = 'SIGTERM';
-const HARD_KILL = 'SIGKILL';
-const ABORT_KILL_GRACE_MS = 5000;
-const ESRCH = 'ESRCH';
-const SECONDS = 1000;
-const PROBE_SECONDS = 60;
-const BUNDLE_CHUNK = 64 * 1024;
-const MAX_BUNDLE = NATIVE_MAX_BUNDLE_BYTES;
-const OUTPUT_BOUND = 256 * 1024 * 1024;
-const LAB = 'Harnessd';
-const LOCAL_HOST = 'local-workstation';
-const BAD_RESPONSE = 'Harnessd response unavailable';
-const EMPTY = '';
-const ENCODING = 'base64';
-const CODE = 'utf8';
-const SHELL = '/bin/sh';
-const COMMAND = '-c';
-const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-
-const CLIENT_STDIO = ['pipe', 'pipe', 'pipe'];
-const CLIENT_PATH = '/usr/bin:/bin';
-const STDERR_BOUND = 64 * 1024;
-const HARNESSD_ERROR_PREFIX = 'HARNESSD_ERROR_JSON ';
-const MAX_ERROR_JSON_LINES = 16;
-const HARNESSD_REQ_PATTERN = /Harnessd\s+\S+\s+([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})/u;
-const SHARD_STAGE = 'classified-test-shard';
-const SHARD_STATE_COMPLETE = 'COMPLETE';
-const SHARD_STATE_FAILED = 'FAILED';
+const CFG = Object.freeze({
+  OCC_BUSY: 'BUSY', ACTION_UNAVAILABLE: 'NATIVE_ACTION_UNAVAILABLE', SIGNAL: 'SIGTERM',
+  HARD_KILL: 'SIGKILL', ABORT_KILL_GRACE_MS: 90_000, ESRCH: 'ESRCH', SECONDS: 1000,
+  PROBE_SECONDS: 60, BUNDLE_CHUNK: 64 * 1024, OUTPUT_BOUND: 256 * 1024 * 1024,
+  STDERR_BOUND: 64 * 1024, MAX_ERROR_JSON_LINES: 16, PREFLIGHT_SETUP_EXIT: 97,
+  NATIVE_BUSY_EXIT: 98, LAB: 'Harnessd', LOCAL_HOST: 'local-workstation',
+  BAD_RESPONSE: 'Harnessd response unavailable', EMPTY: '', ENCODING: 'base64', CODE: 'utf8',
+  SHELL: '/bin/sh', COMMAND: '-c', CLIENT_PATH: '/usr/bin:/bin',
+  HARNESSD_ERROR_PREFIX: 'HARNESSD_ERROR_JSON ', SHARD_STAGE: 'classified-test-shard',
+  SHARD_STATE_COMPLETE: 'COMPLETE', SHARD_STATE_FAILED: 'FAILED',
+  PLACEMENT_LOG_PARENT: 'test-output/placement',
+  PREFLIGHT_REFUSED: 'Harnessd native preflight refused',
+  BUSY_REFUSED_FALLBACK: 'NATIVE_HOST_BUSY', REASON_SEP: ', ', BUNDLE_HASH: 'sha256',
+  DIGEST_FORMAT: 'hex', NEWLINE: '\n', CARRIAGE_RETURN: '\r', PACKAGE_MANIFEST: 'package.json',
+});
+const RECONCILE_STATE = Object.freeze({INVALID_ID: 'INVALID_ID', ERROR: 'RECONCILE_ERROR'});
+const SIGNALS = Object.freeze(['SIGTERM', 'SIGINT', 'SIGHUP']);
+const CLIENT_STDIO = Object.freeze(['pipe', 'pipe', 'pipe']);
 const EVENT = Object.freeze({ABORT: 'abort', ERROR: 'error', CLOSE: 'close', DATA: 'data'});
-const PLACEMENT_LOG_PARENT = 'test-output/placement';
-const PREFLIGHT_SETUP_EXIT = 97;
-const NATIVE_BUSY_EXIT = 98;
-const PREFLIGHT_REFUSED = 'Harnessd native preflight refused';
-const BUSY_REFUSED_FALLBACK = 'NATIVE_HOST_BUSY';
-const REASON_SEP = ', ';
-const BUNDLE_HASH = 'sha256';
-const DIGEST_FORMAT = 'hex';
-const NEWLINE = '\n';
-const CARRIAGE_RETURN = '\r';
+const HARNESSD_REQ_PATTERN = /Harnessd\s+\S+\s+([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})/u;
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/u;
-const PACKAGE_MANIFEST = 'package.json';
 const GIT_ANCESTOR_ARGS = Object.freeze(['merge-base', '--is-ancestor']);
 const VALID_THERMAL_SOURCES = new Set([THERMAL_SOURCE.MEASURED, THERMAL_SOURCE.UNMEASURABLE]);
 
-function nonEmptyText(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
+const nonEmptyText = (value) => typeof value === 'string' && value.trim().length > 0;
 function buildRequestError(stderrText, requestId, errorJsonLines = []) {
-  const trimmed = String(stderrText || EMPTY).trim();
-  const lines = trimmed ? trimmed.split(NEWLINE).filter(Boolean) : [];
-  const summary = lines.length > 0 ? lines[lines.length - 1] : BAD_RESPONSE;
-  const err = new Error(summary);
+  const trimmed = String(stderrText || CFG.EMPTY).trim();
+  const lines = trimmed ? trimmed.split(CFG.NEWLINE).filter(Boolean) : [];
+  const err = new Error(lines.length > 0 ? lines[lines.length - 1] : CFG.BAD_RESPONSE);
   if (requestId) err.requestId = requestId;
   if (trimmed) err.stderr = trimmed;
   err.errorJsonLines = [...errorJsonLines];
   return err;
 }
-
 function createProcessSignaller(child) {
   let killTimer = null;
   const signalGroup = (sig) => {
@@ -107,15 +69,15 @@ function createProcessSignaller(child) {
     try {
       process.kill(-child.pid, sig);
     } catch (error) {
-      if (error?.code !== ESRCH && child.exitCode === null && child.signalCode === null) {
+      if (error?.code !== CFG.ESRCH && child.exitCode === null && child.signalCode === null) {
         child.kill(sig);
       }
     }
   };
   const abort = () => {
-    signalGroup(SIGNAL);
+    signalGroup(CFG.SIGNAL);
     if (killTimer === null) {
-      killTimer = setTimeout(() => signalGroup(HARD_KILL), ABORT_KILL_GRACE_MS);
+      killTimer = setTimeout(() => signalGroup(CFG.HARD_KILL), CFG.ABORT_KILL_GRACE_MS);
       killTimer.unref?.();
     }
   };
@@ -127,15 +89,14 @@ function createProcessSignaller(child) {
   };
   return {abort, clear};
 }
-
 function createStderrCollector(onRequest) {
   const stderrChunks = [];
   const errorJsonLines = [];
   let stderrBytes = 0;
-  let lineTail = EMPTY;
+  let lineTail = CFG.EMPTY;
   let seenRequestId = null;
   const inspectLine = (rawLine) => {
-    const line = rawLine.endsWith(CARRIAGE_RETURN) ? rawLine.slice(0, -1) : rawLine;
+    const line = rawLine.endsWith(CFG.CARRIAGE_RETURN) ? rawLine.slice(0, -1) : rawLine;
     if (!seenRequestId) {
       const match = line.match(HARNESSD_REQ_PATTERN);
       if (match) {
@@ -143,38 +104,37 @@ function createStderrCollector(onRequest) {
         if (typeof onRequest === 'function') onRequest(seenRequestId);
       }
     }
-    if (line.startsWith(HARNESSD_ERROR_PREFIX) && errorJsonLines.length < MAX_ERROR_JSON_LINES) {
+    if (line.startsWith(CFG.HARNESSD_ERROR_PREFIX) &&
+        errorJsonLines.length < CFG.MAX_ERROR_JSON_LINES) {
       errorJsonLines.push(line);
     }
   };
   const push = (data) => {
     process.stderr.write(data);
-    if (stderrBytes < STDERR_BOUND) {
+    if (stderrBytes < CFG.STDERR_BOUND) {
       stderrChunks.push(data);
       stderrBytes += data.length;
     }
-    const lines = `${lineTail}${data.toString(CODE)}`.split(NEWLINE);
-    lineTail = lines.pop() || EMPTY;
+    const lines = `${lineTail}${data.toString(CFG.CODE)}`.split(CFG.NEWLINE);
+    lineTail = lines.pop() || CFG.EMPTY;
     for (const line of lines) inspectLine(line);
   };
   const finish = () => {
     if (lineTail.length > 0) inspectLine(lineTail);
-    lineTail = EMPTY;
+    lineTail = CFG.EMPTY;
     return {
-      stderrText: Buffer.concat(stderrChunks).toString(CODE),
-      requestId: seenRequestId,
-      errorJsonLines,
+      stderrText: Buffer.concat(stderrChunks).toString(CFG.CODE),
+      requestId: seenRequestId, errorJsonLines,
     };
   };
   return {push, finish};
 }
-
 function request(body, signal, options = {}) {
   return new Promise((resolve, reject) => {
     const home = os.homedir();
     const child = spawn(process.execPath, [path.join(home, CLIENT)], {
-      cwd: home, detached: true, stdio: CLIENT_STDIO,
-      env: {HOME: home, PATH: CLIENT_PATH},
+      cwd: home, detached: true, stdio: [...CLIENT_STDIO],
+      env: {HOME: home, PATH: CFG.CLIENT_PATH},
     });
     const signaller = createProcessSignaller(child);
     const stderr = createStderrCollector(options?.onRequest);
@@ -188,7 +148,7 @@ function request(body, signal, options = {}) {
     child.stdin.once(EVENT.ERROR, reject);
     child.stdout.on(EVENT.DATA, (data) => {
       bytes += data.length;
-      if (bytes > OUTPUT_BOUND) signaller.abort();
+      if (bytes > CFG.OUTPUT_BOUND) signaller.abort();
       else chunks.push(data);
     });
     child.stderr.on(EVENT.DATA, stderr.push);
@@ -196,13 +156,13 @@ function request(body, signal, options = {}) {
       signaller.clear();
       signal?.removeEventListener(EVENT.ABORT, signaller.abort);
       const collected = stderr.finish();
-      if (status || status === null || bytes > OUTPUT_BOUND) {
+      if (status || status === null || bytes > CFG.OUTPUT_BOUND) {
         return reject(buildRequestError(
           collected.stderrText, collected.requestId, collected.errorJsonLines,
         ));
       }
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString(CODE)));
+        resolve(JSON.parse(Buffer.concat(chunks).toString(CFG.CODE)));
       } catch (error) {
         if (collected.requestId) error.requestId = collected.requestId;
         reject(error);
@@ -211,16 +171,41 @@ function request(body, signal, options = {}) {
     child.stdin.end(JSON.stringify(body));
   });
 }
-
-function observeNativeFleet({call = request, env = process.env, contract = null} = {}) {
-  return observeNativeFleetContract({call, env, contract, failClosed: call === request});
+function isActionUnavailableError(error) {
+  const text = `${error?.code || CFG.EMPTY} ${error?.message || CFG.EMPTY} ` +
+    `${error?.stderr || CFG.EMPTY}`;
+  return text.includes(CFG.ACTION_UNAVAILABLE);
 }
-
+async function refreshNativeHostThermal(host, {call = request} = {}) {
+  if (!nonEmptyText(host)) return {refreshed: false, unavailable: false, host: null};
+  try {
+    const result = await call({op: OP.REFRESH_THERMAL, host});
+    return {refreshed: true, unavailable: false, host, result};
+  } catch (error) {
+    if (isActionUnavailableError(error)) {
+      return {refreshed: false, unavailable: true, host, reason: CFG.ACTION_UNAVAILABLE};
+    }
+    return {refreshed: false, unavailable: false, host, error: error?.message || CFG.BAD_RESPONSE};
+  }
+}
+async function observeNativeFleet({
+  call = request, env = process.env, contract = null, refreshThermal = true,
+} = {}) {
+  const failClosed = call === request;
+  const observed = await observeNativeFleetContract({call, env, contract, failClosed});
+  if (!refreshThermal) return observed;
+  const needRefresh = observed.hosts.filter((h) => h.thermalRefreshNeeded === true);
+  if (needRefresh.length === 0) return observed;
+  let anyRefreshed = false;
+  for (const hostEntry of needRefresh) {
+    const res = await refreshNativeHostThermal(hostEntry.host, {call});
+    if (res.refreshed) anyRefreshed = true;
+  }
+  return anyRefreshed ? observeNativeFleetContract({call, env, contract, failClosed}) : observed;
+}
 async function nativeStatus(requestId, {call = request} = {}) {
-  const raw = await call({op: STATUS, id: requestId});
-  return normalizeNativeStatusRecord(raw, requestId);
+  return normalizeNativeStatusRecord(await call({op: OP.STATUS, id: requestId}), requestId);
 }
-
 async function reconcileNativeRequest(requestId, call = request) {
   if (!nonEmptyText(requestId)) {
     return {
@@ -238,25 +223,23 @@ async function reconcileNativeRequest(requestId, call = request) {
   } catch (error) {
     return {
       reconciled: false, requestId, executionScopeClosed: false,
-      state: RECONCILE_STATE.ERROR, reason: error?.message || BAD_RESPONSE, terminal: null,
+      state: RECONCILE_STATE.ERROR, reason: error?.message || CFG.BAD_RESPONSE, terminal: null,
     };
   }
 }
-
 async function cancelNativeRequest(requestId, call = request) {
   if (!nonEmptyText(requestId)) return null;
   try {
-    return await call({op: CANCEL, id: requestId});
+    return await call({op: OP.CANCEL, id: requestId});
   } catch (error) {
-    return {error: error?.message || BAD_RESPONSE, requestId};
+    return {error: error?.message || CFG.BAD_RESPONSE, requestId};
   }
 }
-
 function selectObservedNativeTargets(observed, peers) {
   const targets = new Map();
   for (const entry of observed.hosts) {
     if (entry.scope !== OBSERVE_SCOPE.MEASURED || entry.eligible !== true) continue;
-    if (entry.occupancy?.state === OCC_BUSY) continue;
+    if (entry.occupancy?.state === CFG.OCC_BUSY) continue;
     if (!peers.has(entry.host) || peers.get(entry.host).ssh !== entry.endpoint) continue;
     targets.set(entry.host, {
       target: {
@@ -269,7 +252,6 @@ function selectObservedNativeTargets(observed, peers) {
   }
   return targets;
 }
-
 async function resolveNativeTargets({peers, call, env, contract, prepareSession, signal}) {
   if (typeof prepareSession === 'function') {
     const session = await prepareSession({signal});
@@ -278,14 +260,15 @@ async function resolveNativeTargets({peers, call, env, contract, prepareSession,
       occupancy: worker.occupancy ?? null, capability: worker.capability ?? null,
     }]));
     for (const failed of session?.failed || []) {
-      process.stderr.write(`${LAB} ${failed.host} unavailable: ${failed.reason || BAD_RESPONSE}\n`);
+      process.stderr.write(
+        `${CFG.LAB} ${failed.host} unavailable: ${failed.reason || CFG.BAD_RESPONSE}\n`,
+      );
     }
     return targets;
   }
   if (peers.size === 0) return new Map();
   return selectObservedNativeTargets(await observeNativeFleet({call, env, contract}), peers);
 }
-
 async function probeFromSession(entry, input, {liveTargets, prepareSession, signal, refresh}) {
   if (!refresh && entry?.capability?.bootId) return entry.capability;
   const excludeHosts = [...liveTargets.keys()].filter((host) => host !== input.sshTarget);
@@ -293,9 +276,8 @@ async function probeFromSession(entry, input, {liveTargets, prepareSession, sign
   const worker = (refreshed?.workers || []).find((w) => w.host === input.sshTarget);
   if (worker?.ok && worker.capability?.bootId) return worker.capability;
   const fail = (refreshed?.failed || []).find((f) => f.host === input.sshTarget);
-  throw new Error(fail?.reason || BAD_RESPONSE);
+  throw new Error(fail?.reason || CFG.BAD_RESPONSE);
 }
-
 function createNativeProbeRunner({
   liveTargets, localProbe, prepareSession, prepareWorker, call, script, parse,
 }) {
@@ -309,17 +291,18 @@ function createNativeProbeRunner({
     if (typeof prepareWorker === 'function') {
       const prepared = await prepareWorker({target, legacyRepoPath: input.repoPath, signal});
       if (prepared?.ok && prepared.capability?.bootId) return prepared.capability;
-      throw new Error(prepared?.reason || BAD_RESPONSE);
+      throw new Error(prepared?.reason || CFG.BAD_RESPONSE);
     }
-    const argv = [SHELL, COMMAND, script, SHELL, input.repoPath, input.nodeMajor];
-    const result = await call({op: RUN, target, argv, timeoutSeconds: PROBE_SECONDS}, signal);
-    if (result.status !== 0) throw new Error(result.errors || BAD_RESPONSE);
+    const argv = [CFG.SHELL, CFG.COMMAND, script, CFG.SHELL, input.repoPath, input.nodeMajor];
+    const result = await call(
+      {op: OP.RUN, target, argv, timeoutSeconds: CFG.PROBE_SECONDS}, signal,
+    );
+    if (result.status !== 0) throw new Error(result.errors || CFG.BAD_RESPONSE);
     const cap = parse(result.log);
-    if (!cap.bootId) throw new Error(BAD_RESPONSE);
+    if (!cap.bootId) throw new Error(CFG.BAD_RESPONSE);
     return cap;
   };
 }
-
 function buildNativePlacementMachines({eligible, fleet, liveTargets, requirement, runProbe}) {
   const fleetByName = new Map(fleet.map((entry) => [entry.name, entry]));
   const pinnedRequirement = requirement ? {
@@ -342,7 +325,7 @@ async function discoverNative({state, root, requirement, discoverFleet, localPro
   parse, placementMachines, controllerFactor, env = process.env, call = request, contract = null,
   prepareWorker = null, prepareSession = null}) {
   const peers = new Map(Object.entries(state.nodes || {}).filter(([name, node]) =>
-    name !== LOCAL_HOST && node?.ssh));
+    name !== CFG.LOCAL_HOST && node?.ssh));
   const stop = new AbortController();
   const abort = () => stop.abort();
   for (const name of SIGNALS) process.on(name, abort);
@@ -371,7 +354,7 @@ async function discoverNative({state, root, requirement, discoverFleet, localPro
   if (stop.signal.aborted) return {fleet, interrupted: true};
   if (!fleet.find((entry) => entry.controller)?.capability?.bootId) return {fleet, machines: []};
   for (const entry of fleet) {
-    if (entry.error) process.stderr.write(`${LAB} ${entry.name} unavailable: ${entry.error}\n`);
+    if (entry.error) process.stderr.write(`${CFG.LAB} ${entry.name} unavailable: ${entry.error}\n`);
   }
   const eligible = placementMachines(fleet, {nodes: Object.fromEntries(
     nodes.map((node) => [node.name, node]))}, {controllerFactor, held: true});
@@ -424,60 +407,57 @@ const TMPFS_MOUNTS =
 const INNER_USERNS_EXEC =
   'TMPDIR=/tmp exec /usr/bin/unshare --user --map-user="$uid" --map-group="$gid" -- "$@"';
 
-// Mount inside an unprivileged user namespace with private current-UID 0700
-// /tmp and /var/tmp tmpfs. Optionally bind-mounts read-only node_modules for
-// HEAD (/var/tmp/deps-ro/node_modules) and predecessor base (/var/tmp/pred-deps-ro/node_modules).
+const RO_BIND_DEPS =
+  'mkdir -p /var/tmp/deps-ro/node_modules && mount --bind "$deps" /var/tmp/deps-ro/node_modules && ' +
+  'mount -o remount,bind,ro /var/tmp/deps-ro/node_modules';
+const RO_BIND_PRED =
+  'mkdir -p /var/tmp/pred-deps-ro/node_modules && ' +
+  'mount --bind "$pdeps" /var/tmp/pred-deps-ro/node_modules && ' +
+  'mount -o remount,bind,ro /var/tmp/pred-deps-ro/node_modules';
+const UNSHARE_ENTER = 'exec /usr/bin/unshare --user --map-root-user --mount --propagation private ' +
+  '/bin/sh -c "$mount_cmd" sh "$(id -u)" "$(id -g)"';
+
 function isolatedCommand({readOnlyDepsPath = null, readOnlyPredecessorDepsPath = null} = {}) {
   const hasDeps = nonEmptyText(readOnlyDepsPath);
   const hasPredDeps = hasDeps && nonEmptyText(readOnlyPredecessorDepsPath);
   if (hasPredDeps) {
     const mount = `uid="$1"; gid="$2"; deps="$3"; pdeps="$4"; shift 4; ${TMPFS_MOUNTS} && ` +
-      'mkdir -p /var/tmp/deps-ro/node_modules /var/tmp/pred-deps-ro/node_modules && ' +
-      'mount --bind "$deps" /var/tmp/deps-ro/node_modules && ' +
-      'mount -o remount,bind,ro /var/tmp/deps-ro/node_modules && ' +
-      'mount --bind "$pdeps" /var/tmp/pred-deps-ro/node_modules && ' +
-      `mount -o remount,bind,ro /var/tmp/pred-deps-ro/node_modules && ${INNER_USERNS_EXEC}`;
-    const enter = 'mount_cmd="$1"; deps="$2"; pdeps="$3"; shift 3; ' +
-      'exec /usr/bin/unshare --user --map-root-user --mount --propagation private ' +
-      '/bin/sh -c "$mount_cmd" sh "$(id -u)" "$(id -g)" "$deps" "$pdeps" "$@"';
-    return [SHELL, COMMAND, enter, SHELL, mount, readOnlyDepsPath, readOnlyPredecessorDepsPath];
+      `${RO_BIND_DEPS} && ${RO_BIND_PRED} && ${INNER_USERNS_EXEC}`;
+    const enter = `mount_cmd="$1"; deps="$2"; pdeps="$3"; shift 3; ${UNSHARE_ENTER} "$deps" "$pdeps" "$@"`;
+    return [
+      CFG.SHELL, CFG.COMMAND, enter, CFG.SHELL, mount, readOnlyDepsPath,
+      readOnlyPredecessorDepsPath,
+    ];
   }
   if (hasDeps) {
     const mount = `uid="$1"; gid="$2"; deps="$3"; shift 3; ${TMPFS_MOUNTS} && ` +
-      'mkdir -p /var/tmp/deps-ro/node_modules && ' +
-      'mount --bind "$deps" /var/tmp/deps-ro/node_modules && ' +
-      `mount -o remount,bind,ro /var/tmp/deps-ro/node_modules && ${INNER_USERNS_EXEC}`;
-    const enter = 'mount_cmd="$1"; deps="$2"; shift 2; ' +
-      'exec /usr/bin/unshare --user --map-root-user --mount --propagation private ' +
-      '/bin/sh -c "$mount_cmd" sh "$(id -u)" "$(id -g)" "$deps" "$@"';
-    return [SHELL, COMMAND, enter, SHELL, mount, readOnlyDepsPath];
+      `${RO_BIND_DEPS} && ${INNER_USERNS_EXEC}`;
+    const enter = `mount_cmd="$1"; deps="$2"; shift 2; ${UNSHARE_ENTER} "$deps" "$@"`;
+    return [CFG.SHELL, CFG.COMMAND, enter, CFG.SHELL, mount, readOnlyDepsPath];
   }
   const mount = `uid="$1"; gid="$2"; shift 2; ${TMPFS_MOUNTS} && ${INNER_USERNS_EXEC}`;
-  const enter = 'mount_cmd="$1"; shift; exec /usr/bin/unshare --user --map-root-user ' +
-    '--mount --propagation private /bin/sh -c "$mount_cmd" sh "$(id -u)" "$(id -g)" "$@"';
-  return [SHELL, COMMAND, enter, SHELL, mount];
+  const enter = `mount_cmd="$1"; shift; ${UNSHARE_ENTER} "$@"`;
+  return [CFG.SHELL, CFG.COMMAND, enter, CFG.SHELL, mount];
 }
 
 function readRepoNodeRequirement(root) {
   if (!nonEmptyText(root)) return null;
-  const manifestPath = path.join(root, PACKAGE_MANIFEST);
+  const manifestPath = path.join(root, CFG.PACKAGE_MANIFEST);
   if (!fs.existsSync(manifestPath)) return null;
   try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, CODE));
-    const parsed = parseNodeEngineRange(String(manifest?.engines?.node || EMPTY));
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, CFG.CODE));
+    const parsed = parseNodeEngineRange(String(manifest?.engines?.node || CFG.EMPTY));
     return parsed.valid ? {nodeMinimum: parsed.floor, nodeRange: parsed.range} : null;
   } catch {
     return null;
   }
 }
-
 function resolveNodeRequirement(machine, options, root) {
   const nodeRange = options.nodeRange ?? machine?.requirement?.nodeRange ?? null;
   const nodeMinimum = options.nodeMinimum ?? machine?.requirement?.nodeMinimum ?? null;
   if (nonEmptyText(nodeRange) || nonEmptyText(nodeMinimum)) return {nodeRange, nodeMinimum};
   return readRepoNodeRequirement(root) ?? {nodeRange: null, nodeMinimum: null};
 }
-
 function satisfiesNodeRequirement(capVersion, requirement) {
   if (nonEmptyText(requirement.nodeRange)) {
     return parseNodeEngineRange(requirement.nodeRange).valid &&
@@ -486,7 +466,6 @@ function satisfiesNodeRequirement(capVersion, requirement) {
   return Boolean(parseVersion(requirement.nodeMinimum)) &&
     nodeAtLeast(capVersion, requirement.nodeMinimum);
 }
-
 function isNodeCompatible(machine, options, root) {
   const capVersion = machine?.capability?.nodeVersion;
   const parsedCap = parseVersion(capVersion);
@@ -497,18 +476,18 @@ function isNodeCompatible(machine, options, root) {
   return !nonEmptyText(machine?.nodeMajor) ||
     String(parsedCap[0]) === String(machine.nodeMajor).trim();
 }
-
 function areObjectsReachable(machine, options, {root, sha, bundleBytes}) {
   if (options.objectsAvailable === false) return false;
   const repo = machine?.capability?.repo;
-  if (repo?.present !== true || !FULL_SHA_PATTERN.test(String(repo.head || EMPTY))) return false;
+  if (repo?.present !== true || !FULL_SHA_PATTERN.test(String(repo.head || CFG.EMPTY))) {
+    return false;
+  }
   if (!nonEmptyText(machine?.repoPath)) return false;
   if (bundleBytes > 0 || repo.head === sha || options.objectsAvailable === true) return true;
   const ancestor = spawnGit([...GIT_ANCESTOR_ARGS, sha, repo.head],
-    {cwd: root, env: gitProcessEnvironment(), encoding: CODE});
+    {cwd: root, env: gitProcessEnvironment(), encoding: CFG.CODE});
   return ancestor.status === 0;
 }
-
 function areToolsReady(machine, shard, options) {
   if (options.toolchainReady === false) return false;
   const cap = machine?.capability;
@@ -522,7 +501,6 @@ function areToolsReady(machine, shard, options) {
     options.requiredTools : (Array.isArray(shard?.requires) ? shard.requires : []);
   return required.length === 0 || unmetRequirements(cap, required).length === 0;
 }
-
 function isTelemetryFresh(machine, options) {
   const cap = machine?.capability;
   if (!nonEmptyText(cap?.bootId) || !VALID_THERMAL_SOURCES.has(cap?.thermal)) return false;
@@ -536,22 +514,17 @@ function isTelemetryFresh(machine, options) {
   const ageMs = nowMs - probedAt;
   return ageMs >= 0 && ageMs <= maxAgeMs;
 }
-
 function isHostIdentityValid(machine) {
   if (!nonEmptyText(machine?.name) || !nonEmptyText(machine?.target?.host)) return false;
   if (machine.target.host !== machine.name) return false;
   if (!nonEmptyText(machine?.capability?.bootId) || !nonEmptyText(machine?.repoPath)) return false;
-  if (nonEmptyText(machine.capability.repoPath) &&
-      machine.capability.repoPath !== machine.repoPath) {
-    return false;
-  }
-  return true;
+  return !nonEmptyText(machine.capability.repoPath) ||
+    machine.capability.repoPath === machine.repoPath;
 }
-
 function deriveNativePreflightInput(shard, options, {root, bundleBytes}) {
   const {machine} = shard;
   return {
-    bundleBytes, maxBundleBytes: MAX_BUNDLE,
+    bundleBytes, maxBundleBytes: NATIVE_MAX_BUNDLE_BYTES,
     shaReachable: areObjectsReachable(machine, options, {root, sha: options.sha, bundleBytes}),
     nodeMajorCompatible: isNodeCompatible(machine, options, root),
     hasRequiredTools: areToolsReady(machine, shard, options),
@@ -559,7 +532,6 @@ function deriveNativePreflightInput(shard, options, {root, bundleBytes}) {
     identityValid: isHostIdentityValid(machine),
   };
 }
-
 function isValidRefreshedCapability(refreshed, machine, options) {
   if (!refreshed || typeof refreshed !== 'object') return false;
   if (!nonEmptyText(refreshed.bootId) || refreshed.bootId !== machine?.capability?.bootId) {
@@ -567,15 +539,13 @@ function isValidRefreshedCapability(refreshed, machine, options) {
   }
   return isTelemetryFresh({...machine, capability: {...machine.capability, ...refreshed}}, options);
 }
-
 async function probeTelemetrySafely(refresh, machine) {
   try {
     return {ok: true, capability: await refresh(machine)};
   } catch (error) {
-    return {ok: false, error: error?.message || BAD_RESPONSE};
+    return {ok: false, error: error?.message || CFG.BAD_RESPONSE};
   }
 }
-
 async function refreshNativeMachine(machine, context) {
   if (!machine?.target) return {...machine, repoHead: context.sha};
   const cached = context.refreshed?.get(machine.name);
@@ -588,25 +558,23 @@ async function refreshNativeMachine(machine, context) {
   if (!probed.ok || !isValidRefreshedCapability(probed.capability, current, timeOptions)) {
     const bootChanged = probed.ok && nonEmptyText(probed.capability?.bootId) &&
       probed.capability.bootId !== current.capability?.bootId;
-    const bootId = bootChanged ? EMPTY : current.capability?.bootId;
+    const bootId = bootChanged ? CFG.EMPTY : current.capability?.bootId;
     return {...current, capability: {...current.capability, bootId, probedAt: Number.NaN}};
   }
   const merged = {...current.capability, ...probed.capability};
   context.refreshed?.set(machine.name, merged);
   return {...current, capability: merged};
 }
-
 function preflightRefusalOutcome(reasons) {
   return {
-    status: PREFLIGHT_SETUP_EXIT,
-    reason: `${PREFLIGHT_REFUSED}: ${reasons.join(REASON_SEP)}`,
-    log: EMPTY, preDispatchRefusal: true, confirmedClosed: true, preflightReasons: reasons,
+    status: CFG.PREFLIGHT_SETUP_EXIT,
+    reason: `${CFG.PREFLIGHT_REFUSED}: ${reasons.join(CFG.REASON_SEP)}`,
+    log: CFG.EMPTY, preDispatchRefusal: true, confirmedClosed: true, preflightReasons: reasons,
   };
 }
-
 function prepareShardBundleAndArgv(shard, options, {root, script, bundleFor, args}) {
   const {machine, files} = shard;
-  const local = path.join(root, PLACEMENT_LOG_PARENT, randomUUID());
+  const local = path.join(root, CFG.PLACEMENT_LOG_PARENT, randomUUID());
   fs.mkdirSync(path.dirname(local), {recursive: true});
   const file = bundleFor(machine, {root, sha: options.sha, local});
   let bundle;
@@ -621,18 +589,21 @@ function prepareShardBundleAndArgv(shard, options, {root, script, bundleFor, arg
     if (file) fs.unlinkSync(file);
   }
   const parts = [];
-  const data = bundle.toString(ENCODING);
-  for (let i = 0; i < data.length; i += BUNDLE_CHUNK) parts.push(data.slice(i, i + BUNDLE_CHUNK));
+  const data = bundle.toString(CFG.ENCODING);
+  for (let i = 0; i < data.length; i += CFG.BUNDLE_CHUNK) {
+    parts.push(data.slice(i, i + CFG.BUNDLE_CHUNK));
+  }
   const readOnlyDepsPath = nonEmptyText(machine?.capability?.depsPath) ?
     machine.capability.depsPath : null;
   const legacyRepo = nonEmptyText(machine?.capability?.legacyRepoPath) ?
-    machine.capability.legacyRepoPath : EMPTY;
+    machine.capability.legacyRepoPath : CFG.EMPTY;
   const bodyScript = legacyRepo ?
     `export LAGRANGE_LEGACY_ASSETS_REPO=${JSON.stringify(legacyRepo)}; ${script(files, PREPARE)}` :
     script(files, PREPARE);
-  const argv = [...isolatedCommand({readOnlyDepsPath}), SHELL, COMMAND, bodyScript,
-    SHELL, machine.repoPath, options.sha, machine.nodeMajor || EMPTY, String(machine.factor),
-    ...args, createHash(BUNDLE_HASH).update(bundle).digest(DIGEST_FORMAT),
+  const argv = [...isolatedCommand({readOnlyDepsPath}), CFG.SHELL, CFG.COMMAND, bodyScript,
+    CFG.SHELL, machine.repoPath, options.sha, machine.nodeMajor || CFG.EMPTY,
+    String(machine.factor), ...args,
+    createHash(CFG.BUNDLE_HASH).update(bundle).digest(CFG.DIGEST_FORMAT),
     machine.capability.bootId, ...parts];
   const bounds = validateNativeRequestBounds({argv, bundleBytes: bundle.length});
   if (!bounds.ok) {
@@ -645,54 +616,90 @@ function prepareShardBundleAndArgv(shard, options, {root, script, bundleFor, arg
   return {refusal: null, argv, bundleBytes: bundle.length};
 }
 
-function recordShardAccounting({machine, files, sha, bundleBytes, result, startedAtMs, env}) {
-  const nativeMeta = result.result || {};
-  recordToEnvLedger({
-    attemptId: env?.[FLEET_ATTEMPT_ENV] || null,
-    planDigest: env?.[FLEET_PLAN_DIGEST_ENV] || null,
-    head: sha, stage: SHARD_STAGE,
-    invocationId: `${SHARD_STAGE}:${machine.name}:${result.id || randomUUID()}`,
-    files, argv: files, inputs: {fileCount: files.length, bundleBytes},
+function buildBaseShardRecord({machine, files, sha, tree, base, bundleBytes, startedAtMs, env}) {
+  return {
+    attemptId: env?.[FLEET_ATTEMPT_ENV] || null, planDigest: env?.[FLEET_PLAN_DIGEST_ENV] || null,
+    head: sha, ...(tree ? {tree} : {}), ...(base ? {base} : {}), stage: CFG.SHARD_STAGE, files,
+    argv: files, inputs: {fileCount: files.length, bundleBytes},
     toolchain: {
       nodeVersion: machine.capability?.nodeVersion || null,
       nodeAbi: machine.capability?.nodeAbi || null,
     },
     lockGraphSha256: machine.capability?.repo?.lockGraphSha256 || null,
     preparedBaseKey: machine.capability?.preparedBaseKey || null,
-    host: machine.name,
-    controllerGeneration: machine.target?.generation || null,
-    workerGeneration: nativeMeta.generation || machine.target?.worker || null,
     bootId: machine.capability?.bootId || null,
-    requestId: result.id || nativeMeta.job_id || null,
-    intentDigest: nativeMeta.intentDigest || null,
-    terminalState: nativeMeta.state || (result.status === 0 ?
-      SHARD_STATE_COMPLETE : SHARD_STATE_FAILED),
-    executionScopeClosed: nativeMeta.execution_scope_closed === true,
-    leaseReleased: nativeMeta.lease_released !== false,
-    workloadStarted: nativeMeta.workload_started === true,
-    exitCode: result.status,
     timingMs: {wallMs: Date.now() - startedAtMs},
-    cleanupVerified: nativeMeta.execution_scope_closed === true,
     trackedClean: true, trackedMutationDetected: false,
+  };
+}
+function recordShardAccounting(ctx) {
+  const {machine, result, env} = ctx;
+  const m = result.result || {};
+  recordToEnvLedger({
+    ...buildBaseShardRecord(ctx),
+    invocationId: `${CFG.SHARD_STAGE}:${machine.name}:${result.id || randomUUID()}`,
+    host: machine.name, controllerGeneration: machine.target?.generation || null,
+    workerGeneration: m.generation || machine.target?.worker || null,
+    requestId: result.id || m.job_id || null, intentDigest: m.intentDigest || null,
+    terminalState: m.state || (result.status === 0 ?
+      CFG.SHARD_STATE_COMPLETE : CFG.SHARD_STATE_FAILED),
+    executionScopeClosed: m.execution_scope_closed === true,
+    leaseReleased: m.lease_released !== false, workloadStarted: m.workload_started === true,
+    exitCode: result.status, cleanupVerified: m.execution_scope_closed === true,
     failureReason: result.status === 0 ? null : (result.errors || `exit ${result.status}`),
   }, env);
 }
-
-async function mapShardTransportError({error, liveRequestId, call, signal, deadlineMs, contract}) {
-  const {classified} = await reconcileAndClassifyNativeFailure({
+function resolveBusyShardIdentity(machine, t, envelope) {
+  return {
+    host: t.host || machine.name,
+    controllerGeneration: envelope?.generation || machine.target?.generation || null,
+    workerGeneration: t.generation || envelope?.worker || machine.target?.worker || null,
+    intentDigest: t.intentDigest || envelope?.intentDigest || null,
+  };
+}
+function recordBusyShardAccounting(ctx, {envelope, classified}) {
+  const t = classified.terminal;
+  const reqId = classified.requestId || t?.job_id || null;
+  if (!t || !nonEmptyText(reqId)) return;
+  recordToEnvLedger({
+    ...buildBaseShardRecord(ctx), ...resolveBusyShardIdentity(ctx.machine, t, envelope),
+    invocationId: `${CFG.SHARD_STAGE}:${ctx.machine.name}:${reqId}`,
+    requestId: reqId, terminalState: FLEET_INVOCATION_STATE.BUSY,
+    executionScopeClosed: true, leaseReleased: true, workloadStarted: false,
+    retryable: true, exitCode: null, cleanupVerified: true,
+    failureReason: classified.reason || CFG.BUSY_REFUSED_FALLBACK,
+  }, ctx.env);
+}
+async function mapShardTransportError(ctx) {
+  const {error, liveRequestId, call, signal, deadlineMs, contract, env} = ctx;
+  const {envelope, reconciliation, classified} = await reconcileAndClassifyNativeFailure({
     error, liveRequestId, call, failClosed: call === request, signal, deadlineMs, contract,
   });
+  if (reconciliation) {
+    appendReconciliationToEnvLedger({
+      ...reconciliation, failureClass: classified.kind, outcomeClass: classified.kind,
+      retryable: classified.retryable, busyVerified: classified.busyVerified,
+      workloadStarted: classified.workloadStarted, leaseReleased: classified.leaseReleased,
+    }, env);
+  }
   if (classified.kind === NATIVE_FAILURE_CLASS.PROVEN_BUSY) {
+    recordBusyShardAccounting(ctx, {envelope, classified});
     return {
-      status: NATIVE_BUSY_EXIT, reason: classified.reason || BUSY_REFUSED_FALLBACK, log: EMPTY,
-      preDispatchRefusal: true, confirmedClosed: true, busyVerified: true,
-      failureClass: classified.kind, requestId: classified.requestId, terminal: classified.terminal,
+      status: CFG.NATIVE_BUSY_EXIT, reason: classified.reason || CFG.BUSY_REFUSED_FALLBACK,
+      log: CFG.EMPTY, preDispatchRefusal: true, confirmedClosed: true, executionScopeClosed: true,
+      leaseReleased: true, leaseAcquired: false, workloadStarted: false, retryable: true,
+      terminalRetained: classified.terminalRetained, busyVerified: true,
+      failureClass: classified.kind, requestId: classified.requestId,
+      terminal: classified.terminal, reconciliation, envelope,
     };
   }
   return {
-    status: 1, reason: classified.reason || error?.message || BAD_RESPONSE, log: EMPTY,
+    status: 1, reason: classified.reason || error?.message || CFG.BAD_RESPONSE, log: CFG.EMPTY,
     confirmedClosed: classified.executionScopeClosed === true, busyVerified: false,
-    failureClass: classified.kind, requestId: classified.requestId, terminal: classified.terminal,
+    executionScopeClosed: classified.executionScopeClosed === true,
+    leaseReleased: classified.leaseReleased, workloadStarted: classified.workloadStarted,
+    failureClass: classified.kind, requestId: classified.requestId,
+    terminal: classified.terminal, reconciliation, envelope,
   };
 }
 
@@ -701,7 +708,7 @@ function nativeShard(
 ) {
   const controller = new AbortController();
   const {machine, files} = shard;
-  const {sha, deadlineMs, env = process.env} = options;
+  const {sha, tree = null, base = null, deadlineMs, env = process.env} = options;
   async function execute() {
     const prepared = prepareShardBundleAndArgv(shard, options, {root, script, bundleFor, args});
     if (prepared.refusal) return prepared.refusal;
@@ -713,8 +720,8 @@ function nativeShard(
       try {
         result = await call(
           {
-            op: RUN, target: machine.target, argv: prepared.argv,
-            timeoutSeconds: Math.ceil(deadlineMs / SECONDS),
+            op: OP.RUN, target: machine.target, argv: prepared.argv,
+            timeoutSeconds: Math.ceil(deadlineMs / CFG.SECONDS),
           },
           controller.signal,
           {onRequest: (rid) => {
@@ -725,23 +732,24 @@ function nativeShard(
         return mapShardTransportError({
           error, liveRequestId, call, signal: controller.signal,
           deadlineMs: shardStartedAtMs + deadlineMs, contract,
+          machine, files, sha, tree, base, bundleBytes: prepared.bundleBytes,
+          startedAtMs: shardStartedAtMs, env,
         });
       }
       if (!Number.isInteger(result.status) || typeof result.log !== 'string' ||
-        !result.log.split(NEWLINE).includes(`placement-head=${sha}`)) {
-        throw new Error(result.errors || BAD_RESPONSE);
+        !result.log.split(CFG.NEWLINE).includes(`placement-head=${sha}`)) {
+        throw new Error(result.errors || CFG.BAD_RESPONSE);
       }
       recordShardAccounting({
-        machine, files, sha, bundleBytes: prepared.bundleBytes,
+        machine, files, sha, tree, base, bundleBytes: prepared.bundleBytes,
         result, startedAtMs: shardStartedAtMs, env,
       });
       return result;
     });
   }
   return {
-    done: execute().catch((error) => ({status: 1, reason: error.message, log: EMPTY})),
-    abort: () => controller.abort(),
-    native: true,
+    done: execute().catch((error) => ({status: 1, reason: error.message, log: CFG.EMPTY})),
+    abort: () => controller.abort(), native: true,
   };
 }
 
@@ -779,17 +787,8 @@ const LINKS = [
 function workspaceLinks(marker) {
   return [...LINKS, `cat > "$list" <<'${marker}'`];
 }
-
 export {
-  OBSERVE_SCOPE,
-  cancelNativeRequest,
-  discoverNative,
-  isolatedCommand,
-  nativeShard,
-  nativeStatus,
-  observeNativeFleet,
-  reconcileNativeRequest,
-  refreshNativeMachine,
-  request as callHarnessdNative,
-  workspaceLinks,
+  OBSERVE_SCOPE, cancelNativeRequest, discoverNative, isolatedCommand, nativeShard,
+  nativeStatus, observeNativeFleet, reconcileNativeRequest, refreshNativeHostThermal,
+  refreshNativeMachine, request as callHarnessdNative, workspaceLinks,
 };

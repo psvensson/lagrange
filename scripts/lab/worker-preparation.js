@@ -13,47 +13,27 @@ import zlib from 'node:zlib';
 import {spawnGit} from '../checks/git-invocation.js';
 import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {
-  MOVIELENS_DATASET,
-  REQUIRED_EXECUTABLES,
+  MOVIELENS_DATASET, REQUIRED_EXECUTABLES,
 } from '../checks/test-resource-classification-constants.js';
 import {
-  nodeSatisfiesEngineRange,
-  parseNodeEngineRange,
+  nodeSatisfiesEngineRange, parseNodeEngineRange,
 } from '../checks/test-resource-classification-requirements.js';
 import {THERMAL_SOURCE} from '../checks/wait-for-thermal-headroom.js';
+import {ALLOY_LINUX_BIN_SHA256, TLA_TOOLS_JAR_SHA256} from '../model-tlc-constants.js';
 import {
-  ALLOY_LINUX_BIN_SHA256,
-  TLA_TOOLS_JAR_SHA256,
-} from '../model-tlc-constants.js';
-import {
-  DOCKER_UNAVAILABLE_REASON,
-  FLEET_ATTEMPT_ID_ENV,
-  FLEET_BASE_CACHE_DIR,
-  FLEET_REFUSAL_CODE,
-  FLEET_SESSION_CACHE_ENV,
-  FleetOnlyRefusalError,
-  allowUnmeasurableWorkers,
-  compareHostPriority,
-  isFleetOnlyMode,
-  validateNativeRequestBounds,
+  DOCKER_UNAVAILABLE_REASON, FLEET_ATTEMPT_ID_ENV, FLEET_BASE_CACHE_DIR, FLEET_REFUSAL_CODE,
+  FLEET_SESSION_CACHE_ENV, FleetOnlyRefusalError, allowUnmeasurableWorkers, compareHostPriority,
+  isFleetOnlyMode, validateNativeRequestBounds,
 } from './fleet-policy.js';
 import {
-  CRITICAL_DISK_PACKAGES,
-  lockfileGraphDigest,
-  reconcileAndClassifyNativeFailure,
-  verifyInstalledDeps,
-  withPhysicalHostSlot,
+  CRITICAL_DISK_PACKAGES, MAX_BUSY_QUEUE_WAIT_MS, MAX_BUSY_RETRIES_PER_TASK, lockfileGraphDigest,
+  reconcileAndClassifyNativeFailure, verifyInstalledDeps, withPhysicalHostSlot,
 } from './fleet-native-contract.js';
 import {
-  FLEET_ATTEMPT_ENV,
-  FLEET_EXPECTATIONS_ENV,
-  appendReconciliationToEnvLedger,
+  FLEET_ATTEMPT_ENV, FLEET_EXPECTATIONS_ENV, appendReconciliationToEnvLedger,
 } from './fleet-accounting.js';
-import {
-  OBSERVE_SCOPE,
-  callHarnessdNative,
-  observeNativeFleet,
-} from './harnessd.js';
+import {isVerifiedProvenBusyNonStart} from './fleet-busy-reroute.js';
+import {OBSERVE_SCOPE, callHarnessdNative, observeNativeFleet} from './harnessd.js';
 import {loadState} from './state.js';
 
 const READY_MANIFEST_SCHEMA = 'lagrange-worker-base-ready/v2';
@@ -487,10 +467,11 @@ async function executeWorkerPreparation({
         response, target, baseKey, baseSha, resolvedTree, legacyRepoPath, parsedRange, startedAtMs,
       });
     } catch (error) {
-      const {requestId, reconciliation, classified} = await reconcileAndClassifyNativeFailure({
-        error, liveRequestId, call, failClosed: call === callHarnessdNative, signal,
-        deadlineMs: startedAtMs + timeoutSeconds * SECONDS_TO_MS, contract,
-      });
+      const {requestId, envelope, reconciliation, classified} =
+        await reconcileAndClassifyNativeFailure({
+          error, liveRequestId, call, failClosed: call === callHarnessdNative, signal,
+          deadlineMs: startedAtMs + timeoutSeconds * SECONDS_TO_MS, contract,
+        });
       if (reconciliation) {
         appendReconciliationToEnvLedger({
           ...reconciliation, host: reconciliation.host || target.host,
@@ -501,9 +482,14 @@ async function executeWorkerPreparation({
         ok: false, outcome: PREP_OUTCOME.UNAVAILABLE, host: target.host, baseKey,
         requestId, failureClass: classified.kind, retryable: classified.retryable,
         busyVerified: classified.busyVerified,
+        confirmedClosed: classified.executionScopeClosed === true,
+        executionScopeClosed: classified.executionScopeClosed === true,
+        leaseReleased: classified.leaseReleased, leaseAcquired: classified.leaseAcquired,
+        workloadStarted: classified.workloadStarted, terminalRetained: classified.terminalRetained,
         code: classified.code || FLEET_REFUSAL_CODE.UNRESOLVED_NATIVE_REQUEST,
         reason: classified.reason || error?.message || TEXT.PREP_FAIL_FALLBACK,
-        reconciliation, terminal: classified.terminal, durationMs: Date.now() - startedAtMs,
+        reconciliation, envelope, terminal: classified.terminal,
+        durationMs: Date.now() - startedAtMs,
       };
     }
   });
@@ -692,28 +678,64 @@ async function prepareTargetList(targets, opts, reusableByHost = null) {
   }));
 }
 
+function allTriedFailedProvenBusy(results, targets, {signal, deadlineMs, nowMs}) {
+  if (results.length === 0) return false;
+  const byHost = new Map(targets.map((t) => [t.host, t]));
+  return results.every((res) => isVerifiedProvenBusyNonStart(res, {
+    worker: byHost.get(res.host), signal, deadlineMs, nowMs,
+  }));
+}
+
+async function prepareTargetsWithBusyRetry({
+  initialObserved, state, excludeHosts, env, call, signal, contract, prepOpts,
+  reusableByHost = null,
+}) {
+  const deadlineMs = Date.now() + MAX_BUSY_QUEUE_WAIT_MS;
+  const triedHosts = new Set();
+  const runAttempt = async (observed, retryCount) => {
+    const {targets, busySkipped} = selectLiveMeasuredTargets(observed, state, excludeHosts, env);
+    const untried = targets.filter((t) => !triedHosts.has(t.host));
+    const chosen = retryCount > 0 && untried.length > 0 ? untried : targets;
+    for (const t of chosen) triedHosts.add(t.host);
+    const results = await prepareTargetList(chosen, prepOpts, reusableByHost);
+    const ready = results.filter((r) => r.ok);
+    const nowMs = Date.now();
+    const canRetry = ready.length === 0 && retryCount < MAX_BUSY_RETRIES_PER_TASK &&
+      nowMs < deadlineMs && !signal?.aborted &&
+      allTriedFailedProvenBusy(results, chosen, {signal, deadlineMs, nowMs});
+    if (canRetry) {
+      const freshObserved = await observeNativeFleet({call, env, contract});
+      const nextSel = selectLiveMeasuredTargets(freshObserved, state, excludeHosts, env);
+      if (nextSel.targets.length > 0) return runAttempt(freshObserved, retryCount + 1);
+    }
+    return {observed, targets: chosen, results, busySkipped, ready};
+  };
+  return runAttempt(initialObserved, 0);
+}
+
 async function prepareFleetWorkers({
   state, root, baseSha, baseTree = null, headSha = null, requirement, baseRequirement = null,
   env = process.env, call = callHarnessdNative, signal = null,
   maxRetainedBases = DEFAULT_MAX_RETAINED_BASES, excludeHosts = [], contract = null,
   observed = null,
 }) {
-  const liveObserved = observed || await observeNativeFleet({call, env, contract});
-  const {targets, busySkipped} = selectLiveMeasuredTargets(liveObserved, state, excludeHosts, env);
+  const initialObserved = observed || await observeNativeFleet({call, env, contract});
   const resolvedBaseTree = baseTree || resolveTreeSha(root, baseSha);
-  const results = await prepareTargetList(targets, {
-    root, baseSha, baseTree: resolvedBaseTree, headSha, requirement, baseRequirement,
-    maxRetainedBases, env, call, signal, contract,
+  const prep = await prepareTargetsWithBusyRetry({
+    initialObserved, state, excludeHosts, env, call, signal, contract,
+    prepOpts: {
+      root, baseSha, baseTree: resolvedBaseTree, headSha, requirement, baseRequirement,
+      maxRetainedBases, env, call, signal, contract,
+    },
   });
-  const allResults = [...results, ...busySkipped];
+  const allResults = [...prep.results, ...prep.busySkipped];
   return {
     baseSha, baseTree: resolvedBaseTree, requirement,
     baseRequirement: baseRequirement || requirement,
-    controllerGeneration: liveObserved.generation, observed: liveObserved,
+    controllerGeneration: prep.observed.generation, observed: prep.observed,
     controllerToolDigests: resolveControllerToolDigests(),
-    availableHosts: targets.map((t) => t.host),
-    ready: results.filter((r) => r.ok), failed: allResults.filter((r) => !r.ok),
-    results: allResults,
+    availableHosts: prep.targets.map((t) => t.host),
+    ready: prep.ready, failed: allResults.filter((r) => !r.ok), results: allResults,
   };
 }
 
@@ -729,52 +751,44 @@ async function prepareFleetSessionCached({
   const baseTree = resolveTreeSha(root, baseSha);
   const headReq = requirement || resolveFleetRequirement(root, head);
   const baseReq = baseSha === head ? headReq : resolveFleetRequirement(root, baseSha);
-  const observed = await observeNativeFleet({call, env, contract});
-  const {targets, busySkipped} = selectLiveMeasuredTargets(
-    observed, state || await loadState(), excludeHosts, env,
-  );
+  const initialObserved = await observeNativeFleet({call, env, contract});
+  const resolvedState = state || await loadState();
   const attemptId = env?.[FLEET_ATTEMPT_ENV] || env?.[FLEET_ATTEMPT_ID_ENV] || null;
   const cachePath = sessionCachePath || env?.[FLEET_SESSION_CACHE_ENV] || null;
   const cacheIdentity = {
     attemptId, baseSha, baseTree, headLockGraph: headReq.lockGraphSha256,
-    baseLockGraph: baseReq.lockGraphSha256, controllerGeneration: observed.generation,
+    baseLockGraph: baseReq.lockGraphSha256, controllerGeneration: initialObserved.generation,
   };
   const cachedDoc = readValidSessionCache(cachePath, cacheIdentity);
   const reusableByHost = new Map((cachedDoc?.workers || []).map((w) => [w.host, w]));
-  const results = await prepareTargetList(targets, {
-    root, baseSha, baseTree, headSha: head, requirement: headReq, baseRequirement: baseReq,
-    env, call, signal, contract,
-  }, reusableByHost);
-  const ready = results.filter((r) => r.ok);
-  const allResults = [...results, ...busySkipped];
-  if (cachePath && attemptId && ready.length > 0) {
+  const prep = await prepareTargetsWithBusyRetry({
+    initialObserved, state: resolvedState, excludeHosts, env, call, signal, contract,
+    prepOpts: {
+      root, baseSha, baseTree, headSha: head, requirement: headReq, baseRequirement: baseReq,
+      env, call, signal, contract,
+    },
+    reusableByHost,
+  });
+  const allResults = [...prep.results, ...prep.busySkipped];
+  if (cachePath && attemptId && prep.ready.length > 0) {
     writeSessionCacheAtomic(cachePath, {
       schema: SESSION_CACHE_SCHEMA, ...cacheIdentity,
-      updatedAt: new Date().toISOString(), workers: ready,
+      controllerGeneration: prep.observed.generation,
+      updatedAt: new Date().toISOString(), workers: prep.ready,
     });
   }
   return {
     head, tree, baseSha, baseTree, requirement: headReq, baseRequirement: baseReq,
-    controllerGeneration: observed.generation, observed,
+    controllerGeneration: prep.observed.generation, observed: prep.observed,
     controllerToolDigests: resolveControllerToolDigests(),
-    workers: ready, failed: allResults.filter((r) => !r.ok),
-    availableHosts: targets.map((t) => t.host),
-    sessionCacheHit: ready.length > 0 && ready.every((w) => w.sessionCacheHit === true),
+    workers: prep.ready, failed: allResults.filter((r) => !r.ok),
+    availableHosts: prep.targets.map((t) => t.host),
+    sessionCacheHit: prep.ready.length > 0 && prep.ready.every((w) => w.sessionCacheHit === true),
   };
 }
 
 export {
-  DEPS_MODE,
-  PREP_MARKER,
-  PREP_OUTCOME,
-  buildBaseKey,
-  lockfileGraphDigest,
-  prepareFleetSessionCached,
-  prepareFleetWorkers,
-  prepareWorkerBase,
-  resolveControllerToolDigests,
-  resolveFleetRequirement,
-  resolveTreeSha,
-  selectLiveMeasuredTargets,
-  verifyInstalledDeps,
+  DEPS_MODE, PREP_MARKER, PREP_OUTCOME, buildBaseKey, lockfileGraphDigest,
+  prepareFleetSessionCached, prepareFleetWorkers, prepareWorkerBase, resolveControllerToolDigests,
+  resolveFleetRequirement, resolveTreeSha, selectLiveMeasuredTargets, verifyInstalledDeps,
 };

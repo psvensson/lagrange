@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generatedAt": "2026-11-17T08:09:09.094Z",
-  "rawViolationCount": 4712,
+  "rawViolationCount": 4706,
   "violations": [
     {
       "filePath": "scripts/agent-tooling/cli.js",
@@ -20663,60 +20663,6 @@
       "line": 818,
       "column": 15,
       "value": "'git-head'",
-      "kind": "free_floating_string_literal",
-      "reason": "raw literal outside a named constant owner",
-      "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"
-    },
-    {
-      "filePath": "scripts/release-preflight.js",
-      "line": 223,
-      "column": 9,
-      "value": "'release content clean'",
-      "kind": "free_floating_string_literal",
-      "reason": "raw literal outside a named constant owner",
-      "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"
-    },
-    {
-      "filePath": "scripts/release-preflight.js",
-      "line": 225,
-      "column": 32,
-      "value": "', '",
-      "kind": "free_floating_string_literal",
-      "reason": "raw literal outside a named constant owner",
-      "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"
-    },
-    {
-      "filePath": "scripts/release-preflight.js",
-      "line": 249,
-      "column": 65,
-      "value": "', '",
-      "kind": "free_floating_string_literal",
-      "reason": "raw literal outside a named constant owner",
-      "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"
-    },
-    {
-      "filePath": "scripts/release-preflight.js",
-      "line": 253,
-      "column": 14,
-      "value": "'; '",
-      "kind": "free_floating_string_literal",
-      "reason": "raw literal outside a named constant owner",
-      "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"
-    },
-    {
-      "filePath": "scripts/release-preflight.js",
-      "line": 280,
-      "column": 20,
-      "value": "'READY'",
-      "kind": "free_floating_string_literal",
-      "reason": "raw literal outside a named constant owner",
-      "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"
-    },
-    {
-      "filePath": "scripts/release-preflight.js",
-      "line": 280,
-      "column": 30,
-      "value": "'BLOCKED'",
       "kind": "free_floating_string_literal",
       "reason": "raw literal outside a named constant owner",
       "ruleReference": "docs/steering/rules.md R06. Scalars, states and names have owners"

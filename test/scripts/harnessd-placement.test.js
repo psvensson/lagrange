@@ -4,7 +4,13 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {estimateFileCosts} from '../../scripts/run-classified-test-files.js';
-import {discoverNative, nativeShard} from '../../scripts/lab/harnessd.js';
+import {
+  FLEET_ACCOUNTING_ENV, FLEET_ATTEMPT_ENV, FLEET_PLAN_DIGEST_ENV,
+  createFleetAccountingLedger, readFleetAccountingLedger, verifyFleetAccounting,
+} from '../../scripts/lab/fleet-accounting.js';
+import {
+  discoverNative, nativeShard, observeNativeFleet, refreshNativeHostThermal,
+} from '../../scripts/lab/harnessd.js';
 import {runBatches} from '../../scripts/lab/placement-batches.js';
 import {
   DEFAULT_MAX_TELEMETRY_AGE_MS,
@@ -460,4 +466,231 @@ test('production assign/startShard threads per-shard requires into nativeShard r
       optionTools: ['exec:helm', 'exec:psql'],
     }]);
     assert.deepEqual(localRan.sort(), costs.map((c) => c.file).sort());
+  });
+
+test('nativeShard records PROVEN_BUSY reconciliation + STATE.BUSY shard invocation superseded by passing peer with verifyNativeBindings',
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harnessd-busy-shard-'));
+    t.after(() => rmSync(dir, {force: true, recursive: true}));
+    const ledgerPath = join(dir, 'ledger.ndjson');
+    const nativeDir = join(dir, 'native-work');
+    const ctrlGen = 'ecf9288d-8542-4a8e-b42a-d62b3609c233';
+    const workerGenA = '27cbcac1-581d-4935-95a3-2a9475a105ca';
+    const workerGenB = '3f99824d-7a86-4729-962b-ae548c4627af';
+    const attemptId = '11111111-1111-4111-8111-111111111111';
+    const busyReqId = '62a5f267-67d0-4a5c-86f3-b57e5bb4263c';
+    const passReqId = '22222222-2222-4222-8222-222222222222';
+    const intentDigest = 'a'.repeat(64);
+    const planDigest = 'b'.repeat(64);
+    const tree = 'c'.repeat(40);
+    const base = 'd'.repeat(40);
+    const expectations = {expectedTests: [file]};
+    createFleetAccountingLedger({
+      attemptId, head: sha, tree, base, planDigest,
+      allowedHosts: ['alpha', 'beta'], expectations, outputPath: ledgerPath,
+    });
+    const env = {
+      [FLEET_ACCOUNTING_ENV]: ledgerPath,
+      [FLEET_ATTEMPT_ENV]: attemptId,
+      [FLEET_PLAN_DIGEST_ENV]: planDigest,
+    };
+    const busyEnvelope = {
+      schema: 'harnessd-native-error/v1', code: 'NATIVE_HOST_BUSY', state: 'BUSY',
+      reason: 'PHYSICAL_LOCK_BUSY', retryable: true, action: 'REPLAN_OR_WAIT',
+      host: 'alpha', generation: ctrlGen, worker: workerGenA,
+      requestId: busyReqId, intentDigest, execution_scope_closed: true,
+      workload_started: false, source_execution_started: false,
+      lease_acquired: false, lease_released: true, host_lock_free_guaranteed: false,
+      clientAborted: false, deadlineExceeded: false, terminalRetained: true,
+    };
+    const busyTerminal = {
+      job_id: busyReqId, requestId: busyReqId, host: 'alpha', generation: workerGenA,
+      intentDigest, state: 'BUSY', reason: 'PHYSICAL_LOCK_BUSY', retryable: true,
+      cancelRequested: false, execution_scope_closed: true, workload_started: false,
+      source_execution_started: false, lease_acquired: false, lease_released: true,
+      host_lock_free_guaranteed: false, exit_code: null, outcome_known: true,
+    };
+    const passTerminal = {
+      job_id: passReqId, host: 'beta', generation: workerGenB, intentDigest,
+      state: 'COMPLETE', exit_code: 0, execution_scope_closed: true, lease_released: true,
+    };
+    const {mkdirSync} = await import('node:fs');
+    mkdirSync(nativeDir, {recursive: true});
+    writeFileSync(join(nativeDir, `${busyReqId}.binding`), JSON.stringify({
+      request: {requestId: busyReqId, host: 'alpha', generation: ctrlGen},
+      worker: workerGenA, digest: intentDigest,
+    }));
+    writeFileSync(join(nativeDir, `${busyReqId}.terminal`), JSON.stringify(busyTerminal));
+    writeFileSync(join(nativeDir, `${passReqId}.binding`), JSON.stringify({
+      request: {requestId: passReqId, host: 'beta', generation: ctrlGen},
+      worker: workerGenB, digest: intentDigest,
+    }));
+    writeFileSync(join(nativeDir, `${passReqId}.terminal`), JSON.stringify(passTerminal));
+
+    const testContract = {
+      NATIVE_ERROR_PREFIX: 'HARNESSD_ERROR_JSON ', NATIVE_ERROR_SCHEMA: 'harnessd-native-error/v1',
+      parseNativeErrorEnvelope: (text) => {
+        const line = String(text || '').split('\n').find((l) => l.startsWith('HARNESSD_ERROR_JSON '));
+        return line ? JSON.parse(line.slice(20)) : null;
+      },
+      verifyNativeBusyOutcome: (e, term) =>
+        e?.code === 'NATIVE_HOST_BUSY' && term?.state === 'BUSY' && term.job_id === e.requestId &&
+        term.execution_scope_closed === true && term.workload_started === false &&
+        term.lease_released === true,
+      isObservedHostEligible: () => true,
+    };
+
+    const machineA = validMachine({
+      name: 'alpha', target: {host: 'alpha', endpoint: 'peer@alpha', worker: workerGenA, generation: ctrlGen},
+    });
+    const machineB = validMachine({
+      name: 'beta', target: {host: 'beta', endpoint: 'peer@beta', worker: workerGenB, generation: ctrlGen},
+    });
+
+    const busyRes = await nativeShard(
+      {machine: machineA, files: [file]},
+      {sha, tree, base, deadlineMs: 2000, now: () => FIXED_NOW_MS, env},
+      {
+        root: dir, args: ['', '', '', '', ''], bundleFor: () => null, contract: testContract,
+        script: (list, head) => placementScript(list, true, head),
+        call: async (req) => {
+          if (req.op === 'status') return busyTerminal;
+          throw Object.assign(new Error('PHYSICAL_LOCK_BUSY'), {
+            requestId: busyReqId,
+            errorJsonLines: [`HARNESSD_ERROR_JSON ${JSON.stringify(busyEnvelope)}`],
+          });
+        },
+      },
+    ).done;
+    assert.equal(busyRes.status, 98);
+    assert.equal(busyRes.busyVerified, true);
+
+    const passRes = await nativeShard(
+      {machine: machineB, files: [file]},
+      {sha, tree, base, deadlineMs: 2000, now: () => FIXED_NOW_MS, env},
+      {
+        root: dir, args: ['', '', '', '', ''], bundleFor: () => null, contract: testContract,
+        script: (list, head) => placementScript(list, true, head),
+        call: async () => ({
+          id: passReqId, status: 0, log: okBatchLog([file]), result: passTerminal,
+        }),
+      },
+    ).done;
+    assert.equal(passRes.status, 0);
+
+    const loaded = readFleetAccountingLedger(ledgerPath);
+    assert.equal(loaded.reconciliations.length, 1);
+    assert.equal(loaded.invocations.length, 2);
+    assert.equal(loaded.invocations[0].terminalState, 'BUSY');
+    assert.equal(loaded.invocations[0].exitCode, null);
+    assert.deepEqual(loaded.invocations[0].files, [file]);
+    const verified = verifyFleetAccounting({
+      ledgerPath, expectedHead: sha, expectedTree: tree, expectedBase: base,
+      expectedAttemptId: attemptId, expectedPlanDigest: planDigest,
+      allowedHosts: ['alpha', 'beta'], expectations,
+      nativeStateDir: nativeDir, verifyNativeBindings: true,
+    });
+    assert.equal(verified.ok, true, verified.problems.join('; '));
+    assert.equal(verified.firstFailure, null);
+  });
+
+test('observeNativeFleet invokes op: refresh-thermal ONLY when thermalRefreshNeeded === true, never on QUARANTINED/hot/unknown hosts, and tolerates NATIVE_ACTION_UNAVAILABLE',
+  async () => {
+    const ctrlGen = 'ecf9288d-8542-4a8e-b42a-d62b3609c233';
+    const mkHost = (host, worker, overrides = {}) => ({
+      host, worker, workerGeneration: worker, generation: ctrlGen, endpoint: `peter@${host}`,
+      state: 'READY', target: null, workerState: 'READY', generationMatch: true,
+      eligible: true, capabilities: ['command', 'process-cluster'],
+      executionPolicy: {mode: 'sensor-required', cadence_ms: 0, max_concurrency: 1},
+      thermal: {outcome: 'READY'}, thermalReason: null,
+      occupancy: {advisory: true, state: 'FREE', reason: null},
+      ...overrides,
+    });
+    const testContract = {
+      NATIVE_ERROR_PREFIX: 'HARNESSD_ERROR_JSON ', NATIVE_ERROR_SCHEMA: 'harnessd-native-error/v1',
+      parseNativeErrorEnvelope: () => null,
+      verifyNativeBusyOutcome: () => false,
+      isObservedHostEligible: (h, ep) => Boolean(
+        h?.state === 'READY' && h.worker_state === 'READY' && h.generation_match === true &&
+        h.eligible === true && ep && h.thermal?.outcome === 'READY',
+      ),
+    };
+
+    const makeMixedReply = (tvReady) => ({
+      generation: ctrlGen, advisory: true,
+      hosts: [
+        mkHost('tv-dator', '8fef86c2-482f-4361-8c93-13ba699d82b7', tvReady ? {} : {
+          state: 'COOLING', workerState: 'COOLING', eligible: false,
+          thermal: {outcome: 'READY'}, storedThermalReason: 'THERMAL_ABORT:cpu',
+          thermalRefreshNeeded: true,
+        }),
+        mkHost('hot-host', '11111111-1111-4111-8111-000000000001', {
+          workerState: 'COOLING', eligible: false,
+          thermal: {outcome: 'COOLING'}, storedThermalReason: 'CPU_HOT', thermalRefreshNeeded: true,
+        }),
+        mkHost('quarantined-host', '11111111-1111-4111-8111-000000000002', {
+          state: 'QUARANTINED', workerState: 'COOLING', eligible: false,
+          thermal: {outcome: 'READY'}, thermalRefreshNeeded: true,
+        }),
+        mkHost('unknown-host', '11111111-1111-4111-8111-000000000003', {
+          workerState: 'COOLING', generationMatch: false, eligible: false,
+          thermal: {outcome: 'READY'}, thermalRefreshNeeded: true,
+        }),
+        mkHost('adam-laptop', '27cbcac1-581d-4935-95a3-2a9475a105ca'),
+      ],
+    });
+
+    // 1. Read-only inspection exposes thermalRefreshNeeded & storedThermalReason safely
+    const ro = await observeNativeFleet({
+      contract: testContract, refreshThermal: false,
+      call: async () => makeMixedReply(false),
+    });
+    const byHost = new Map(ro.hosts.map((h) => [h.host, h]));
+    assert.equal(byHost.get('tv-dator').thermalRefreshNeeded, true);
+    assert.equal(byHost.get('tv-dator').storedThermalReason, 'THERMAL_ABORT:cpu');
+    assert.equal(byHost.get('hot-host').thermalRefreshNeeded, false);
+    assert.equal(byHost.get('quarantined-host').thermalRefreshNeeded, false);
+    assert.equal(byHost.get('unknown-host').thermalRefreshNeeded, false);
+    assert.equal(byHost.get('adam-laptop').thermalRefreshNeeded, false);
+
+    // 2. Active observation invokes refresh-thermal ONLY for tv-dator, then re-observes ONCE
+    const refreshedHosts = [];
+    let occCount = 0;
+    const afterRefresh = await observeNativeFleet({
+      contract: testContract,
+      call: async (req) => {
+        if (req.op === 'refresh-thermal') {
+          refreshedHosts.push(req.host);
+          return {refreshed: true};
+        }
+        occCount += 1;
+        return makeMixedReply(occCount >= 2);
+      },
+    });
+    assert.deepEqual(refreshedHosts, ['tv-dator']);
+    assert.equal(occCount, 2);
+    const tvAfter = afterRefresh.hosts.find((h) => h.host === 'tv-dator');
+    assert.equal(tvAfter.workerState, 'READY');
+    assert.equal(tvAfter.eligible, true);
+
+    // 3. Pre-rollout NATIVE_ACTION_UNAVAILABLE is tolerated gracefully without throwing
+    let preRolloutOcc = 0;
+    const preRollout = await observeNativeFleet({
+      contract: testContract,
+      call: async (req) => {
+        if (req.op === 'refresh-thermal') throw new Error('NATIVE_ACTION_UNAVAILABLE');
+        preRolloutOcc += 1;
+        return makeMixedReply(false);
+      },
+    });
+    assert.equal(preRolloutOcc, 1);
+    assert.equal(preRollout.hosts.find((h) => h.host === 'tv-dator').thermalRefreshNeeded, true);
+
+    const directUnavail = await refreshNativeHostThermal('tv-dator', {
+      call: async () => {
+        throw new Error('NATIVE_ACTION_UNAVAILABLE');
+      },
+    });
+    assert.equal(directUnavail.refreshed, false);
+    assert.equal(directUnavail.unavailable, true);
   });

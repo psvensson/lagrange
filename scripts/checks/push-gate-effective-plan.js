@@ -30,11 +30,18 @@ import {
   proofMachineryChanges,
   selectPredecessorProof,
 } from './proof-machinery.js';
-import {isFleetOnlyMode} from '../lab/fleet-policy.js';
+import {REQUIRES_DOCKER} from './test-resource-classification-constants.js';
+import {deriveTestRequirements} from './test-resource-classification-requirements.js';
+import {
+  DOCKER_UNAVAILABLE_REASON,
+  FLEET_REFUSAL_CODE,
+  isFleetOnlyMode,
+} from '../lab/fleet-policy.js';
 import {
   DEFAULT_REMOTE_SETUP_MS,
   classifyFleetFileCosts,
   classifyProjectedFleetNodes,
+  needsTimingController,
   planFleetShards,
   selectPreferredWorker,
   summarizeProjectedFleetShards,
@@ -128,6 +135,9 @@ const PLACEMENT_REASON_DIRTY = 'checkout-not-clean';
 const RELEASE_RECEIPT_REQUIRED_MSG = 'Release proof receipt is required for this change';
 const CODE_PREDECESSOR_REFUSED = 'PREDECESSOR_REFUSED';
 const CODE_MANIFEST_UNREADABLE = 'MANIFEST_UNREADABLE';
+const CODE_FLEET_CAPABILITY_REFUSED = FLEET_REFUSAL_CODE.PREDECESSOR_CLOSURE_UNPLACEABLE;
+const TIMING_CONTROLLER_CAPABILITY = 'controller-timing';
+const TIMING_UNAVAILABLE_REASON = `unmet capability: ${TIMING_CONTROLLER_CAPABILITY}`;
 const UNKNOWN_ESTIMATION_FAILURE = 'unknown estimation failure';
 const NO_ESTIMATION_ERROR = null;
 const NO_PLACEMENT_REASON = null;
@@ -552,6 +562,35 @@ function projectCommandRouting({projectedMachines, scarceHosts, liveChecks, stat
   };
 }
 
+function computeFleetHardCapabilityRefusals(root, effectiveTests) {
+  if (!Array.isArray(effectiveTests) || effectiveTests.length === 0) return [];
+  const derived = deriveTestRequirements(root, effectiveTests);
+  const dockerFiles = [];
+  const timingFiles = [];
+  for (let index = 0; index < effectiveTests.length; index += 1) {
+    const file = effectiveTests[index];
+    const reqs = derived[file];
+    if (reqs && Object.hasOwn(reqs, REQUIRES_DOCKER)) dockerFiles.push(file);
+    if (needsTimingController(file)) timingFiles.push(file);
+  }
+  const refusals = [];
+  if (dockerFiles.length > 0) {
+    refusals.push({
+      capability: REQUIRES_DOCKER,
+      reason: DOCKER_UNAVAILABLE_REASON,
+      files: arraySort(dockerFiles),
+    });
+  }
+  if (timingFiles.length > 0) {
+    refusals.push({
+      capability: TIMING_CONTROLLER_CAPABILITY,
+      reason: TIMING_UNAVAILABLE_REASON,
+      files: arraySort(timingFiles),
+    });
+  }
+  return refusals;
+}
+
 function buildFleetPlanProjection({
   root, effectiveTests, liveChecks, staticObligations, env, labState,
 }) {
@@ -688,6 +727,16 @@ export function buildEffectivePushProofPlan({
   const {corpusTests, effectiveTests} = computeEffectiveTestSelection({
     root, fullCorpus, decision, predecessorState, candidateTests, refusals, corpusFilesFn,
   });
+  const hardCapabilityRefusals = fleetOnly && effectiveTests.length > 0 ?
+    computeFleetHardCapabilityRefusals(root, effectiveTests) : [];
+  for (let index = 0; index < hardCapabilityRefusals.length; index += 1) {
+    const entry = hardCapabilityRefusals[index];
+    refusals.push(
+      `fleet capability refusal (${entry.capability}): ${entry.reason} ` +
+      `[${arrayJoin(entry.files, COMMA)}]`,
+    );
+    refusalCode = refusalCode ?? CODE_FLEET_CAPABILITY_REFUSED;
+  }
   const {laneEstimates, warning: laneWarning} = computeLaneEstimates({
     root, effectiveTests, env, estimateLanes,
   });
@@ -711,9 +760,10 @@ export function buildEffectivePushProofPlan({
     advisoryWarnings,
   });
   const planDigest = buildPlanDigest(corePayload);
-  const fleetPlan = fleetOnly && ok ? buildFleetPlanProjection({
-    root, effectiveTests, liveChecks, staticObligations, env, labState,
-  }) : null;
+  const fleetPlan = fleetOnly && (ok || hardCapabilityRefusals.length > 0) ?
+    buildFleetPlanProjection({
+      root, effectiveTests, liveChecks, staticObligations, env, labState,
+    }) : null;
   const committedMeta = committed === true ? {committed: true} : {};
   return fleetPlan ?
     {...corePayload, ...committedMeta, fleetPlan, planDigest} :

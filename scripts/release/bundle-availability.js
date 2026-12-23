@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
-import {BUNDLE_ERROR, verifyCandidateBundleOnDisk} from './candidate-bundle.js';
+import {BUNDLE_ERROR, verifyCandidateBundleOnDisk} from './candidate-bundle-core.js';
 import {
   extractGhDiagnosticText,
   isAuthoritativeGitHubNotFoundError,

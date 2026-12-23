@@ -4,6 +4,7 @@
 // host slot cadence, manifest preflight, and tamper-evident accounting.
 
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,10 +19,16 @@ import {
 import {ensureJar} from '../../scripts/model-tlc.js';
 import {TLA_NO_DOWNLOAD_ENV, TLA_TOOLS_JAR_SHA256} from '../../scripts/model-tlc-constants.js';
 import {
-  FLEET_ACCOUNTING_ENV, FLEET_ACCOUNTING_SCHEMA, FLEET_EXPECTATIONS_ENV,
+  FLEET_ACCOUNTING_ENV, FLEET_ACCOUNTING_SCHEMA, FLEET_EXPECTATIONS_ENV, FLEET_PLAN_DIGEST_ENV,
   createFleetAccountingLedger, readFleetAccountingLedger, recordToEnvLedger, sha256Hex,
   verifyFleetAccounting,
 } from '../../scripts/lab/fleet-accounting.js';
+import {
+  isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer, runFleetJobWithBusyReroute,
+} from '../../scripts/lab/fleet-busy-reroute.js';
+import {
+  runManifestCommandOnFleet, runStaticAuditsOnFleet,
+} from '../../scripts/lab/fleet-gate-dispatch.js';
 import {
   DOCKER_UNAVAILABLE_REASON, EXCLUDED_FLEET_HOSTS, FLEET_ATTEMPT_ID_ENV,
   FLEET_FORBIDDEN_AMBIENT_ENVS, FLEET_PRIORITY_HOSTS, FLEET_REFUSAL_CODE,
@@ -1016,4 +1023,287 @@ test('pickAlternativeWorkerAfterBusy returns null when observeNativeFleet fails'
     },
   );
   assert.equal(picked, null);
+});
+
+test('centralized PROVEN_BUSY reroute verifies strict non-start proof, never retries thermal/cancel/uncertain/failed, and admits once with firstFailure:null', async (t) => {
+  const contract = await loadTestContract();
+  const tree = resolveTreeSha(ROOT, BASE_SHA);
+  const adamWorker = {
+    host: 'adam-laptop', target: makeTarget('adam-laptop', 'peter@adam', WORKER_GEN),
+    baseSha: BASE_SHA, repoPath: '/tmp/repo', depsPath: '/tmp/deps',
+    capability: {
+      bootId: 'boot-adam-1', nodeVersion: 'v22.23.2', nodeAbi: '127', cpuSampleMs: 500,
+      tools: {git: true, java: true, psql: true}, thermalReading: {overheated: false},
+      repo: {lockGraphSha256: LOCK_HEX}, ...resolveControllerToolDigests(),
+    },
+  };
+  const lenovoWorker = {
+    host: 'lenovo-laptop', target: makeTarget('lenovo-laptop', 'peter@lenovo', WORKER_GEN_2),
+    baseSha: BASE_SHA, repoPath: '/tmp/repo', depsPath: '/tmp/deps',
+    capability: {
+      bootId: 'boot-lenovo-1', nodeVersion: 'v22.23.2', nodeAbi: '127', cpuSampleMs: 400,
+      tools: {git: true, java: true, psql: true}, thermalReading: {overheated: false},
+      repo: {lockGraphSha256: LOCK_HEX}, ...resolveControllerToolDigests(),
+    },
+  };
+
+  // 1. Strict predicate positive + negative controls (observed 62a5f267 shape)
+  const observedBusyId = '62a5f267-67d0-4a5c-86f3-b57e5bb4263c';
+  const validBusyOutcome = {
+    ok: false, failureClass: NATIVE_FAILURE_CLASS.PROVEN_BUSY, busyVerified: true, retryable: true,
+    executionScopeClosed: true, confirmedClosed: true, terminalRetained: true,
+    workloadStarted: false, leaseAcquired: false, leaseReleased: true,
+    host: 'adam-laptop', requestId: observedBusyId,
+    envelope: makeBusyEnvelope({requestId: observedBusyId, host: 'adam-laptop', worker: WORKER_GEN}),
+    terminal: makeBusyTerminal({job_id: observedBusyId, requestId: observedBusyId, host: 'adam-laptop', generation: WORKER_GEN}),
+    reconciliation: {reconciled: true, executionScopeClosed: true},
+  };
+  const nowMs = 10_000;
+  assert.equal(isVerifiedProvenBusyNonStart(validBusyOutcome, {
+    worker: adamWorker, deadlineMs: nowMs + 5000, nowMs,
+  }), true);
+  const aborted = new AbortController();
+  aborted.abort();
+  for (const [label, badOut, opts] of [
+    ['aborted signal', validBusyOutcome, {worker: adamWorker, signal: aborted.signal, deadlineMs: nowMs + 5000, nowMs}],
+    ['expired deadline', validBusyOutcome, {worker: adamWorker, deadlineMs: nowMs, nowMs}],
+    ['wrong worker gen', validBusyOutcome, {worker: lenovoWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['workload started', {...validBusyOutcome, terminal: {...validBusyOutcome.terminal, workload_started: true}}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['source started', {...validBusyOutcome, terminal: {...validBusyOutcome.terminal, source_execution_started: true}}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['lease acquired', {...validBusyOutcome, terminal: {...validBusyOutcome.terminal, lease_acquired: true}}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['lease unreleased', {...validBusyOutcome, terminal: {...validBusyOutcome.terminal, lease_released: false}}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['scope unclosed', {...validBusyOutcome, executionScopeClosed: false, terminal: {...validBusyOutcome.terminal, execution_scope_closed: false}}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['thermal exit 75', {ok: false, exitCode: 75, confirmedClosed: true, host: 'adam-laptop'}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['failed test exit 1', {ok: false, exitCode: 1, confirmedClosed: true, host: 'adam-laptop'}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+    ['UNCERTAIN stop', {...validBusyOutcome, failureClass: NATIVE_FAILURE_CLASS.UNCERTAIN, busyVerified: false}, {worker: adamWorker, deadlineMs: nowMs + 5000, nowMs}],
+  ]) {
+    assert.equal(isVerifiedProvenBusyNonStart(badOut, opts), false, `${label} must NEVER retry`);
+  }
+
+  // 2. reobserveFreeEligiblePeer NEVER falls back to a BUSY peer
+  const busyOnlyPeer = await reobserveFreeEligiblePeer({
+    candidates: [adamWorker, lenovoWorker],
+    tried: new Set(['adam-laptop']),
+    env: {[PLACEMENT_ENV]: PLACEMENT_MODE.FLEET},
+    contract,
+    call: async () => ({
+      generation: CTRL_GEN, advisory: true,
+      hosts: [
+        makeObservedHost('lenovo-laptop', {
+          worker: WORKER_GEN_2, workerGeneration: WORKER_GEN_2, endpoint: 'peter@lenovo',
+          occupancy: {advisory: true, state: 'BUSY', reason: 'locked'},
+        }),
+      ],
+    }),
+  });
+  assert.equal(busyOnlyPeer, null, 'must never fall back to a BUSY peer');
+
+  // 3. runFleetJobWave NEVER retries thermal exit 75 or ambiguous UNCERTAIN stop (0 replacement!)
+  for (const [label, exitOrErr] of [
+    ['thermal exit 75', () => ({
+      id: REQ_UUID_1, status: 75,
+      log: JOB_MARKER + JSON.stringify({ok: false, exitCode: 75, trackedMutationDetected: false, results: [{id: 'c', exitCode: 75}], artifacts: []}),
+      result: {state: 'FAILED', execution_scope_closed: true, lease_released: true, intentDigest: INTENT_HEX},
+    })],
+    ['ambiguous UNCERTAIN stop', () => {
+      const err = new Error('NATIVE_CLOSURE_UNCONFIRMED');
+      err.requestId = REQ_UUID_1;
+      throw err;
+    }],
+  ]) {
+    const dispatchedHosts = [];
+    const wave = await runFleetJobWave({
+      workers: [adamWorker, lenovoWorker],
+      tasks: [{id: `t-${label}`, commands: [{id: 'c', executable: 'node', argv: ['-e', '0']}]}],
+      root: ROOT, sha: BASE_SHA, tree, base: BASE_SHA, contract,
+      call: async (req) => {
+        if (req.op === 'status') {
+          return {job_id: REQ_UUID_1, host: req.target?.host || 'lenovo-laptop', state: 'UNCERTAIN', execution_scope_closed: false};
+        }
+        dispatchedHosts.push(req.target.host);
+        return exitOrErr();
+      },
+    });
+    assert.equal(wave.ok, false);
+    assert.equal(dispatchedHosts.length, 1, `${label}: zero replacement allowed`);
+  }
+
+  // 4. End-to-end PROVEN_BUSY reroute on runManifestCommandOnFleet + runStaticAuditsOnFleet serial barrier + ledger + native binding proof
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-busy-e2e-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const invFile = path.join(dir, 'inventory.json');
+  fs.writeFileSync(invFile, JSON.stringify({
+    version: 1, controller: {},
+    nodes: {
+      'adam-laptop': {ssh: 'peter@adam', repoPath: '~/projects/lagrange'},
+      'lenovo-laptop': {ssh: 'peter@lenovo', repoPath: '~/projects/lagrange'},
+    },
+  }));
+  const prevLabHome = process.env.LAGRANGE_LAB_HOME;
+  process.env.LAGRANGE_LAB_HOME = dir;
+  t.after(() => {
+    if (prevLabHome === undefined) delete process.env.LAGRANGE_LAB_HOME;
+    else process.env.LAGRANGE_LAB_HOME = prevLabHome;
+  });
+
+  const ledgerPath = path.join(dir, 'ledger.ndjson');
+  const nativeDir = path.join(dir, 'native-work');
+  fs.mkdirSync(nativeDir, {recursive: true});
+  const liveHead = execFileSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
+  const liveTree = resolveTreeSha(ROOT, liveHead);
+  const planDigest = 'e'.repeat(64);
+  const expectations = {
+    invocations: [{invocationId: 'manifest:model-contracts', commands: ['model-contracts']}],
+    owedStaticLeaves: ['steering:check'],
+  };
+  createFleetAccountingLedger({
+    attemptId: REQ_UUID_1, head: liveHead, tree: liveTree, base: BASE_SHA, planDigest,
+    allowedHosts: ['adam-laptop', 'lenovo-laptop'], expectations, outputPath: ledgerPath,
+  });
+  const writeBindingAndTerminal = (reqId, host, workerGen, term) => {
+    fs.writeFileSync(path.join(nativeDir, `${reqId}.binding`), JSON.stringify({
+      request: {requestId: reqId, host, generation: CTRL_GEN},
+      worker: workerGen, digest: INTENT_HEX,
+    }));
+    fs.writeFileSync(path.join(nativeDir, `${reqId}.terminal`), JSON.stringify(term));
+  };
+  const busyEnvManifest = makeBusyEnvelope({requestId: observedBusyId, host: 'adam-laptop', worker: WORKER_GEN});
+  const busyTermManifest = makeBusyTerminal({job_id: observedBusyId, requestId: observedBusyId, host: 'adam-laptop', generation: WORKER_GEN});
+  writeBindingAndTerminal(observedBusyId, 'adam-laptop', WORKER_GEN, busyTermManifest);
+  writeBindingAndTerminal(REQ_UUID_2, 'lenovo-laptop', WORKER_GEN_2, {
+    job_id: REQ_UUID_2, host: 'lenovo-laptop', generation: WORKER_GEN_2, intentDigest: INTENT_HEX,
+    state: 'COMPLETE', exit_code: 0, execution_scope_closed: true, lease_released: true,
+  });
+  writeBindingAndTerminal(REQ_UUID_3, 'adam-laptop', WORKER_GEN, {
+    job_id: REQ_UUID_3, host: 'adam-laptop', generation: WORKER_GEN, intentDigest: INTENT_HEX,
+    state: 'COMPLETE', exit_code: 0, execution_scope_closed: true, lease_released: true,
+  });
+  const sharedEnv = {
+    [PLACEMENT_ENV]: PLACEMENT_MODE.FLEET, LAGRANGE_CHECK_BASE: BASE_SHA,
+    [FLEET_ACCOUNTING_ENV]: ledgerPath, [FLEET_ATTEMPT_ID_ENV]: REQ_UUID_1,
+    [FLEET_PLAN_DIGEST_ENV]: planDigest,
+  };
+  const lockDigest = resolveFleetRequirement(ROOT, BASE_SHA).lockGraphSha256;
+  const manifestHosts = [];
+  const manifestRes = await runManifestCommandOnFleet({
+    root: ROOT, env: sharedEnv, contract,
+    command: {id: 'model-contracts', executable: 'npm', argv: ['run', 'model:contracts'], timeoutMs: 60000},
+    call: async (req) => {
+      if (req.op === 'occupancy') {
+        return {
+          generation: CTRL_GEN, advisory: true,
+          hosts: [
+            makeObservedHost('adam-laptop', {endpoint: 'peter@adam', worker: WORKER_GEN, workerGeneration: WORKER_GEN}),
+            makeObservedHost('lenovo-laptop', {endpoint: 'peter@lenovo', worker: WORKER_GEN_2, workerGeneration: WORKER_GEN_2}),
+          ],
+        };
+      }
+      if (req.op === 'status' && req.id === observedBusyId) return busyTermManifest;
+      if (req.argv.join(' ').includes(PREP_MARKER)) {
+        const isAdam = req.target.host === 'adam-laptop';
+        return {
+          id: isAdam ? '11111111-1111-4111-8111-000000000001' : '11111111-1111-4111-8111-000000000002',
+          status: 0,
+          log: makePrepMarker({
+            warmHit: true, lockGraphSha256: lockDigest, bootId: isAdam ? 'boot-adam-1' : 'boot-lenovo-1',
+            cpuSampleMs: isAdam ? 200 : 400,
+          }),
+        };
+      }
+      manifestHosts.push(req.target.host);
+      if (req.target.host === 'adam-laptop') {
+        throw Object.assign(new Error('PHYSICAL_LOCK_BUSY'), {
+          requestId: observedBusyId,
+          errorJsonLines: [`${contract.NATIVE_ERROR_PREFIX}${JSON.stringify(busyEnvManifest)}`],
+        });
+      }
+      return makeJobReply({id: REQ_UUID_2, ok: true, cmdId: 'model-contracts'});
+    },
+  });
+  assert.equal(manifestRes.status, 0, manifestRes.stderr);
+  assert.deepEqual(manifestHosts, ['adam-laptop', 'lenovo-laptop']);
+
+  // Serial barrier via runStaticAuditsOnFleet also reroutes cleanly and completes expectations
+  await runStaticAuditsOnFleet({
+    root: ROOT, env: sharedEnv, contract, owed: ['steering:check'],
+    serialFirstScripts: ['steering:check'], heavyTasks: [], regularTasks: [],
+    taskCounts: [1], log: () => {},
+    call: async (req) => {
+      if (req.op === 'occupancy') {
+        return {
+          generation: CTRL_GEN, advisory: true,
+          hosts: [makeObservedHost('adam-laptop', {endpoint: 'peter@adam', worker: WORKER_GEN, workerGeneration: WORKER_GEN})],
+        };
+      }
+      if (req.argv.join(' ').includes(PREP_MARKER)) {
+        return {id: '11111111-1111-4111-8111-000000000003', status: 0, log: makePrepMarker({warmHit: true, lockGraphSha256: lockDigest})};
+      }
+      return makeJobReply({id: REQ_UUID_3, ok: true, cmdId: 'steering:check'});
+    },
+  });
+
+  const loaded = readFleetAccountingLedger(ledgerPath);
+  const manifestInvs = loaded.invocations.filter(
+    (i) => i.invocationId === 'manifest:model-contracts',
+  );
+  assert.deepEqual(
+    manifestInvs.map((i) => [i.attemptNumber, i.terminalState, i.exitCode, i.host]),
+    [
+      [1, 'BUSY', null, 'adam-laptop'],
+      [2, 'COMPLETE', 0, 'lenovo-laptop'],
+    ],
+  );
+  const verified = verifyFleetAccounting({
+    ledgerPath, expectedHead: liveHead, expectedTree: liveTree, expectedBase: BASE_SHA,
+    expectedAttemptId: REQ_UUID_1, expectedPlanDigest: planDigest,
+    allowedHosts: ['adam-laptop', 'lenovo-laptop'], expectations,
+    nativeStateDir: nativeDir, verifyNativeBindings: true,
+  });
+  assert.equal(verified.ok, true, verified.problems.join('; '));
+  assert.equal(verified.firstFailure, null);
+  assert.equal(typeof runFleetJobWithBusyReroute, 'function');
+
+  // 5. worker-preparation bounded reobserve-retry ONLY when all initially tried targets fail solely with PROVEN_BUSY
+  const prepState = {
+    nodes: {'adam-laptop': {ssh: 'peter@adam'}, 'lenovo-laptop': {ssh: 'peter@lenovo'}},
+  };
+  let prepObs = 0;
+  const prepTried = [];
+  const prepBusySession = await prepareFleetSessionCached({
+    root: ROOT, sha: BASE_SHA, base: BASE_SHA, env: {[PLACEMENT_ENV]: PLACEMENT_MODE.FLEET},
+    state: prepState, contract,
+    call: async (req) => {
+      if (req.op === 'occupancy') {
+        prepObs += 1;
+        return {
+          generation: CTRL_GEN, advisory: true,
+          hosts: [
+            makeObservedHost('adam-laptop', {
+              endpoint: 'peter@adam',
+              occupancy: {advisory: true, state: prepObs === 1 ? 'FREE' : 'BUSY', reason: null},
+            }),
+            makeObservedHost('lenovo-laptop', {
+              endpoint: 'peter@lenovo', worker: WORKER_GEN_2, workerGeneration: WORKER_GEN_2,
+              occupancy: {advisory: true, state: prepObs === 1 ? 'BUSY' : 'FREE', reason: null},
+            }),
+          ],
+        };
+      }
+      if (req.op === 'status') return busyTermManifest;
+      prepTried.push(req.target.host);
+      if (req.target.host === 'adam-laptop') {
+        throw Object.assign(new Error('PHYSICAL_LOCK_BUSY'), {
+          requestId: observedBusyId,
+          errorJsonLines: [`${contract.NATIVE_ERROR_PREFIX}${JSON.stringify(busyEnvManifest)}`],
+        });
+      }
+      return {
+        id: REQ_UUID_2, status: 0,
+        log: makePrepMarker({warmHit: true, lockGraphSha256: lockDigest}),
+      };
+    },
+  });
+  assert.equal(prepObs, 2);
+  assert.deepEqual(prepTried, ['adam-laptop', 'lenovo-laptop']);
+  assert.deepEqual(prepBusySession.workers.map((w) => w.host), ['lenovo-laptop']);
 });

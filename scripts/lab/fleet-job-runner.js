@@ -16,43 +16,24 @@ import {spawnGit} from '../checks/git-invocation.js';
 import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../checks/proof-checkout-preparation.js';
 import {
-  FLEET_ATTEMPT_ID_ENV,
-  FLEET_REFUSAL_CODE,
-  FleetOnlyRefusalError,
-  compareHostPriority,
-  validateNativeRequestBounds,
+  FLEET_ATTEMPT_ID_ENV, FLEET_REFUSAL_CODE, FleetOnlyRefusalError,
+  compareHostPriority, validateNativeRequestBounds,
 } from './fleet-policy.js';
 import {
-  MAX_BUSY_QUEUE_WAIT_MS,
-  MAX_BUSY_RETRIES_PER_TASK,
-  NATIVE_FAILURE_CLASS,
-  reconcileAndClassifyNativeFailure,
-  withPhysicalHostSlot,
+  MAX_BUSY_QUEUE_WAIT_MS, MAX_BUSY_RETRIES_PER_TASK,
+  reconcileAndClassifyNativeFailure, withPhysicalHostSlot,
 } from './fleet-native-contract.js';
 import {
-  DEFAULT_MAX_ARTIFACT_BYTES,
-  buildExpectedArtifactsSpec,
-  cleanupStagingDir,
-  promoteStagedArtifacts,
-  stageAndVerifyRelayedArtifacts,
+  DEFAULT_MAX_ARTIFACT_BYTES, buildExpectedArtifactsSpec, cleanupStagingDir,
+  promoteStagedArtifacts, stageAndVerifyRelayedArtifacts,
 } from './fleet-artifact-relay.js';
 import {
-  FLEET_ATTEMPT_ENV,
-  FLEET_PLAN_DIGEST_ENV,
-  appendReconciliationToEnvLedger,
-  recordToEnvLedger,
+  FLEET_ATTEMPT_ENV, FLEET_INVOCATION_STATE, FLEET_PLAN_DIGEST_ENV,
+  appendReconciliationToEnvLedger, recordToEnvLedger,
 } from './fleet-accounting.js';
-import {
-  OBSERVE_SCOPE,
-  callHarnessdNative,
-  cancelNativeRequest,
-  isolatedCommand,
-  observeNativeFleet,
-} from './harnessd.js';
-import {
-  prepareFleetSessionCached,
-  resolveTreeSha,
-} from './worker-preparation.js';
+import {isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer} from './fleet-busy-reroute.js';
+import {callHarnessdNative, isolatedCommand} from './harnessd.js';
+import {prepareFleetSessionCached, resolveTreeSha} from './worker-preparation.js';
 
 const JOB_MARKER = '__LAGRANGE_FLEET_JOB_RESULT__=';
 const JOB_CHUNK_BEGIN = '__LAGRANGE_FLEET_JOB_BEGIN__=';
@@ -64,13 +45,12 @@ const LIMITS = Object.freeze({
   US_PER_MS: 1000, MS_PER_SECOND: 1000, FACTOR_STEPS: 10, UUID_PREFIX_LEN: 8,
 });
 const NS_PER_MS = 1000000n;
-const REROUTE_EXITS = Object.freeze(new Set([75, 97, 98]));
 const CFG = Object.freeze({
   UTF8: 'utf8', BASE64: 'base64', HASH_ALG: 'sha256', HEX: 'hex',
   SHELL: '/bin/sh', SHELL_C: '-c', HEAD_REV: 'HEAD', OP_RUN: 'run',
   EVENT_ABORT: 'abort', DEFAULT_STAGE: 'fleet-job', DEFAULT_MAJOR: '22',
   DEFAULT_LEGACY_REPO: '~/projects/lagrange', STATE_COMPLETE: 'COMPLETE',
-  STATE_FAILED: 'FAILED', OCC_FREE: 'FREE',
+  STATE_FAILED: 'FAILED',
   BUNDLE_DIR_PREFIX: 'lagrange-fleet-bundle-', BUNDLE_FILENAME: 'inc.bundle',
   FLEET_ENV_PREFIX: 'LAGRANGE_FLEET_',
 });
@@ -509,37 +489,88 @@ function finalizeSettledJobResponse(ctx, response, startedAtMs, ruBefore) {
   };
 }
 
+function resolveBusyJobIdentity(worker, t, envelope) {
+  return {
+    host: t.host || worker.host,
+    controllerGeneration: envelope?.generation || worker.target?.generation || null,
+    workerGeneration: t.generation || envelope?.worker || worker.target?.worker || null,
+    bootId: worker.capability?.bootId || null,
+    intentDigest: t.intentDigest || envelope?.intentDigest || null,
+  };
+}
+
+function buildBusyJobAccountRecord(ctx, {requestId, envelope, classified, wallMs}) {
+  const nodeVersion = ctx.worker.capability?.nodeVersion || null;
+  const nodeAbi = ctx.worker.capability?.nodeAbi || null;
+  const attemptId = ctx.attemptId || ctx.ledgerEnv[FLEET_ATTEMPT_ENV] ||
+    ctx.ledgerEnv[FLEET_ATTEMPT_ID_ENV] || null;
+  return {
+    attemptId, head: ctx.sha, tree: ctx.resolvedTree, base: ctx.base,
+    planDigest: ctx.planDigest || ctx.ledgerEnv[FLEET_PLAN_DIGEST_ENV] || null,
+    stage: ctx.stage, invocationId: ctx.invocationId,
+    commands: ctx.commands.map((c) => ({
+      id: c.id, executable: c.executable, argv: [...(c.argv || [])],
+      exitCode: null, durationMs: null,
+    })),
+    argv: ctx.commands.map((c) => `${c.executable} ${(c.argv || []).join(TEXT.SPACE)}`),
+    files: Array.isArray(ctx.files) ? [...ctx.files] : [],
+    inputs: {
+      bundleBytes: ctx.bundleBytes, injectFiles: ctx.injectFiles,
+      prepareImportGraph: ctx.prepareImportGraph,
+      extractPredecessorBase: ctx.extractPredecessorBase,
+    },
+    nodeVersion, nodeAbi, toolchain: {nodeVersion, nodeAbi},
+    lockGraphSha256: ctx.worker.capability?.repo?.lockGraphSha256 || null,
+    preparedBaseKey: ctx.worker.baseKey || null,
+    ...resolveBusyJobIdentity(ctx.worker, classified.terminal, envelope),
+    requestId, terminalState: FLEET_INVOCATION_STATE.BUSY,
+    executionScopeClosed: true, leaseReleased: true, workloadStarted: false,
+    retryable: true, exitCode: null, artifactDigests: {}, workerCpuMs: 0, controllerCpuMs: 0,
+    timingMs: {wallMs}, trackedClean: true, cleanupVerified: true, trackedMutationDetected: false,
+    attemptNumber: ctx.attemptNumber, failureReason: classified.reason || TEXT.JOB_FAILED,
+  };
+}
+
 async function mapJobTransportError({
-  error, liveRequestId, worker, call, signal, deadlineMs, contract, ledger, ledgerEnv, startedAtMs,
+  invCtx, error, liveRequestId, call, signal, deadlineMs, contract, startedAtMs,
 }) {
-  const {requestId, reconciliation, classified} = await reconcileAndClassifyNativeFailure({
-    error, liveRequestId, call, failClosed: call === callHarnessdNative,
-    signal, deadlineMs, contract,
-  });
+  const {worker, ledger, ledgerEnv} = invCtx;
+  const {requestId, envelope, reconciliation, classified} =
+    await reconcileAndClassifyNativeFailure({
+      error, liveRequestId, call, failClosed: call === callHarnessdNative,
+      signal, deadlineMs, contract,
+    });
   if (reconciliation) {
     const rec = {
-      ...reconciliation,
-      failureClass: classified.kind,
-      outcomeClass: classified.kind,
-      retryable: classified.retryable,
-      busyVerified: classified.busyVerified,
-      workloadStarted: classified.workloadStarted,
-      leaseReleased: classified.leaseReleased,
+      ...reconciliation, failureClass: classified.kind, outcomeClass: classified.kind,
+      retryable: classified.retryable, busyVerified: classified.busyVerified,
+      workloadStarted: classified.workloadStarted, leaseReleased: classified.leaseReleased,
     };
     if (ledger) ledger.recordReconciliation(rec);
     else appendReconciliationToEnvLedger(rec, ledgerEnv);
   }
-  return {
+  const outcome = {
     ok: false, transportError: true, failureClass: classified.kind,
     retryable: classified.retryable, busyVerified: classified.busyVerified,
     confirmedClosed: classified.executionScopeClosed === true,
     executionScopeClosed: classified.executionScopeClosed === true,
-    leaseReleased: classified.leaseReleased, workloadStarted: classified.workloadStarted,
-    host: worker.host, requestId, reconciliation, terminal: classified.terminal,
+    leaseReleased: classified.leaseReleased, leaseAcquired: classified.leaseAcquired,
+    workloadStarted: classified.workloadStarted,
+    sourceExecutionStarted: classified.sourceExecutionStarted,
+    terminalRetained: classified.terminalRetained,
+    host: worker.host, requestId, reconciliation, envelope, terminal: classified.terminal,
     code: classified.code || FLEET_REFUSAL_CODE.UNRESOLVED_NATIVE_REQUEST,
     error: classified.reason || error?.message || TEXT.JOB_FAILED,
     results: [], artifactDigests: {}, durationMs: Date.now() - startedAtMs,
   };
+  if (isVerifiedProvenBusyNonStart(outcome, {worker, signal: null, deadlineMs: null})) {
+    const busyRec = buildBusyJobAccountRecord(invCtx, {
+      requestId, envelope, classified, wallMs: outcome.durationMs,
+    });
+    outcome.accounted = ledger ?
+      ledger.recordInvocation(busyRec) : recordToEnvLedger(busyRec, ledgerEnv);
+  }
+  return outcome;
 }
 
 async function runFleetJob({
@@ -576,6 +607,11 @@ async function runFleetJob({
       bounds, results: [], artifactDigests: {},
     };
   }
+  const invCtx = {
+    worker, root, sha, resolvedTree, base, stage, invocationId, commands, files, bundleBytes,
+    injectFiles, prepareImportGraph, extractPredecessorBase, expectedSpecs,
+    attemptId, attemptNumber, planDigest, ledger, ledgerEnv,
+  };
   const cadenceMs = worker.executionPolicy?.cadence_ms ?? 0;
   return withPhysicalHostSlot(worker.host, {cadenceMs}, async () => {
     const startedAtMs = Date.now();
@@ -590,16 +626,12 @@ async function runFleetJob({
           if (typeof onRequest === 'function') onRequest(rid);
         }},
       );
-      return finalizeSettledJobResponse({
-        worker, root, sha, resolvedTree, base, stage, invocationId, commands, files, bundleBytes,
-        injectFiles, prepareImportGraph, extractPredecessorBase, expectedSpecs,
-        attemptId, attemptNumber, planDigest, ledger, ledgerEnv,
-      }, response, startedAtMs, ruBefore);
+      return finalizeSettledJobResponse(invCtx, response, startedAtMs, ruBefore);
     } catch (error) {
       return mapJobTransportError({
-        error, liveRequestId, worker, call, signal,
+        invCtx, error, liveRequestId, call, signal,
         deadlineMs: startedAtMs + timeoutSeconds * LIMITS.MS_PER_SECOND,
-        contract, ledger, ledgerEnv, startedAtMs,
+        contract, startedAtMs,
       });
     }
   });
@@ -609,48 +641,22 @@ function prepareFleetSession(options = {}) {
   return prepareFleetSessionCached(options);
 }
 
-function isRetryableOutcome(outcome) {
-  if (outcome.ok) return false;
-  if (outcome.failureClass) {
-    return outcome.failureClass === NATIVE_FAILURE_CLASS.PROVEN_BUSY &&
-      outcome.busyVerified === true && outcome.confirmedClosed === true;
-  }
-  if (outcome.confirmedClosed !== true) return false;
-  return Boolean(outcome.preDispatchRefusal) || REROUTE_EXITS.has(outcome.exitCode);
-}
-
 async function pickAlternativeWorkerAfterBusy(task, tried, ctx) {
   const candidates = selectEligibleWorkers(
     ctx.workers.filter((w) => !tried.has(w.host)),
     task.requirements || {}, ctx.controllerToolDigests,
   ).eligible;
-  if (candidates.length === 0) return null;
-  try {
-    const live = await observeNativeFleet({call: ctx.call, env: ctx.env, contract: ctx.contract});
-    const liveByHost = new Map(live.hosts.map((h) => [h.host, h]));
-    const measured = candidates.filter((w) => {
-      const h = liveByHost.get(w.host);
-      return h && h.scope === OBSERVE_SCOPE.MEASURED && h.eligible &&
-        h.worker === w.target?.worker && h.generation === w.target?.generation;
-    });
-    const freeFirst = measured.find(
-      (w) => liveByHost.get(w.host)?.occupancy?.state === CFG.OCC_FREE,
-    );
-    return freeFirst || measured[0] || null;
-  } catch {
-    return null;
-  }
+  return reobserveFreeEligiblePeer({
+    candidates, tried, call: ctx.call, env: ctx.env, contract: ctx.contract,
+  });
 }
 
-async function cancelLivePeers(ctx, failedOrder) {
-  const targets = [];
-  for (const [reqId, entry] of ctx.activeRequests.entries()) {
+function cancelLivePeers(ctx, failedOrder) {
+  for (const entry of ctx.activeRequests.values()) {
     if (!ctx.preserveCanonicalOrder || entry.order > failedOrder) {
       entry.controller.abort();
-      targets.push(reqId);
     }
   }
-  for (const reqId of targets) await cancelNativeRequest(reqId, ctx.call);
 }
 
 function recordTaskOutcome(task, worker, outcome, taskAbort, ctx) {
@@ -703,9 +709,12 @@ async function dispatchTaskOnWorker(task, worker, state, ctx) {
     ctx.abortController.signal.removeEventListener(CFG.EVENT_ABORT, onParentAbort);
     if (trackedReqId) ctx.activeRequests.delete(trackedReqId);
   }
+  const busyDeadlineMs = state.startedAtMs + MAX_BUSY_QUEUE_WAIT_MS;
   const underBusyCap = state.busyRetries < MAX_BUSY_RETRIES_PER_TASK &&
-    (Date.now() - state.startedAtMs) < MAX_BUSY_QUEUE_WAIT_MS;
-  if (isRetryableOutcome(outcome) && underBusyCap && !taskAbort.signal.aborted) {
+    Date.now() < busyDeadlineMs;
+  if (underBusyCap && isVerifiedProvenBusyNonStart(outcome, {
+    worker, signal: taskAbort.signal, deadlineMs: busyDeadlineMs,
+  })) {
     const next = await pickAlternativeWorkerAfterBusy(task, state.tried, ctx);
     if (next) {
       state.dispatchNum += 1;
@@ -715,7 +724,7 @@ async function dispatchTaskOnWorker(task, worker, state, ctx) {
   }
   if (recordTaskOutcome(task, worker, outcome, taskAbort, ctx)) {
     if (!ctx.preserveCanonicalOrder) ctx.abortController.abort();
-    await cancelLivePeers(ctx, ctx.failedOrderLimit);
+    cancelLivePeers(ctx, ctx.failedOrderLimit);
   }
 }
 

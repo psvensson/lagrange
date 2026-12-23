@@ -26,52 +26,35 @@ import {fileURLToPath} from 'node:url';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
-  RELEASE_OUTCOME,
-  parseArguments as parseNpmArgs,
-  publishNpmPackage,
-  runCli as runNpmCli,
+  RELEASE_OUTCOME, parseArguments as parseNpmArgs, publishNpmPackage, runCli as runNpmCli,
 } from '../../scripts/release-npm-package.js';
 import {
-  CHECK,
-  CLI_ERROR_CODE,
-  COMMAND,
-  PRE_TAG_ORDERING_SCOPE,
-  ReleaseCliError,
-  defaultNpmVersionChecker,
-  evaluateReleasePreflight,
-  main as preflightMain,
-  parseArguments as parsePreflightStatusArgs,
-  parseCommand,
-  renderPreflight,
-  runCli as runPreflightCli,
-  runPublishCommand,
-} from '../../scripts/release-preflight.js';
-import {
-  BUNDLE_AVAILABILITY,
-  verifyCandidateBundleAvailability,
+  BUNDLE_AVAILABILITY, verifyCandidateBundleAvailability,
 } from '../../scripts/release/bundle-availability.js';
 import {
   computeRootFsDigest,
-  prepareCandidateBundle,
-  verifyAndLoadCandidateBundle,
-} from '../../scripts/release/candidate-bundle.js';
+  prepareCandidateBundleWithSteps as prepareCandidateBundle,
+  verifyAndLoadCandidateBundleWithLoader as verifyAndLoadCandidateBundle,
+} from '../../scripts/release/candidate-bundle-core.js';
 import {
-  BOUNDARY,
-  RECEIPT_READ_STATE,
-  RECONCILE_OUTCOME,
-  ReconcileError,
-  reconcileReleasePublication,
+  BOUNDARY, RECEIPT_READ_STATE, RECONCILE_OUTCOME, ReconcileError, reconcileReleasePublication,
 } from '../../scripts/release/channel-reconciler.js';
 import {
-  createLiveArtifactStore,
-  createLiveGitHubAdapter,
-  createLiveReceiptStore,
+  createLiveArtifactStore, createLiveGitHubAdapter, createLiveReceiptStore,
   createLiveReleaseTagsAdapter,
 } from '../../scripts/release/live-adapters.js';
 import {
-  TAG_INSPECTION_STATE,
-  parseGitHubRepositorySlug,
+  TAG_INSPECTION_STATE, parseGitHubRepositorySlug,
 } from '../../scripts/release/post-tag-identity.js';
+import {
+  CHECK, CLI_ERROR_CODE, COMMAND, PRE_TAG_ORDERING_SCOPE, ReleaseCliError,
+  defaultNpmVersionChecker, evaluateReleasePreflight, main as preflightMain,
+  parseArguments as parsePreflightStatusArgs, parseCommand, renderPreflight,
+  runCli as runPreflightCliCore, runPublishCommand,
+} from '../../scripts/release/preflight-core.js';
+
+const runPreflightCli = (argv, deps = {}) =>
+  runPreflightCliCore(argv, {prepareCandidateBundle, ...deps});
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VERSION = '0.4.5';
@@ -1438,14 +1421,25 @@ describe('Blocker 3: separated receipt confirmation, live final channel validati
     assert.equal(statusHelp.status, 0);
     assert.match(statusHelp.stdout, /\[status\]/u);
     const statusOffline = runNpm(['run', '-s', 'release:preflight', '--', '--offline', '--json']);
+    const offlineDiag = JSON.stringify({
+      status: statusOffline.status, signal: statusOffline.signal,
+      error: statusOffline.error?.message,
+      stdout: statusOffline.stdout, stderr: statusOffline.stderr,
+    });
+    assert.equal(statusOffline.status, 1, offlineDiag);
+    assert.equal(statusOffline.error, undefined, offlineDiag);
+    assert.equal(statusOffline.signal, null, offlineDiag);
+    assert.ok(statusOffline.stdout.trim().length > 0, offlineDiag);
     const statusPayload = JSON.parse(statusOffline.stdout);
-    assert.ok(Array.isArray(statusPayload.checks) && statusPayload.orderingScope);
-    const prepHelp = spawnSync(
-      process.execPath, ['scripts/release-preflight.js', 'prepare', '--help'],
-      {cwd: REPO_ROOT, encoding: 'utf8', env: npmEnv},
-    );
-    assert.equal(prepHelp.status, 0);
-    assert.match(prepHelp.stdout, /prepare/u);
+    assert.equal(statusPayload.ok, false, offlineDiag);
+    assert.equal(statusPayload.commands.length, 0, offlineDiag);
+    assert.ok(Array.isArray(statusPayload.checks) && statusPayload.orderingScope, offlineDiag);
+    const prepHelpOut = [];
+    const prepHelp = await runPreflightCli(['prepare', '--help'], {
+      env: npmEnv, log: (line) => prepHelpOut.push(line), errLog: () => {},
+    });
+    assert.equal(prepHelp.exitCode, 0);
+    assert.match(prepHelpOut.join('\n'), /prepare/u);
 
     // Programmatic publish & reconcile refuse every pre-separator npm_config_* flag (0 reads/writes).
     const envWithValidProofs = createHardeningEnv(fixture);

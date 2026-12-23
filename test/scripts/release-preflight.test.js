@@ -17,28 +17,41 @@ import {
 } from '../../scripts/release/artifact-proof-validator.js';
 import {
   BUNDLE_FILE, artifactBundleName, buildSha256SumsContent, candidateAssetSpec,
-  computeRootFsDigest, sha256File, sha512IntegrityFile,
-} from '../../scripts/release/candidate-bundle.js';
+  computeRootFsDigest, prepareCandidateBundleWithSteps, sha256File, sha512IntegrityFile,
+} from '../../scripts/release/candidate-bundle-core.js';
 import {
   CHANNEL_OUTCOME, CHANNEL_STATE, ORDERING_OUTCOME, evaluateChannelOrdering, observeNpmState,
   releaseChannel,
 } from '../../scripts/release/channel-ordering.js';
 import {RECONCILE_OUTCOME, reconcileNpmChannel} from '../../scripts/release/channel-reconciler.js';
 import {
+  createLiveNpmAdapter, readNpmRegistryMetadata, runLivePublishabilityChecks,
+} from '../../scripts/release/live-adapters.js';
+import {
   BUNDLE_AVAILABILITY,
   CHECK,
   NPM_AVAILABILITY,
-  createLiveNpmAdapter,
-  defaultNpmVersionChecker,
+  defaultNpmVersionChecker as defaultNpmVersionCheckerCore,
   evaluateReleasePreflight,
-  gatherReleaseFacts,
+  gatherReleaseFacts as gatherReleaseFactsCore,
   parseArguments,
-  readNpmRegistryMetadata,
   renderPreflight,
-  runCli,
+  runCli as runCliCore,
+  runReleasePreflight as runReleasePreflightCore,
+} from '../../scripts/release/preflight-core.js';
+
+const PREFLIGHT_TEST_DEPS = Object.freeze({
+  readNpmMetadata: readNpmRegistryMetadata,
   runLivePublishabilityChecks,
-  runReleasePreflight,
-} from '../../scripts/release-preflight.js';
+  prepareCandidateBundle: prepareCandidateBundleWithSteps,
+});
+const defaultNpmVersionChecker = (opts = {}) =>
+  defaultNpmVersionCheckerCore({readNpmMetadata: readNpmRegistryMetadata, ...opts});
+const gatherReleaseFacts = (opts = {}) =>
+  gatherReleaseFactsCore({readNpmMetadata: readNpmRegistryMetadata, ...opts});
+const runReleasePreflight = (opts = {}) =>
+  runReleasePreflightCore({...PREFLIGHT_TEST_DEPS, ...opts});
+const runCli = (argv, deps = {}) => runCliCore(argv, {...PREFLIGHT_TEST_DEPS, ...deps});
 
 const VERSION = '0.2.0';
 const HEAD = 'a'.repeat(40);
@@ -439,6 +452,57 @@ test('gatherReleaseFacts reads git and asks the proof authority once', async (t)
   t.equal(JSON.parse(asJson[0]).ok, true);
   t.same(parseArguments(['--json', '--remote', 'upstream', '--offline']),
     {json: true, remote: 'upstream', offline: true});
+
+  // Offline mode executes zero remote git calls or remote proof lookups and fails remote checks closed.
+  const offlineGitCalls = [];
+  let offlineProofCalls = 0;
+  const offlineFacts = await gatherReleaseFacts({
+    root,
+    offline: true,
+    git: (args) => {
+      offlineGitCalls.push(args.join(' '));
+      if (args[0] === 'fetch' || args[0] === 'ls-remote' || args[0] === 'merge-base' ||
+          (args[0] === 'rev-parse' && args[1] !== 'HEAD')) {
+        throw new Error(`unexpected remote git call offline: ${args.join(' ')}`);
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') return HEAD;
+      return '';
+    },
+    proofResolver: () => {
+      offlineProofCalls += 1;
+      throw new Error('unexpected remote proof lookup offline');
+    },
+    sourceVersions: {cli: VERSION, entrypoint: VERSION},
+  });
+  t.equal(offlineFacts.offline, true);
+  t.equal(offlineFacts.remoteTagsVerified, false);
+  t.equal(offlineProofCalls, 0, 'offline mode performs zero remote proof lookups');
+  t.same(offlineGitCalls, [
+    'rev-parse HEAD',
+    'tag --list v0.2.0',
+    'tag --list v[0-9]*',
+    'status --porcelain -- . :!solve',
+  ], 'offline mode performs only local git reads');
+  const offlineEval = evaluateReleasePreflight(offlineFacts);
+  t.equal(offlineEval.ok, false);
+  t.same(offlineEval.commands, []);
+  const headCheck = offlineEval.checks.find((c) => c.id === CHECK.HEAD_ON_REMOTE_MAIN);
+  t.equal(headCheck.ok, false);
+  t.match(headCheck.detail, /offline mode/u);
+  t.notMatch(headCheck.detail, /remote head null/u);
+  const tagCheck = offlineEval.checks.find((c) => c.id === CHECK.TAG_ABSENT);
+  t.equal(tagCheck.ok, false);
+  t.match(tagCheck.detail, /offline mode/u);
+  t.notMatch(tagCheck.detail, /not yet tagged/u);
+  t.same(failing(offlineEval), [
+    CHECK.HEAD_ON_REMOTE_MAIN,
+    CHECK.RELEASE_PROOF,
+    CHECK.TAG_ABSENT,
+    CHECK.NPM_VERSION_AVAILABLE,
+    CHECK.ARTIFACT_PROOF,
+    CHECK.CANDIDATE_BUNDLE_VERIFIED,
+    CHECK.VERSION_ORDERING,
+  ], 'offline mode fails every remote-dependent check closed while keeping clean local checks green');
   fs.rmSync(root, {recursive: true, force: true});
   t.end();
 });

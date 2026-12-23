@@ -13,7 +13,7 @@ import path from 'node:path';
 import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
 import {ACTION, authorizeAction, isAuthorized} from '../action-authority.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF, resolveProof} from '../proof-authority.js';
-import {BUNDLE_ERROR, verifyAndLoadCandidateBundle} from './candidate-bundle.js';
+import {BUNDLE_ERROR} from './candidate-bundle-core.js';
 import {
   CANONICAL_PACKAGE_NAME, CHANNEL_OUTCOME, CHANNEL_STATE, DETERMINISTIC_NPM_CODES,
   ORDERING_OUTCOME, POST_TAG_OUTCOME, RECEIPT_READ_STATE, ReconcileError,
@@ -43,12 +43,12 @@ const METHOD = Object.freeze({
   GET_LATEST_TAG: 'getLatestTag', OBSERVE_PUBLISHED_CANDIDATE: 'observePublishedCandidate',
   ASSERT_LATEST_MONOTONIC: 'assertLatestMonotonic', UPDATE_DESCRIPTION: 'updateDescription',
   READ_REMOTE_RECEIPT: 'readRemoteReceipt', READ_LOCAL_RECEIPT: 'readLocalReceipt',
-  UPLOAD_REMOTE_RECEIPT: 'uploadRemoteReceipt',
+  UPLOAD_REMOTE_RECEIPT: 'uploadRemoteReceipt', LOAD_AND_VERIFY: 'loadAndVerify',
 });
 
 const ADAPTER_NAME = Object.freeze({
   RELEASE_TAGS: 'releaseTags', NPM: 'npm', DOCKER: 'docker',
-  GITHUB: 'github', RECEIPT_STORE: 'receiptStore',
+  GITHUB: 'github', RECEIPT_STORE: 'receiptStore', ARTIFACT_STORE: 'artifactStore',
 });
 
 const MSG = Object.freeze({
@@ -58,6 +58,7 @@ const MSG = Object.freeze({
   RELEASE_TAGS_METHOD_MISSING: 'releaseTags adapter missing listReleaseTags()',
   RELEASE_TAGS_INSPECT_MISSING: 'releaseTags adapter missing inspectReleaseTag()',
   GITHUB_LATEST_METHOD_MISSING: 'github adapter missing getLatestTag()',
+  ARTIFACT_STORE_METHOD_MISSING: 'artifactStore adapter missing loadAndVerify()',
   RECEIPT_STORE_METHOD_MISSING:
     'receiptStore adapter must provide readRemoteReceipt(), readLocalReceipt(), and uploadRemoteReceipt()',
   PROBE_PUBLISH: 'release publication',
@@ -75,8 +76,7 @@ const RECONCILE_OUTCOME = Object.freeze({
 });
 
 const BOUNDARY = Object.freeze({
-  BEFORE_NPM_PUBLISH: 'before-npm-publish',
-  AFTER_NPM_PUBLISH: 'after-npm-publish',
+  BEFORE_NPM_PUBLISH: 'before-npm-publish', AFTER_NPM_PUBLISH: 'after-npm-publish',
   BEFORE_DOCKER_VERSION_PUSH: 'before-docker-version-push',
   AFTER_DOCKER_VERSION_PUSH: 'after-docker-version-push',
   BEFORE_DOCKER_LATEST_PUSH: 'before-docker-latest-push',
@@ -85,10 +85,8 @@ const BOUNDARY = Object.freeze({
   BEFORE_GITHUB_DRAFT_CREATE: 'before-github-draft-create',
   BEFORE_GITHUB_ASSET_UPLOAD: 'before-github-asset-upload',
   AFTER_GITHUB_ASSET_UPLOAD: 'after-github-asset-upload',
-  BEFORE_GITHUB_FINALIZE: 'before-github-finalize',
-  AFTER_GITHUB_FINALIZE: 'after-github-finalize',
-  BEFORE_RECEIPT: 'before-receipt',
-  AFTER_RECEIPT: 'after-receipt',
+  BEFORE_GITHUB_FINALIZE: 'before-github-finalize', AFTER_GITHUB_FINALIZE: 'after-github-finalize',
+  BEFORE_RECEIPT: 'before-receipt', AFTER_RECEIPT: 'after-receipt',
 });
 
 function fail(code, message, details = undefined) {
@@ -602,19 +600,28 @@ function loadVerifiedCandidate({bundleDir, artifactReceipt, expectedSha, artifac
   }
 }
 
+function requireAdapterMethod(raw, name, method, missingMsg) {
+  const adapter = requireAdapter(raw, name);
+  if (!hasMethod(adapter, method)) fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, missingMsg);
+  return adapter;
+}
+
 function resolvePublicationAdapters(adapters) {
   const safe = adapters || {};
-  const releaseTags = requireAdapter(safe.releaseTags, ADAPTER_NAME.RELEASE_TAGS);
-  if (!hasMethod(releaseTags, METHOD.LIST_RELEASE_TAGS)) {
-    fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RELEASE_TAGS_METHOD_MISSING);
-  }
+  const releaseTags = requireAdapterMethod(
+    safe.releaseTags, ADAPTER_NAME.RELEASE_TAGS,
+    METHOD.LIST_RELEASE_TAGS, MSG.RELEASE_TAGS_METHOD_MISSING,
+  );
   if (!hasMethod(releaseTags, METHOD.INSPECT_RELEASE_TAG)) {
     fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.RELEASE_TAGS_INSPECT_MISSING);
   }
-  const github = requireAdapter(safe.github, ADAPTER_NAME.GITHUB);
-  if (!hasMethod(github, METHOD.GET_LATEST_TAG)) {
-    fail(RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, MSG.GITHUB_LATEST_METHOD_MISSING);
-  }
+  const github = requireAdapterMethod(
+    safe.github, ADAPTER_NAME.GITHUB, METHOD.GET_LATEST_TAG, MSG.GITHUB_LATEST_METHOD_MISSING,
+  );
+  const artifactStore = requireAdapterMethod(
+    safe.artifactStore, ADAPTER_NAME.ARTIFACT_STORE,
+    METHOD.LOAD_AND_VERIFY, MSG.ARTIFACT_STORE_METHOD_MISSING,
+  );
   const receiptStore = requireAdapter(safe.receiptStore, ADAPTER_NAME.RECEIPT_STORE);
   if (!hasMethod(receiptStore, METHOD.READ_REMOTE_RECEIPT) ||
       !hasMethod(receiptStore, METHOD.READ_LOCAL_RECEIPT) ||
@@ -623,11 +630,8 @@ function resolvePublicationAdapters(adapters) {
   }
   return {
     proofAuthority: safe.proofAuthority || {resolve: resolveProof},
-    artifactStore: safe.artifactStore || {loadAndVerify: verifyAndLoadCandidateBundle},
     actionAuthority: safe.actionAuthority || {authorizeAction, isAuthorized},
-    releaseTags,
-    github,
-    receiptStore,
+    releaseTags, github, receiptStore, artifactStore,
     npm: requireAdapter(safe.npm, ADAPTER_NAME.NPM),
     docker: requireAdapter(safe.docker, ADAPTER_NAME.DOCKER),
     onBoundary: safe.onBoundary || null,
@@ -655,18 +659,12 @@ function buildCandidateContext(loaded, options, checkedOutPackage) {
   }
   const repository = checkedOutPackage.canonicalRepository;
   return {
-    sha: loaded.summary.sha,
-    version: loaded.summary.version,
-    tag: `${CFG.TAG_PREFIX}${loaded.summary.version}`,
-    distTag: loaded.summary.distTag,
-    prerelease: loaded.summary.prerelease,
-    packageName,
-    repository,
+    sha: loaded.summary.sha, version: loaded.summary.version,
+    tag: `${CFG.TAG_PREFIX}${loaded.summary.version}`, distTag: loaded.summary.distTag,
+    prerelease: loaded.summary.prerelease, packageName, repository,
     repositoryUrl: `https://github.com/${repository}`,
     dockerRepo: options.dockerRepo || CFG.DEFAULT_REPO,
-    summary: loaded.summary,
-    paths: loaded.paths,
-    verifiedCandidate: loaded.verifiedCandidate,
+    summary: loaded.summary, paths: loaded.paths, verifiedCandidate: loaded.verifiedCandidate,
   };
 }
 
