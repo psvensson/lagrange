@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {mkdtemp} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createServer} from 'node:net';
+import {createConnection, createServer} from 'node:net';
 import {createEmbeddedLagrange} from 'lagrange-server';
 
 const CONFIG_ARGUMENT = 2;
@@ -20,6 +20,7 @@ const PEER2_HOST_ID = 'npm-runtime-smoke-peer-2';
 const PEER3_HOST_ID = 'npm-runtime-smoke-peer-3';
 const ERROR_EVENT = 'error';
 const CLEANUP_FAILURE = 'cleanup failure';
+const CONNECT_EVENT = 'connect';
 const READYZ_PATH = '/readyz';
 const HEALTH_PATH = '/health';
 const ADMIN_STREAM_PATH = '/api/admin/stream';
@@ -322,6 +323,29 @@ function buildForegroundEnv({
   return env;
 }
 
+async function probeTcpPortOnce(port) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({host: LOOPBACK, port});
+    socket.once(CONNECT_EVENT, () => {
+      socket.destroy();
+      resolve(PROBE_STATE.READY);
+    });
+    socket.once(ERROR_EVENT, (error) => {
+      socket.destroy();
+      if (error?.code === CONNECTION_REFUSED_CODE) resolve(PROBE_STATE.RETRY);
+      else reject(error);
+    });
+  });
+}
+
+async function waitForAdminPortReady(port, signal) {
+  for (;;) {
+    if (signal?.aborted) throw signal.reason ?? new Error(ADMIN_STREAM_ERROR);
+    if (await probeTcpPortOnce(port) === PROBE_STATE.READY) return;
+    await delay(READINESS_POLL_MS, undefined, {signal});
+  }
+}
+
 async function startForegroundNode({
   dataDir, expectedNodeId, passNodeIdEnv, hostId, seedNodeAddress = null,
 }) {
@@ -338,8 +362,10 @@ async function startForegroundNode({
     throw new Error(`foreground CLI exited before completing public SQL: ${code} (${signal})`);
   });
   try {
-    await Promise.race([earlyExit, waitForCliReadiness(
-      `http://${LOOPBACK}:${rest}`, expectedNodeId, stopProbe.signal)]);
+    await Promise.race([earlyExit, (async () => {
+      await waitForCliReadiness(`http://${LOOPBACK}:${rest}`, expectedNodeId, stopProbe.signal);
+      await waitForAdminPortReady(admin, stopProbe.signal);
+    })()]);
   } catch (error) {
     stopProbe.abort();
     if (child.exitCode === null && child.signalCode === null && child.pid) {

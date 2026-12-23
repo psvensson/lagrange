@@ -307,8 +307,13 @@ export function workerThermalModeFor(machine) {
     EMPTY;
 }
 
+const SLOW_WORKER_SERIAL_FACTOR = 4;
+
 export function remoteWorkerJobsCap(machine) {
   if (workerThermalModeFor(machine) === WORKER_THERMAL_MODE.PACED_UNMEASURABLE) {
+    return PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP;
+  }
+  if (Number.isFinite(machine?.factor) && machine.factor >= SLOW_WORKER_SERIAL_FACTOR) {
     return PLACEMENT_UNMEASURABLE_LANE_JOBS_CAP;
   }
   return remoteLaneJobsCap(machine.cores, machine.memKiB);

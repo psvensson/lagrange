@@ -23,6 +23,7 @@ import {
 import {
   PLACEMENT_EXIT, placementMachines, placementScript, runPlacedTestFiles,
 } from '../../scripts/lab/probe.js';
+import {remoteWorkerJobsCap} from '../../scripts/lab/process.js';
 import {fakeInventory} from './test-placement-fixtures.js';
 
 const sha = 'a'.repeat(40);
@@ -750,4 +751,12 @@ test('post-task wave rest yields hot workers safely without stranding tasks', as
     workerMatches: matches,
     observe: async () => ({hosts: [hotEntry('adam-laptop', 72000)]}),
   }), false);
+});
+
+test('remoteWorkerJobsCap serializes heavily throttled workers (factor >= 4)', () => {
+  const memKiB = 16 * 1024 * 1024;
+  const cap = {thermal: 'measured'};
+  assert.equal(remoteWorkerJobsCap({cores: 8, memKiB, factor: 1.5, capability: cap}), 2);
+  assert.equal(remoteWorkerJobsCap({cores: 8, memKiB, factor: 6.3, capability: cap}), 1);
+  assert.equal(remoteWorkerJobsCap({cores: 8, memKiB, factor: 4, capability: cap}), 1);
 });

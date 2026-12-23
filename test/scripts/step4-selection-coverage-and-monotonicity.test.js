@@ -43,6 +43,7 @@ import {
 import {evaluateCandidateDelta} from '../../scripts/test-execution-delta.js';
 import {CONTINUATION_OUTCOME} from '../../scripts/test-execution-continuation.js';
 import {describeEnvelope} from '../../scripts/test-execution-sections.js';
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 import {passingResult} from './execution-report-fixture.js';
 import {
   COVERAGE_SCHEMA_VERSION,
@@ -491,9 +492,12 @@ test('Step 4.3: monotonicity for adding a unit test, splitting a module, index e
     universe: repoUniverse,
   });
   assert.equal(repoBarrelPlan.kind, SELECTION_PRECISE);
+  const barrelBudgetMs = scaleByMachineFactor(3000);
+  const barrelElapsedMs = Date.now() - barrelStartMs;
   assert.ok(
-    Date.now() - barrelStartMs < 3000,
-    `batched base-importer lookup for src/constants/index.js took ${Date.now() - barrelStartMs}ms`,
+    barrelElapsedMs < barrelBudgetMs,
+    `batched base-importer lookup for src/constants/index.js took ${barrelElapsedMs}ms ` +
+      `(budget ${barrelBudgetMs}ms)`,
   );
 });
 

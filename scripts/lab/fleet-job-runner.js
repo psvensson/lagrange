@@ -105,7 +105,7 @@ const WORKER_SHELL_HEAD = Object.freeze([
   'export GIT_ALLOW_PROTOCOL=file GIT_NO_REPLACE_OBJECTS=1; git clone -q --no-checkout --shared -- "$repo" "$wt" || exit 97',
   'if [ -s "$bundle" ]; then git -C "$wt" bundle verify "$bundle" >/dev/null 2>&1 && git -C "$wt" bundle unbundle "$bundle" >/dev/null 2>&1 || exit 97; fi',
   'git -C "$wt" checkout --quiet --detach "$sha" && test "$(git -C "$wt" rev-parse HEAD)" = "$sha" && test "$(git -C "$wt" rev-parse HEAD^{tree})" = "$tree" || exit 97',
-  'if [ -n "$base" ]; then git -C "$wt" cat-file -e "$base^{commit}" || exit 97; fi; unset GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS; injected=""',
+  'if [ -n "$base" ]; then git -C "$wt" cat-file -e "$base^{commit}" && git -C "$wt" update-ref refs/remotes/origin/main "$base" || exit 97; fi; unset GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS; injected=""',
   '[ -d /var/tmp/deps-ro/node_modules ] && ln -s /var/tmp/deps-ro/node_modules "$wt/node_modules" && injected="node_modules"',
   'for dir in data tools; do for src_repo in "$repo" "$legacy_repo"; do [ -e "$src_repo/$dir" ] || continue; if [ ! -e "$wt/$dir" ] && git -C "$src_repo" check-ignore -q "$dir"; then ln -s "$src_repo/$dir" "$wt/$dir" && injected="${injected:+$injected,}$dir"; break; fi; mkdir -p "$wt/$dir"; for entry in "$src_repo/$dir"/* "$src_repo/$dir"/.[!.]*; do [ -e "$entry" ] || continue; name="$dir/${entry##*/}"; [ -e "$wt/$name" ] && continue; git -C "$src_repo" check-ignore -q "$name" || continue; ln -s "$entry" "$wt/$name" && injected="${injected:+$injected,}$name"; done; [ "$src_repo" = "$legacy_repo" ] && break; done; done',
   'export LAGRANGE_WORKSPACE_INJECTIONS="$injected"; NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
