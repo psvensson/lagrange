@@ -1,6 +1,7 @@
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import {describeCheckout} from '../test-execution-report.js';
@@ -22,6 +23,20 @@ import {
   readThermalHeadroom,
   waitForThermalHeadroom,
 } from './wait-for-thermal-headroom.js';
+import {
+  FLEET_REFUSAL_CODE,
+  FLEET_SESSION_CACHE_ENV,
+  FleetOnlyRefusalError,
+  isFleetOnlyMode,
+} from '../lab/fleet-policy.js';
+import {
+  isFleetDirectManifestCommand,
+  manifestCommandRequirements,
+  runManifestCommandOnFleet,
+} from '../lab/fleet-gate-dispatch.js';
+import {selectEligibleWorkers} from '../lab/fleet-job-runner.js';
+import {prepareFleetSessionCached} from '../lab/worker-preparation.js';
+import {resolvedCheckRange} from './changed-paths.js';
 
 export {
   ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
@@ -34,16 +49,7 @@ const CAPTURED_OUTPUT = 'captured-output';
 const EXTERNAL_ARTIFACT = 'external';
 const ARTIFACT_MODES = Object.freeze([CAPTURED_OUTPUT, EXTERNAL_ARTIFACT]);
 const FORBIDDEN_SHELL_EXECUTABLES = Object.freeze([
-  'bash',
-  'cmd',
-  'cmd.exe',
-  'dash',
-  'fish',
-  'ksh',
-  'powershell',
-  'pwsh',
-  'sh',
-  'zsh',
+  'bash', 'cmd', 'cmd.exe', 'dash', 'fish', 'ksh', 'powershell', 'pwsh', 'sh', 'zsh',
 ]);
 const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
@@ -51,6 +57,7 @@ const NO_COMMAND_FAILURE_REASONS = Object.freeze([]);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
+const arraySome = Function.call.bind(Array.prototype.some);
 const ARTIFACT_NOT_PRODUCED_PREFIX =
   'required artifact is stale or was not produced or updated: ';
 const NEWLINE = '\n';
@@ -59,10 +66,22 @@ const LIST_SEPARATOR = ', ';
 const VALIDATION_LABEL = 'validation';
 const INVALID_MANIFEST_REASON = 'invalid-manifest';
 const NO_TERMINATION_REASON = null;
+const FLEET_SELF_DISPATCH_COMMANDS = Object.freeze(new Set([
+  'static-analysis-postpush', 'static-analysis', 'change-proof', 'fast-tests',
+]));
+const FLEET_PRIVATE_TMP_COMMANDS = Object.freeze(new Set(['change-proof', 'fast-tests']));
+const FLEET_PREFLIGHT_TEXT = Object.freeze({
+  UNKNOWN_CMD: 'command is not whitelisted for fleet-only execution',
+  NO_WORKERS: 'no eligible measured fleet worker available for manifest execution',
+  NO_PRIVATE_TMP: 'no measured fleet worker provides private /tmp ownership',
+  PREFLIGHT_FAILED: 'manifest preflight failed before Command 1: ',
+  SESSION_DIR_PREFIX: 'lagrange-manifest-session-',
+  SESSION_FILE: 'session-cache.json',
+  REASON_SEP: '; ',
+});
 
 function sha256(value) {
-  return createHash(ACCEPTANCE_PROOF.HASH_ALGORITHM)
-    .update(value)
+  return createHash(ACCEPTANCE_PROOF.HASH_ALGORITHM).update(value)
     .digest(ACCEPTANCE_PROOF.HASH_ENCODING);
 }
 
@@ -76,13 +95,9 @@ function rootRelativePath(root, value) {
 }
 
 function validEnvironmentContract(environment) {
-  if (!environment || typeof environment !== 'object' ||
-    Array.isArray(environment)) {
-    return false;
-  }
+  if (!environment || typeof environment !== 'object' || Array.isArray(environment)) return false;
   if (typeof environment.inherit !== 'boolean') return false;
-  if (!environment.set || typeof environment.set !== 'object' ||
-    Array.isArray(environment.set)) {
+  if (!environment.set || typeof environment.set !== 'object' || Array.isArray(environment.set)) {
     return false;
   }
   return Object.entries(environment.set).every(([key, value]) =>
@@ -182,24 +197,14 @@ export function validateAcceptanceManifest(manifest) {
 
 export function acceptanceArtifactIdentity(root, artifactPath) {
   const resolved = rootRelativePath(root, artifactPath);
-  if (!resolved || !fs.existsSync(resolved.absolute) ||
-    !fs.statSync(resolved.absolute).isFile()) {
-    return {
-      path: artifactPath || null,
-      exists: false,
-      size: null,
-      mtimeMs: null,
-      sha256: null,
-    };
+  if (!resolved || !fs.existsSync(resolved.absolute) || !fs.statSync(resolved.absolute).isFile()) {
+    return {path: artifactPath || null, exists: false, size: null, mtimeMs: null, sha256: null};
   }
   const content = fs.readFileSync(resolved.absolute);
   const stat = fs.statSync(resolved.absolute);
   return {
-    path: resolved.relative,
-    exists: true,
-    size: content.length,
-    mtimeMs: stat.mtimeMs,
-    sha256: sha256(content),
+    path: resolved.relative, exists: true, size: content.length,
+    mtimeMs: stat.mtimeMs, sha256: sha256(content),
   };
 }
 
@@ -590,13 +595,98 @@ function prepareManifestRun(options, defaultExec) {
       ),
     };
   }
+  const env = commandEnvironment(initial.manifest.environment);
+  const fleetOnly = isFleetOnlyMode(env);
   return {
     invalid: null, root, manifestPath, deadline, initial, report,
     execute: options.execute || defaultExec,
-    waitForThermal: options.waitForThermal ?? (options.execute ? null : defaultWaitForThermal),
-    env: commandEnvironment(initial.manifest.environment),
+    waitForThermal: options.waitForThermal ??
+      ((options.execute || fleetOnly) ? null : defaultWaitForThermal),
+    env,
     loopState: createLoopState(),
   };
+}
+
+export function isFleetSupportedManifestCommand(commandId) {
+  return isFleetDirectManifestCommand(commandId) || FLEET_SELF_DISPATCH_COMMANDS.has(commandId);
+}
+
+function findUnmetManifestPrerequisites(commands, workers, digests) {
+  const unmet = [];
+  const hasPrivateTmp = arraySome(workers, (w) => w.capability?.privateTmpOwnership === true);
+  for (const cmd of commands) {
+    const spec = manifestCommandRequirements(cmd.id);
+    if (spec) {
+      const {eligible, rejected} = selectEligibleWorkers(workers, spec.requirements, digests);
+      if (eligible.length === 0) {
+        const detail = arrayJoin(
+          arrayMap(rejected, (r) => `${r.host}: ${r.reason}`),
+          FLEET_PREFLIGHT_TEXT.REASON_SEP,
+        ) || FLEET_PREFLIGHT_TEXT.NO_WORKERS;
+        unmet.push({id: cmd.id, reason: detail});
+      }
+    } else if (FLEET_PRIVATE_TMP_COMMANDS.has(cmd.id) && !hasPrivateTmp) {
+      unmet.push({id: cmd.id, reason: FLEET_PREFLIGHT_TEXT.NO_PRIVATE_TMP});
+    }
+  }
+  return unmet;
+}
+
+export async function preflightFleetManifest({
+  root, commands, env, session = null, prepareSession = prepareFleetSessionCached,
+}) {
+  const unsupported = arrayMap(
+    arrayFilter(commands, (cmd) => !isFleetSupportedManifestCommand(cmd.id)),
+    (cmd) => ({id: cmd.id, reason: FLEET_PREFLIGHT_TEXT.UNKNOWN_CMD}),
+  );
+  if (unsupported.length > 0) {
+    const ids = arrayJoin(arrayMap(unsupported, (u) => u.id), LIST_SEPARATOR);
+    throw new FleetOnlyRefusalError(FLEET_REFUSAL_CODE.LOCAL_FORBIDDEN,
+      `${FLEET_PREFLIGHT_TEXT.UNKNOWN_CMD}: ${ids}`, {outstanding: unsupported});
+  }
+  const range = session ? {base: null} : resolvedCheckRange(null, env, root);
+  const resolved = session || await prepareSession({root, base: range.base, env});
+  const workers = resolved?.workers || [];
+  if (workers.length === 0) {
+    const outstanding = arrayMap(
+      commands, (c) => ({id: c.id, reason: FLEET_PREFLIGHT_TEXT.NO_WORKERS}),
+    );
+    throw new FleetOnlyRefusalError(
+      FLEET_REFUSAL_CODE.NO_ELIGIBLE_HOST, FLEET_PREFLIGHT_TEXT.NO_WORKERS, {outstanding},
+    );
+  }
+  const digests = resolved.controllerToolDigests || {};
+  const unmet = findUnmetManifestPrerequisites(commands, workers, digests);
+  if (unmet.length > 0) {
+    const detail = arrayJoin(
+      arrayMap(unmet, (u) => `${u.id} (${u.reason})`), FLEET_PREFLIGHT_TEXT.REASON_SEP,
+    );
+    throw new FleetOnlyRefusalError(FLEET_REFUSAL_CODE.TOOL_MISSING,
+      `${FLEET_PREFLIGHT_TEXT.PREFLIGHT_FAILED}${detail}`, {outstanding: unmet});
+  }
+  return {ok: true, session: resolved};
+}
+
+function refuseUnknownFleetCommand(commandId) {
+  throw new FleetOnlyRefusalError(
+    FLEET_REFUSAL_CODE.LOCAL_FORBIDDEN,
+    `${FLEET_PREFLIGHT_TEXT.UNKNOWN_CMD}: ${commandId}`,
+    {outstanding: [{id: commandId, reason: FLEET_PREFLIGHT_TEXT.UNKNOWN_CMD}]},
+  );
+}
+
+async function defaultFleetAwareExecuteAsync(command, options) {
+  if (isFleetOnlyMode(options.env)) {
+    if (isFleetDirectManifestCommand(command.id)) {
+      const fleetResult = await runManifestCommandOnFleet({
+        root: options.root, env: options.env, command, timeoutMs: options.timeoutMs,
+      });
+      if (fleetResult !== null) return fleetResult;
+      refuseUnknownFleetCommand(command.id);
+    }
+    if (!FLEET_SELF_DISPATCH_COMMANDS.has(command.id)) refuseUnknownFleetCommand(command.id);
+  }
+  return executeCommandWithAlignedDeadline(command, options);
 }
 
 function handlePreCommandGate(ctx, command) {
@@ -616,9 +706,19 @@ function handlePreCommandGate(ctx, command) {
   return true;
 }
 
+const FLEET_SYNC_MANIFEST_REFUSED =
+  'sync runAcceptanceManifest refuses local workstation execution under LAGRANGE_PLACEMENT=fleet; ' +
+  'use runAcceptanceManifestAsync';
+
 export function runAcceptanceManifest(options = {}) {
   const ctx = prepareManifestRun(options, defaultExecute);
   if (ctx.invalid) return ctx.invalid;
+  if (!options.execute && isFleetOnlyMode(ctx.env)) {
+    const outstanding = arrayMap(ctx.initial.manifest.commands, (c) => ({id: c.id}));
+    throw new FleetOnlyRefusalError(
+      FLEET_REFUSAL_CODE.LOCAL_FORBIDDEN, FLEET_SYNC_MANIFEST_REFUSED, {outstanding},
+    );
+  }
   for (const command of ctx.initial.manifest.commands) {
     if (handlePreCommandGate(ctx, command)) continue;
     recordCompletedStep(ctx.report, ctx.loopState, executeManifestCommand({
@@ -630,19 +730,52 @@ export function runAcceptanceManifest(options = {}) {
   return finalizeReportOutcome(ctx.report, ctx.loopState);
 }
 
-export async function runAcceptanceManifestAsync(options = {}) {
-  const ctx = prepareManifestRun(options, executeCommandWithAlignedDeadline);
-  if (ctx.invalid) return ctx.invalid;
-  for (const command of ctx.initial.manifest.commands) {
-    if (handlePreCommandGate(ctx, command)) continue;
-    recordCompletedStep(ctx.report, ctx.loopState, await executeManifestCommandAsync({
-      root: ctx.root, manifestPath: ctx.manifestPath, manifestSha256: ctx.initial.sha256,
-      command, env: ctx.env, execute: ctx.execute, now: ctx.deadline.now,
-      deadlineAtMs: ctx.deadline.deadlineAtMs, drainReserveMs: ctx.deadline.drainReserveMs,
-      terminateGraceMs: ctx.deadline.terminateGraceMs,
-    }));
+function ensureFleetSessionDir(ctx) {
+  if (ctx.env[FLEET_SESSION_CACHE_ENV]) return null;
+  const prefix = path.join(os.tmpdir(), FLEET_PREFLIGHT_TEXT.SESSION_DIR_PREFIX);
+  const tempSessionDir = fs.mkdtempSync(prefix);
+  ctx.env = {
+    ...ctx.env,
+    [FLEET_SESSION_CACHE_ENV]: path.join(tempSessionDir, FLEET_PREFLIGHT_TEXT.SESSION_FILE),
+  };
+  return tempSessionDir;
+}
+
+async function runFleetManifestPreflight(ctx, prepareFleetSession) {
+  const tempSessionDir = ensureFleetSessionDir(ctx);
+  try {
+    await preflightFleetManifest({
+      root: ctx.root, commands: ctx.initial.manifest.commands, env: ctx.env,
+      prepareSession: prepareFleetSession || prepareFleetSessionCached,
+    });
+    return tempSessionDir;
+  } catch (error) {
+    if (tempSessionDir) fs.rmSync(tempSessionDir, {recursive: true, force: true});
+    throw error;
   }
-  return finalizeReportOutcome(ctx.report, ctx.loopState);
+}
+
+export async function runAcceptanceManifestAsync(options = {}) {
+  const ctx = prepareManifestRun(options, defaultFleetAwareExecuteAsync);
+  if (ctx.invalid) return ctx.invalid;
+  let tempSessionDir = null;
+  try {
+    if (!options.execute && isFleetOnlyMode(ctx.env)) {
+      tempSessionDir = await runFleetManifestPreflight(ctx, options.prepareFleetSession);
+    }
+    for (const command of ctx.initial.manifest.commands) {
+      if (handlePreCommandGate(ctx, command)) continue;
+      recordCompletedStep(ctx.report, ctx.loopState, await executeManifestCommandAsync({
+        root: ctx.root, manifestPath: ctx.manifestPath, manifestSha256: ctx.initial.sha256,
+        command, env: ctx.env, execute: ctx.execute, now: ctx.deadline.now,
+        deadlineAtMs: ctx.deadline.deadlineAtMs, drainReserveMs: ctx.deadline.drainReserveMs,
+        terminateGraceMs: ctx.deadline.terminateGraceMs,
+      }));
+    }
+    return finalizeReportOutcome(ctx.report, ctx.loopState);
+  } finally {
+    if (tempSessionDir) fs.rmSync(tempSessionDir, {recursive: true, force: true});
+  }
 }
 
 export function writeAcceptanceReport(root, report, directory, prefix) {

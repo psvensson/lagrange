@@ -270,10 +270,27 @@ function schedulingWeight(cost, machines, params) {
   return effectiveFileMs(cost, params) / Math.max(MIN_JOBS, cost.jobs || MIN_JOBS);
 }
 
+function countEligibleMachines(cost, machines, fits) {
+  let count = ZERO;
+  for (const machine of machines) {
+    if (fits(machine, cost)) count += ONE;
+  }
+  return count;
+}
+
+function compareWeightedCosts(left, right) {
+  if (left.eligibleCount !== right.eligibleCount) {
+    return left.eligibleCount - right.eligibleCount;
+  }
+  if (right.weight !== left.weight) return right.weight - left.weight;
+  return left.cost.file < right.cost.file ? -ONE : (left.cost.file > right.cost.file ? ONE : ZERO);
+}
+
 /**
  * Assign test files across candidate machines while pricing multi-batch setup
  * (cold first batch, warm subsequent batches), indivisible single-file lower
- * bounds, per-lane speeds, and unknown-file uncertainty during assignment.
+ * bounds, per-lane speeds, scarce-first eligibility ordering, and unknown-file
+ * uncertainty during assignment.
  * @param {Array<Object>} costs
  * @param {Array<Object>} machines
  * @param {Object} options
@@ -293,7 +310,7 @@ function assignShardsBySchedule(costs, machines, options) {
   const resolvedWarm = resolveWarmSetupMs(coldSetupMs, warmSetupMs);
   const states = machines.map((machine) => createShardState(machine));
   const cachedCostOn = memoizeByMachineFile(costOn);
-  const cachedFits = cachedCostOn ? memoizeByMachineFile(fits) : fits;
+  const cachedFits = memoizeByMachineFile(fits) ?? fits;
   const params = {
     fits: cachedFits,
     jobsOn,
@@ -306,10 +323,10 @@ function assignShardsBySchedule(costs, machines, options) {
   };
   const weighted = costs.map((cost) => ({
     cost,
+    eligibleCount: countEligibleMachines(cost, machines, cachedFits),
     weight: schedulingWeight(cost, machines, params),
   }));
-  weighted.sort((left, right) =>
-    right.weight - left.weight || (left.cost.file < right.cost.file ? -ONE : ONE));
+  weighted.sort(compareWeightedCosts);
   const refused = [];
   for (const {cost} of weighted) {
     const {best, bestProjection} = pickBestScheduledShard(states, cost, params);

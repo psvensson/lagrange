@@ -1,24 +1,8 @@
 #!/usr/bin/env node
 // The push gate's test stage (Tier 1 daily merge gate, 2026-12-04).
-//
-//   node scripts/checks/push-gate-change-proof.js [--explain]
-//
-// Daytime pushes and PRs run a fast, bounded Tier 1 daily proof:
-//   1. Direct changed-file tests + 1-hop same-subsystem importers + exact file
-//      observers + the 17-file developer-smoke manifest + the safety spine and
-//      the interaction witnesses of the changed source paths for every
-//      non-inert range (daily-change-selection.js).
-//   2. One live local 3-node MovieLens E2E cluster run exercising distributed
-//      SQL, pgwire, WASI service execution, and partition affinity.
-//
-// Tier 2 nightly runs and Tier 3 release cuts retain the full 2,941-test corpus.
-// A range that changes the proof machinery is proved under its predecessor
-// (proof-machinery.js), never by an automatic whole corpus. Operators can add
-// the whole corpus via LAGRANGE_PUSH_FULL_CORPUS=1, never substitute it for a
-// required proof. A red execution is retained under the git common directory
-// and continued by scripts/test-execution-retention.js (same-SHA continuation
-// for cones and whole corpus, and corrected-candidate delta continuation for
-// non-receipt-minting cones). Unknown impact refuses integration until repaired.
+//   node scripts/checks/push-gate-change-proof.js [--explain|--plan-summary|--plan-json]
+// Runs bounded direct + smoke + safety-spine tests plus live 3-node MovieLens E2E;
+// proof-machinery edits run under their trusted predecessor (proof-machinery.js).
 
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
@@ -29,9 +13,7 @@ import {
   clearProofScope, planTestPaths, releaseProofSatisfiesRefusal, writeProofScope,
 } from '../select-change-tests.js';
 import {canonicalizeDirectoryPath, isDirectExecution} from '../entrypoint-identity.js';
-import {
-  appendArrayValue, appendArrayValues,
-} from './change-proof-string-collections.js';
+import {appendArrayValue, appendArrayValues} from './change-proof-string-collections.js';
 import {
   formatPushGateChangeProofHelp, parsePushGateChangeProofArgs, validateNpmConfigEnv,
 } from './change-selection-cli.js';
@@ -41,10 +23,10 @@ import {
 } from './change-selection-constants.js';
 import {loadResourceManifest} from './test-resource-classification.js';
 import {
-  changedRecords, resolvedCheckBaseCommit, resolvedCheckRange, semanticPaths,
-  vanishedPaths,
+  resolvedCheckBaseCommit, resolvedCheckRange, semanticPaths, vanishedPaths,
 } from './changed-paths.js';
 import {selectDailyProofPlan} from './daily-change-selection.js';
+import {REQUIRES_DOCKER} from './test-resource-classification-constants.js';
 import {
   prepareSelectedObligations, refusalsHere, reportRefusals,
 } from './test-resource-classification-prerequisites.js';
@@ -55,7 +37,8 @@ import {
   selectPredecessorProof,
 } from './proof-machinery.js';
 import {
-  buildEffectivePushProofPlan, isDuplicationRequired, readManifestCommandIds,
+  buildEffectivePushProofPlan, extractCommittedCliArgs, isDuplicationRequired,
+  readManifestCommandIds, resolveEffectiveChangedRecords,
 } from './push-gate-effective-plan.js';
 import {LIVE_PHASE_STATUS} from '../predecessor-progress-retention.js';
 import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
@@ -66,6 +49,13 @@ import {
 import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
 import {CORPUS_FULL_PROOF, validatedExecution} from '../proof-authority.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
+import {FLEET_PLAN_DIGEST_ENV} from '../lab/fleet-accounting.js';
+import {
+  FLEET_REFUSAL_CODE, FleetOnlyRefusalError, formatOutstandingObligations, isFleetOnlyMode,
+} from '../lab/fleet-policy.js';
+import {
+  runDuplicationOnFleetSync, runMovielens3NodeE2eOnFleetSync,
+} from '../lab/fleet-gate-dispatch.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
@@ -73,6 +63,8 @@ import {
   RETRY_POLICY, executionReportProblems, readExecutionRuns, writeExecutionReport,
 } from '../test-execution-report.js';
 
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFlatMap = Function.call.bind(Array.prototype.flatMap);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySlice = Function.call.bind(Array.prototype.slice);
@@ -145,6 +137,7 @@ const TEXT_ENCODING = 'utf8';
 const LABEL_BECAUSE = 'because:';
 const TESTS_SUFFIX = ' test(s)';
 const WITNESS_SUFFIX = ' witness';
+const PLAN_DIGEST_MISMATCH_PREFIX = 'authoritative planDigest mismatch: ';
 
 // The triggers and modes are owned by change-selection-constants.js, next to
 // the selection outcomes they are decided from.
@@ -238,22 +231,25 @@ export function runClassifiedCone(tests, options = {}) {
   return executeClassifiedRunner(tests, options);
 }
 
-/**
- * Run the Tier 1 live local 3-node MovieLens end-to-end cluster check.
- * @param {{spawn?: Function, env?: Object}} [options]
- * @return {number} exit status
- */
 export function runMovielens3NodeE2e(options = {}) {
+  const env = options.env ?? process.env;
+  if (!options.spawn && isFleetOnlyMode(env)) {
+    return runMovielens3NodeE2eOnFleetSync({root: options.root || root, env});
+  }
   const {spawn = spawnSync} = options;
   const result = spawn(process.execPath, [MOVIELENS_3NODE_E2E_SCRIPT], {
     cwd: root,
-    env: options.env,
+    env,
     stdio: STDIO_INHERIT,
   });
   return result?.status ?? EXIT_FAILURE;
 }
 
-function checkDuplication() {
+function checkDuplication(options = {}) {
+  const env = options.env ?? process.env;
+  if (isFleetOnlyMode(env)) {
+    return runDuplicationOnFleetSync({root: options.root || root, env});
+  }
   const result = spawnSync(process.execPath, [DUPLICATION_CHECKER],
     {cwd: root, stdio: STDIO_INHERIT});
   return result.status ?? EXIT_FAILURE;
@@ -265,34 +261,19 @@ function executeFullCorpus(options = {}) {
     {cwd: root, env: options.env, stdio: STDIO_INHERIT});
   return result?.status ?? EXIT_FAILURE;
 }
-
 export function runFullCorpus(options = {}) {
   return executeFullCorpus(options);
 }
 
-// A green whole-corpus run is a fact about this commit, so it is recorded
-// where it happened: a receipt in the proof authority, which the post-push
-// canary consults instead of re-proving the same sha (74 min on 0f93df70c).
-// Best effort by design - the gate's verdict is the tests, never the
-// bookkeeping - and never reached by a cone proof, which proves no corpus.
+// Full corpus receipt recorded after push (best effort).
 export function recordCorpusProof(sha, options = {}) {
   const {spawn = spawnSync,
     write = (value) => process.stdout.write(value)} = options;
   if (typeof sha !== 'string' || sha.length === 0) return null;
-  // Only a tree that IS that commit may mint its receipt. The gate's own run
-  // is an immutable checkout of the pushed sha, but a manual invocation gates
-  // HEAD plus whatever is in the tree, and a receipt minted there would let a
-  // red commit's canary skip (verifier round 1, working-tree-not-proof).
   if (!treeIsCommit(sha, options)) {
     write(`${LOG_PREFIX} ${LABEL_CORPUS_RECEIPT_UNPROVED_TREE}${NEWLINE}`);
     return null;
   }
-  // A receipt is pushed as refs/lagrange-proofs/<contract>/<sha>, and the
-  // pre-push fast path exempts that ref only for a commit ALREADY on
-  // origin/main. Inside the gate the pushed sha is by construction not there
-  // yet, so recording here would re-enter the gate and hang until the bound
-  // below kills it (verifier round 1 of proof-ref-push-fast-path). The
-  // publisher records instead, straight after the push it verified.
   if (!commitIsPublished(sha, options)) {
     write(`${LOG_PREFIX} ${LABEL_CORPUS_RECEIPT_UNPUBLISHED}${NEWLINE}`);
     return null;
@@ -368,40 +349,27 @@ function resolveDecisionRunners(runners) {
 function liveE2eRuns(plan) {
   return plan.runLiveE2e === true;
 }
-
-function runDecisionLiveE2e(plan, runLiveE2e) {
-  if (!liveE2eRuns(plan)) return EXIT_SUCCESS;
-  return runLiveE2e({env: process.env});
+function runDecisionLiveE2e(plan, runLiveE2e, env = process.env) {
+  return liveE2eRuns(plan) ? runLiveE2e({env}) : EXIT_SUCCESS;
 }
-
 function selectedPlanTestPaths(plan) {
   return Array.isArray(plan?.tests) ? planTestPaths(plan) : [];
 }
-
 function predecessorForRange(plan, ops) {
   if (proofMachineryChanges(plan.changedPaths ?? []).length === 0) return null;
   return selectPredecessorProof({
-    predecessor: ops.predecessor,
-    candidateTests: selectedPlanTestPaths(plan),
+    predecessor: ops.predecessor, candidateTests: selectedPlanTestPaths(plan),
   });
 }
-
 function needsLivePreparation(plan, selected) {
   return plan.runLiveE2e === true || selected?.runLiveE2e === true;
 }
-
 function additiveFullPlanned(checkoutRoot, plan) {
-  const corpus = wholeCorpusFiles(checkoutRoot);
-  const daily = selectedPlanTestPaths(plan);
-  return [...new Set([...corpus, ...daily])].sort();
+  return [...new Set([...wholeCorpusFiles(checkoutRoot), ...selectedPlanTestPaths(plan)])].sort();
 }
 
-// ONE preparation of the gate's union before the first test of any stage:
-// when the live check runs, or when proof machinery runs its predecessor union
-// locally (bypassing the classified runner's placement entry). Refusals keep
-// every union file sharing a refused capability; a cone-only host capability
-// stays the classified runner's to place or refuse.
 function prepareDecision({plan, ops, selected}) {
+  if (isFleetOnlyMode(ops.env ?? process.env)) return EXIT_SUCCESS;
   const machinery = selected !== null;
   const includeLive = needsLivePreparation(plan, selected);
   if (!includeLive && !machinery) return EXIT_SUCCESS;
@@ -459,7 +427,7 @@ function executeProof(ops) {
     reportRoot: ops.reportRoot, sha, write: ops.write, selected, now: ops.now,
     candidateRunLiveE2e: plan.runLiveE2e === true,
     nonTestObligations: ops.nonTestObligations ?? {},
-    progressDirectory: ops.progressDirectory ?? null});
+    progressDirectory: ops.progressDirectory ?? null, env: ops.env ?? process.env});
   return {
     status: proved.status === EXIT_SUCCESS && fullCorpus ?
       reportedGateRun({checkoutRoot: ops.checkoutRoot, reportRoot: ops.reportRoot,
@@ -497,7 +465,25 @@ function writeEffectiveRefusals(effective, write) {
   }
 }
 
-function hasPreDispatchRefusal({plan, decision, sha, ops}) {
+function hasFleetHardCapabilityRefusal(ops, env) {
+  if (!isFleetOnlyMode(env)) return false;
+  const hard = arrayFilter(
+    ops.effective?.fleetPlan?.capabilityRefusals ?? [],
+    (entry) => entry.capability === REQUIRES_DOCKER,
+  );
+  if (hard.length === 0) return false;
+  const outstanding = arrayFlatMap(hard, (entry) =>
+    arrayMap(entry.files, (file) => ({file, reason: entry.reason})));
+  const err = new FleetOnlyRefusalError(
+    FLEET_REFUSAL_CODE.PREDECESSOR_CLOSURE_UNPLACEABLE,
+    `fleet proof refused: ${outstanding.length} test(s) require unavailable sandbox capability`,
+    {outstanding},
+  );
+  ops.write(`${formatOutstandingObligations(err)}${NEWLINE}`);
+  return true;
+}
+
+function hasPreDispatchRefusal({plan, decision, sha, ops, env}) {
   if (decision.mode === PROOF_MODE.REFUSED) return true;
   if (plan.refusalCode === REFUSAL_RELEASE_PROOF_REQUIRED &&
       !releaseProofSatisfiesRefusal(plan, {sha})) {
@@ -508,6 +494,7 @@ function hasPreDispatchRefusal({plan, decision, sha, ops}) {
     writeEffectiveRefusals(ops.effective, ops.write);
     return true;
   }
+  if (hasFleetHardCapabilityRefusal(ops, env)) return true;
   const manifestInfo = readManifestCommandIds(ops.checkoutRoot);
   if (!manifestInfo.ok) {
     ops.write(`${LOG_PREFIX} ${manifestInfo.error}${NEWLINE}`);
@@ -516,41 +503,51 @@ function hasPreDispatchRefusal({plan, decision, sha, ops}) {
   return false;
 }
 
+function resolveDispatchPlanEnv(baseEnv, effective) {
+  const injected = typeof baseEnv[FLEET_PLAN_DIGEST_ENV] === 'string' ?
+    stringTrim(baseEnv[FLEET_PLAN_DIGEST_ENV]) : EMPTY_TEXT;
+  const computed = typeof effective?.planDigest === 'string' ?
+    stringTrim(effective.planDigest) : EMPTY_TEXT;
+  if (injected.length > 0 && (effective != null || computed.length > 0) &&
+      injected !== computed) {
+    throw new FleetOnlyRefusalError(
+      FLEET_REFUSAL_CODE.ACCOUNTING_INVALID,
+      `${PLAN_DIGEST_MISMATCH_PREFIX}${injected} !== ${computed}`,
+    );
+  }
+  return !injected && computed ? {...baseEnv, [FLEET_PLAN_DIGEST_ENV]: computed} : baseEnv;
+}
+
 export function runDecision(plan, decision, runners = {}) {
   const ops = resolveDecisionRunners(runners);
+  const dispatchEnv = resolveDispatchPlanEnv(ops.env ?? process.env, ops.effective);
   const sha = ops.head();
   const fullCorpus = decision.mode === PROOF_MODE.FULL_CORPUS;
   ops.clearScope();
-  if (hasPreDispatchRefusal({plan, decision, sha, ops})) return EXIT_FAILURE;
+  if (hasPreDispatchRefusal({plan, decision, sha, ops, env: dispatchEnv})) return EXIT_FAILURE;
   const selected = predecessorForRange(plan, ops);
   if (selected !== null && !selected.ready) {
     ops.write(`${LOG_PREFIX} ${selected.blocked}${NEWLINE}`);
     return EXIT_FAILURE;
   }
-  const preparedStatus = prepareDecision({plan, ops, selected});
+  const preparedStatus = prepareDecision({plan, ops: {...ops, env: dispatchEnv}, selected});
   if (preparedStatus !== EXIT_SUCCESS) return preparedStatus;
   const duplicationStatus = runRequiredDuplicationCheck(
-    fullCorpus, plan.changedPaths, ops.runDuplication);
+    fullCorpus, plan.changedPaths, () => ops.runDuplication({env: dispatchEnv}));
   if (duplicationStatus !== EXIT_SUCCESS) return duplicationStatus;
   const executed = executeProof({
-    ...ops,
-    fullCorpus,
-    plan,
-    sha,
-    selected,
+    ...ops, env: dispatchEnv, fullCorpus, plan, sha, selected,
     nonTestObligations: {
       preparation: LIVE_PHASE_STATUS.PASSED,
       duplication: LIVE_PHASE_STATUS.PASSED,
     },
   });
-  // Record what this run proved only after execution succeeded, so a failed or
-  // crashed run never publishes a scope artifact claiming coverage.
   if (executed.status !== EXIT_SUCCESS) return executed.status;
   const verifiedLiveArtifacts = Object.keys(executed.livePhase?.artifactDigests ?? {}).length > 0;
   const reuseVerifiedLive = executed.livePhase?.required === true &&
     executed.livePhase.status === LIVE_PHASE_STATUS.PASSED && verifiedLiveArtifacts;
   const liveE2eStatus = reuseVerifiedLive ?
-    EXIT_SUCCESS : runDecisionLiveE2e(executed.scope.plan, ops.runLiveE2e);
+    EXIT_SUCCESS : runDecisionLiveE2e(executed.scope.plan, ops.runLiveE2e, dispatchEnv);
   if (!reuseVerifiedLive && executed.progressState &&
       ops.predecessor?.progress?.updatePredecessorLivePhase) {
     ops.predecessor.progress.updatePredecessorLivePhase({
@@ -707,13 +704,10 @@ export async function emitMachinePlan(input) {
     }) : {};
   try {
     const effective = deps.buildPlan({
-      root: deps.checkoutRoot,
-      range,
-      plan,
-      decision,
+      root: deps.checkoutRoot, range, plan, decision,
       predecessor: loaded.predecessor ?? null,
       predecessorProblem: loaded.problem ?? null,
-      env,
+      head: deps.head ?? null, committed: deps.committed === true, env,
     });
     deps.write(deps.format(effective));
     return effective;
@@ -722,7 +716,9 @@ export async function emitMachinePlan(input) {
   }
 }
 
-async function executeGateDecision(range, records, plan, decision) {
+async function executeGateDecision(
+  range, records, plan, decision, {head = null, committed = false} = {},
+) {
   if (process.env[WORKSPACE_INJECTION_ENV] && !treeIsCommit(headRevision())) {
     process.stdout.write(`${LOG_PREFIX} ${LABEL_DIRTY_GATE_CHECKOUT}${NEWLINE}`);
     clearProofScope();
@@ -746,17 +742,15 @@ async function executeGateDecision(range, records, plan, decision) {
   }
   try {
     const effective = buildEffectivePushProofPlan({
-      root, range, plan, decision,
-      predecessor: loaded.predecessor ?? null,
-      predecessorProblem: null,
-      env: process.env,
+      root, range, plan, decision, predecessor: loaded.predecessor ?? null,
+      predecessorProblem: null, head, committed, env: process.env,
     });
+    resolveDispatchPlanEnv(process.env, effective);
     const {renderPushGateExecutionBanner} = await import('./push-gate-plan-summary.js');
     const manifest = loadResourceManifest(root);
     const requestedPlacement = process.env[PLACEMENT_ENV] || DEFAULT_PLACEMENT_MODE;
     process.stdout.write(renderPushGateExecutionBanner(effective, {
-      resourceClasses: manifest.ok ? manifest.manifest.classes : null,
-      requestedPlacement,
+      resourceClasses: manifest.ok ? manifest.manifest.classes : null, requestedPlacement,
     }));
     process.exitCode = runDecision(plan, decision, {predecessor: loaded.predecessor, effective});
   } finally {
@@ -766,8 +760,8 @@ async function executeGateDecision(range, records, plan, decision) {
 
 async function main() {
   const envCheck = validateNpmConfigEnv(CLI_ENTRYPOINT, process.env);
-  const invocation = envCheck.ok ?
-    parsePushGateChangeProofArgs(arraySlice(process.argv, 2)) : envCheck;
+  const splitArgs = envCheck.ok ? extractCommittedCliArgs(arraySlice(process.argv, 2)) : envCheck;
+  const invocation = splitArgs.ok ? parsePushGateChangeProofArgs(splitArgs.rest) : splitArgs;
   if (!invocation.ok) {
     process.stderr.write(`${invocation.error}${NEWLINE}`);
     process.exitCode = EXIT_FAILURE;
@@ -777,20 +771,24 @@ async function main() {
     process.stdout.write(formatPushGateChangeProofHelp());
     return;
   }
+  const committed = splitArgs.committed === true;
+  const head = splitArgs.head ?? null;
   const range = resolvedCheckRange(invocation.base, process.env, root);
-  const records = changedRecords({root, base: range.base});
+  const records = resolveEffectiveChangedRecords({root, base: range.base, head, committed});
   const plan = buildPushProofPlan(records, range.base);
   const decision = decidePushProof({plan, env: process.env});
   if (invocation.planJson || invocation.planSummary || invocation.explain) {
     let format = formatMachinePlan;
     if (invocation.planSummary) format = await loadPlanSummaryFormatter();
     else if (invocation.explain) format = await loadExplainFormatter(range, plan, decision);
-    const effective = await emitMachinePlan({range, records, plan, decision, format});
+    const effective = await emitMachinePlan({
+      range, records, plan, decision, head, committed, format,
+    });
     process.exitCode = effective.exitCode;
     return;
   }
   process.stdout.write(renderDecision(range, plan, decision));
-  await executeGateDecision(range, records, plan, decision);
+  await executeGateDecision(range, records, plan, decision, {head, committed});
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) await main();

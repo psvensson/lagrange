@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3127,
+    "ordinary": 3130,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3155,
-  "digest": "fnv1a32-22104e96",
+  "censusSize": 3158,
+  "digest": "fnv1a32-02618641",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2725,6 +2725,9 @@
     "test/scripts/execution-obligation-continuation.test.js": "ordinary",
     "test/scripts/fallback-branch-census-launch-coordinators.test.js": "ordinary",
     "test/scripts/fallback-branch-census.test.js": "ordinary",
+    "test/scripts/fleet-only-policy-and-gate.test.js": "ordinary",
+    "test/scripts/fleet-publication-admission.test.js": "ordinary",
+    "test/scripts/fleet-worker-preparation.test.js": "ordinary",
     "test/scripts/formation-health.test.js": "ordinary",
     "test/scripts/gen-solve-commands-index.test.js": "ordinary",
     "test/scripts/generate-source-owner-index.test.js": "ordinary",

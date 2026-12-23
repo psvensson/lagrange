@@ -19,8 +19,14 @@
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 import {execGit} from './git-invocation.js';
+import {loadSealedImporters} from './helper-import-closure.js';
+import {
+  FLEET_SESSION_CACHE_ENV,
+  isFleetOnlyMode,
+} from '../lab/fleet-policy.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayJoin = Function.call.bind(Array.prototype.join);
@@ -38,6 +44,12 @@ const STATUS_PATH_COLUMN = 3;
 // as it is.
 const GIT_TRACKED_CHANGES = Object.freeze(
   ['status', '--porcelain', '-z', '--untracked-files=no']);
+const FLEET_DISPATCH_PATH = fileURLToPath(
+  new URL('../lab/fleet-gate-dispatch.js', import.meta.url),
+);
+const FLEET_PREP_FLAG = '--prepare-proof-checkout';
+const FLEET_STDIO = Object.freeze(['ignore', 'pipe', 'inherit']);
+const IMPORT_GRAPH_NAME = 'import-graph';
 
 // The generated material, one producer each, in the order they run. The
 // producer's own path and flag: a commit older than its producer has nothing
@@ -59,6 +71,7 @@ const TEXT = Object.freeze({
   SIGNAL: 'killed by ',
   STALE: ': the commit\'s generated metadata is stale; regenerate and commit ',
   REFRESH: ' (npm run -s test:metadata:refresh)',
+  FLEET_SEAL_MISSING: ': fleet relay did not produce a valid sealed import graph',
 });
 
 // The tracked paths whose bytes are no longer the commit's.
@@ -79,6 +92,42 @@ function refusal(generator, detail) {
   return {ok: false, problem: `${TEXT.PREFIX}${generator.name}${detail}`};
 }
 
+function prepareProofCheckoutOnFleet(checkout, {env, write}) {
+  const generator = PROOF_CHECKOUT_GENERATORS[0];
+  if (!fs.existsSync(path.join(checkout, generator.producer))) {
+    write(`${TEXT.PREFIX}${generator.name}${TEXT.ABSENT}${generator.producer}`);
+    return {ok: true, prepared: [], problem: null};
+  }
+  const existing = loadSealedImporters(checkout);
+  if (existing.ok && trackedChanges(checkout).length === 0) {
+    write(`${TEXT.PREFIX}${TEXT.PREPARED}${IMPORT_GRAPH_NAME}`);
+    return {ok: true, prepared: [IMPORT_GRAPH_NAME], problem: null};
+  }
+  const sessionCachePath = env?.[FLEET_SESSION_CACHE_ENV] || null;
+  const payload = sessionCachePath ?
+    {root: checkout, sessionCachePath} : {root: checkout};
+  const result = spawnSync(
+    process.execPath,
+    [FLEET_DISPATCH_PATH, FLEET_PREP_FLAG, JSON.stringify(payload)],
+    {cwd: checkout, env, encoding: UTF8, stdio: FLEET_STDIO},
+  );
+  if (result.status !== 0) {
+    return {...refusal(generator, `${TEXT.FAILED}${failureOf(result)}`), prepared: []};
+  }
+  const stale = trackedChanges(checkout);
+  if (stale.length > 0) {
+    return {
+      ...refusal(generator, `${TEXT.STALE}${arrayJoin(stale, LIST_SEPARATOR)}${TEXT.REFRESH}`),
+      prepared: [],
+    };
+  }
+  if (!loadSealedImporters(checkout).ok) {
+    return {...refusal(generator, TEXT.FLEET_SEAL_MISSING), prepared: []};
+  }
+  write(`${TEXT.PREFIX}${TEXT.PREPARED}${IMPORT_GRAPH_NAME}`);
+  return {ok: true, prepared: [IMPORT_GRAPH_NAME], problem: null};
+}
+
 /**
  * Generate every artifact in PROOF_CHECKOUT_GENERATORS inside a clean exact
  * checkout, with the node running this process.
@@ -88,6 +137,9 @@ function refusal(generator, detail) {
  */
 function prepareProofCheckout(checkout, {run = spawnSync, env = process.env,
   write = (line) => process.stdout.write(`${line}${NEWLINE}`)} = {}) {
+  if (run === spawnSync && isFleetOnlyMode(env)) {
+    return prepareProofCheckoutOnFleet(checkout, {env, write});
+  }
   const prepared = [];
   for (const generator of PROOF_CHECKOUT_GENERATORS) {
     if (!fs.existsSync(path.join(checkout, generator.producer))) {

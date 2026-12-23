@@ -266,20 +266,21 @@ test('a complete known plan runs in full even when it covers most of the corpus'
 });
 
 test('changes to the duplication contract retain a blocking whole-tree scan', () => {
-  for (const change of [
-    {changedPaths: ['scripts/check-duplication.js']},
-    {changedPaths: ['scripts/metric-report-provenance.js']},
-    {changedPaths: ['package.json']},
-    {changedPaths: ['package-lock.json']},
+  const readyPredecessor = {
+    base: PROVED_SHA, plan: () => ({refusals: [], tests: [], runLiveE2e: false}),
+    planTestPaths: () => [], retained: {required: [], outstanding: []},
+  };
+  for (const {change, predecessor} of [
+    {change: {changedPaths: ['scripts/check-duplication.js']}},
+    {change: {changedPaths: ['scripts/metric-report-provenance.js']}, predecessor: readyPredecessor},
+    {change: {changedPaths: ['package.json']}}, {change: {changedPaths: ['package-lock.json']}},
   ]) {
     const plan = planOf(change);
     const decision = decidePushProof({plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {}});
     let scans = 0;
     const status = runDecision(plan, decision, {
-      runDuplication: () => {
-        scans += 1;
-        return 7;
-      },
+      ...(predecessor ? {predecessor, prepare: () => ({refusals: []})} : {}),
+      runDuplication: () => (scans += 1, 7),
       runCone: () => assert.fail('a failed duplication scan stops the gate'),
       runFull: () => assert.fail('a failed duplication scan stops the gate'),
       writeScope: () => assert.fail('a failed scan proves no qualification'),

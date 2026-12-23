@@ -61,11 +61,44 @@ test('Harnessd discovery only uses registered workers under the Lab lock', async
   const {state, fleet} = fakeInventory();
   fleet[0].capability.bootId = 'local';
   const calls = [];
+  const occupancyReply = {
+    generation: target.generation,
+    hosts: [
+      {
+        ...target,
+        state: 'READY',
+        workerState: 'READY',
+        workerGeneration: target.worker,
+        generationMatch: true,
+        eligible: true,
+        capabilities: ['native-work-v1'],
+        executionPolicy: {mode: 'sensor-required', cadence_ms: 0, max_concurrency: 1},
+        thermal: {outcome: 'READY'},
+        occupancy: {state: 'FREE'},
+      },
+      {host: 'local-workstation', state: 'QUARANTINED', workerState: 'QUARANTINED', eligible: false},
+      {
+        host: 'beta',
+        endpoint: 'old',
+        worker: 'generation',
+        generation: target.generation,
+        state: 'READY',
+        workerState: 'READY',
+        workerGeneration: 'generation',
+        generationMatch: true,
+        eligible: true,
+        capabilities: ['native-work-v1'],
+        executionPolicy: {mode: 'sensor-required', cadence_ms: 0, max_concurrency: 1},
+        thermal: {outcome: 'READY'},
+        occupancy: {state: 'FREE'},
+      },
+    ],
+  };
   const input = {
     state, placementMachines, script: 'probe', parse: () => fleet[1].capability,
     call: async (request) => {
       calls.push(request);
-      if (request.op === 'hosts') return [target, {host: 'local-workstation'}, {host: 'beta', endpoint: 'old'}];
+      if (request.op === 'occupancy') return occupancyReply;
       return {status: 0, log: 'probe'};
     },
     discoverFleet: async ({nodes, probe}) => {
@@ -78,7 +111,7 @@ test('Harnessd discovery only uses registered workers under the Lab lock', async
   const result = await discoverNative(input);
   assert.equal(result.fleet.length, 2);
   assert.deepEqual(result.machines.map((m) => m.target), [target]);
-  assert.deepEqual(calls.map((r) => r.op), ['hosts', 'run']);
+  assert.deepEqual(calls.map((r) => r.op), ['occupancy', 'run']);
   fleet[1].capability.machineLock.state = 'free';
   assert.deepEqual((await discoverNative(input)).machines, []);
 });
@@ -92,7 +125,8 @@ test('empty placement still measures the controller without contacting an unconf
     const input = {
       placementMachines, requirement: {nodeMinimum: '22.20.0', nodeRange: '>=22.20.0 <23.0.0'},
       call: async (request) => {
-        calls.push(request.op); return [];
+        calls.push(request.op);
+        return {generation: target.generation, hosts: []};
       },
       localProbe: () => controller.capability,
       discoverFleet: async ({nodes, probe, nodeMinimum, nodeRange}) => {
@@ -109,7 +143,7 @@ test('empty placement still measures the controller without contacting an unconf
     assert.deepEqual(await discover({'local-workstation': {ssh: 'local'}}), measured);
     assert.deepEqual(calls, []);
     assert.deepEqual(await discover(state.nodes), measured);
-    assert.deepEqual(calls, ['hosts']);
+    assert.deepEqual(calls, ['occupancy']);
     delete controller.capability.bootId;
     assert.deepEqual(await discover({}), measured);
   });

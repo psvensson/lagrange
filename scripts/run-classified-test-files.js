@@ -79,6 +79,8 @@ import {
   PARENT_DEADLINE_AT_MS_ENV,
 } from './predecessor-progress-constants.js';
 import {isDirectExecution} from './entrypoint-identity.js';
+import {FLEET_REFUSAL_CODE, isFleetOnlyMode} from './lab/fleet-policy.js';
+import {refuseFleetLocal} from './lab/fleet-gate-dispatch.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
@@ -188,6 +190,8 @@ const SIGNAL_REASON_PREFIX = 'signal-';
 const RUN_STEP = Object.freeze({CONTINUE: 'continue', STOP: 'stop'});
 const MIXED_INPUT_PROBLEM =
   'classified test plan cannot combine filters and stdin';
+const FLEET_SEMANTIC_FORBIDDEN_MSG = 'semantic local dispatch is forbidden in fleet-only mode';
+const FLEET_LOCAL_FALLBACK_MSG = 'local execution fallback is forbidden in fleet-only mode';
 const UNEXPECTED_FILTER_ARGUMENT_PREFIX =
   'classified test plan has an unexpected filter argument: ';
 const LANE_FILTER_FLAGS = Object.freeze([
@@ -196,17 +200,7 @@ const LANE_FILTER_FLAGS = Object.freeze([
   EXCLUDE_FLAG,
   EXCLUDE_PREFIX_FLAG,
 ]);
-// The bootstrap class owns a lane of its own, at two workers. It is not
-// ordinary - these are cluster tests with wall-clock budgets, so they never
-// share a machine with the ordinary lane - but it is not exclusive either:
-// measured 2026-09-17 over 13 runs on three hosts (20, 12 and 8 threads), two
-// workers halved the lane on the dev box and took a third off the lab nodes
-// with no contention failure. The one red in those runs was
-// fresh-join-via-non-seed-node, which this repository already records as
-// flaky at 1 in 6 on HEAD, and 8 standalone repeats of it passed. Integration
-// and the convergence probes stay serial: overlapping THEM is measured to red
-// five contention-sensitive SLOs, which is a different question from running
-// one bounded class two-up.
+// The bootstrap class owns a two-worker lane; integration and convergence probes stay serial.
 const LANE_BOOTSTRAP = 'bootstrap';
 const BOOTSTRAP_LANE_JOBS = 2;
 const LANE_ORDER = Object.freeze([
@@ -732,43 +726,46 @@ function withRequirements(costs, requires) {
   return costs.map((cost) => ({...cost, requires: requires[cost.file] ?? []}));
 }
 
-// The one entry of every surface: the prerequisites of the whole selection are
-// prepared first, before placement, and a missing one refuses by name with no
-// test started. A prerequisite this machine lacks is refused where this machine
-// would run its files, and routed around where a lab host provides it.
-// `options.placement` replaces placement's collaborators with the world (fleet
-// discovery, the commit, the controller's headroom), as a test of the entry does.
+// Prepare obligations and dispatch through fleet placement (or fail closed in fleet-only mode).
 export async function runPlacedClassifiedTestFiles(files, options = {}) {
   const root = options.root || ROOT;
   const failFast = Boolean(options.failFast);
+  const runEnv = options.env ?? process.env;
+  const fleetOnly = isFleetOnlyMode(runEnv);
   const write = options.write ?? ((text) => process.stdout.write(text));
   const host = {root, ...options.prerequisites};
-  // A Docker daemon can create work outside the worker's PID namespace.
-  if ((options.env ?? process.env)[DISPATCH_GATE_THERMAL_ENV] === DISPATCH_GATE_WORKER) {
+  if (runEnv[DISPATCH_GATE_THERMAL_ENV] === DISPATCH_GATE_WORKER) {
     host.probes = {...host.probes, dockerReachable: () => false};
   }
   const prepared = prepareSelectedObligations(files, host);
-  const wide = prepared.refusals.filter(isMachineWideRefusal);
-  if (wide.length > 0) return reportRefusals(write, wide);
+  if (!fleetOnly) {
+    const wide = prepared.refusals.filter(isMachineWideRefusal);
+    if (wide.length > 0) return reportRefusals(write, wide);
+  }
   if (requiresSemanticLocalDispatch(resolveSemanticGroups(files, options))) {
+    if (fleetOnly) {
+      return refuseFleetLocal(FLEET_REFUSAL_CODE.SEMANTIC_LOCAL_FORBIDDEN,
+        FLEET_SEMANTIC_FORBIDDEN_MSG, {outstanding: files, write});
+    }
     const refused = refusalsFor(prepared.refusals, files);
     return refused.length > 0 ? reportRefusals(write, refused) :
       runClassifiedTestFiles(files, options);
   }
   const runLocal = (planned, localOptions) => {
+    if (fleetOnly) {
+      return refuseFleetLocal(FLEET_REFUSAL_CODE.LOCAL_FORBIDDEN,
+        FLEET_LOCAL_FALLBACK_MSG, {outstanding: planned, write});
+    }
     const refused = refusalsFor(prepared.refusals, planned);
     return refused.length > 0 ? reportRefusals(write, refused) :
       runClassifiedTestFiles(planned, {...options, ...localOptions});
   };
   try {
     return await runPlacedTestFiles(files, {...placementDeps({
-      root,
-      failFast,
-      env: options.env ?? process.env,
-      controllerCapability: prepared.capability,
+      root, failFast, env: runEnv, controllerCapability: prepared.capability,
       planCosts: (planned) => withRequirements(estimateFileCosts(
         planClassifiedTestFiles(root, planned), lastResultsRoots(root),
-        laneJobsCap(options.env ?? process.env)), prepared.requires),
+        laneJobsCap(runEnv)), prepared.requires),
       runLocal,
     }), ...options.placement});
   } catch (error) {

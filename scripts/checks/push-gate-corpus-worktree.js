@@ -62,7 +62,7 @@ import {
 import {
   WORKSPACE_INJECTION_ENV,
 } from './change-selection-constants.js';
-import {execGit} from './git-invocation.js';
+import {execGit, spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {prepareProofCheckout} from './proof-checkout-preparation.js';
@@ -70,6 +70,7 @@ import {
   EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection,
 } from '../test-execution-report.js';
 import {invalidateRetainedUnits} from '../test-execution-retention.js';
+import {FLEET_REFUSAL_CODE, isFleetOnlyMode} from '../lab/fleet-policy.js';
 
 const TEXT_ENCODING = 'utf8';
 const REF_FLAG = '--ref';
@@ -80,6 +81,7 @@ const REF_LINES_FLAG = '--ref-lines';
 const RUN_FLAG = '--run';
 const GATE_HOOK_COMMAND = Object.freeze(['bash', '.githooks/pre-push']);
 const GATE_PUSHED_SHA_ENV = 'LAGRANGE_GATE_PUSHED_SHA';
+const GATE_ALREADY_PROVED_SHA_ENV = 'LAGRANGE_GATE_ALREADY_PROVED_SHA';
 const GATE_RED_MAIN_CHECKED_ENV = 'LAGRANGE_GATE_RED_MAIN_CHECKED';
 const ENABLED_ENV_VALUE = '1';
 const INJECTION_SEPARATOR = ',';
@@ -88,6 +90,8 @@ const GIT_PEEL_ARGUMENTS = Object.freeze(['rev-parse', '--verify', '--quiet']);
 const COMMIT_PEEL_SUFFIX = '^{commit}';
 const GIT_WORKTREE_ADD_ARGUMENTS = Object.freeze(
   ['worktree', 'add', '--detach', '--quiet']);
+const GIT_WORKTREE_REMOVE_ARGUMENTS = Object.freeze(
+  ['worktree', 'remove', '--force']);
 const CLEANUP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
 const SIGNAL_EXIT_BASE = 128;
 // The gate checkout lives under the repository (gitignored), as the
@@ -129,8 +133,13 @@ const LOCAL_TEXT = Object.freeze({
   GATE_NOTHING_RETAINED: '[push-gate] no acceptance receipt to retain from the gate checkout\n',
   MISSING_RAW_OBSERVATIONS_PREFIX: '[push-gate-corpus] missing required ',
   MISSING_RAW_OBSERVATIONS_IN: ' in ',
+  AMBIENT_PROVED_SHA_REFUSED:
+    `[push-gate] ${FLEET_REFUSAL_CODE.ACCOUNTING_INVALID}: refusing ambient ` +
+    `${GATE_ALREADY_PROVED_SHA_ENV} under fleet placement\n`,
+  WORKTREE_CLEANUP_FAILED: '[push-gate] worktree cleanup failed: ',
 });
 const stringTrim = Function.call.bind(String.prototype.trim);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const EVENT_DATA = 'data';
 const EVENT_ERROR = 'error';
 const EVENT_CLOSE = 'close';
@@ -360,13 +369,49 @@ function recordGateOutcome(commandStatus, held) {
     checks: Array.from(Object.entries(held), ([obligation, ok]) => ({obligation, ok}))});
 }
 
+function hasForbiddenAmbientFleetProof(env = process.env) {
+  if (!isFleetOnlyMode(env)) return false;
+  const ambient = stringTrim(String(env[GATE_ALREADY_PROVED_SHA_ENV] ?? EMPTY_INPUT));
+  if (ambient.length === 0) return false;
+  process.stderr.write(LOCAL_TEXT.AMBIENT_PROVED_SHA_REFUSED);
+  return true;
+}
+
+function worktreeRemovalProblem(result, worktreePath) {
+  if (result.error || result.status !== 0) {
+    return result.error?.message ||
+      stringTrim(String(result.stderr || EMPTY_INPUT)) ||
+      `${EXIT_STATUS_LABEL}${result.status}`;
+  }
+  if (fs.existsSync(worktreePath)) {
+    return `worktree path still exists: ${worktreePath}`;
+  }
+  return null;
+}
+
+function removeGateWorktreeStrict(root, worktreePath) {
+  const result = spawnGit(
+    [GIT_WORKING_TREE_FLAG, root, ...GIT_WORKTREE_REMOVE_ARGUMENTS, worktreePath],
+    {encoding: TEXT_ENCODING, env: gitProcessEnvironment()},
+  );
+  const problem = worktreeRemovalProblem(result, worktreePath);
+  if (problem !== null) return {ok: false, problem};
+  const parentDir = path.dirname(worktreePath);
+  if (stringStartsWith(path.basename(parentDir), GATE_WORKTREE_PREFIX)) {
+    fs.rmSync(parentDir, {recursive: true, force: true});
+  }
+  return {ok: true};
+}
+
 function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
+  if (hasForbiddenAmbientFleetProof(process.env)) return EXIT_GATE_FAILURE;
   const sha = peelToCommit(root, requestedSha);
   const worktreePath = checkoutExactCommit(root, sha);
   const releaseSignals = removeWorktreeOnSignal(root, worktreePath);
   // Every end but a pass - a throw included - keeps the publisher's
   // diagnostics: the checkout is the only copy of what a failed gate wrote.
   let passed = false;
+  let exitCode = EXIT_GATE_FAILURE;
   const held = {};
   try {
     const links = linkWorkspaceDependencies(root, worktreePath);
@@ -432,7 +477,7 @@ function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
       return EXIT_GATE_FAILURE;
     }
     passed = result.status === 0;
-    return commandStatus;
+    exitCode = commandStatus;
   } finally {
     releaseSignals();
     if (!passed) {
@@ -440,17 +485,28 @@ function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
       process.stderr.write(retained ? `${LOCAL_TEXT.GATE_RETAINED}${retained}\n` :
         LOCAL_TEXT.GATE_NOTHING_RETAINED);
     }
-    removeWorktree(root, worktreePath);
+    const cleanup = removeGateWorktreeStrict(root, worktreePath);
+    if (!cleanup.ok) {
+      process.stderr.write(`${LOCAL_TEXT.WORKTREE_CLEANUP_FAILED}${cleanup.problem}${NEWLINE}`);
+      exitCode = EXIT_GATE_FAILURE;
+    }
   }
+  return exitCode;
 }
 
 async function gateMaterializedTree(root, ref) {
   const worktreePath = materializeTreeUnderTest(root, ref);
+  let status = EXIT_GATE_FAILURE;
   try {
-    return await runCorpusGates(worktreePath);
+    status = await runCorpusGates(worktreePath);
   } finally {
-    removeWorktree(root, worktreePath);
+    const cleanup = removeGateWorktreeStrict(root, worktreePath);
+    if (!cleanup.ok) {
+      process.stderr.write(`${LOCAL_TEXT.WORKTREE_CLEANUP_FAILED}${cleanup.problem}${NEWLINE}`);
+      status = EXIT_GATE_FAILURE;
+    }
   }
+  return status;
 }
 
 // The command line, read once: each flag names what it selects, and an
@@ -489,6 +545,7 @@ function validateGateArguments({ref, inPlace, gateSha, refLinesFile, command}) {
 }
 
 async function main(argv) {
+  if (hasForbiddenAmbientFleetProof(process.env)) return EXIT_GATE_FAILURE;
   const args = argv.slice(2);
   if (args.length === 1 && args[0] === INTEGRATION_PREREQUISITES_FLAG) {
     return runCorpusGates(repoRoot(), INTEGRATION_PREREQUISITES);

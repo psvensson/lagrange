@@ -62,6 +62,8 @@ import {
   PREDECESSOR_PROGRESS_STAGE,
   PREDECESSOR_RETRY_LEDGER_FILE,
 } from '../predecessor-progress-constants.js';
+import {isFleetOnlyMode} from '../lab/fleet-policy.js';
+import {runBaseOwnedPredecessorOnFleetSync} from '../lab/fleet-gate-dispatch.js';
 
 export {PREDECESSOR_PROGRESS_CONSUME_ENABLED, PREDECESSOR_PROGRESS_STAGE};
 
@@ -160,6 +162,9 @@ const TEXT = Object.freeze({
   ADMITTED: 'predecessor admitted the execution of',
   PLACED_ACTIVE: 'predecessor placement active: execution closure identical to',
   PLACED_LOCAL_CLOSURE: 'predecessor execution closure changed; staying local',
+  PLACED_FLEET_BASE_CLOSURE: 'predecessor execution closure changed; dispatching intact base-owned predecessor proof on fleet',
+  PLACED_FLEET_CHECKOUT_REFUSED: 'predecessor fleet proof refused: checkout is not clean at candidate',
+  PLACED_BASE_NO_RUNNER: 'base lacks placed classified runner',
   PLACED_LOCAL_CHECKOUT: 'predecessor placement refused; staying local',
   PROGRESS_REFUSED: 'predecessor progress not reused; running full union:',
   PROGRESS_RESUMING: 'resuming predecessor progress:',
@@ -423,6 +428,35 @@ function canAttemptPlacedExecution(predecessor) {
 function executePredecessorTests(predecessor, tests, {checkoutRoot, checkout, sha, tree,
   env, say}) {
   if (tests.length === 0) return EXIT_SUCCESS;
+  const fleetOnly = isFleetOnlyMode(env);
+  const usingRealRunner = predecessor.runFiles === predecessor.defaultRunFiles;
+  if (fleetOnly && usingRealRunner) {
+    if (!hasCleanCandidateCheckout(checkout, sha, tree)) {
+      say(`${TEXT.PLACED_FLEET_CHECKOUT_REFUSED} ${sha}`);
+      return EXIT_FAILURE;
+    }
+    const closure = canAttemptPlacedExecution(predecessor) ?
+      predecessorExecutionClosureIdentical({
+        directory: predecessor.directory,
+        root: checkoutRoot,
+        base: predecessor.base,
+        sha,
+      }) : {identical: false, reason: TEXT.PLACED_BASE_NO_RUNNER};
+    if (closure.identical) {
+      say(`${TEXT.PLACED_ACTIVE} ${predecessor.base}`);
+      return predecessor.runPlacedFiles(tests, {root: checkoutRoot, env});
+    }
+    say(`${TEXT.PLACED_FLEET_BASE_CLOSURE} (${closure.reason})`);
+    return runBaseOwnedPredecessorOnFleetSync({
+      predecessorBase: predecessor.base,
+      tests,
+      checkoutRoot,
+      roundSectionsPath: env[predecessor.report.EXECUTION_SECTIONS_ENV],
+      sha,
+      tree,
+      env,
+    });
+  }
   if (!canAttemptPlacedExecution(predecessor)) {
     return predecessor.runFiles(tests, {env});
   }

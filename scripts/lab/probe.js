@@ -1,10 +1,14 @@
 import {discoverNative, nativeShard, refreshNativeMachine, workspaceLinks} from './harnessd.js';
+import {FLEET_REFUSAL_CODE, FLEET_SESSION_CACHE_ENV, isFleetOnlyMode} from './fleet-policy.js';
+import {filterFleetMachines, refuseFleetLocal} from './fleet-gate-dispatch.js';
+import {prepareFleetSessionCached} from './worker-preparation.js';
 import {alignedShardDeadlineMs, DEADLINE_EXIT_CODE, isConfirmedWorkerClosed} from './placement-deadline-policy.js';
-import {collectShardRequirements as shardReqs, finishLocally, needsController,
-  refusedForHeat, runBatches, workerStarted} from './placement-batches.js';
+import {annotatePlacementCost, collectShardRequirements as shardReqs, describePlacementRefusals,
+  finishLocally, machineFitsCost, machineJobsOn, refusedForHeat, runBatches,
+  workerStarted} from './placement-batches.js';
 import {
   assignShardsBySchedule as scheduleShards, controllerCanMatchPlacement, costsForPlannedLanes,
-  effectiveFileMs as costMs, effectiveSpeedForCost as costSpeed, estimateShardWallMs as shardWallMs,
+  estimateShardWallMs as shardWallMs,
 } from './placement-scheduler.js';
 import {logVerdicts, preparePlacementTiming} from './placement-timing.js';
 import {SECTION_KIND, appendExecutionSection} from '../test-execution-report.js';
@@ -22,11 +26,11 @@ import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH} from '../checks/impact-proof-cone-constants.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../checks/proof-checkout-preparation.js';
 import {
-  LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES, REQUIRES_DOCKER,
+  LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES,
 } from '../checks/test-resource-classification-constants.js';
 import {
   PlacementRefusal, nodeAtLeast, nodeSatisfiesEngineRange, parseNodeEngineRange,
-  parseVersion, shardDroppable, unmetRequirements, unplaceableRefusals,
+  parseVersion, shardDroppable, unplaceableRefusals,
 } from '../checks/test-resource-classification-requirements.js';
 import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
@@ -38,7 +42,7 @@ import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
 import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
-  classifiedWorkerLaunchLines, placementPreparationLines, remoteWorkerJobsCap, run,
+  classifiedWorkerLaunchLines, placementPreparationLines, run,
   sshControlIsolationArgs, workerThermalModeFor} from './process.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
 import {loadState, saveState} from './state.js';
@@ -123,24 +127,8 @@ export async function probeRemoteNode(sshTarget) {
   return probeWindows(sshTarget);
 }
 
-// ---------------------------------------------------------------------------
-// Sharing the lab between agents and projects (owner directive 2026-09-23:
-// runs that could not see each other overwhelmed a lab machine). Every lab
-// host has ONE machine-wide lock, `${LAB_LOCK_DIR:-$HOME/.lab}/machine.lock`,
-// which whoever runs anything heavy there - a test corpus, a formation, a
-// benchmark - takes with flock and a bounded wait, and one holder record
-// beside it, `machine.holder.json`, written by the holder under the lock and
-// removed by it on exit. flock is the lock; the record is for people and for
-// `lab fleet`, and a record whose lock is free is stale evidence, never a
-// lock. The convention is plain shell (docs/development/home-lab.md,
-// "Sharing the lab between agents and projects"), so another project follows
-// it with nothing from here. In this repository the lines below are its one
-// owner: discovery reads a machine's lock with them, and the placement
-// wrapper and a formation's hold on each node take it with them.
-
-// The convention's exit statuses: 98 is the busy refusal its recipe's
-// `flock -w N 9 || exit 98` gives, 97 a host that cannot take part, 143 a
-// holder stopped by a signal.
+// Machine-wide lab lock (`${LAB_LOCK_DIR:-$HOME/.lab}/machine.lock`, flock +
+// machine.holder.json; docs/development/home-lab.md). Exit 98=busy, 97=setup, 143=signal.
 const LAB_LOCK_EXIT = Object.freeze({SETUP: 97, BUSY: 98, TERMINATED: 143});
 const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60 * MS_PER_SECOND;
@@ -1281,8 +1269,7 @@ export function placementKillScript() {
   return PLACEMENT_KILL_SCRIPT;
 }
 const PLACEMENT_TEXT = Object.freeze({
-  PREFIX: 'placement: ',
-  LOCAL: 'placement: local - ',
+  PREFIX: 'placement: ', LOCAL: 'placement: local - ',
   NOT_A_COMMIT: 'the tree is not exactly a commit, and only a commit is sent',
   NO_MACHINE: 'no lab machine is ready',
   NO_GAIN: 'no lab machine would shorten this run',
@@ -1299,6 +1286,7 @@ const PLACEMENT_TEXT = Object.freeze({
   NO_HOLDER: ' held-by (no holder record)', MOVED_FROM: ' (from ', MOVED_CLOSE: ')',
   REFUSED_BUSY: 'held by another agent', REFUSED_HOT: 'too hot to run',
   NO_NEXT_HOST: ', and no ready lab host is left', DEADLINE: 'deadline', INTERRUPTED: 'interrupted',
+  FLEET_LOCAL_FORBIDDEN: 'local fallback forbidden in fleet-only mode',
 });
 
 /**
@@ -1329,34 +1317,34 @@ export function placeTestFiles(costs, machines, {
     const idle = shards
       .filter((shard) => !shard.machine.controller &&
         shard.loadMs - (shard.machine.waitMs ?? 0) < 2 * setupMs &&
-        (shard.machine.tier || free > 1) && shardDroppable(shard, candidates, costs))
+        (shard.machine.tier || free > 1) && shardDroppable(shard, candidates, costs) &&
+        shardFitsElsewhere(shard, candidates, costs))
       .sort((left, right) => left.loadMs - right.loadMs)[0];
     if (!idle) return shards.filter((shard) => shard.files.length > 0);
     candidates = candidates.filter((machine) => machine !== idle.machine);
   }
 }
 
+function shardFitsElsewhere(shard, candidates, costs) {
+  const byFile = new Map(costs.map((cost) => [cost.file, cost]));
+  return shard.files.every((file) =>
+    candidates.some((machine) => machine !== shard.machine && fits(machine, byFile.get(file))));
+}
+
 function assignByCost(costs, machines, setupMs, costOn) {
   const {shards, refused} = scheduleShards(
     costs, machines, {fits, jobsOn, coldSetupMs: setupMs, costOn},
   );
-  if (refused.length > 0) throw new PlacementRefusal(unplaceableRefusals(machines, refused));
+  if (refused.length > 0) throw new PlacementRefusal(describePlacementRefusals(machines, refused));
   return shards;
 }
 
 function jobsOn(machine, cost) {
-  const cap = machine.controller ? null : remoteWorkerJobsCap(machine);
-  return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
+  return machineJobsOn(machine, cost);
 }
 
 function fits(machine, cost) {
-  if (unmetRequirements(machine.capability, cost.requires ?? []).length > 0) return false;
-  if (machine.controller) return true;
-  if (cost.controllerOnly || (machine.sshTarget && cost.requires?.includes(REQUIRES_DOCKER))) {
-    return false;
-  }
-  return !machine.avoid?.includes(cost.file) &&
-    costMs(cost) * costSpeed(machine, cost) <= PLACEMENT_FILE_FIT_MS;
+  return machineFitsCost(machine, cost, PLACEMENT_FILE_FIT_MS);
 }
 
 // What a routing miss is remembered against: the machine's gaps and node.
@@ -1535,53 +1523,38 @@ async function followShard(shard, run, context) {
   return [ran, ...await followShard(next, moved, context)];
 }
 
-/**
- * Run test files placed across the fleet when that can shorten the run, and
- * on the controller alone otherwise. Every choice is reported on one line.
- * @param {string[]} files
- * @param {Object} deps
- * @param {Function} deps.planCosts files -> [{file, ms, jobs}]
- * @param {Function} deps.runLocal (files, {failFast}) -> exit status
- * @param {Function} deps.commitAt () -> the sha the tree exactly is, or null
- * @param {Function} deps.discover async (sha) -> {machines},
- *   measured against that commit's requirement
- * @param {Function} deps.runRemote (shard, {sha, deadlineMs, forward}) ->
- *   {done, stop, interrupt, abort}
- * @param {Function} [deps.runLocalChild] files -> {done, abort}: the controller's
- *   files while lab shards run, without blocking this process
- * @param {Object} [deps.signals] where SIGINT, SIGTERM and SIGHUP arrive (process)
- * @param {Function} [deps.exit] process.exit
- * @param {boolean} [deps.failFast] the explicit opt-in to stop at the first
- *   red batch; such a run is never placed
- * @param {Object} [deps.env]
- * @param {Function} [deps.write]
- * @return {Promise<number>} exit status
- */
+// Run test files placed across the fleet; under fleet-only mode local fallback is refused.
 export async function runPlacedTestFiles(files, deps) {
   const {env = process.env, failFast = false,
     write = (line) => process.stdout.write(`${line}\n`)} = deps;
-  const local = (reason) => {
+  const fleetOnly = isFleetOnlyMode(env);
+  const local = (reason, code = FLEET_REFUSAL_CODE.LOCAL_FORBIDDEN, outstanding = files) => {
+    if (fleetOnly) {
+      return refuseFleetLocal(code, reason || PLACEMENT_TEXT.FLEET_LOCAL_FORBIDDEN,
+        {outstanding, write});
+    }
     if (reason) write(`${PLACEMENT_TEXT.LOCAL}${reason}`);
     return deps.runLocal(files, {failFast});
   };
-  if (env[PLACEMENT_ENV] === PLACEMENT_LOCAL) return local(null);
-  if (failFast) return local(PLACEMENT_TEXT.FAIL_FAST);
-  const costs = deps.planCosts(files).map((cost) =>
-    needsController(cost.file) ? {...cost, controllerOnly: true} : cost);
+  if (!fleetOnly && env[PLACEMENT_ENV] === PLACEMENT_LOCAL) return local(null);
+  if (failFast) return local(PLACEMENT_TEXT.FAIL_FAST, FLEET_REFUSAL_CODE.FAIL_FAST_UNSUPPORTED);
+  const costs = deps.planCosts(files).map(annotatePlacementCost);
   const aloneMs = shardWallMs(CONTROLLER_MACHINE, costs, {jobsOn});
-  if (aloneMs < PLACEMENT_MIN_PLAN_MS) return local(null);
+  if (!fleetOnly && aloneMs < PLACEMENT_MIN_PLAN_MS) return local(null);
   const sha = deps.commitAt();
-  if (!sha) return local(PLACEMENT_TEXT.NOT_A_COMMIT);
+  if (!sha) return local(PLACEMENT_TEXT.NOT_A_COMMIT, FLEET_REFUSAL_CODE.DIRTY_CHECKOUT);
   let fleet;
   try {
     fleet = await deps.discover(sha);
   } catch (error) {
-    // Placement can only shorten a run: discovery that fails is no fleet,
-    // and the line names which part failed.
-    return local(`${discoveryFailureText(error)}${error.message}`);
+    return local(`${discoveryFailureText(error)}${error.message}`,
+      FLEET_REFUSAL_CODE.NO_ELIGIBLE_HOST);
   }
   if (fleet.interrupted) return PLACEMENT_EXIT.INTERRUPTED;
-  if (fleet.machines.length === 0) return local(PLACEMENT_TEXT.NO_MACHINE);
+  const readyMachines = fleetOnly ? filterFleetMachines(fleet.machines, env) : fleet.machines;
+  if (readyMachines.length === 0) {
+    return local(PLACEMENT_TEXT.NO_MACHINE, FLEET_REFUSAL_CODE.NO_ELIGIBLE_HOST);
+  }
   const headroom = deps.controllerHeadroom ? deps.controllerHeadroom() : CONTROLLER_FIT;
   const controller = {...CONTROLLER_MACHINE, tier: headroom.fit ? 0 : TIER.HOT,
     capability: deps.controllerCapability};
@@ -1589,15 +1562,19 @@ export async function runPlacedTestFiles(files, deps) {
     root: deps.root, timingStorePath: deps.timingStorePath, env, files, sha, jobsOn,
     contentDigests: deps.contentDigests, now: deps.now,
   });
-  const shards = placeTestFiles(costs, [controller, ...fleet.machines], {costOn: timing.costOn});
+  const candidates = fleetOnly ? readyMachines : [controller, ...readyMachines];
+  const shards = placeTestFiles(costs, candidates, {costOn: timing.costOn});
   const remote = shards.filter((shard) => !shard.machine.controller);
-  if (remote.length === 0 || controllerCanMatchPlacement(controller, shards, costs,
-    {fits, jobsOn, aloneMs, costOn: timing.costOn})) return local(PLACEMENT_TEXT.NO_GAIN);
+  if (remote.length === 0 || (!fleetOnly && controllerCanMatchPlacement(controller, shards, costs,
+    {fits, jobsOn, aloneMs, costOn: timing.costOn}))) {
+    return local(PLACEMENT_TEXT.NO_GAIN, FLEET_REFUSAL_CODE.NO_ELIGIBLE_HOST);
+  }
   let checkBase;
   try {
     checkBase = deps.checkBase();
   } catch (error) {
-    return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`);
+    return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`,
+      FLEET_REFUSAL_CODE.CHECK_BASE_UNRESOLVED);
   }
   reportPlacement({files, shards, headroom, aloneMs, write});
   const executionReportFile = executionReportFileOf(env);
@@ -1605,10 +1582,10 @@ export async function runPlacedTestFiles(files, deps) {
     appendExecutionSection(executionReportFile, {kind: SECTION_KIND.GATE, placed: true});
   }
   const costByFile = new Map(costs.map((cost) => [cost.file, cost]));
-  const context = {deps, sha, env, now: deps.now, forward: forwardedPolicy(env, checkBase), costs,
-    costByFile, timing, write, executionReportFile, machines: fleet.machines, ready: new Set(),
-    refreshed: new Map(), tried: new Set(remote.map((shard) => shard.machine.name)), runs: [],
-    leftover: []};
+  const context = {deps, sha, env, fleetOnly, now: deps.now,
+    forward: forwardedPolicy(env, checkBase), costs, costByFile, timing, write,
+    executionReportFile, machines: readyMachines, ready: new Set(), refreshed: new Map(),
+    tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
   return drainPlacement([...remote, ...shards.filter((s) => s.machine.controller)], context);
 }
 
@@ -1663,6 +1640,13 @@ async function drainPlacement(shards, context) {
     if (context.cancelled) return PLACEMENT_EXIT.INTERRUPTED;
     const remaining = [...context.leftover, ...pending];
     if (!retired && remaining.length > 0) {
+      if (context.fleetOnly) {
+        return refuseFleetLocal(
+          FLEET_REFUSAL_CODE.HOST_LOST_NO_PEER,
+          `${remaining.length} file(s) unproved with no eligible fleet peer remaining`,
+          {outstanding: remaining, write: context.write},
+        );
+      }
       const controller = {...CONTROLLER_MACHINE, capability: deps.controllerCapability};
       const missing = costs.filter((cost) =>
         remaining.includes(cost.file) && !fits(controller, cost));
@@ -2346,8 +2330,16 @@ async function discoverPlacement(root, env, sha, native = false) {
   const factor = Number(env[PLACEMENT_MACHINE_FACTOR_ENV]);
   const controllerFactor = factor >= 1 ? factor : 1;
   if (native) {
+    const baseSha = resolvedCheckBaseCommit(null, env, root) || sha;
+    const prepareSession = ({signal, refresh = false, excludeHosts = []}) =>
+      prepareFleetSessionCached({
+        root, sha, base: baseSha, env, requirement, state, excludeHosts,
+        sessionCachePath: refresh ? null : (env?.[FLEET_SESSION_CACHE_ENV] || undefined),
+        signal,
+      });
     return discoverNative({state, root, requirement, discoverFleet, localProbe: probeTestCapability,
-      script: CAPABILITY_SCRIPT, parse: parseCapability, placementMachines, controllerFactor});
+      script: CAPABILITY_SCRIPT, parse: parseCapability, placementMachines, controllerFactor,
+      env, prepareSession});
   }
   const fleet = await discoverFleet({
     nodes: Object.values(state.nodes || {}),
@@ -2917,4 +2909,4 @@ export function labTestDeps({root, env = gitProcessEnvironment()}) {
 
 export {DISCOVERY_FAILURE, LAB_TEST_RESULTS_FILE, PLACEMENT_CANDIDATE_REF_PREFIX,
   PLACEMENT_COMMIT_ENV, PLACEMENT_ENV, PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXIT,
-  PLACEMENT_LOCAL, PLACEMENT_MIN_PLAN_MS, bundleFor, commitAt, relayExecutionReportLines};
+  PLACEMENT_LOCAL, PLACEMENT_MIN_PLAN_MS, bundleFor, commitAt, fits, relayExecutionReportLines};

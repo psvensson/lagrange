@@ -11,6 +11,12 @@ import path from 'node:path';
 import process from 'node:process';
 
 import {
+  changedRecords,
+  committedChangedRecords,
+  declaredWorkspaceInjections,
+  isWorkspaceInjection,
+} from './changed-paths.js';
+import {
   PACKAGE_LOCKFILE_PATH,
   PACKAGE_MANIFEST_PATH,
   PROOF_MODE,
@@ -24,6 +30,16 @@ import {
   proofMachineryChanges,
   selectPredecessorProof,
 } from './proof-machinery.js';
+import {isFleetOnlyMode} from '../lab/fleet-policy.js';
+import {
+  DEFAULT_REMOTE_SETUP_MS,
+  classifyFleetFileCosts,
+  classifyProjectedFleetNodes,
+  planFleetShards,
+  selectPreferredWorker,
+  summarizeProjectedFleetShards,
+} from '../lab/placement-batches.js';
+import {statePath} from '../lab/state.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   estimateFileCosts,
@@ -35,12 +51,16 @@ import {
   planTestPaths,
   releaseProofSatisfiesRefusal,
 } from '../select-change-tests.js';
-import {describeCheckout} from '../test-execution-report.js';
 import {
   EFFECTIVE_PLAN_SCHEMA,
-  EXECUTION_ROUTE,
+  EXECUTION_ROUTE as BASE_EXECUTION_ROUTE,
   PREDECESSOR_PROGRESS_CONSUME_ENABLED,
 } from '../predecessor-progress-constants.js';
+
+const EXECUTION_ROUTE = Object.freeze({
+  ...BASE_EXECUTION_ROUTE,
+  PREDECESSOR_FLEET_BASE: 'predecessor-fleet-base',
+});
 
 export {EFFECTIVE_PLAN_SCHEMA, EXECUTION_ROUTE};
 
@@ -55,6 +75,10 @@ const mathMax = Math.max;
 const mathRound = Math.round;
 const objectKeys = Object.keys;
 const regExpTest = Function.call.bind(RegExp.prototype.test);
+const stringIncludes = Function.call.bind(String.prototype.includes);
+const stringReplace = Function.call.bind(String.prototype.replace);
+const stringSplit = Function.call.bind(String.prototype.split);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
 const UTF8 = 'utf8';
@@ -64,7 +88,34 @@ const EXIT_FAILURE = 1;
 const DIGEST_ALGORITHM = 'sha256';
 const DIGEST_ENCODING = 'hex';
 const REV_PARSE = 'rev-parse';
+const VERIFY_FLAG = '--verify';
+const QUIET_FLAG = '--quiet';
 const TREE_SUFFIX = '^{tree}';
+const COMMIT_SUFFIX = '^{commit}';
+const DEFAULT_HEAD = 'HEAD';
+const NUL = '\0';
+const STATUS_PORCELAIN_ARGS = Object.freeze([
+  'status', '--porcelain', '--untracked-files=normal', '-z',
+]);
+const PORCELAIN_STATUS_LEN = 2;
+const PORCELAIN_PATH_OFFSET = 3;
+const RENAMED_CODE = 'R';
+const COPIED_CODE = 'C';
+const COMMITTED_FLAG = '--committed';
+const HEAD_FLAG = '--head';
+const DASH_PREFIX = '-';
+const EQUALS_SIGN = '=';
+const COMMITTED_FLAG_EQUALS = `${COMMITTED_FLAG}${EQUALS_SIGN}`;
+const HEAD_FLAG_EQUALS = `${HEAD_FLAG}${EQUALS_SIGN}`;
+const COMMITTED_BOOLEAN_ERROR =
+  'error: boolean flag does not take a value: --committed';
+const DUPLICATE_COMMITTED_ERROR = 'error: duplicate option --committed';
+const DUPLICATE_HEAD_ERROR = 'error: duplicate option --head';
+const MISSING_HEAD_ERROR =
+  'error: missing value for --head (expected a non-empty value not starting with "-")';
+const TOOL_PSQL = 'psql';
+const TOOL_JAVA = 'java';
+const MANIFEST_MODEL_CONTRACTS = 'model-contracts';
 const POSTPUSH_MANIFEST_PATH = 'test/manifests/project-hardening-proof-postpush-manifest.json';
 const LIVE_CHECK_MOVIELENS = 'movielens-3node';
 const REASON_PREDECESSOR_SELECTED = 'predecessor-selected';
@@ -103,6 +154,104 @@ function gitTreeOf(root, revision, git) {
     cwd: root, encoding: UTF8, env: gitProcessEnvironment(),
   });
   return result?.status === EXIT_SUCCESS ? stringTrim(String(result.stdout ?? EMPTY)) : null;
+}
+
+function gitCommitOf(root, revision, git) {
+  if (typeof revision !== 'string' || revision.length === 0) return null;
+  const result = git([REV_PARSE, VERIFY_FLAG, QUIET_FLAG, `${revision}${COMMIT_SUFFIX}`], {
+    cwd: root, encoding: UTF8, env: gitProcessEnvironment(),
+  });
+  return result?.status === EXIT_SUCCESS ? stringTrim(String(result.stdout ?? EMPTY)) : null;
+}
+
+function parsePorcelainDirtyPaths(stdout) {
+  const entries = arrayFilter(
+    stringSplit(String(stdout ?? EMPTY), NUL),
+    (item) => item.length > 0,
+  );
+  const paths = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const statusCode = entry.slice(0, PORCELAIN_STATUS_LEN);
+    const candidate = stringReplace(entry.slice(PORCELAIN_PATH_OFFSET), /\/+$/u, EMPTY);
+    if (candidate.length > 0) paths.push(candidate);
+    if (stringIncludes(statusCode, RENAMED_CODE) || stringIncludes(statusCode, COPIED_CODE)) {
+      const rawOldPath = entries[index + 1];
+      const oldPath = rawOldPath ? stringReplace(rawOldPath, /\/+$/u, EMPTY) : EMPTY;
+      if (oldPath) paths.push(oldPath);
+      index += 1;
+    }
+  }
+  return paths;
+}
+
+function isWorkingTreeClean(root, env, git) {
+  const status = git([...STATUS_PORCELAIN_ARGS], {
+    cwd: root, encoding: UTF8, env: gitProcessEnvironment(),
+  });
+  if (status?.status !== EXIT_SUCCESS) return false;
+  const injections = declaredWorkspaceInjections(env);
+  const dirty = arrayFilter(
+    parsePorcelainDirtyPaths(status.stdout),
+    (candidate) => !isWorkspaceInjection(candidate, injections),
+  );
+  return dirty.length === 0;
+}
+
+export function describeStrictCheckout(
+  root,
+  {head = null, env = process.env, git = spawnGit} = {},
+) {
+  const currentHead = gitCommitOf(root, DEFAULT_HEAD, git);
+  const resolvedHead = head ? gitCommitOf(root, head, git) : currentHead;
+  if (!resolvedHead) return {head: null, tree: null, clean: false, root: null};
+  const tree = gitTreeOf(root, resolvedHead, git);
+  const clean = resolvedHead === currentHead && isWorkingTreeClean(root, env, git);
+  return {head: resolvedHead, tree, clean, root};
+}
+
+function parseHeadOption(argv, index, token) {
+  const inline = stringStartsWith(token, HEAD_FLAG_EQUALS);
+  const value = inline ? token.slice(HEAD_FLAG_EQUALS.length) : argv[index + 1];
+  if (typeof value !== 'string' || stringTrim(value).length === 0 ||
+      stringStartsWith(value, DASH_PREFIX)) {
+    return {ok: false, error: MISSING_HEAD_ERROR};
+  }
+  return {ok: true, value, nextIndex: inline ? index : index + 1};
+}
+
+export function extractCommittedCliArgs(argv = []) {
+  let committed = false;
+  let head = null;
+  const rest = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === COMMITTED_FLAG) {
+      if (committed) return {ok: false, error: DUPLICATE_COMMITTED_ERROR};
+      committed = true;
+    } else if (typeof token === 'string' && stringStartsWith(token, COMMITTED_FLAG_EQUALS)) {
+      return {ok: false, error: COMMITTED_BOOLEAN_ERROR};
+    } else if (token === HEAD_FLAG ||
+        (typeof token === 'string' && stringStartsWith(token, HEAD_FLAG_EQUALS))) {
+      if (head !== null) return {ok: false, error: DUPLICATE_HEAD_ERROR};
+      const parsed = parseHeadOption(argv, index, token);
+      if (!parsed.ok) return parsed;
+      head = parsed.value;
+      index = parsed.nextIndex;
+    } else {
+      rest.push(token);
+    }
+  }
+  return {ok: true, committed, head, rest};
+}
+
+export function resolveEffectiveChangedRecords({
+  root, base = null, head = null, committed = false,
+}) {
+  if (committed === true || (typeof head === 'string' && head.length > 0)) {
+    return committedChangedRecords({root, base, head: head || DEFAULT_HEAD});
+  }
+  return changedRecords({root, base});
 }
 
 export function isDuplicationRequired(fullCorpus, changedPaths = []) {
@@ -294,12 +443,13 @@ function evaluatePredecessorState({
   }
 }
 
-function resolveRoute({ok, inert, fullCorpus, predecessorState}) {
+function resolveRoute({ok, inert, fullCorpus, predecessorState, fleetOnly}) {
   if (!ok) return EXECUTION_ROUTE.REFUSED;
   if (predecessorState.active) {
     if (fullCorpus) return EXECUTION_ROUTE.PREDECESSOR_PLUS_FULL_CORPUS;
-    return predecessorState.placementEligible ?
-      EXECUTION_ROUTE.PREDECESSOR_PLACED : EXECUTION_ROUTE.PREDECESSOR_LOCAL;
+    if (predecessorState.placementEligible) return EXECUTION_ROUTE.PREDECESSOR_PLACED;
+    return fleetOnly ?
+      EXECUTION_ROUTE.PREDECESSOR_FLEET_BASE : EXECUTION_ROUTE.PREDECESSOR_LOCAL;
   }
   if (fullCorpus) return EXECUTION_ROUTE.FULL_CORPUS;
   if (inert) return EXECUTION_ROUTE.INERT;
@@ -352,10 +502,11 @@ function computeLaneEstimates({root, effectiveTests, env, estimateLanes}) {
 }
 
 function buildPlanDigest(corePayload) {
+  const {base, baseTree, head, headTree, clean} = corePayload.range;
   return sha256(canonicalJson({
     schema: corePayload.schema,
     ok: corePayload.ok,
-    range: corePayload.range,
+    range: {base, baseTree, head, headTree, clean},
     mode: corePayload.mode,
     route: corePayload.route,
     refusalCode: corePayload.refusalCode,
@@ -372,112 +523,115 @@ function buildPlanDigest(corePayload) {
   }));
 }
 
-/**
- * Compute the complete, side-effect-free machine-readable effective push-gate
- * plan. Refusals set `ok: false` and `exitCode: 1`.
- * @param {Object} input
- * @return {Object}
- */
-export function buildEffectivePushProofPlan({
-  root,
-  range,
-  plan,
-  decision,
-  predecessor = null,
-  predecessorProblem = null,
-  env = process.env,
-  git = spawnGit,
-  describeCheckoutFn = describeCheckout,
-  corpusFilesFn = wholeCorpusFiles,
-  releaseProofCheck = releaseProofSatisfiesRefusal,
-  closureCheck = predecessorExecutionClosureIdentical,
-  estimateLanes = defaultEstimateLanes,
+function loadLocalLabStateSync(labState) {
+  if (labState && typeof labState === 'object') return labState;
+  try {
+    return jsonParse(fs.readFileSync(statePath(), UTF8));
+  } catch {
+    return {controller: {}, nodes: {}};
+  }
+}
+
+function projectCommandRouting({projectedMachines, scarceHosts, liveChecks, staticObligations}) {
+  const pick = (predicate, preferHighHeadroom = false) => {
+    const chosen = selectPreferredWorker(
+      arrayFilter(projectedMachines, predicate), {preferHighHeadroom, scarceHosts},
+    );
+    return chosen ? chosen.name : null;
+  };
+  const manifestCommands = {};
+  for (const id of staticObligations.manifestCommandIds || []) {
+    manifestCommands[id] = id === MANIFEST_MODEL_CONTRACTS ?
+      pick((m) => m.capability?.tools?.[TOOL_JAVA] === true, true) : pick(() => true);
+  }
+  return {
+    duplication: staticObligations.duplicationRequired ? pick(() => true) : null,
+    [LIVE_CHECK_MOVIELENS]: arrayIncludes(liveChecks, LIVE_CHECK_MOVIELENS) ?
+      pick((m) => m.capability?.tools?.[TOOL_PSQL] === true, true) : null,
+    manifestCommands,
+  };
+}
+
+function buildFleetPlanProjection({
+  root, effectiveTests, liveChecks, staticObligations, env, labState,
 }) {
-  const checkout = describeCheckoutFn(root);
-  const baseTree = range?.base ? gitTreeOf(root, range.base, git) : null;
-  const changedPaths = arraySort([...(plan?.changedPaths ?? [])]);
-  const machineryChanges = proofMachineryChanges(changedPaths);
-  const fullCorpus = decision?.mode === PROOF_MODE.FULL_CORPUS;
-  const candidateTests = candidateTestsOf(plan);
-  const release = resolveReleaseProofRefusals({plan, headSha: checkout.head, releaseProofCheck});
-  const {refusals, releaseSatisfied} = release;
-  let {refusalCode} = release;
-
-  const predecessorState = evaluatePredecessorState({
-    root,
-    checkout,
-    machineryChanges,
-    predecessor,
-    predecessorProblem,
-    candidateTests,
-    git,
-    closureCheck,
+  const state = loadLocalLabStateSync(labState);
+  const {eligibleWorkers, excludedWorkers, projectedMachines} =
+    classifyProjectedFleetNodes(state, env);
+  const costs = effectiveTests.length > 0 ?
+    classifyFleetFileCosts(root, effectiveTests, {fallbackOnMissingManifests: true}) : [];
+  const planned = costs.length > 0 ?
+    planFleetShards(costs, projectedMachines, {
+      setupMs: DEFAULT_REMOTE_SETUP_MS, dropIdle: false,
+    }) :
+    {shards: [], capabilityRefusals: [], outstanding: []};
+  const {shardsByHost, projectedMakespanMs} = summarizeProjectedFleetShards(
+    planned.shards, costs, projectedMachines, DEFAULT_REMOTE_SETUP_MS,
+  );
+  const scarceHosts = new Set(arrayMap(
+    arrayFilter(Object.values(shardsByHost), (s) => s.scarceCount > 0),
+    (s) => s.host,
+  ));
+  const commandRouting = projectCommandRouting({
+    projectedMachines, scarceHosts, liveChecks, staticObligations,
   });
-  if (predecessorState.blocked) {
-    refusals.push(predecessorState.blocked);
-    refusalCode = refusalCode ?? CODE_PREDECESSOR_REFUSED;
-  }
+  return {
+    advisory: true, eligibleWorkers, excludedWorkers, commandRouting, shardsByHost,
+    projectedMakespanMs, capabilityRefusals: planned.capabilityRefusals,
+    outstandingFiles: planned.outstanding,
+  };
+}
 
-  const manifestInfo = readManifestCommandIds(root);
-  if (!manifestInfo.ok) {
-    refusals.push(manifestInfo.error);
-    refusalCode = refusalCode ?? CODE_MANIFEST_UNREADABLE;
-  }
-
+function computeEffectiveTestSelection({
+  root, fullCorpus, decision, predecessorState, candidateTests, refusals, corpusFilesFn,
+}) {
   const blocked = decision?.mode === PROOF_MODE.REFUSED || refusals.length > 0;
-  const corpusTests = fullCorpus && !blocked ? arraySort([...new Set(corpusFilesFn(root))]) : [];
-  const effectiveTests = blocked ?
-    [] :
-    arraySort([...new Set([
-      ...(predecessorState.active ? predecessorState.unionTests : candidateTests),
-      ...corpusTests,
-    ])]);
+  const corpusTests = fullCorpus && !blocked ?
+    arraySort([...new Set(corpusFilesFn(root))]) : [];
+  if (blocked) return {corpusTests, effectiveTests: []};
+  const baseTests = predecessorState.active ? predecessorState.unionTests : candidateTests;
+  return {
+    corpusTests,
+    effectiveTests: arraySort([...new Set([...baseTests, ...corpusTests])]),
+  };
+}
 
-  const {laneEstimates, warning: laneWarning} = computeLaneEstimates({
-    root, effectiveTests, env, estimateLanes,
-  });
-  const advisoryWarnings = laneWarning === NO_ESTIMATION_ERROR ? [] : [laneWarning];
+function isPlanOk(decision, plan, releaseSatisfied, refusals) {
+  if (decision?.mode === PROOF_MODE.REFUSED || refusals.length > 0) return false;
+  return plan?.kind !== SELECTION_REFUSED || releaseSatisfied;
+}
 
-  const ok = decision?.mode !== PROOF_MODE.REFUSED &&
-    (plan?.kind !== SELECTION_REFUSED || releaseSatisfied) &&
-    refusals.length === 0;
+function resolveEffectivePlanFlags({
+  plan, decision, fullCorpus, predecessorState, effectiveTests, refusals,
+  releaseSatisfied, fleetOnly, changedPaths,
+}) {
+  const ok = isPlanOk(decision, plan, releaseSatisfied, refusals);
   const inert = ok && !fullCorpus && !predecessorState.active &&
     plan?.inert === true && effectiveTests.length === 0;
-  const runLiveE2e = ok && !inert &&
-    (plan?.runLiveE2e === true || predecessorState.runLiveE2e === true);
-  const liveChecks = runLiveE2e ? [LIVE_CHECK_MOVIELENS] : [];
-  const route = resolveRoute({ok, inert, fullCorpus, predecessorState});
+  const liveNeeded = plan?.runLiveE2e === true || predecessorState.runLiveE2e === true;
+  const liveChecks = ok && !inert && liveNeeded ? [LIVE_CHECK_MOVIELENS] : [];
+  const route = resolveRoute({ok, inert, fullCorpus, predecessorState, fleetOnly});
   const duplicationRequired = ok && isDuplicationRequired(fullCorpus, changedPaths);
-  const reasonsByFile = ok ? buildReasonsByFile({
-    plan,
-    predecessorTests: predecessorState.predecessorTests,
-    retainedTests: predecessorState.retainedTests,
-    fullCorpusExtra: corpusTests,
-  }) : {};
+  return {ok, inert, liveChecks, route, duplicationRequired};
+}
 
-  const corePayload = {
-    schema: EFFECTIVE_PLAN_SCHEMA,
-    ok,
-    exitCode: ok ? EXIT_SUCCESS : EXIT_FAILURE,
+function assembleEffectivePlanPayload({
+  ok, range, baseTree, checkout, decision, route, inert, refusalCode, refusals,
+  changedPaths, machineryChanges, predecessorState, candidateTests, corpusTests,
+  effectiveTests, reasonsByFile, liveChecks, staticObligations, laneEstimates,
+  advisoryWarnings,
+}) {
+  return {
+    schema: EFFECTIVE_PLAN_SCHEMA, ok, exitCode: ok ? EXIT_SUCCESS : EXIT_FAILURE,
     range: {
-      base: range?.base ?? null,
-      baseTree,
-      head: checkout.head ?? null,
-      headTree: checkout.tree ?? null,
-      clean: checkout.clean === true,
+      base: range?.base ?? null, baseTree, head: checkout.head ?? null,
+      headTree: checkout.tree ?? null, clean: checkout.clean === true,
       source: range?.source ?? null,
     },
-    mode: decision?.mode ?? null,
-    route,
-    inert,
-    refusalCode,
-    refusals,
-    reasons: [...(decision?.reasons ?? [])],
-    changedPaths,
-    machineryChanges,
+    mode: decision?.mode ?? null, route, inert, refusalCode, refusals,
+    reasons: [...(decision?.reasons ?? [])], changedPaths, machineryChanges,
     predecessor: {
-      active: predecessorState.active,
-      base: predecessorState.base,
+      active: predecessorState.active, base: predecessorState.base,
       supportsProgressPersistence: predecessorState.supportsProgressPersistence,
       progressConsumptionEnabled:
         PREDECESSOR_PROGRESS_CONSUME_ENABLED && predecessorState.supportsProgressPersistence,
@@ -489,21 +643,79 @@ export function buildEffectivePushProofPlan({
       blocked: predecessorState.blocked,
     },
     tests: {
-      candidate: candidateTests,
-      predecessor: predecessorState.predecessorTests,
-      retained: predecessorState.retainedTests,
-      fullCorpus: corpusTests,
-      effective: effectiveTests,
-      reasonsByFile,
+      candidate: candidateTests, predecessor: predecessorState.predecessorTests,
+      retained: predecessorState.retainedTests, fullCorpus: corpusTests,
+      effective: effectiveTests, reasonsByFile,
     },
-    liveChecks,
-    staticObligations: {
-      duplicationRequired,
-      manifestPath: POSTPUSH_MANIFEST_PATH,
-      manifestCommandIds: manifestInfo.commandIds,
-    },
-    laneEstimates,
-    advisoryWarnings,
+    liveChecks, staticObligations, laneEstimates, advisoryWarnings,
   };
-  return {...corePayload, planDigest: buildPlanDigest(corePayload)};
+}
+
+export function buildEffectivePushProofPlan({
+  root, range, plan, decision, predecessor = null, predecessorProblem = null,
+  head = null, committed = false, env = process.env, git = spawnGit,
+  describeCheckoutFn = null, corpusFilesFn = wholeCorpusFiles,
+  releaseProofCheck = releaseProofSatisfiesRefusal,
+  closureCheck = predecessorExecutionClosureIdentical,
+  estimateLanes = defaultEstimateLanes, labState = null,
+}) {
+  const resolvedHead = head ?? range?.head ?? null;
+  const checkout = typeof describeCheckoutFn === 'function' ?
+    describeCheckoutFn(root) :
+    describeStrictCheckout(root, {head: resolvedHead, env, git});
+  const baseTree = range?.base ? gitTreeOf(root, range.base, git) : null;
+  const changedPaths = arraySort([...(plan?.changedPaths ?? [])]);
+  const machineryChanges = proofMachineryChanges(changedPaths);
+  const fullCorpus = decision?.mode === PROOF_MODE.FULL_CORPUS;
+  const candidateTests = candidateTestsOf(plan);
+  const release = resolveReleaseProofRefusals({plan, headSha: checkout.head, releaseProofCheck});
+  const {refusals, releaseSatisfied} = release;
+  let {refusalCode} = release;
+  const fleetOnly = isFleetOnlyMode(env);
+  const predecessorState = evaluatePredecessorState({
+    root, checkout, machineryChanges, predecessor, predecessorProblem,
+    candidateTests, git, closureCheck,
+  });
+  if (predecessorState.blocked) {
+    refusals.push(predecessorState.blocked);
+    refusalCode = refusalCode ?? CODE_PREDECESSOR_REFUSED;
+  }
+  const manifestInfo = readManifestCommandIds(root);
+  if (!manifestInfo.ok) {
+    refusals.push(manifestInfo.error);
+    refusalCode = refusalCode ?? CODE_MANIFEST_UNREADABLE;
+  }
+  const {corpusTests, effectiveTests} = computeEffectiveTestSelection({
+    root, fullCorpus, decision, predecessorState, candidateTests, refusals, corpusFilesFn,
+  });
+  const {laneEstimates, warning: laneWarning} = computeLaneEstimates({
+    root, effectiveTests, env, estimateLanes,
+  });
+  const advisoryWarnings = laneWarning === NO_ESTIMATION_ERROR ? [] : [laneWarning];
+  const {ok, inert, liveChecks, route, duplicationRequired} = resolveEffectivePlanFlags({
+    plan, decision, fullCorpus, predecessorState, effectiveTests, refusals,
+    releaseSatisfied, fleetOnly, changedPaths,
+  });
+  const reasonsByFile = ok ? buildReasonsByFile({
+    plan, predecessorTests: predecessorState.predecessorTests,
+    retainedTests: predecessorState.retainedTests, fullCorpusExtra: corpusTests,
+  }) : {};
+  const staticObligations = {
+    duplicationRequired, manifestPath: POSTPUSH_MANIFEST_PATH,
+    manifestCommandIds: manifestInfo.commandIds,
+  };
+  const corePayload = assembleEffectivePlanPayload({
+    ok, range, baseTree, checkout, decision, route, inert, refusalCode, refusals,
+    changedPaths, machineryChanges, predecessorState, candidateTests, corpusTests,
+    effectiveTests, reasonsByFile, liveChecks, staticObligations, laneEstimates,
+    advisoryWarnings,
+  });
+  const planDigest = buildPlanDigest(corePayload);
+  const fleetPlan = fleetOnly && ok ? buildFleetPlanProjection({
+    root, effectiveTests, liveChecks, staticObligations, env, labState,
+  }) : null;
+  const committedMeta = committed === true ? {committed: true} : {};
+  return fleetPlan ?
+    {...corePayload, ...committedMeta, fleetPlan, planDigest} :
+    {...corePayload, ...committedMeta, planDigest};
 }

@@ -22,6 +22,7 @@ import {
 import {
   loadInvariantRegistry,
 } from './check-invariants.js';
+import {ALLOY_LINUX_BIN_SHA256} from './model-tlc-constants.js';
 
 const DEFAULT_ALLOY_MODEL_DIRS = Object.freeze([
   'architecture/models/alloy',
@@ -34,8 +35,6 @@ const ALLOY_LINUX_ARCHIVE_URL =
   `v${ALLOY_VERSION}/alloy-${ALLOY_VERSION}-linux-amd64.tar.gz`;
 const ALLOY_LINUX_ARCHIVE_SHA256 =
   '5a5494a4bac6e243e471590bb44a91e25a35794a5af1ae1f332be30b9c54a9e7';
-const ALLOY_LINUX_BIN_SHA256 =
-  '6ca682d64b7d00d351483843ca4c58f3d2d2865ad351fdce8d56c183f7a72c69';
 const DEFAULT_ALLOY_BIN = path.resolve(
   'tools',
   `alloy-${ALLOY_VERSION}`,
@@ -613,6 +612,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 }
 
 export {
+  ALLOY_LINUX_BIN_SHA256,
   ALLOY_MODEL_SCHEMA,
   analyzeExecution,
   parseAlloyExecutionOutput,

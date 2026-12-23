@@ -21,6 +21,11 @@ import {
   LOAD_HEADROOM_OUTCOME, waitForLoadHeadroomSync,
 } from '../checks/wait-for-load-headroom.js';
 import {formatReservationReason} from '../lab/controller-reservation.js';
+import {isFleetOnlyMode} from '../lab/fleet-policy.js';
+import {
+  runFleetCanonicalImportGraphCheckSync,
+  runFleetIntegrationMetadataRefreshSync,
+} from '../lab/fleet-landing-checks.js';
 import {
   importGraphResolverStateDigest, javascriptSourceDigest,
   listImportGraphInputFiles, listJavaScriptFiles,
@@ -391,9 +396,12 @@ function loadGateRefusalProblem(gate) {
  * @return {string|null}
  */
 function canonicalImportGraphProblem(root, timeout = importGraphVerifyTimeout(),
-  spawn = spawnSync, loadGate = waitForLoadHeadroomSync) {
+  spawn = spawnSync, loadGate = waitForLoadHeadroomSync, env = process.env) {
   const required = requiredImportGraphProblem(root);
   if (required) return required;
+  if (spawn === spawnSync && isFleetOnlyMode(env)) {
+    return runFleetCanonicalImportGraphCheckSync(root, env);
+  }
   const gateProblem = loadGateRefusalProblem(loadGate());
   if (gateProblem) return gateProblem;
   const producer = path.join(root, IMPORT_GRAPH_PRODUCER_PATH);
@@ -414,9 +422,13 @@ function canonicalImportGraphProblem(root, timeout = importGraphVerifyTimeout(),
   return canonicalReceiptProblem(root, result.stdout);
 }
 
+function refreshIntegrationMetadataOnFleet(root, env = process.env) {
+  runFleetIntegrationMetadataRefreshSync(root, env);
+}
+
 export {
   SOLVE_PREFIX, canonicalImportGraphProblem, changedPaths, coupledPairProblems,
   epicScopeProblems, git, gitWorktreeDir, headSha, isSourcePath, latestAssignment,
-  packageScopeProblems, requiresVerification,
+  packageScopeProblems, refreshIntegrationMetadataOnFleet, requiresVerification,
   stageablePaths, staticQualityProblems,
 };

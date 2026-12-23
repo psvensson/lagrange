@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "harnessd-fleet-ordinary-gate",
+  "class": "fix",
+  "statement": "Route the ordinary push gate and publication proof through Harnessd across prepared measured Lab workers under an explicit fleet-only execution policy (LAGRANGE_PLACEMENT=fleet). Implement private versioned worker base preparation with verified read-only dependency reuse and network-isolated offline drift rebuilds, parallelize pre-push static checks and range-aware static audits across workers, execute all five ordinary postpush manifest commands (including model-contracts tool-digest preflight, owner-debt-report-inputs, all eight golden capability guards, classified change-proof with strict fleet-only scheduling and base-owned predecessor isolation when execution closure changes, and live loopback 3-node MovieLens E2E) via Harnessd, and bind tamper-evident execution accounting to exact head, tree, base, host, generation, and requestId while keeping Git authority, validation, push, and receipt strictly on the controller with zero local test/build fallback.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/harnessd-fleet-ordinary-gate/evidence/receipt.json",
+      "requiredReceipts": [
+        "worker-preparation-cold-warm-and-drift",
+        "fleet-only-policy-and-scheduler-controls",
+        "static-audits-and-prepush-fleet-execution",
+        "manifest-five-commands-and-predecessor-bootstrap",
+        "accounting-reconciliation-and-adversarial-controls",
+        "live-non-pushing-fleet-gate-rehearsal"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "preserve-cp15-and-guards",
+      "statement": "Preserve CP15 commit 2d19c0f90c3729f7376bee5bc6f4a4542b206a3e, branch work/cp15-targeted-guard-coverage-20261222, worktree /mnt/data/peter/projects/.worktrees/process-improvements-20261221, prepared Quest targeted-golden-guard-tier1-coverage, all three hardening manifests, proof-obligations.json, and all eight golden capability guard tests completely intact."
+    },
+    {
+      "id": "no-local-fallback-or-bypass",
+      "statement": "Keep the workstation lightweight (coordination, source edits, planning, and evidence validation only). Never fall back to local tests/builds under LAGRANGE_PLACEMENT=fleet, never edit avoid lists, never loosen predecessor execution-closure verification, never transfer Git credentials or SSH keys to workers, never change Harnessd installations, and never push or publish during CP17B."
+    },
+    {
+      "id": "native-harnessd-only",
+      "statement": "Use the installed Harnessd native client and Core adapter exclusively for remote execution; never introduce a parallel queue, arbitrary remote shell transport, sudo provisioning, or nested machine.lock inside leased native jobs."
+    }
+  ],
+  "sealedAt": "2d19c0f90c3729f7376bee5bc6f4a4542b206a3e"
+}

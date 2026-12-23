@@ -310,14 +310,14 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   // subsystem change cone + safety spine; nightly and release runs continue to
   // execute the full corpus.
   {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release\/artifact-proof-validator|release-proof-identity|release-proof-obligations|release-tail-evidence|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-execution|validate-research-archive-(?:constants|push|payloads)))\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
-  {id: 'duplication-policy', pattern: /^scripts\/metric-report-constants\.js$/u},
+  {id: 'duplication-policy', pattern: /^scripts\/(?:metric-report-(?:constants|inputs|provenance)|metric-cycle-input-facts)\.js$/u},
   {id: 'consensus-safety', pattern: /^vendor\/raft-rs-wasm\//u},
   {id: 'classification-generator', pattern: /^scripts\/generate-(?:integration-metadata|test-(?:primary|resource|subsystem)-classes)\.js$/u},
   // Placement hands the runner's files to lab machines, so the modules that
   // choose, send and run them execute the proof (test-placement). The load
   // headroom module, controller-reservation owner and its PID staleness owner
   // decide controller admission and headroom.
-  {id: 'test-placement', pattern: /^scripts\/(lab\/((probe|harnessd|process|state|placement-execution-report-relay|placement-batches|placement-deadline-policy|placement-scheduler|placement-timing|placement-worker|controller-reservation)\.js|placement-subreaper\.py)|checks\/wait-for-load-headroom\.js|solve\/landing-lock\.js)$/u},
+  {id: 'test-placement', pattern: /^scripts\/(lab\/((probe|harnessd|process|state|placement-execution-report-relay|placement-batches|placement-deadline-policy|placement-scheduler|placement-timing|placement-worker|controller-reservation|fleet-accounting|fleet-artifact-relay|fleet-gate-dispatch|fleet-job-runner|fleet-native-contract|fleet-policy|fleet-prepush-orchestrator|fleet-publication-admission|worker-preparation)\.js|placement-subreaper\.py)|checks\/wait-for-load-headroom\.js|solve\/landing-lock\.js|model-tlc-constants\.js)$/u},
   // The scheduler that launches the proof and hands it its environment.
   {id: 'gate-scheduler', pattern: /^scripts\/(run-project-hardening-acceptance|checks\/acceptance-(?:command-deadline|proof-manifest-(?:runner|constants)))\.js$/u},
   {id: 'push-gate', pattern: /^\.githooks\//u,

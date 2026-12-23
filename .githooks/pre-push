@@ -332,90 +332,161 @@ if [ -n "${LAGRANGE_CHECK_BASE:-}" ] && [ -z "${LAGRANGE_PUSH_FULL_CORPUS:-}" ];
   fi
 fi
 
-stage "unused-files" "unused-files and newly added unreachable-src check"
-npm run -s test:unused:push
-# Lint the pushed range, TRACKED files only, honoring the same principle as
-# the unused-files check above: untracked files are never part of a push, so a
-# concurrent session's in-flight new files must not gate this one (measured
-# 2026-07-29: a push was blocked twice by another session's mid-refactor
-# untracked file). Tracked-but-modified files still gate — their committed
-# versions ship.
-# Cache in this worktree's private git dir, not the (possibly symlink-shared)
-# node_modules/.cache — see the matching note in pre-commit.
-stage "lint" "pushed-range lint (eslint, cached)"
-# Lint what the push adds or changes, not the whole tree: eslint's verdict is
-# per file, so a file the range does not touch was linted by the push that
-# introduced it (gate-work-consolidation). That induction had no base case for
-# the 171 files directly under src/, test/ and scripts/: until the pathspecs
-# below gained :(glob) magic no push ever linted them. They were linted once by
-# hand at the commit that fixed the pathspec, clean, and the range covers them
-# from there on. The range is the remote base of the
-# pushed ref; with no base to diff against - a manual invocation, or a first
-# push of a branch the remote does not have - every tracked file is linted,
-# because then no earlier push proved any of them here.
-ESLINT_CACHE_DIR="$(git rev-parse --git-path eslint-cache)/"
-# :(glob) magic, because a bare `src/**/*.js` pathspec uses git's default
-# wildmatch, where `**` must consume at least one path component: the gate has
-# never linted the 152 tracked scripts/*.js, nor src/*.js or test/*.js, since
-# the stage was written. Under :(glob) `**/` matches zero components too, and
-# the set is what `npm run lint` and `npm run lint:scripts` already cover.
-LINT_PATHSPEC=(':(glob)src/**/*.js' ':(glob)src/**/*.mjs' ':(glob)src/**/*.cjs'
-  ':(glob)test/**/*.js' ':(glob)test/**/*.mjs' ':(glob)test/**/*.cjs'
-  ':(glob)scripts/**/*.js' ':(glob)scripts/**/*.mjs' ':(glob)scripts/**/*.cjs')
-# The pushed ref's remote sha is the base, exactly as it is for the test
-# stage below: an ambient LAGRANGE_CHECK_BASE from the caller's shell must
-# never decide what this push proves (a stale LAGRANGE_CHECK_BASE=HEAD would
-# make the range empty and lint nothing at all).
-LINT_BASE=""
-if [ -n "${MAIN_REMOTE_SHA}" ] && [ "${MAIN_REMOTE_SHA}" != "${ZERO_SHA}" ] \
-  && git cat-file -e "${MAIN_REMOTE_SHA}^{commit}" 2>/dev/null; then
-  LINT_BASE="${MAIN_REMOTE_SHA}"
+FLEET_PREPUSH_DIR=""
+FLEET_PREPUSH_DIR_OWNED=0
+FLEET_MODE_ACTIVE=0
+PLACEMENT_NORMALIZED="$(printf '%s' "${LAGRANGE_PLACEMENT:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+case "${PLACEMENT_NORMALIZED}" in
+  ""|auto|local) FLEET_MODE_ACTIVE=0 ;;
+  fleet|fleet-only) FLEET_MODE_ACTIVE=1 ;;
+  *)
+    echo "pre-push: unsupported LAGRANGE_PLACEMENT mode: ${LAGRANGE_PLACEMENT}" >&2
+    exit 1
+    ;;
+esac
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  if [ -n "${LAGRANGE_FLEET_PREPUSH_RESULT_DIR:-}" ]; then
+    if [ ! -d "${LAGRANGE_FLEET_PREPUSH_RESULT_DIR}" ] || [ -L "${LAGRANGE_FLEET_PREPUSH_RESULT_DIR}" ]; then
+      echo "pre-push: LAGRANGE_FLEET_PREPUSH_RESULT_DIR must be an existing non-symlink directory" >&2
+      exit 1
+    fi
+    FLEET_PREPUSH_DIR="${LAGRANGE_FLEET_PREPUSH_RESULT_DIR}"
+  else
+    FLEET_PREPUSH_DIR="$(mktemp -d)"
+    chmod 700 "${FLEET_PREPUSH_DIR}"
+    FLEET_PREPUSH_DIR_OWNED=1
+    trap 'report_gate_exit $?; rm -f "${REF_LINES_FILE}"; [ "${FLEET_PREPUSH_DIR_OWNED}" = "1" ] && rm -rf "${FLEET_PREPUSH_DIR}"' EXIT
+  fi
+  FLEET_PREPUSH_STATUS=0
+  node scripts/lab/fleet-prepush-orchestrator.js --prepush-static \
+    --head "${GATE_HEAD}" \
+    --base "${LAGRANGE_CHECK_BASE:-}" \
+    --result-dir "${FLEET_PREPUSH_DIR}" || FLEET_PREPUSH_STATUS=$?
 fi
-# A per-file verdict holds only while the contract producing it is fixed, so
-# a change to the lint configuration or to the dependency set relints the
-# whole tree rather than the range.
-if [ -n "${LINT_BASE}" ] && [ -n "$(git diff --name-only "${LINT_BASE}" HEAD \
-  -- eslint.config.js package.json package-lock.json)" ]; then
-  echo "pre-push: the lint contract changed - linting every tracked file"
-  LINT_BASE=""
-fi
-# The branch's stdout IS the file list, so every human-readable line goes to
-# stderr; an echo on stdout would arrive at eslint as a filename.
-if [ -n "${LINT_BASE}" ]; then
-  echo "pre-push: linting the pushed range ${LINT_BASE}..HEAD" >&2
-  git diff --name-only --diff-filter=ACMR -z "${LINT_BASE}" HEAD -- "${LINT_PATHSPEC[@]}"
-else
-  echo "pre-push: no pushed range to diff against - linting every tracked file" >&2
-  git ls-files -z -- "${LINT_PATHSPEC[@]}"
-fi |
-  xargs -0 -r npx eslint --cache \
-    --cache-location "${ESLINT_CACHE_DIR}" \
-    --no-warn-ignored --ignore-pattern 'test/.gitkeep'
-# Produce the whole-tree file-size report consumed by test:static:postpush
-# and validate the benchmark histories before the long test stage. The
-# change-proof decision runs duplication once when the change requires it.
-stage "corpus-ratchets" "file-size and benchmark guards in the exact checkout"
-node scripts/checks/push-gate-corpus-worktree.js --integration-prerequisites
-# Fast-fail ordering: circular-deps (~10s) before unused-exports (~60s).
-stage "circular-dependencies" "circular-dependency check (~10s)"
-node scripts/check-circular-dependencies.js
-stage "unused-exports" "unused-exports ratchet (~60s)"
-node scripts/check-unused-exports.js
+replay_fleet_prepush_stage() {
+  stage_name="$1"
+  stage_log="${FLEET_PREPUSH_DIR}/${stage_name}.log"
+  stage_json="${FLEET_PREPUSH_DIR}/${stage_name}.json"
+  if [ -f "${stage_log}" ] && [ ! -L "${stage_log}" ]; then
+    cat "${stage_log}"
+  fi
+  if [ ! -f "${stage_json}" ] || [ -L "${stage_json}" ]; then
+    echo "pre-push: missing or symlinked fleet stage result: ${stage_json}" >&2
+    return 1
+  fi
+  stage_exit=""
+  if ! stage_exit="$(node -e '
+const fs = require("fs");
+const [file, stage, head, base, attemptId] = process.argv.slice(1);
+const st = fs.lstatSync(file);
+if (st.isSymbolicLink() || !st.isFile()) throw new Error("stage file is not regular");
+const d = JSON.parse(fs.readFileSync(file, "utf8"));
+if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("invalid stage JSON");
+if (d.stage !== stage) throw new Error(`stage mismatch (${d.stage} !== ${stage})`);
+if (!Number.isInteger(d.exitCode) || d.exitCode < 0 || d.exitCode > 255) {
+  throw new Error(`invalid exitCode (${d.exitCode})`);
+}
+if (d.head !== head) throw new Error(`head mismatch (${d.head} !== ${head})`);
+if (base && d.base !== base) throw new Error(`base mismatch (${d.base} !== ${base})`);
+if (attemptId && d.attemptId !== attemptId) {
+  throw new Error(`attemptId mismatch (${d.attemptId} !== ${attemptId})`);
+}
+process.stdout.write(String(d.exitCode));
+' "${stage_json}" "${stage_name}" "${GATE_HEAD}" "${LAGRANGE_CHECK_BASE:-}" "${LAGRANGE_FLEET_ATTEMPT_ID:-}")"; then
+    echo "pre-push: invalid fleet stage result for ${stage_name}" >&2
+    return 1
+  fi
+  return "${stage_exit}"
+}
+verify_fleet_prepush_aggregate() {
+  if [ "${FLEET_PREPUSH_STATUS:-1}" -ne 0 ]; then
+    echo "pre-push: fleet-prepush-orchestrator exited ${FLEET_PREPUSH_STATUS:-1} despite replayed stage files" >&2
+    return 1
+  fi
+  summary_json="${FLEET_PREPUSH_DIR}/summary.json"
+  if [ ! -f "${summary_json}" ] || [ -L "${summary_json}" ]; then
+    echo "pre-push: missing or symlinked fleet pre-push summary: ${summary_json}" >&2
+    return 1
+  fi
+  node -e '
+const fs = require("fs");
+const [file, head, base, attemptId] = process.argv.slice(1);
+const st = fs.lstatSync(file);
+if (st.isSymbolicLink() || !st.isFile()) throw new Error("summary is not a regular file");
+const s = JSON.parse(fs.readFileSync(file, "utf8"));
+const required = ["unused-files", "lint", "corpus-ratchets", "circular-dependencies", "unused-exports"];
+if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("summary must be object");
+if (s.ok !== true) throw new Error("summary.ok is not true");
+if (s.firstFailedStage !== null) throw new Error(`summary.firstFailedStage=${s.firstFailedStage}`);
+if (s.head !== head) throw new Error(`summary.head mismatch (${s.head} !== ${head})`);
+if (base && s.base !== base) throw new Error(`summary.base mismatch (${s.base} !== ${base})`);
+if (attemptId && s.attemptId !== attemptId) throw new Error("summary.attemptId mismatch");
+if (s.fileSizeReportVerified !== true) throw new Error("fileSizeReportVerified is not true");
+if (!Array.isArray(s.outstanding) || s.outstanding.length !== 0) {
+  throw new Error("summary.outstanding is non-empty");
+}
+for (const name of required) {
+  const entry = s.stages && s.stages[name];
+  if (!entry || entry.exitCode !== 0) throw new Error(`summary stage ${name} not exit 0`);
+}
+' "${summary_json}" "${GATE_HEAD}" "${LAGRANGE_CHECK_BASE:-}" "${LAGRANGE_FLEET_ATTEMPT_ID:-}"
+}
 
-# Final stage - the test stage. Everything cheap has already passed, so a
-# failure here is a real test regression, not a lint nit discovered after
-# minutes of test time. The change proof is the selection CI runs after the
-# push, fed the same base established before the content stages above.
-# Thermal staging: back-to-back gate runs must not start the heavy
-# corpus on an already-hot machine (default thermal policy: CPU
-# hold/resume/abort 75/68/85C, NVMe Composite 65/57/72C, NVMe aux 76/71/82C;
-# verified i5-13600KF publisher callers use desktop limits). Waits up to 10
-# minutes, then aborts; non-workers without sensors report unmeasurable
-# (CI and WSL2).
-# Short stages are done; before paying for the long corpus, prove none of
-# them mutated tracked content - inside the publisher's exact-HEAD worktree
-# a mutation is a hard failure NOW, not after 30 more minutes (operator
-# ordering principle 2026-09-02: short checks up front, long runs last).
+stage "unused-files" "unused-files and newly added unreachable-src check"
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  replay_fleet_prepush_stage "unused-files"
+else
+  npm run -s test:unused:push
+fi
+stage "lint" "pushed-range lint (eslint, cached)"
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  replay_fleet_prepush_stage "lint"
+else
+  ESLINT_CACHE_DIR="$(git rev-parse --git-path eslint-cache)/"
+  LINT_PATHSPEC=(':(glob)src/**/*.js' ':(glob)src/**/*.mjs' ':(glob)src/**/*.cjs'
+    ':(glob)test/**/*.js' ':(glob)test/**/*.mjs' ':(glob)test/**/*.cjs'
+    ':(glob)scripts/**/*.js' ':(glob)scripts/**/*.mjs' ':(glob)scripts/**/*.cjs')
+  LINT_BASE=""
+  if [ -n "${MAIN_REMOTE_SHA}" ] && [ "${MAIN_REMOTE_SHA}" != "${ZERO_SHA}" ] \
+    && git cat-file -e "${MAIN_REMOTE_SHA}^{commit}" 2>/dev/null; then
+    LINT_BASE="${MAIN_REMOTE_SHA}"
+  fi
+  if [ -n "${LINT_BASE}" ] && [ -n "$(git diff --name-only "${LINT_BASE}" HEAD \
+    -- eslint.config.js package.json package-lock.json)" ]; then
+    echo "pre-push: the lint contract changed - linting every tracked file"
+    LINT_BASE=""
+  fi
+  if [ -n "${LINT_BASE}" ]; then
+    echo "pre-push: linting the pushed range ${LINT_BASE}..HEAD" >&2
+    git diff --name-only --diff-filter=ACMR -z "${LINT_BASE}" HEAD -- "${LINT_PATHSPEC[@]}"
+  else
+    echo "pre-push: no pushed range to diff against - linting every tracked file" >&2
+    git ls-files -z -- "${LINT_PATHSPEC[@]}"
+  fi |
+    xargs -0 -r npx eslint --cache \
+      --cache-location "${ESLINT_CACHE_DIR}" \
+      --no-warn-ignored --ignore-pattern 'test/.gitkeep'
+fi
+stage "corpus-ratchets" "file-size and benchmark guards in the exact checkout"
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  replay_fleet_prepush_stage "corpus-ratchets"
+else
+  node scripts/checks/push-gate-corpus-worktree.js --integration-prerequisites
+fi
+stage "circular-dependencies" "circular-dependency check (~10s)"
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  replay_fleet_prepush_stage "circular-dependencies"
+else
+  node scripts/check-circular-dependencies.js
+fi
+stage "unused-exports" "unused-exports ratchet (~60s)"
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  replay_fleet_prepush_stage "unused-exports"
+  verify_fleet_prepush_aggregate
+else
+  node scripts/check-unused-exports.js
+fi
+
 stage "cleanliness" "worktree cleanliness after the short stages"
 GATE_DIRTY="$(git status --porcelain)"
 if [ -n "${GATE_DIRTY}" ]; then
@@ -424,7 +495,11 @@ if [ -n "${GATE_DIRTY}" ]; then
   exit 1
 fi
 stage "thermal-headroom" "thermal headroom gate"
-node scripts/checks/wait-for-thermal-headroom.js
+if [ "${FLEET_MODE_ACTIVE}" = "1" ]; then
+  echo "pre-push: fleet-only mode active - skipping local workstation thermal wait (workers enforce thermal headroom under Harnessd)"
+else
+  node scripts/checks/wait-for-thermal-headroom.js
+fi
 echo "pre-push: static checks green - running the test stage (change proof against ${LAGRANGE_CHECK_BASE:-the publication merge-base}, or the whole corpus when the proof cannot stand for it)"
 # Retry-failed-once (same owner policy as the CI lanes, 2026-08-24): a
 # single intermittent must not block a push; a failed file reruns

@@ -314,6 +314,19 @@ export function withoutWorkspaceInjections(paths, env = process.env) {
     (candidate) => !isWorkspaceInjection(candidate, injections));
 }
 
+// Committed-only change records between `base` and `head` (`base..head`),
+// strictly excluding staged changes, working-tree modifications, and untracked
+// files so committed plans never absorb untracked working-tree files.
+export function committedChangedRecords({root, base = null, head = DEFAULT_HEAD}) {
+  if (!base) return [];
+  const committed = readGitFields(root,
+    [DIFF, NAME_STATUS, NULL_TERMINATED, RENAME_DETECTION, `${base}..${head}`], NUL);
+  const injections = declaredWorkspaceInjections();
+  return dedupe(arrayFilter(parseNameStatus(committed), (record) =>
+    !isWorkspaceInjection(record.path, injections) &&
+    !isWorkspaceInjection(record.oldPath, injections)));
+}
+
 // `base` optional: without it only the working tree is considered, which is the
 // ordinary inner-loop case.
 export function changedRecords({root, base = null, head = DEFAULT_HEAD}) {

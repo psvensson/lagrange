@@ -137,49 +137,66 @@ refuse_failed_checks() {
   fi
 }
 
+FLEET_PRECOMMIT_ACTIVE=0
+PLACEMENT_NORMALIZED="$(printf '%s' "${LAGRANGE_PLACEMENT:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+case "${PLACEMENT_NORMALIZED}" in
+  ""|auto|local) FLEET_PRECOMMIT_ACTIVE=0 ;;
+  fleet|fleet-only) FLEET_PRECOMMIT_ACTIVE=1 ;;
+  *)
+    echo "pre-commit: FAIL - unsupported LAGRANGE_PLACEMENT mode: ${LAGRANGE_PLACEMENT}"
+    exit 1
+    ;;
+esac
+
 # Fast structural guards inherited from the original hook (<2s).
 # Solver evidence rule (solve-v2 phase 1): no archive and nothing over 1 MB
 # under solve/ enters git; binaries go to the evidence store.
 run_check "solve binary guard" node scripts/checks/check-solve-binary-guard.js
-if [ "${#JS_FILES[@]}" -gt 0 ]; then
-  run_check "file-size no-regression (staged files)" \
-    node scripts/check-file-size-thresholds.js --base HEAD "${JS_FILES[@]}"
-fi
-run_check "hot-path diagnostics guideline" \
-  npm run -s audit:guideline:hot-path-diagnostics
 run_check "staged constant names" \
   node scripts/check-staged-constant-names.js
 
-if [ "${#JS_FILES[@]}" -gt 0 ]; then
-  # --cache keeps repeat runs inside the hook budget; the cache lives in
-  # this worktree's private git dir, NOT node_modules/.cache (node_modules
-  # is commonly symlinked into agent worktrees, so a cache there is shared
-  # and thrashed by concurrent sessions).
-  ESLINT_CACHE_DIR="$(git rev-parse --git-path eslint-cache)/"
-  run_check "eslint (staged files)" \
-    node node_modules/eslint/bin/eslint.js --cache --cache-location "${ESLINT_CACHE_DIR}" \
-      --no-warn-ignored "${JS_FILES[@]}"
-  run_check "literal guideline (staged files)" \
-    node scripts/check-guideline-literals.js "${JS_FILES[@]}"
-  run_check "decision boundaries (staged files)" \
-    node scripts/check-guideline-decision-boundaries.js "${JS_FILES[@]}"
-  run_check "ambient intrinsics (staged files)" \
-    node scripts/check-guideline-ambient-intrinsics.js "${JS_FILES[@]}"
-  run_check "silent catch (staged files)" \
-    node scripts/check-guideline-silent-catch.js "${JS_FILES[@]}"
-  run_check "navigability patterns (staged files)" \
-    node scripts/check-guideline-navigability.js "${JS_FILES[@]}"
-fi
-if [ "${#CODE_JS_FILES[@]}" -gt 0 ]; then
-  # Report-only: scoped mode lists violations in the staged files (exit 0
-  # even for pre-existing ones, so an edit to an already-over-threshold
-  # file is not blocked); the aggregate complexity ratchet still gates in CI
-  # (`test:complexity`) and static audits.
-  node scripts/check-complexity.js --scoped "${CODE_JS_FILES[@]}" || true
-fi
-if [ "${#DOC_FILES[@]}" -gt 0 ]; then
-  run_check "doc ascii hyphens (staged docs/examples)" \
-    node scripts/checks/check-doc-ascii-hyphens.js "${DOC_FILES[@]}"
+if [ "${FLEET_PRECOMMIT_ACTIVE}" = "1" ]; then
+  run_check "fleet staged checks (eslint, guidelines, file-size, complexity)" \
+    node scripts/lab/fleet-landing-checks.js --staged-checks
+else
+  if [ "${#JS_FILES[@]}" -gt 0 ]; then
+    run_check "file-size no-regression (staged files)" \
+      node scripts/check-file-size-thresholds.js --base HEAD "${JS_FILES[@]}"
+  fi
+  run_check "hot-path diagnostics guideline" \
+    npm run -s audit:guideline:hot-path-diagnostics
+
+  if [ "${#JS_FILES[@]}" -gt 0 ]; then
+    # --cache keeps repeat runs inside the hook budget; the cache lives in
+    # this worktree's private git dir, NOT node_modules/.cache (node_modules
+    # is commonly symlinked into agent worktrees, so a cache there is shared
+    # and thrashed by concurrent sessions).
+    ESLINT_CACHE_DIR="$(git rev-parse --git-path eslint-cache)/"
+    run_check "eslint (staged files)" \
+      node node_modules/eslint/bin/eslint.js --cache --cache-location "${ESLINT_CACHE_DIR}" \
+        --no-warn-ignored "${JS_FILES[@]}"
+    run_check "literal guideline (staged files)" \
+      node scripts/check-guideline-literals.js "${JS_FILES[@]}"
+    run_check "decision boundaries (staged files)" \
+      node scripts/check-guideline-decision-boundaries.js "${JS_FILES[@]}"
+    run_check "ambient intrinsics (staged files)" \
+      node scripts/check-guideline-ambient-intrinsics.js "${JS_FILES[@]}"
+    run_check "silent catch (staged files)" \
+      node scripts/check-guideline-silent-catch.js "${JS_FILES[@]}"
+    run_check "navigability patterns (staged files)" \
+      node scripts/check-guideline-navigability.js "${JS_FILES[@]}"
+  fi
+  if [ "${#CODE_JS_FILES[@]}" -gt 0 ]; then
+    # Report-only: scoped mode lists violations in the staged files (exit 0
+    # even for pre-existing ones, so an edit to an already-over-threshold
+    # file is not blocked); the aggregate complexity ratchet still gates in CI
+    # (`test:complexity`) and static audits.
+    node scripts/check-complexity.js --scoped "${CODE_JS_FILES[@]}" || true
+  fi
+  if [ "${#DOC_FILES[@]}" -gt 0 ]; then
+    run_check "doc ascii hyphens (staged docs/examples)" \
+      node scripts/checks/check-doc-ascii-hyphens.js "${DOC_FILES[@]}"
+  fi
 fi
 
 refuse_failed_checks
@@ -188,7 +205,11 @@ refuse_failed_checks
 if [ "$REGEN_INTEGRATION_METADATA" = "1" ] && [ "$SOLVER_AUTHORIZED" = "0" ] \
   && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
   echo "pre-commit: refreshing the exact import graph, test classifications and source-owner indexes"
-  npm run -s generate:integration-metadata
+  if [ "${FLEET_PRECOMMIT_ACTIVE}" = "1" ]; then
+    node scripts/lab/fleet-landing-checks.js --refresh-integration-metadata
+  else
+    npm run -s generate:integration-metadata
+  fi
 fi
 
 if [ "$REGEN_BENCHMARK_ARTIFACTS" = "1" ] \

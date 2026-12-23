@@ -6,7 +6,6 @@ import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
-import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
 import {PROOF_SCOPE_PATH, WORKSPACE_INJECTION_ENV} from './checks/change-selection-constants.js';
 import {prepareProofCheckout} from './checks/proof-checkout-preparation.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
@@ -27,6 +26,14 @@ import {HEADROOM, PUBLISHER, THERMAL_REFUSAL_EXIT, formatThermalOutcome, waitFor
   from './checks/wait-for-thermal-headroom.js';
 import {resolveThermalConcurrency, runSupervisedSync} from './checks/thermal-watchdog.js';
 import {LANE_JOBS_CAP_ENV} from './checks/test-resource-classification-constants.js';
+import {isFleetOnlyMode} from './lab/fleet-policy.js';
+import {
+  GATE_WORKSPACE_DIRECTORIES,
+  assertWorkspaceDependencyLinks,
+  linkWorkspaceDependencies,
+  retainGateDiagnostics,
+  runFleetPublicationAdmission,
+} from './lab/fleet-publication-admission.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
@@ -39,9 +46,7 @@ const ZERO_SHA = '0'.repeat(40);
 const PIPE_STDIO = 'pipe';
 const INHERIT_STDIO = 'inherit';
 
-// --- Stage feedback + loud failure (operator request 2026-09-02) --------
-// The publisher announces each stage with elapsed time on stderr, and a
-// failure names the stage it died in instead of surfacing only a stack.
+// Stage feedback + loud failure.
 const PUBLISH_STARTED_AT_MS = Date.now();
 const PUBLISH_STAGE_PREFIX = '[publish +';
 const PUBLISH_STAGE_MARKER = 's] >> ';
@@ -140,6 +145,11 @@ const PRUNE_NO_REASON = 'the pruner gave no reason';
 const RED_REPAIR_REFUSED_SUFFIX = '. It requires ';
 const REASON_ARGUMENT = '--reason';
 const RERUN_OUTSTANDING_ARGUMENT = '--rerun-outstanding';
+const REHEARSE_ARGUMENT = '--rehearse';
+const DRY_RUN_ARGUMENT = '--dry-run';
+const HEAD_ARGUMENT = '--head';
+const BASE_ARGUMENT = '--base';
+const REPORT_ARGUMENT = '--report';
 const POST_MERGE_OPTIONS = Object.freeze(['postMerge', 'rerunOutstanding']);
 const STATUS_COMMAND = 'status';
 const PORCELAIN_ARGUMENT = '--porcelain';
@@ -155,34 +165,12 @@ const LINK_NOTICE_PREFIX = 'publish: linking ';
 const LINK_NOTICE_ARROW = ' -> ';
 const LINK_NOTICE_ABSENT = '(absent)';
 const LINK_NOTICE_SEPARATOR = ', ';
-// A fresh `git worktree` carries no gitignored content, so the gate would miss
-// both the workspace installation and the digest-pinned MovieLens dataset that
-// CI fetches before its own gate. Expose each read-only tree for the gate run
-// and withdraw it before the mutation check.
-const GATE_WORKSPACE_DIRECTORIES = ['node_modules', 'data'];
 const INJECTION_SEPARATOR = ',';
-// Where a failed gate's diagnosis is kept. The gate runs inside a throwaway
-// worktree and writes its acceptance receipt there, so cleanup destroyed the
-// one artifact naming the failing command - three ~17-minute runs on
-// 2026-08-19 were spent rediscovering what a retained receipt would have said.
-const GATE_DIAGNOSTIC_DIR = path.join('test-output', 'push-gate');
-// Each kept failure holds a capture of up to 64 MB: keep the newest few.
-const GATE_DIAGNOSTIC_KEEP = 5;
-const GATE_DIAGNOSTIC_REPLACED = ' (replacing an earlier failed run of this sha)';
-const ACCEPTANCE_OUTPUT_DIR = path.join('test-output', 'acceptance');
-const REPORT_SUFFIX = '.report.json';
 const UTF8 = 'utf8';
 const REMOTE_MAIN_REF = 'refs/heads/main';
 const GATE_DESCRIPTION = `${BASH_COMMAND} ${PRE_PUSH_HOOK}`;
 const GATE_THERMAL_ABORT_ERROR = `${GATE_DESCRIPTION} failed (thermal headroom exhausted)`;
 const RETAINED_PREFIX = 'publish: gate diagnostics retained in ';
-const arrayFilter = Function.call.bind(Array.prototype.filter);
-const arraySort = Function.call.bind(Array.prototype.sort);
-const arrayFind = Function.call.bind(Array.prototype.find);
-const stringEndsWith = Function.call.bind(String.prototype.endsWith);
-const DEPENDENCY_LINK_ERROR = 'publish: pre-push gate mutated the temporary dependency link';
-const DIRECTORY_LINK_TYPE = 'dir';
-const FILE_LINK_TYPE = 'file';
 const PUBLISH_RESERVATION_PREFIX = 'publish ';
 const PUBLISH_RESERVATION_MINUTES = 15;
 const CONTROLLER_LANE_CAP = Object.freeze({UNMEASURED: 4, MEASURED: 2});
@@ -311,87 +299,6 @@ function assertWorkspaceDependencySources(root, args, log) {
   }
 }
 
-// A workspace directory may already exist in the fresh worktree when some of
-// its content is tracked (data/releases holds committed publication
-// receipts). Then the directory itself is real and only its gitignored
-// entries - the dataset trees - are linked, one by one; a whole-directory
-// link would collide with the checkout (EEXIST) and hide the tracked files.
-function linkWorkspaceDependencies(root, worktree) {
-  const links = [];
-  for (const directory of GATE_WORKSPACE_DIRECTORIES) {
-    const source = path.join(root, directory);
-    if (!fs.existsSync(source)) continue;
-    const link = path.join(worktree, directory);
-    if (!fs.existsSync(link)) {
-      fs.symlinkSync(source, link, DIRECTORY_LINK_TYPE);
-      links.push({link, source: fs.realpathSync(source)});
-      continue;
-    }
-    for (const entry of fs.readdirSync(source)) {
-      const entrySource = path.join(source, entry);
-      const entryLink = path.join(link, entry);
-      if (fs.existsSync(entryLink)) continue;
-      fs.symlinkSync(entrySource, entryLink,
-        fs.statSync(entrySource).isDirectory() ? DIRECTORY_LINK_TYPE : FILE_LINK_TYPE);
-      links.push({link: entryLink, source: fs.realpathSync(entrySource)});
-    }
-  }
-  return links;
-}
-
-function assertWorkspaceDependencyLinks(dependencyLinks) {
-  for (const dependencyLink of dependencyLinks) {
-    let valid = false;
-    try {
-      valid = fs.lstatSync(dependencyLink.link).isSymbolicLink() &&
-        fs.realpathSync(dependencyLink.link) === dependencyLink.source;
-    } catch {
-      valid = false;
-    }
-    if (!valid) throw new Error(DEPENDENCY_LINK_ERROR);
-  }
-}
-
-// Copy the failing gate's receipt, and the artifact (and raw stdout) of its
-// FIRST failing command, out of the worktree before cleanup removes them: one
-// run per sha (a later one replaces it, aloud), the newest GATE_DIAGNOSTIC_KEEP
-// shas. Best-effort by design: a diagnostic that throws would replace the real
-// gate error with its own, which is exactly the failure this function exists
-// to prevent; a kept receipt is reported whatever fails after it.
-function retainGateDiagnostics(root, worktree, head) {
-  let kept = null;
-  try {
-    const source = path.join(worktree, ACCEPTANCE_OUTPUT_DIR);
-    const reports = arrayFilter(fs.readdirSync(source),
-      (name) => stringEndsWith(name, REPORT_SUFFIX));
-    if (reports.length === 0) return null;
-    const newest = arraySort(reports)[reports.length - 1];
-    const parent = path.join(root, GATE_DIAGNOSTIC_DIR);
-    const destination = path.join(parent, head);
-    const replaced = fs.existsSync(destination);
-    fs.rmSync(destination, {recursive: true, force: true});
-    fs.mkdirSync(destination, {recursive: true});
-    fs.copyFileSync(path.join(source, newest), path.join(destination, newest));
-    kept = replaced ? `${destination}${GATE_DIAGNOSTIC_REPLACED}` : destination;
-    const age = (name) => -fs.statSync(path.join(parent, name)).mtimeMs;
-    const older = arraySort(fs.readdirSync(parent), (left, right) => age(left) - age(right))
-      .slice(GATE_DIAGNOSTIC_KEEP);
-    for (const name of older) fs.rmSync(path.join(parent, name), {recursive: true, force: true});
-    const report = JSON.parse(fs.readFileSync(path.join(source, newest), UTF8));
-    const failing = arrayFind(report.commands || [],
-      (command) => command.status === ACCEPTANCE_PROOF.STATUS_FAIL);
-    const artifact = failing &&
-      (failing.artifactIdentity || failing.requiredArtifact || {}).path;
-    for (const file of artifact ?
-      [artifact, `${artifact}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`] : []) {
-      fs.copyFileSync(path.join(worktree, file), path.join(destination, path.basename(file)));
-    }
-  } catch {
-    // kept as far as it got
-  }
-  return kept;
-}
-
 // Internal state from a previous hook invocation cannot authorize the
 // first gate on this candidate. Only its caller establishes these facts.
 export function firstPublicationGateEnvironment() {
@@ -423,17 +330,20 @@ function gateExactHead(run, root, worktree, head, remoteBefore, args,
   reservationEnv = {}, thermalReading = null) {
   const dependencyLinks = linkWorkspaceDependencies(root, worktree);
   const gateEnv = {...firstPublicationGateEnvironment(), ...reservationEnv, [PUBLISHER]: head};
-  const laneCap = resolveThermalConcurrency({reading: thermalReading,
-    defaultMax: CONTROLLER_LANE_CAP.UNMEASURED, measuredMax: CONTROLLER_LANE_CAP.MEASURED});
-  if (gateEnv[LANE_JOBS_CAP_ENV] === undefined && laneCap < CONTROLLER_LANE_CAP.UNMEASURED) {
-    gateEnv[LANE_JOBS_CAP_ENV] = String(laneCap);
+  const fleetOnly = isFleetOnlyMode(gateEnv);
+  if (!fleetOnly) {
+    const laneCap = resolveThermalConcurrency({reading: thermalReading,
+      defaultMax: CONTROLLER_LANE_CAP.UNMEASURED, measuredMax: CONTROLLER_LANE_CAP.MEASURED});
+    if (gateEnv[LANE_JOBS_CAP_ENV] === undefined && laneCap < CONTROLLER_LANE_CAP.UNMEASURED) {
+      gateEnv[LANE_JOBS_CAP_ENV] = String(laneCap);
+    }
   }
   gateEnv[WORKSPACE_INJECTION_ENV] = GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR);
   if (args.fixesRed) gateEnv.LAGRANGE_PUSH_ON_RED = ENABLED_ENV_VALUE;
   const preparation = prepareProofCheckout(worktree, {env: gateEnv});
   if (!preparation.ok) throw new Error(preparation.problem);
   const refLine = `HEAD ${head} refs/heads/main ${remoteBefore}\n`;
-  const runHook = run === spawnSync ? runSupervisedSync : run;
+  const runHook = (run === spawnSync && !fleetOnly) ? runSupervisedSync : run;
   const hookResult = runHook(BASH_COMMAND, [PRE_PUSH_HOOK], childOptions({
     cwd: worktree, env: gateEnv, input: refLine, streamOutput: true,
   }));
@@ -1114,7 +1024,59 @@ export function proveMergedHead(root, sha, options = {}) {
   return {sha, files: files.length, pid, log};
 }
 
+async function publishFleetOrRehearse(root, args, options) {
+  const run = options.run || spawnSync;
+  const verifyNativeBindings = options.verifyNativeBindings === undefined ?
+    run === spawnSync : options.verifyNativeBindings === true;
+  const result = await runFleetPublicationAdmission({
+    root, args, rehearse: args.rehearse === true || args.dryRun === true,
+    ...options, run, verifyNativeBindings,
+  });
+  if (!result.pushed) return result;
+  pruneTestOutput(run, root);
+  const ciUrl = options.queryCi === false ? '' : ciRunUrl(run, root, result.head);
+  const receipt = buildPublishReceipt({
+    head: result.head,
+    remoteBefore: result.remoteBefore,
+    remoteAfter: result.remoteAfter,
+    runner: RUNNER_GITHUB,
+    ciUrl,
+  }, args);
+  const file = receiptPath(root, result.head);
+  fs.mkdirSync(path.dirname(file), {recursive: true});
+  fs.writeFileSync(file, `${JSON.stringify(receipt, null, 2)}\n`);
+  return {...result, ...receipt, receipt: file};
+}
+
+export function publishHead(options = {}) {
+  const {
+    root = process.cwd(),
+    args = {},
+    rehearse = args.rehearse === true || args.dryRun === true,
+    head = args.head,
+    base = args.base,
+    report = args.report || args.reportPath,
+    ...rest
+  } = options;
+  const mergedArgs = {
+    ...args,
+    ...(rehearse ? {rehearse: true} : {}),
+    ...(head ? {head} : {}),
+    ...(base ? {base} : {}),
+    ...(report ? {report} : {}),
+  };
+  const env = rest.env ?? process.env;
+  if (mergedArgs.rehearse === true || isFleetOnlyMode(env)) {
+    return publishFleetOrRehearse(root, mergedArgs, rest);
+  }
+  return publishExactHead(root, mergedArgs, rest);
+}
+
 export function publishExactHead(root, args = {}, options = {}) {
+  const env = options.env ?? process.env;
+  if (args.rehearse === true || args.dryRun === true || isFleetOnlyMode(env)) {
+    return publishFleetOrRehearse(root, args, options);
+  }
   const run = options.run || spawnSync;
   publishStage(PUBLISH_STAGE_LABEL.RESOLVE_HEAD);
   const head = git(root, [REV_PARSE_COMMAND, HEAD_REF]);
@@ -1152,7 +1114,9 @@ export function publishExactHead(root, args = {}, options = {}) {
   let added = false;
   let retained = null;
   try {
-    const thermal = waitForThermalHeadroom({log: stderrLog, ...(options.thermalOptions ?? {})});
+    const fleetOnly = isFleetOnlyMode(process.env);
+    const thermal = fleetOnly ? {outcome: HEADROOM.OK, reading: null} :
+      waitForThermalHeadroom({log: stderrLog, ...(options.thermalOptions ?? {})});
     if (thermal.outcome === HEADROOM.EXHAUSTED) {
       const error = new Error(formatThermalOutcome(thermal));
       error.exitCode = THERMAL_REFUSAL_EXIT;
@@ -1202,27 +1166,38 @@ export function publishExactHead(root, args = {}, options = {}) {
   }
 }
 
+const VALUE_OPTION_KEYS = Object.freeze({
+  [RUNNER_ARGUMENT]: 'runner',
+  [FIXES_RED_ARGUMENT]: 'fixesRed',
+  [REASON_ARGUMENT]: 'reason',
+  [RERUN_OUTSTANDING_ARGUMENT]: 'rerunOutstanding',
+  [POST_MERGE_ARGUMENT]: 'postMerge',
+  [HEAD_ARGUMENT]: 'head',
+  [BASE_ARGUMENT]: 'base',
+  [REPORT_ARGUMENT]: 'report',
+});
+const FLAG_OPTION_KEYS = Object.freeze({
+  [ALLOW_MISSING_DATA_ARGUMENT]: 'allowMissingData',
+  [REHEARSE_ARGUMENT]: 'rehearse',
+  [DRY_RUN_ARGUMENT]: 'rehearse',
+});
+
 function parseArgs(argv) {
   const parsed = {};
-  const valueAfter = (index, token) => {
-    const value = argv[index + 1];
-    if (typeof value !== 'string' || value.startsWith('--')) {
-      throw new Error(MISSING_VALUE_ERROR + token);
-    }
-    return value;
-  };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
-    if (token === RUNNER_ARGUMENT) parsed.runner = valueAfter(index++, token);
-    else if (token === FIXES_RED_ARGUMENT) {
-      parsed.fixesRed = valueAfter(index++, token);
-    } else if (token === REASON_ARGUMENT) parsed.reason = valueAfter(index++, token);
-    else if (token === ALLOW_MISSING_DATA_ARGUMENT) parsed.allowMissingData = true;
-    else if (token === RERUN_OUTSTANDING_ARGUMENT) {
-      parsed.rerunOutstanding = valueAfter(index++, token);
-    } else if (token === POST_MERGE_ARGUMENT) {
-      parsed.postMerge = valueAfter(index++, token);
-    } else throw new Error(`publish: unknown argument ${token}`);
+    if (Object.hasOwn(VALUE_OPTION_KEYS, token)) {
+      const value = argv[index + 1];
+      if (typeof value !== 'string' || value.startsWith('--')) {
+        throw new Error(MISSING_VALUE_ERROR + token);
+      }
+      parsed[VALUE_OPTION_KEYS[token]] = value;
+      index += 1;
+    } else if (Object.hasOwn(FLAG_OPTION_KEYS, token)) {
+      parsed[FLAG_OPTION_KEYS[token]] = true;
+    } else {
+      throw new Error(`publish: unknown argument ${token}`);
+    }
   }
   if (parsed.postMerge && Object.keys(parsed).some((key) =>
     !POST_MERGE_OPTIONS.includes(key))) {
@@ -1235,7 +1210,7 @@ export function parsePublishArgs(argv) {
   return parseArgs(argv);
 }
 
-function main() {
+async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === LOCAL_CORPUS_ARGUMENT && argv.length === 2) {
     const root = process.cwd();
@@ -1254,7 +1229,7 @@ function main() {
       process.stdout.write(`${JSON.stringify(started, null, 2)}\n`);
       return;
     }
-    const receipt = publishExactHead(process.cwd(), args);
+    const receipt = await publishExactHead(process.cwd(), args);
     publishStage(PUBLISH_STAGE_LABEL.DONE);
     process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
   } catch (error) {
@@ -1266,7 +1241,7 @@ function main() {
 if (process.argv[1] &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    main();
+    await main();
   } catch (error) {
     process.stderr.write(`error: ${error.message}\n`);
     process.exitCode = 1;

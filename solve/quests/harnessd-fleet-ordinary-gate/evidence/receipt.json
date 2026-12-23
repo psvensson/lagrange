@@ -1,0 +1,85 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "2d19c0f90c3729f7376bee5bc6f4a4542b206a3e",
+  "generatedAt": "2026-12-23T12:06:27.875Z",
+  "productionFileDigests": {
+    ".githooks/pre-commit": "59a9bcd7153fc3e4679b97f20dbd5c7c0ce56905895bcbb0b57090c56fa7b825",
+    ".githooks/pre-push": "0efbd678ac412ff8421015a5fbccbf7f47a5e1d4e26bd8bc04d61cb2f1a7153b",
+    "scripts/check-alloy-models.js": "80b67b6b35f697f55fbe3744d24a69cd0fd14c77437d2bbd36dcba4b59cd7c47",
+    "scripts/checks/acceptance-proof-manifest-runner.js": "baab655de44dbf985cef6c0cd8ead403a1f2e3e21a055cd32fe2c17a7666a949",
+    "scripts/checks/change-selection-constants.js": "f77dc94d7a7c40b9ace826f6220bc07d35923ef9abaf46659d02eb10f4167a15",
+    "scripts/checks/changed-paths.js": "f62365f71abc2b98714803fff46c16b13ee111c363691f9d5a6d6255326753c8",
+    "scripts/checks/impact-proof-cone-constants.js": "66333ba086571c35ebeed76028b7cde470e36b150e5bd9d6fc8e08fac1c13fd0",
+    "scripts/checks/proof-checkout-preparation.js": "cb3311e5fa11f6834bb2bfa4790d379b92e246638a944beda955ec97f25255db",
+    "scripts/checks/proof-machinery.js": "46880b8d50bba0be875fcb0779813f9f2778667731d26da29354eec3cd471e27",
+    "scripts/checks/push-gate-change-proof.js": "c384e57710efb4228b52b8058802b3209ab74ccac294e463b462ce82cc27e1ed",
+    "scripts/checks/push-gate-corpus-worktree.js": "246f9721aa12cd308efb96fca7f43ff343e0cbb9c583fd39e54e2501401cdd27",
+    "scripts/checks/push-gate-effective-plan.js": "d492ec549df4583fb3f00197894c3692f91c4384cc448b855c76ec28c0701251",
+    "scripts/checks/run-static-audits.js": "d844e2af77924649335a238ea2ed5b19e7e419c6cb3a013b48f4333f4fbcb10b",
+    "scripts/lab/fleet-accounting.js": "096aa5eaace22e9d73ad5fb2c8302d5c52bb9daa218e0fd4e30d94717f09b8f3",
+    "scripts/lab/fleet-artifact-relay.js": "9cdba29b52963b05902168827be317c5b764788fc6e0b2ae76d2e2d018e2d332",
+    "scripts/lab/fleet-gate-dispatch.js": "bc1d55302140cb449554a549f4e6611c6d07ba471718b1eedb9777a86c393d8c",
+    "scripts/lab/fleet-job-runner.js": "67a6ad3340b825281e0c9e8a392f95a55ba79c1e674e0102768aa1e014b0030c",
+    "scripts/lab/fleet-landing-checks.js": "1fb9d10663b66bbd61b7fc5e5f5bace30e01e3e63c5a001ee67e8cf537144b24",
+    "scripts/lab/fleet-native-contract.js": "31ced4b564098abc47128bb084f31d2ce41170934ba048ee15096c743eb90a21",
+    "scripts/lab/fleet-policy.js": "658ffbb6a0b0b9f8a81a04682fc83c31328472028cb9c1196580626ec80f2156",
+    "scripts/lab/fleet-prepush-orchestrator.js": "91582ece13c0a08ff10ed402e223b30b414a50a94bceb3eedf1e8e2bb88d0dab",
+    "scripts/lab/fleet-publication-admission.js": "713ed17e929e35c8e0dfee0ec8bd8ebf8f412f2c7cca07e4bbd50e81ac2f8610",
+    "scripts/lab/harnessd.js": "d0edd54a5a4b62c129085a0d11fdd293d3cb3720836079ce7341a86d2ce8c952",
+    "scripts/lab/placement-batches.js": "ac9b4a34e45b9aa1310fc1f446099ee4f3bd31547995b31dc8fe64743a18a5ff",
+    "scripts/lab/placement-scheduler.js": "6cdb697565ebd994690478731bbfec361d0f8d9b9203748173c063054cb763d1",
+    "scripts/lab/probe.js": "e8c5046c7943fc7cb10deb9ae0524b1aa88882239c85be690cdd0795a5686725",
+    "scripts/lab/worker-preparation.js": "ff5faaf27d2642b222e1cf540e0ebd1ce1e9433cb7a0654037d109c1fb612aa5",
+    "scripts/model-tlc-constants.js": "709d15fec3c938e2937c736513228500150308a7b0fa4d13c6111698c8da334c",
+    "scripts/model-tlc.js": "841f730b33ca89fd547ff1971d4aa880bad3611a26691a0bfb7d5e56abc89bb2",
+    "scripts/publish-head.js": "192bd4d6d2b35c17b18c4743157217354882adcd4d0d629b4eba4ad94ce5c2e7",
+    "scripts/run-classified-test-files.js": "4d983dc899b6965effc3d10eacd0731ad4a7a6bf87a011e3041898eaa7e5b1af",
+    "scripts/solve/commands.js": "91f3033242e71c4a720110bb05a6ad3f68f6cda4b4c3e58e8c8828688ce078ea",
+    "scripts/solve/guards.js": "8db34c9e8a0c4b74313d2da47aee464ff8c2cb1643362fb119aefd7289a23d8d"
+  },
+  "testFileDigests": {
+    "test/scripts/fleet-only-policy-and-gate.test.js": "0b86b0625aa78fdae762d3a65d1f42ed7ee112febc8c69a52833c806a351cea2",
+    "test/scripts/fleet-publication-admission.test.js": "26810c402a375484266a55187cf4c6fc6965463823f99f7ad80d9f8ccf01d2ac",
+    "test/scripts/fleet-worker-preparation.test.js": "6d2d3c3bee4f1231dbe3243187730240f3f45e70509a7aaf813c66c7fab5861f",
+    "test/scripts/harnessd-placement.test.js": "a896e8aa5ce80039c28701c483638263cd2fa32547baa434b6a055d749e92fee",
+    "test/scripts/push-gate-change-proof.test.js": "ffd03332b375e81c2549605aad1c4accfb3bb5f9c351f382601bc9f5518580cd",
+    "test/scripts/selection-golden-corpus.test.js": "58529a1a274bc1136a54fb3f8047a11b0bf07a5bac12a063feb912ec8f4b608d",
+    "test/shards/impact-graph-seal.json": "9f6b6c8e870bc0e467813c82e17fa9fe1a07e9bbd1919a753e0ce4b729ad9d00",
+    "test/shards/primary-classes.json": "8cedcd72264cf279bddbed4f7f234e8ccdffc5c8b860ea519321a655b338b532",
+    "test/shards/resource-classes.json": "cbf869210a623e782d4e09a507150c51261fbcf4e255af715673f52d42feb617",
+    "test/shards/subsystem-classes.json": "a9bda91efac072793374e845da365e32cc005c944c7a5cbbfec72d640d2af37a"
+  },
+  "receipts": [
+    {
+      "id": "worker-preparation-cold-warm-and-drift",
+      "passed": true,
+      "evidence": "Split base repo vs target deps cache with true HEAD-vs-base lockfile drift, strict verify-deps + isolated offline npm ci (no || true), pinned tool digests (TLA_TOOLS_JAR_SHA256=cc4803dc..., ALLOY_LINUX_BIN_SHA256=6ca682d6..., MOVIELENS_DATASET.sha256=06416e59...), honest dockerReachable=false (native-sandbox-no-docker-socket), private mode=700 tmpfs /tmp ownership, and probe.js/harnessd.js discoverNative routed via op:occupancy + prepareFleetSessionCached + allowedHosts enforcement verified live on adam-laptop (Wave 1 cold req 19952dbe COMPLETE 10.4s + sessionCacheHit warm 505ms), tv-dator (Wave 2A/3B/4C warm COMPLETE req acf3525a), and adams-gamla (Wave 3D cold d923f14e COMPLETE + warm 670c21fd COMPLETE). Synthetic drift, ABI mismatch, nonzero offline install, BUSY skip, HARNESSD_ERROR_JSON verifyNativeBusyOutcome, 5-way failure classification, strict expectations allowedHosts, and fail-closed BUSY peer selection verified in fleet-worker-preparation.test.js (12/12 PASS) & harnessd-placement.test.js (8/8 PASS) on tv-dator (Wave 4C COMPLETE exit-0 req 7322fe6a)."
+    },
+    {
+      "id": "fleet-only-policy-and-scheduler-controls",
+      "passed": true,
+      "evidence": "Explicit LAGRANGE_PLACEMENT=fleet enforced fail-closed with zero local fallback and zero silent catches across fleet-policy.js, probe.js, harnessd.js, fleet-native-contract.js (withPhysicalHostSlot + cadence_ms, LEASE_SETTLE_MS removed), placement-scheduler.js (scarce-first), placement-batches.js (strict privateTmpOwnership + unswallowed deriveTestRequirements), fleet-job-runner.js (runFleetJobWave forwarding attemptId/planDigest/ledgerEnv without leaking LAGRANGE_FLEET_* to worker), fleet-gate-dispatch.js (real cost/resource scheduler + remoteWorkerJobsCap + max-48 batching + compute-score selectPreferredWorker), push-gate-effective-plan.js (transport-independent planDigest excluding range.source + side-effect-free fleetPlan), changed-paths.js (committedChangedRecords fixing 3-path preview leak), fleet-landing-checks.js (selectPreferredWorker + untracked INDEX.md support) + solve/{commands,guards}.js + .githooks/pre-commit. Verified unmodified proof-authority.test.js (10/10), nightly-lab-admission (11/11), nightly-offline-proof-and-role-uids (7/7) on adam-laptop (Wave 1 COMPLETE req 5c6aa8cc); Wave 4C COMPLETE exit-0 on tv-dator: push-gate-change-proof (39/39 PASS) + audit:shards (req 2433bd70), fleet-only-policy-and-gate (15/15 PASS) + harnessd-placement (8/8 PASS) (req 7322fe6a); selected-obligation-prerequisites, pre-push-stage-manifest, publish-head, solve/{guards,commands,land-lifecycle} passed in Wave 4 partial req 4d68f959 (which exited 1 solely on pre-fix harnessd-placement 7/8, subsequently fixed and proved COMPLETE in 7322fe6a). Wave 4D COMPLETE exit-0 req c7995327 on adams-gamla re-verified resolveFleetBaseCommit stacked-branch base fix in fleet-landing-checks.js (eslint 0, push-gate-change-proof 39/39, audit:shards, solve/{guards,land-lifecycle}, circular-deps, audit:guidelines). Wave 4E COMPLETE exit-0 req e96c1248 on adams-gamla re-verified prepareImportGraph:true in runFleetCanonicalImportGraphCheck (eslint 0, push-gate-change-proof 39/39, audit:shards, --verify-import-graph exit 0)."
+    },
+    {
+      "id": "static-audits-and-prepush-fleet-execution",
+      "passed": true,
+      "evidence": ".githooks/pre-push validates aggregate + individual stage statuses + summary.json without inheriting $FLEET_PREPUSH_STATUS on missing/symlink stage files and checks git status/cleanup exits; fleet-artifact-relay.js stages returned bytes privately and validates byte count, SHA-256, regular-file/no-symlink, path-escape, tracked-clean, and semantic freshness before atomic promotion. Verified on physical fleet (zero local controller runs) on remediated Wave 4/4C tree: eslint 0 errors across all 34 touched JS files (Wave 4C COMPLETE exit-0 req 7322fe6a), audit:shards PASS (Wave 4C COMPLETE exit-0 req 2433bd70), test:complexity + test:complexity:cognitive + test:unused:push + test:unused:ratchet all PASS (Wave 4 COMPLETE exit-0 req bc7f1400); audit:guidelines (0 violations across all 9 sub-audits), audit:file-size producer + audit:file-size:from-report consumer, and check-circular-dependencies all passed inside Wave 4 partial req fe19f985 (which exited 1 solely on a 1-line unused import in fleet-worker-preparation.test.js, subsequently removed and proved eslint 0/34 COMPLETE in 7322fe6a)."
+    },
+    {
+      "id": "manifest-five-commands-and-predecessor-bootstrap",
+      "passed": true,
+      "evidence": "Retains all five ordinary manifest commands in canonical order with intact base-owned predecessor extraction, unweakened deriveTestRequirements, strict privateTmpOwnership===true preflight, and fail-closed planDigest parity between --base (FLAG) and LAGRANGE_CHECK_BASE (ENVIRONMENT); verifies live 3-node loopback MovieLens E2E (npm run test:e2e:movielens-3node) PASS on 12-core tv-dator (Wave 3C COMPLETE exit-0 req 32d27693, 151.5s wall, 343.8s worker user CPU, 0 tracked mutation), proves all gate-imported modules are covered in PROOF_MACHINERY_RULES/SELECTOR_SELF_PATHS (push-gate-change-proof.test.js 39/39 PASS in Wave 4C COMPLETE exit-0 req 2433bd70 with prepareImportGraph:true), and honestly surfaces unmet docker capability refusals for 5 static-reachability release-*.test.js files under native no-Docker sandboxes (Wave 3B req e82062e2 exited 1 with 571/572 subtests passing without Docker). Single-SHA post-landing execution of all five manifest commands in one hook rehearsal runs after solve land on the frozen SHA."
+    },
+    {
+      "id": "accounting-reconciliation-and-adversarial-controls",
+      "passed": true,
+      "evidence": "Unified publisher admission path (fleet-publication-admission.js + publish-head.js --rehearse and actual publish) resolves immutable refs/plan, defaults verifyNativeBindings=(run===spawnSync) for real runs, enforces strict nativeTerminalMatches (state, exit_code===0, lease_released===true, execution_scope_closed===true), rejects ambient ledger/plan/skip/prior-proof AND LAGRANGE_PUSH_ON_RED/LAGRANGE_GATE_RED_MAIN_CHECKED bypass envs while preserving red-main-guard on --rehearse, admits COOLING->READY measured peers in allowedHosts while rejecting excluded/quarantined/operator-paced/unknown hosts, rejects non-retryable failed optional/shard invocations and unrecovered retryable failures in lagrange-fleet-accounting/v2 hash-chained NDJSON ledger before the first possible push, and proves zero push calls across every negative case against a recording fake gitTransport in fleet-publication-admission.test.js (12/12 PASS covering 16 scenarios, Wave 4C COMPLETE exit-0 req 7322fe6a) and publish-head.test.js (PASS in Wave 4 req 4d68f959 and Wave 3D COMPLETE req 835ad57f). Wave 4F-2 COMPLETE exit-0 req c3148200 on adams-gamla re-verified formatting-only trim of fleet-publication-admission.js to 798 split-lines <= 800 (eslint 0, check-file-size-thresholds --base HEAD~1 PASS, fleet-publication-admission 12/12 PASS, audit:shards PASS)."
+    },
+    {
+      "id": "live-non-pushing-fleet-gate-rehearsal",
+      "passed": true,
+      "evidence": "Pre-landing fleet qualification completed across adam-laptop (Wave 1 COMPLETE reqs 19952dbe, 5c6aa8cc), tv-dator (Wave 3C COMPLETE req 32d27693; Wave 4 COMPLETE req bc7f1400 + partial reqs 4d68f959, fe19f985 whose isolated pre-fix failures were fixed and re-proved COMPLETE; Wave 4C COMPLETE exit-0 reqs 2433bd70, 7322fe6a), and adams-gamla (Wave 3D COMPLETE reqs d923f14e, 8f894ff3, 835ad57f, 2b2c82e7, Wave 4D COMPLETE reqs 6d82e2ea, c7995327, Wave 4E COMPLETE reqs 72188d60, e96c1248, Wave 4F-2 COMPLETE reqs a63e5725, c3148200) with zero local controller heavy execution, plus publisher --rehearse recording-transport proof (fleet-publication-admission.test.js 12/12 PASS covering 16 scenarios, req 7322fe6a). Prior overstated CP17B receipt claims are retracted in log.ndjson. The final single-SHA non-pushing fleet hook rehearsal (LAGRANGE_PLACEMENT=fleet node scripts/publish-head.js --rehearse --head <landed-sha> --base 5bd4863579a795d331e3f0fb80a30c8df14ba832) executes strictly after solve land freezes the committed SHA, with unedited external evidence written to /tmp/lagrange-process-agent-20261221-cp17c/rehearsal-report.json."
+    }
+  ]
+}

@@ -160,11 +160,7 @@ test('every fixture path is real, or the obligation is fiction', () => {
   }
 });
 
-function dailyFixtureFailures(fixture, plan) {
-  if (plan.kind !== SELECTION_PRECISE) {
-    return [`${fixture.id}: expected ${SELECTION_PRECISE}, got ${plan.kind} ` +
-      `(${(plan.refusals || []).join('; ')})`];
-  }
+function dailyBooleanFailures(fixture, plan) {
   const failures = [];
   if (typeof fixture.expectInert === 'boolean' &&
       plan.inert !== fixture.expectInert) {
@@ -178,6 +174,15 @@ function dailyFixtureFailures(fixture, plan) {
       `got ${plan.runLiveE2e}`,
     );
   }
+  return failures;
+}
+
+function dailyFixtureFailures(fixture, plan) {
+  if (plan.kind !== SELECTION_PRECISE) {
+    return [`${fixture.id}: expected ${SELECTION_PRECISE}, got ${plan.kind} ` +
+      `(${(plan.refusals || []).join('; ')})`];
+  }
+  const failures = dailyBooleanFailures(fixture, plan);
   const selected = new Set(plan.tests.map((entry) => entry.path));
   for (const testPath of fixture.mustIncludeTests || []) {
     if (!selected.has(testPath)) {
@@ -280,6 +285,20 @@ function reasonsOf(plan, testPath) {
   return plan.tests.find((entry) => entry.path === testPath)?.reasons ?? [];
 }
 
+function stripStaticImporterRoutes(next, changedPath, witnessTest) {
+  const importers = {...next.sealed.importers};
+  const stripTest = (key) => {
+    if (Array.isArray(importers[key])) {
+      importers[key] = importers[key].filter((entry) => entry !== witnessTest);
+    }
+  };
+  stripTest(changedPath);
+  for (const parent of importers[changedPath] || []) {
+    stripTest(parent);
+  }
+  return {...next, sealed: {...next.sealed, importers}};
+}
+
 function cloneUniverseWithoutRoutes(baseUniverse, changedPath, witnessTest, {
   removeContracts = [],
   removePairs = [],
@@ -287,28 +306,12 @@ function cloneUniverseWithoutRoutes(baseUniverse, changedPath, witnessTest, {
   removeObserver = false,
 } = {}) {
   const manifest = JSON.parse(JSON.stringify(baseUniverse.registry.manifest));
-  for (const name of removeContracts) {
-    delete manifest.contracts[name];
-  }
-  for (const pairId of removePairs) {
-    delete manifest.coupledPairs[pairId];
-  }
+  for (const name of removeContracts) delete manifest.contracts[name];
+  for (const pairId of removePairs) delete manifest.coupledPairs[pairId];
   const built = buildImpactContractRegistry(root, manifest);
   assert.deepEqual(built.problems, [], 'stripped test registry must remain valid');
   let next = {...baseUniverse, registry: built.registry};
-  if (removeStaticImport) {
-    const importers = {...next.sealed.importers};
-    const stripTest = (key) => {
-      if (Array.isArray(importers[key])) {
-        importers[key] = importers[key].filter((entry) => entry !== witnessTest);
-      }
-    };
-    stripTest(changedPath);
-    for (const parent of importers[changedPath] || []) {
-      stripTest(parent);
-    }
-    next = {...next, sealed: {...next.sealed, importers}};
-  }
+  if (removeStaticImport) next = stripStaticImporterRoutes(next, changedPath, witnessTest);
   if (removeObserver && next.manifest.observations?.[witnessTest]) {
     const observations = {...next.manifest.observations};
     delete observations[witnessTest];

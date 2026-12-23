@@ -21,7 +21,11 @@ import {spawn, spawnSync} from 'node:child_process';
 import https from 'node:https';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {CONFIGS} from './model-tlc-configs.js';
-import {TLC_NO_ERROR_VERDICT} from './model-tlc-constants.js';
+import {
+  TLC_NO_ERROR_VERDICT,
+  TLA_NO_DOWNLOAD_ENV,
+  TLA_TOOLS_JAR_SHA256,
+} from './model-tlc-constants.js';
 import {deterministicTlcOutputTail} from './model-tlc-output-tail.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
@@ -103,6 +107,11 @@ const EMPTY_STRING = '';
 const REUSED_RECEIPT_SUFFIX = ' (reused verified receipt)';
 const MISSING_JAVA_VERSION_ERROR =
   'model-tlc: javaVersion is required to compute TLC input digest';
+const JAR_OFFLINE_MISSING_PREFIX =
+  'model-tlc: tla2tools.jar is missing and network download is disabled: ';
+const JAR_CHECKSUM_MISMATCH_PREFIX =
+  'model-tlc: tla2tools.jar SHA-256 checksum mismatch for ';
+const JAR_FETCH_PREFIX = 'Fetching tla2tools.jar -> ';
 
 function modeArgumentIndexes(argv) {
   const indexes = [];
@@ -172,11 +181,30 @@ function download(url, dest) {
   });
 }
 
-async function ensureJar() {
-  if (fs.existsSync(JAR_PATH)) return;
-  fs.mkdirSync(path.dirname(JAR_PATH), {recursive: true});
-  process.stderr.write(`Fetching tla2tools.jar -> ${JAR_PATH}\n`);
-  await download(JAR_URL, JAR_PATH);
+export async function ensureJar({jarPath = JAR_PATH, env = process.env} = {}) {
+  const noDownload = env?.[TLA_NO_DOWNLOAD_ENV] === DISABLED_ENV_VALUE;
+  if (fs.existsSync(jarPath)) {
+    if (noDownload) {
+      const actual = sha256(fs.readFileSync(jarPath));
+      if (actual !== TLA_TOOLS_JAR_SHA256) {
+        throw new Error(
+          `${JAR_CHECKSUM_MISMATCH_PREFIX}${jarPath}: ` +
+          `expected ${TLA_TOOLS_JAR_SHA256}, got ${actual}`,
+        );
+      }
+    }
+    return jarPath;
+  }
+  if (noDownload) {
+    throw new Error(
+      `${JAR_OFFLINE_MISSING_PREFIX}${jarPath} ` +
+      `(${TLA_NO_DOWNLOAD_ENV}=${DISABLED_ENV_VALUE})`,
+    );
+  }
+  fs.mkdirSync(path.dirname(jarPath), {recursive: true});
+  process.stderr.write(`${JAR_FETCH_PREFIX}${jarPath}${NEWLINE}`);
+  await download(JAR_URL, jarPath);
+  return jarPath;
 }
 
 export function tlcArguments(config, jar, metadir) {

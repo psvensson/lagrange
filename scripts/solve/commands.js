@@ -19,6 +19,7 @@ import {
   CONTROLLER_RESERVATION_KIND, CONTROLLER_RESERVATION_OUTCOME,
   acquireExclusiveControllerLease, formatReservationOutcome,
 } from '../lab/controller-reservation.js';
+import {isFleetOnlyMode} from '../lab/fleet-policy.js';
 
 import {
   CERTIFICATION_ONLY_PROBES, CLASS_FIX, ENTRY_TYPE, EPIC_PROOF, EPIC_STATUS,
@@ -32,8 +33,8 @@ import {
 import {measure, requiredProofArtifacts} from './probes.js';
 import {
   canonicalImportGraphProblem, changedPaths, coupledPairProblems,
-  epicScopeProblems, git, headSha, packageScopeProblems, stageablePaths,
-  staticQualityProblems,
+  epicScopeProblems, git, headSha, packageScopeProblems,
+  refreshIntegrationMetadataOnFleet, stageablePaths, staticQualityProblems,
 } from './guards.js';
 import {
   candidateReviewPaths, computeCandidateDigest, landingLogProblems, landingLogSnapshot,
@@ -304,6 +305,14 @@ function altitudeProblems(state) {
 }
 
 function refreshIntegrationMetadata(root, env = process.env) {
+  if (isFleetOnlyMode(env)) {
+    try {
+      refreshIntegrationMetadataOnFleet(root, env);
+      return;
+    } catch (error) {
+      refuse(`integration metadata refresh failed: ${error.message}`);
+    }
+  }
   const refreshed = spawnSync(NPM, INTEGRATION_METADATA_ARGUMENTS,
     {cwd: root, encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER, env});
   if (refreshed.status !== 0) {
@@ -386,7 +395,8 @@ function stageCandidate(root, quest, paths, candidate, options = {}) {
     refuse(`${MESSAGE.LAND_REFUSED} ${formatReservationOutcome(lease)}`);
   }
   try {
-    const thermal = waitForThermalHeadroom({
+    const fleetOnly = isFleetOnlyMode(env);
+    const thermal = fleetOnly ? {outcome: HEADROOM.OK} : waitForThermalHeadroom({
       env,
       log: stderrLog,
       ...(options.thermalOptions ?? {}),
@@ -404,7 +414,7 @@ function stageCandidate(root, quest, paths, candidate, options = {}) {
           root, undefined, undefined, (gateOptions) => waitForLoadHeadroomSync({
             ...gateOptions,
             env: childEnv,
-          }));
+          }), childEnv);
         if (graphProblem) refuse(graphProblem);
         recheckLandingCandidate(root, quest.id, candidate, true);
       }

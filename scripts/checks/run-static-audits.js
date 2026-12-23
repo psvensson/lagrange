@@ -44,6 +44,11 @@ import {
   startThermalWatchdog,
   terminateChildProcessGroup,
 } from './thermal-watchdog.js';
+import {
+  formatOutstandingObligations,
+  isFleetOnlyMode,
+} from '../lab/fleet-policy.js';
+import {runStaticAuditsOnFleet} from '../lab/fleet-gate-dispatch.js';
 import process from 'node:process';
 
 // Module-load intrinsic captures (adversarial-js-intrinsics guideline).
@@ -619,7 +624,32 @@ async function runStaticAudits(options = {}) {
     thermalOptions,
     watchdogOptions,
     runLeaf,
+    fleetCall,
   } = resolveRunOptions(options);
+  if (isFleetOnlyMode(env) && runLeaf === runLeafAudit) {
+    const fastFail = arrayIncludes(argv, FAST_FAIL_FLAG);
+    const {changedPaths, owed, skipped} = resolveAuditPlan(argv, root, env);
+    const {heavy, regular, taskCounts} = expandAuditTasks(owed);
+    try {
+      const {results} = await runStaticAuditsOnFleet({
+        root,
+        env,
+        owed,
+        serialFirstScripts: SERIAL_FIRST_AUDIT_SCRIPTS,
+        heavyTasks: heavy,
+        regularTasks: regular,
+        taskCounts,
+        fastFail,
+        log,
+        call: fleetCall,
+      });
+      for (const item of results) flushAuditOutput(item);
+      return writeSummary(skipped, results, changedPaths);
+    } catch (error) {
+      log(formatOutstandingObligations(error));
+      return 1;
+    }
+  }
   const lease = await acquireExclusiveControllerLeaseAsync({
     kind: CONTROLLER_RESERVATION_KIND.STATIC_AUDITS,
     purpose: STATIC_AUDITS_PURPOSE,
