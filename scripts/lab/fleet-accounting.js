@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EXCLUDED_FLEET_HOSTS, FLEET_ACCOUNTING_PATH_ENV, FLEET_ATTEMPT_ID_ENV,
-  FLEET_REFUSAL_CODE, FleetOnlyRefusalError,
+  FLEET_REFUSAL_CODE, FleetOnlyRefusalError, withAtomicPidLock,
 } from './fleet-policy.js';
 
 const FLEET_ACCOUNTING_SCHEMA = 'lagrange-fleet-accounting/v2';
@@ -20,11 +20,9 @@ const RE = Object.freeze({
 });
 const CFG = Object.freeze({
   SCHEMA_VERSION: 2, HASH_ALG: 'sha256', HASH_ENC: 'hex', UTF8: 'utf8', NEWLINE: '\n',
-  EMPTY: '', COMMA: ',', COLON: ':', SEMI: '; ', FILE_MODE: 0o600, LOCK_EXT: '.lock',
-  LOCK_FLAG: 'wx', LOCK_TIMEOUT_MS: 15_000, LOCK_POLL_MS: 15, LOCK_BYTES: 4,
-  ESRCH: 'ESRCH', EEXIST: 'EEXIST', ENOENT: 'ENOENT', MAX_EXIT: 255, MIN_EXIT: 0,
-  PASS: 'PASS', FAIL: 'FAIL', UNKNOWN_INV: 'unknown-invocation', UNKNOWN: 'unknown',
-  PROVEN_BUSY: 'PROVEN_BUSY',
+  EMPTY: '', COMMA: ',', COLON: ':', SEMI: '; ', FILE_MODE: 0o600, LOCK_TIMEOUT_MS: 15_000,
+  ENOENT: 'ENOENT', MAX_EXIT: 255, MIN_EXIT: 0, PASS: 'PASS', FAIL: 'FAIL',
+  UNKNOWN_INV: 'unknown-invocation', UNKNOWN: 'unknown', PROVEN_BUSY: 'PROVEN_BUSY',
 });
 const KIND = Object.freeze({
   HEADER: 'header', INVOCATION: 'invocation', RECONCILIATION: 'reconciliation',
@@ -70,7 +68,6 @@ const MSG = Object.freeze({
   LBL_PREPUSH: 'pre-push stage', LBL_MANIFEST: 'manifest command',
   LBL_DUP: 'duplication check', LBL_LIVE: 'live check',
 });
-const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(CFG.LOCK_BYTES));
 const EXCLUDED_HOSTS = Object.freeze(new Set(EXCLUDED_FLEET_HOSTS));
 const APPEND_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW;
 const CREATE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT |
@@ -113,59 +110,11 @@ const sealRecordEntry = (base) => {
   const withRecord = {...base, recordDigest: computeRecordDigest(base)};
   return {...withRecord, entryDigest: computeEntryDigest(withRecord)};
 };
-function isPidDead(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return error?.code === CFG.ESRCH;
-  }
-}
-function unlinkQuiet(filePath) {
-  try {
-    fs.unlinkSync(filePath);
-  } catch (error) {
-    if (error?.code !== CFG.ENOENT) throw error;
-  }
-}
-function tryEvictStaleLock(lockPath) {
-  try {
-    const stat = fs.lstatSync(lockPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) return false;
-    if (!isPidDead(JSON.parse(fs.readFileSync(lockPath, CFG.UTF8))?.pid)) return false;
-    unlinkQuiet(lockPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
 function withLedgerLock(ledgerPath, fn, timeoutMs = CFG.LOCK_TIMEOUT_MS) {
-  const lockPath = `${ledgerPath}${CFG.LOCK_EXT}`;
-  fs.mkdirSync(path.dirname(ledgerPath), {recursive: true});
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      const fd = fs.openSync(lockPath, CFG.LOCK_FLAG, CFG.FILE_MODE);
-      try {
-        const meta = JSON.stringify({pid: process.pid, createdAt: new Date().toISOString()});
-        fs.writeSync(fd, `${meta}${CFG.NEWLINE}`, null, CFG.UTF8);
-      } finally {
-        fs.closeSync(fd);
-      }
-      break;
-    } catch (error) {
-      if (error?.code !== CFG.EEXIST) throw error;
-      if (tryEvictStaleLock(lockPath)) continue;
-      if (Date.now() >= deadline) throw accountingErr(`timed out acquiring lock: ${lockPath}`);
-      Atomics.wait(SLEEP_VIEW, 0, 0, CFG.LOCK_POLL_MS);
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    unlinkQuiet(lockPath);
-  }
+  return withAtomicPidLock(ledgerPath, fn, {
+    timeoutMs,
+    onTimeout: (lockPath) => accountingErr(`timed out acquiring lock: ${lockPath}`),
+  });
 }
 function assertRegularNonSymlink(filePath, mustExist) {
   let stat;

@@ -2,7 +2,18 @@
 // and typed refusal/outstanding-obligation shapes for Lagrange.
 
 import {Buffer} from 'node:buffer';
+import {randomUUID} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
 import {NATIVE_MAX_BUNDLE_BYTES} from './placement-scheduler.js';
+
+const PID_LOCK_CFG = Object.freeze({
+  UTF8: 'utf8', NL: '\n', FILE_MODE: 0o600, LOCK_EXT: '.lock', EVICT_EXT: '.evict',
+  EVICT_STALE_MS: 5000, LOCK_FLAG: 'wx', LOCK_TIMEOUT_MS: 15_000, LOCK_POLL_MS: 15,
+  LOCK_SLEEP_BYTES: 4, ESRCH: 'ESRCH', EEXIST: 'EEXIST', ENOENT: 'ENOENT',
+});
+const PID_LOCK_SLEEP = new Int32Array(new SharedArrayBuffer(PID_LOCK_CFG.LOCK_SLEEP_BYTES));
 
 const PLACEMENT_ENV = 'LAGRANGE_PLACEMENT';
 const PLACEMENT_MODE = Object.freeze({
@@ -217,6 +228,105 @@ function compareHostPriority(left, right) {
   return left < right ? -1 : (left > right ? 1 : 0);
 }
 
+function isPidDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error?.code === PID_LOCK_CFG.ESRCH;
+  }
+}
+
+function unlinkQuiet(filePath) {
+  try {
+    fs.unlinkSync(filePath);
+  } catch (error) {
+    if (error?.code !== PID_LOCK_CFG.ENOENT) throw error;
+  }
+}
+
+function tryOpenEvictGuard(evictPath) {
+  try {
+    fs.closeSync(fs.openSync(evictPath, PID_LOCK_CFG.LOCK_FLAG, PID_LOCK_CFG.FILE_MODE));
+    return true;
+  } catch (error) {
+    if (error?.code !== PID_LOCK_CFG.EEXIST) return false;
+    try {
+      if (Date.now() - fs.lstatSync(evictPath).mtimeMs >= PID_LOCK_CFG.EVICT_STALE_MS) {
+        unlinkQuiet(evictPath);
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+}
+
+function tryEvictAndAcquireLock(lockPath, tmpPath) {
+  const evictPath = `${lockPath}${PID_LOCK_CFG.EVICT_EXT}`;
+  if (!tryOpenEvictGuard(evictPath)) return false;
+  try {
+    const stat = fs.lstatSync(lockPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+    if (!isPidDead(JSON.parse(fs.readFileSync(lockPath, PID_LOCK_CFG.UTF8))?.pid)) return false;
+    unlinkQuiet(lockPath);
+    fs.linkSync(tmpPath, lockPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    unlinkQuiet(evictPath);
+  }
+}
+
+function releaseOwnLock(lockPath, token) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockPath, PID_LOCK_CFG.UTF8));
+    if (parsed?.token === token) unlinkQuiet(lockPath);
+  } catch {
+    // Lock already gone or replaced; never unlink an unowned lock.
+  }
+}
+
+// Atomic POSIX link(2) lock with serialized dead-PID eviction (zero TOCTOU).
+function withAtomicPidLock(
+  targetPath, fn, {timeoutMs = PID_LOCK_CFG.LOCK_TIMEOUT_MS, onTimeout} = {},
+) {
+  const lockPath = `${targetPath}${PID_LOCK_CFG.LOCK_EXT}`;
+  const token = randomUUID();
+  const tmpPath = `${lockPath}.${process.pid}.${token}`;
+  fs.mkdirSync(path.dirname(targetPath), {recursive: true});
+  const meta = JSON.stringify({pid: process.pid, token, createdAt: new Date().toISOString()});
+  fs.writeFileSync(tmpPath, `${meta}${PID_LOCK_CFG.NL}`, {
+    encoding: PID_LOCK_CFG.UTF8, mode: PID_LOCK_CFG.FILE_MODE,
+  });
+  const deadline = Date.now() + timeoutMs;
+  try {
+    for (;;) {
+      try {
+        fs.linkSync(tmpPath, lockPath);
+        break;
+      } catch (error) {
+        if (error?.code !== PID_LOCK_CFG.EEXIST) throw error;
+        if (tryEvictAndAcquireLock(lockPath, tmpPath)) break;
+        if (Date.now() >= deadline) {
+          throw typeof onTimeout === 'function' ?
+            onTimeout(lockPath) : new Error(`timed out acquiring lock: ${lockPath}`);
+        }
+        Atomics.wait(PID_LOCK_SLEEP, 0, 0, PID_LOCK_CFG.LOCK_POLL_MS);
+      }
+    }
+  } finally {
+    unlinkQuiet(tmpPath);
+  }
+  try {
+    return fn();
+  } finally {
+    releaseOwnLock(lockPath, token);
+  }
+}
+
 export {
   DOCKER_UNAVAILABLE_REASON,
   EXCLUDED_FLEET_HOSTS,
@@ -242,4 +352,5 @@ export {
   isFleetOnlyMode,
   resolvePlacementMode,
   validateNativeRequestBounds,
+  withAtomicPidLock,
 };

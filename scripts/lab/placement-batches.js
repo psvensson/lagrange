@@ -234,9 +234,12 @@ function splitPlan(shards, costs, setupMs, jobsOn) {
 // A synchronous claim removes a batch before yielding to a worker. Prefer
 // the host's priced share, then help another free host with matching inputs.
 // Refused hosts take no more work. No dispatch after caller cancellation.
-async function runBatches({shards, costs, fits, jobsOn, setupMs, run, cancelled}) {
+async function runBatches({
+  shards, costs, fits, jobsOn, setupMs, run, cancelled, shouldRest = null,
+}) {
   const byFile = new Map(costs.map((cost) => [cost.file, cost]));
   const {batches, assign} = splitPlan(shards, byFile, setupMs, jobsOn);
+  const activeMachines = new Set(shards.map(({machine}) => machine));
   const claim = (machine) => {
     let index = batches.findIndex((batch) => batch.machine === machine);
     if (index < 0 && !machine.tier) {
@@ -247,9 +250,19 @@ async function runBatches({shards, costs, fits, jobsOn, setupMs, run, cancelled}
     return assign(machine, batches.splice(index, 1)[0].files);
   };
   const drain = async (machine) => {
-    while (!cancelled()) {
-      const next = claim(machine);
-      if (!next || !await run(next)) return;
+    let ranCount = 0;
+    try {
+      while (!cancelled()) {
+        if (ranCount > 0 && typeof shouldRest === 'function' &&
+            await shouldRest({machine, activeMachines, remainingBatches: batches})) {
+          return;
+        }
+        const next = claim(machine);
+        if (!next || !await run(next)) return;
+        ranCount += 1;
+      }
+    } finally {
+      activeMachines.delete(machine);
     }
   };
   await Promise.all(shards.map(({machine}) => drain(machine)));

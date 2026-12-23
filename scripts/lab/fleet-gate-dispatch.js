@@ -22,7 +22,7 @@ import {METRIC_REPORTS} from '../metric-report-constants.js';
 import {readCurrentMetricReport} from '../metric-report-provenance.js';
 import {isDirectExecution} from '../entrypoint-identity.js';
 import {FLEET_ATTEMPT_ENV, FLEET_PLAN_DIGEST_ENV} from './fleet-accounting.js';
-import {runFleetJobWithBusyReroute} from './fleet-busy-reroute.js';
+import {runFleetJobWithBusyReroute, shouldRestWaveWorkerAfterTask} from './fleet-busy-reroute.js';
 import {
   FLEET_REFUSAL_CODE,
   FLEET_SESSION_CACHE_ENV,
@@ -691,6 +691,11 @@ async function runBaseOwnedPredecessorOnFleet({
       shards, costs, fits: fleetMachineFitsCost, jobsOn: machineJobsOn,
       setupMs: DEFAULT_REMOTE_SETUP_MS,
       run: (batch) => dispatchPredecessorBatch(ctx, batch.machine, batch.files, batch.loadMs),
+      shouldRest: ({machine, activeMachines, remainingBatches}) => shouldRestWaveWorkerAfterTask({
+        worker: machine, activeWorkers: activeMachines, remainingTasks: remainingBatches,
+        workerMatches: (m, b) => b.files.every((f) => fleetMachineFitsCost(m, ctx.byFile.get(f))),
+        call: ctx.call, env: ctx.env, contract: ctx.contract,
+      }),
       cancelled: () => false,
     });
     for (const file of pending) {

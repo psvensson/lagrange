@@ -760,3 +760,34 @@ test('remoteWorkerJobsCap serializes heavily throttled workers (factor >= 4)', (
   assert.equal(remoteWorkerJobsCap({cores: 8, memKiB, factor: 6.3, capability: cap}), 1);
   assert.equal(remoteWorkerJobsCap({cores: 8, memKiB, factor: 4, capability: cap}), 1);
 });
+
+test('runBatches yields hot workers via shouldRest so cooler peers steal remaining batches', async () => {
+  const tv = {name: 'tv-dator', host: 'tv-dator', factor: 1.4, tier: 0, capability: {}};
+  const gamla = {name: 'adams-gamla', host: 'adams-gamla', factor: 2.5, tier: 0, capability: {}};
+  const tvFiles = Array.from({length: 60}, (_, i) => `test/unit/tv-${i}.test.js`);
+  const gamlaFiles = ['test/unit/gamla-0.test.js'];
+  const costs = [...tvFiles, ...gamlaFiles].map((f) => ({file: f, jobs: 1, ms: 1000}));
+  const seen = [];
+  const pending = await runBatches({
+    shards: [{machine: tv, files: tvFiles}, {machine: gamla, files: gamlaFiles}],
+    costs, fits: () => true, jobsOn: () => 1, setupMs: 0, cancelled: () => false,
+    run: async (batch) => {
+      seen.push({host: batch.machine.host, count: batch.files.length});
+      if (batch.machine === gamla) await new Promise((r) => setTimeout(r, 20));
+      return true;
+    },
+    shouldRest: ({machine, activeMachines, remainingBatches}) => shouldRestWaveWorkerAfterTask({
+      worker: machine, activeWorkers: activeMachines, remainingTasks: remainingBatches,
+      workerMatches: () => true,
+      observe: async () => ({
+        hosts: [
+          {host: 'tv-dator', state: 'READY', thermal: {outcome: 'READY', cpuCelsius: 72}},
+          {host: 'adams-gamla', state: 'READY', thermal: {outcome: 'READY', cpuCelsius: 38}},
+        ],
+      }),
+    }),
+  });
+  assert.deepEqual(pending, []);
+  assert.equal(seen.filter((s) => s.host === 'tv-dator').length, 1);
+  assert.equal(seen.filter((s) => s.host === 'adams-gamla').length, 2);
+});
