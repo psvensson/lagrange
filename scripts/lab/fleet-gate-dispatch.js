@@ -534,10 +534,11 @@ async function runProofCheckoutPreparationOnFleet({
     .filter((gen) => fs.existsSync(path.join(root, gen.producer)))
     .map((gen) => ({id: gen.name, executable: EXEC.NODE, argv: [gen.producer, ...gen.args]}));
   if (commands.length === 0) return 0;
-  const chosen = selectPreferredWorker(session.workers);
+  const chosen = selectPreferredWorker(session.workers, {preferHighHeadroom: true});
   const identity = dispatchIdentityFromEnv(env);
   const outcome = await runFleetJobWithBusyReroute({
     initialWorker: chosen, candidates: session.workers, runJob: runFleetJob,
+    preferHighHeadroom: true,
     buildJobOptions: (worker, attemptNumber) => ({
       worker, root, sha: session.head, tree: session.tree, base: range.base,
       stage: STAGE.PROOF_CHECKOUT, invocationId: BRIDGE_INVOCATION.PREPARE_PROOF_CHECKOUT,

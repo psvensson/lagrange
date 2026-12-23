@@ -325,9 +325,10 @@ async function runFleetPreCommitChecks({
       );
     }
     const outcome = await runFleetJobWithBusyReroute({
-      initialWorker: selectPreferredWorker(session.workers),
+      initialWorker: selectPreferredWorker(session.workers, {preferHighHeadroom: true}),
       candidates: session.workers,
       runJob: runFleetJob,
+      preferHighHeadroom: true,
       buildJobOptions: (worker, attemptNumber) => ({
         worker, root, sha: ephemeral.sha, tree: ephemeral.tree, base: fleetBase,
         stage: STAGE.PRE_COMMIT, invocationId: STAGE.PRE_COMMIT, commands, ledgerEnv: env,
@@ -357,9 +358,10 @@ async function runFleetCanonicalImportGraphCheck({
       return `${IMPORT_GRAPH_PROBLEM_PREFIX}no eligible fleet worker available`;
     }
     const outcome = await runFleetJobWithBusyReroute({
-      initialWorker: selectPreferredWorker(session.workers),
+      initialWorker: selectPreferredWorker(session.workers, {preferHighHeadroom: true}),
       candidates: session.workers,
       runJob: runFleetJob,
+      preferHighHeadroom: true,
       buildJobOptions: (worker, attemptNumber) => ({
         worker, root, sha: ephemeral.sha, tree: ephemeral.tree, base: fleetBase,
         stage: STAGE.VERIFY_IMPORT_GRAPH, invocationId: STAGE.VERIFY_IMPORT_GRAPH,
@@ -453,9 +455,10 @@ async function runFleetIntegrationMetadataRefresh({
       );
     }
     const outcome = await runFleetJobWithBusyReroute({
-      initialWorker: selectPreferredWorker(session.workers),
+      initialWorker: selectPreferredWorker(session.workers, {preferHighHeadroom: true}),
       candidates: session.workers,
       runJob: runFleetJob,
+      preferHighHeadroom: true,
       buildJobOptions: (worker, attemptNumber) => ({
         worker, root, sha: ephemeral.sha, tree: ephemeral.tree, base: fleetBase,
         stage: STAGE.REFRESH_METADATA, invocationId: STAGE.REFRESH_METADATA,

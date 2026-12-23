@@ -1379,22 +1379,25 @@ test('prepareFleetSessionCached, reobserveFreeEligiblePeer, and runFleetJobWave 
   });
   assert.equal(rerouted.host, 'adams-gamla');
   assert.equal(rerouted.thermal.observations.cpu.millidegrees, 35_000);
-  // runFleetJobWave dispatches single task to cool adams-gamla over hot tv-dator (71C >= 68C)
+  // runFleetJobWave rests hot tv-dator (71C >= 68C) across multi-task waves when cool peer can satisfy all tasks
   const dispatched = [];
+  let seq = 0;
   const wave = await runFleetJobWave({
     workers: warm.workers, root: ROOT, sha: BASE_SHA, tree: resolveTreeSha(ROOT, BASE_SHA),
     base: BASE_SHA, env, contract,
-    tasks: [{
-      id: 'heavy-1', stage: 'static-audits',
-      commands: [{id: 'c1', executable: 'node', argv: ['-e', '0']}],
-    }],
+    tasks: [
+      {id: 'heavy-1', stage: 'static-audits', commands: [{id: 'c1', executable: 'node', argv: ['-e', '0']}]},
+      {id: 'heavy-2', stage: 'static-audits', commands: [{id: 'c2', executable: 'node', argv: ['-e', '0']}]},
+    ],
     call: async (req) => {
+      seq += 1;
       dispatched.push(req.target.host);
       return {
-        id: REQ_UUID_3, status: 0,
+        id: seq === 1 ? REQ_UUID_3 : 'dddddddd-4444-4444-8444-444444444444', status: 0,
         log: JOB_MARKER + JSON.stringify({
           ok: true, exitCode: 0, trackedMutationDetected: false,
-          results: [{id: 'c1', exitCode: 0, stdout: '', stderr: ''}], artifacts: [],
+          results: [{id: seq === 1 ? 'c1' : 'c2', exitCode: 0, stdout: '', stderr: ''}],
+          artifacts: [],
         }),
         result: {
           state: 'COMPLETE', execution_scope_closed: true, lease_released: true,
@@ -1404,5 +1407,41 @@ test('prepareFleetSessionCached, reobserveFreeEligiblePeer, and runFleetJobWave 
     },
   });
   assert.equal(wave.ok, true);
-  assert.deepEqual(dispatched, ['adams-gamla']);
+  assert.deepEqual(dispatched, ['adams-gamla', 'adams-gamla']);
+  // Fresh (non-cached) worker whose post-prep thermal reading hits 68C is also treated as hot
+  const postPrepHot = {
+    ...cold.workers.find((w) => w.host === 'tv-dator'),
+    capability: {
+      ...cold.workers.find((w) => w.host === 'tv-dator').capability,
+      thermalReading: {source: 'measured', cpuCelsius: 68, overheated: false},
+    },
+  };
+  const dispatchedPostPrep = [];
+  const wavePostPrep = await runFleetJobWave({
+    workers: [postPrepHot, cold.workers.find((w) => w.host === 'adams-gamla')],
+    root: ROOT, sha: BASE_SHA, tree: resolveTreeSha(ROOT, BASE_SHA),
+    base: BASE_SHA, env, contract,
+    tasks: [
+      {id: 'h1', stage: 'static-audits', commands: [{id: 'c1', executable: 'node', argv: ['-e', '0']}]},
+      {id: 'h2', stage: 'static-audits', commands: [{id: 'c2', executable: 'node', argv: ['-e', '0']}]},
+    ],
+    call: async (req) => {
+      dispatchedPostPrep.push(req.target.host);
+      const id = dispatchedPostPrep.length === 1 ? REQ_UUID_1 : REQ_UUID_2;
+      const cid = dispatchedPostPrep.length === 1 ? 'c1' : 'c2';
+      return {
+        id, status: 0,
+        log: JOB_MARKER + JSON.stringify({
+          ok: true, exitCode: 0, trackedMutationDetected: false,
+          results: [{id: cid, exitCode: 0, stdout: '', stderr: ''}], artifacts: [],
+        }),
+        result: {
+          state: 'COMPLETE', execution_scope_closed: true, lease_released: true,
+          intentDigest: INTENT_HEX,
+        },
+      };
+    },
+  });
+  assert.equal(wavePostPrep.ok, true);
+  assert.deepEqual(dispatchedPostPrep, ['adams-gamla', 'adams-gamla']);
 });

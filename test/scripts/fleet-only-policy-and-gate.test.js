@@ -1359,9 +1359,13 @@ test('selectPreferredWorker respects live CPU thermal headroom and hot-zone depr
     ).host,
     'tv-dator',
   );
-  // General commands keep fast host below 68C, but shift away when hot (>=68C)
+  // General commands also prefer cooler thermal tier and keep faster host within the same tier
   assert.equal(
     selectPreferredWorker([mk('tv-dator', 12, 229, 61), mk('adams-gamla', 4, 401, 38)]).host,
+    'adams-gamla',
+  );
+  assert.equal(
+    selectPreferredWorker([mk('tv-dator', 12, 229, 56), mk('lenovo-laptop', 8, 430, 58)]).host,
     'tv-dator',
   );
   assert.equal(

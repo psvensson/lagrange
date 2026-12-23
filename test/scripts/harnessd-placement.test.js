@@ -621,8 +621,13 @@ test('observeNativeFleet invokes op: refresh-thermal ONLY when thermalRefreshNee
       hosts: [
         mkHost('tv-dator', '8fef86c2-482f-4361-8c93-13ba699d82b7', tvReady ? {} : {
           state: 'COOLING', workerState: 'COOLING', eligible: false,
-          thermal: {outcome: 'READY'}, storedThermalReason: 'THERMAL_ABORT:cpu',
-          thermalRefreshNeeded: true,
+          thermal: {outcome: 'READY', observations: {cpu: {millidegrees: 55_000}}},
+          storedThermalReason: 'THERMAL_ABORT:cpu', thermalRefreshNeeded: true,
+        }),
+        mkHost('warm-cooling-host', '11111111-1111-4111-8111-000000000004', {
+          state: 'COOLING', workerState: 'COOLING', eligible: false,
+          thermal: {outcome: 'READY', observations: {cpu: {millidegrees: 65_000}}},
+          storedThermalReason: 'THERMAL_ABORT:cpu', thermalRefreshNeeded: true,
         }),
         mkHost('hot-host', '11111111-1111-4111-8111-000000000001', {
           workerState: 'COOLING', eligible: false,
@@ -648,6 +653,7 @@ test('observeNativeFleet invokes op: refresh-thermal ONLY when thermalRefreshNee
     const byHost = new Map(ro.hosts.map((h) => [h.host, h]));
     assert.equal(byHost.get('tv-dator').thermalRefreshNeeded, true);
     assert.equal(byHost.get('tv-dator').storedThermalReason, 'THERMAL_ABORT:cpu');
+    assert.equal(byHost.get('warm-cooling-host').thermalRefreshNeeded, false);
     assert.equal(byHost.get('hot-host').thermalRefreshNeeded, false);
     assert.equal(byHost.get('quarantined-host').thermalRefreshNeeded, false);
     assert.equal(byHost.get('unknown-host').thermalRefreshNeeded, false);

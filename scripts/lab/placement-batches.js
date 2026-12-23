@@ -275,15 +275,21 @@ function workerThroughputScore(worker, preferHighHeadroom) {
     (cores * memFactor) / cpuMs;
 }
 
-function workerCpuCelsius(worker) {
+function observedWorkerCpuCelsius(worker) {
   const obsMilli = worker?.thermal?.observations?.cpu?.millidegrees ??
     worker?.worker?.thermal?.observations?.cpu?.millidegrees;
   if (Number.isFinite(obsMilli)) return obsMilli / MILLIDEGREES_PER_C;
   const direct = worker?.thermal?.cpuCelsius ?? worker?.worker?.thermal?.cpuCelsius;
-  if (Number.isFinite(direct)) return direct;
+  return Number.isFinite(direct) ? direct : null;
+}
+
+function workerCpuCelsius(worker) {
+  const liveC = observedWorkerCpuCelsius(worker);
+  if (worker?.sessionCacheHit === true && liveC !== null) return liveC;
   const probed = worker?.capability?.thermalReading?.cpuCelsius ??
     worker?.worker?.capability?.thermalReading?.cpuCelsius;
-  return Number.isFinite(probed) ? probed : null;
+  if (!Number.isFinite(probed)) return liveC;
+  return liveC !== null ? Math.max(liveC, probed) : probed;
 }
 
 function isWorkerThermallyHot(worker) {
@@ -325,12 +331,23 @@ function compareHeadroomThermal(left, right) {
   return leftC !== null && rightC !== null && leftTier >= THERMAL_TIER.WARM ? leftC - rightC : 0;
 }
 
+function compareWaveWorkers(left, right) {
+  const hotDiff = compareHotZone(left, right);
+  if (hotDiff !== 0) return hotDiff;
+  const tierDiff = workerThermalTier(workerCpuCelsius(left)) -
+    workerThermalTier(workerCpuCelsius(right));
+  if (tierDiff !== 0) return tierDiff;
+  const leftMs = left?.capability?.cpuSampleMs || Number.MAX_SAFE_INTEGER;
+  const rightMs = right?.capability?.cpuSampleMs || Number.MAX_SAFE_INTEGER;
+  return leftMs - rightMs;
+}
+
 function compareWorkerCandidates(left, right, preferHighHeadroom, scarce) {
   const leftHost = workerHostName(left);
   const rightHost = workerHostName(right);
   const scarceDiff = (scarce.has(leftHost) ? 1 : 0) - (scarce.has(rightHost) ? 1 : 0);
   const thermalDiff = scarceDiff || compareHotZone(left, right) || compareCadence(left, right) ||
-    (preferHighHeadroom ? compareHeadroomThermal(left, right) : 0);
+    compareHeadroomThermal(left, right);
   if (thermalDiff !== 0) return thermalDiff;
   const scoreDiff = workerThroughputScore(right, preferHighHeadroom) -
     workerThroughputScore(left, preferHighHeadroom);
@@ -589,6 +606,7 @@ export {
   classifyFleetFileCosts,
   classifyProjectedFleetNodes,
   collectShardRequirements,
+  compareWaveWorkers,
   describePlacementRefusals,
   finishLocally,
   isWorkerThermallyHot,

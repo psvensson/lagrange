@@ -33,7 +33,7 @@ import {
 } from './fleet-accounting.js';
 import {isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer} from './fleet-busy-reroute.js';
 import {callHarnessdNative, isolatedCommand} from './harnessd.js';
-import {isWorkerThermallyHot} from './placement-batches.js';
+import {compareWaveWorkers, isWorkerThermallyHot} from './placement-batches.js';
 import {prepareFleetSessionCached, resolveTreeSha} from './worker-preparation.js';
 
 const JOB_MARKER = '__LAGRANGE_FLEET_JOB_RESULT__=';
@@ -749,13 +749,12 @@ async function runFleetJobWave({
     resultsByTaskId: new Map(), outstanding: [], firstFailure: null,
   };
   const queue = tasks.map((task, idx) => ({...task, order: idx}));
-  const orderedWorkers = [...workers].sort((a, b) => {
-    const hotDiff = (isWorkerThermallyHot(a) ? 1 : 0) - (isWorkerThermallyHot(b) ? 1 : 0);
-    if (hotDiff !== 0) return hotDiff;
-    const aMs = a.capability?.cpuSampleMs || Number.MAX_SAFE_INTEGER;
-    const bMs = b.capability?.cpuSampleMs || Number.MAX_SAFE_INTEGER;
-    return aMs !== bMs ? aMs - bMs : compareHostPriority(a.host, b.host);
-  });
+  const coolWorkers = workers.filter((w) => !isWorkerThermallyHot(w));
+  const needHot = coolWorkers.length === 0 || tasks.some((t) =>
+    selectEligibleWorkers(coolWorkers, t.requirements || {}, controllerToolDigests)
+      .eligible.length === 0);
+  const orderedWorkers = [...(needHot ? workers : coolWorkers)].sort((a, b) =>
+    compareWaveWorkers(a, b) || compareHostPriority(a.host, b.host));
   await Promise.all(orderedWorkers.map(async (worker) => {
     while (queue.length > 0 && !abortController.signal.aborted) {
       const idx = queue.findIndex((t) =>

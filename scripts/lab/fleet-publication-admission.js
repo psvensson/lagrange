@@ -642,7 +642,8 @@ function buildPlanAndGateEnvs(ctx) {
     [PLACEMENT_ENV]: PLACEMENT_MODE.FLEET,
     [WORKSPACE_INJECTION_ENV]: GATE_WORKSPACE_DIRECTORIES.join(CFG.COMMA),
     LAGRANGE_GATE_PUSHED_SHA: ctx.head, LAGRANGE_GATE_PUSHED_REF: CFG.MAIN_REF,
-    LAGRANGE_CHECK_BASE: ctx.base, [FLEET_SESSION_CACHE_ENV]: ctx.attempt.sessionCachePath,
+    LAGRANGE_CHECK_BASE: ctx.base, [FLEET_ATTEMPT_ENV]: ctx.attemptId,
+    [FLEET_SESSION_CACHE_ENV]: ctx.attempt.sessionCachePath,
     [ENV_KEY.NO_SHARED_CACHE]: CFG.ON, [ENV_KEY.NO_REUSE]: CFG.ON,
     LAGRANGE_DISABLE_TELEMETRY: CFG.ON, LC_ALL: CFG.LOCALE, LANG: CFG.LOCALE, TZ: CFG.TZ_UTC,
   };
@@ -669,7 +670,7 @@ function buildPlanAndGateEnvs(ctx) {
     allowedHosts: ctx.discovery.allowedHosts, expectations, outputPath: attempt.ledgerPath,
   });
   const gateEnv = {
-    ...planEnv, [FLEET_ACCOUNTING_ENV]: attempt.ledgerPath, [FLEET_ATTEMPT_ENV]: ctx.attemptId,
+    ...planEnv, [FLEET_ACCOUNTING_ENV]: attempt.ledgerPath,
     [FLEET_PLAN_DIGEST_ENV]: plan.planDigest, [FLEET_EXPECTATIONS_ENV]: attempt.expectationsPath,
     [FLEET_PREPUSH_RESULT_DIR_ENV]: attempt.prepushResultDir,
   };

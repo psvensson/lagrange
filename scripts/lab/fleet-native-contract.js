@@ -24,6 +24,8 @@ const DEFAULT_CONTRACT_REL_PATH =
   '.local/share/harnessd/native-work-v1/src/native-lab-work.js';
 const MAX_BUSY_RETRIES_PER_TASK = 3;
 const MAX_BUSY_QUEUE_WAIT_MS = 60_000;
+const MILLIDEGREES_PER_C = 1000;
+const THERMAL_REFRESH_MAX_CPU_C = 58;
 const NEWLINE = '\n';
 const LIST_SEP = ', ';
 const DEFAULT_SLOT_HOST = 'unknown-host';
@@ -337,6 +339,12 @@ function classifyObservedHostScope(entry, {allowUnmeasurable, contractEligible})
   return classifyObservedReadiness(entry, mode, contractEligible);
 }
 
+function observedThermalCpuCelsius(thermal) {
+  const milli = thermal?.observations?.cpu?.millidegrees;
+  if (Number.isFinite(milli)) return milli / MILLIDEGREES_PER_C;
+  return Number.isFinite(thermal?.cpuCelsius) ? thermal.cpuCelsius : null;
+}
+
 function isSafeThermalRefreshCandidate(entry) {
   if (EXCLUDED_HOSTS_SET.has(entry.host) || !nonEmptyText(entry.endpoint)) return false;
   const ctrlOk = entry.state === OBSERVE_STATE.READY || entry.state === NATIVE_STATE.COOLING;
@@ -349,6 +357,8 @@ function isSafeThermalRefreshCandidate(entry) {
   if (entry.generationMatch !== true) return false;
   if (entry.executionPolicy?.mode !== OBSERVE_MODE.SENSOR_REQUIRED) return false;
   if (entry.thermal?.outcome !== OBSERVE_STATE.READY) return false;
+  const cpuC = observedThermalCpuCelsius(entry.thermal);
+  if (cpuC !== null && cpuC > THERMAL_REFRESH_MAX_CPU_C) return false;
   return entry.occupancy?.state !== OBSERVE_STATE.BUSY;
 }
 
