@@ -33,6 +33,7 @@ import {
 } from './fleet-accounting.js';
 import {isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer} from './fleet-busy-reroute.js';
 import {callHarnessdNative, isolatedCommand} from './harnessd.js';
+import {isWorkerThermallyHot} from './placement-batches.js';
 import {prepareFleetSessionCached, resolveTreeSha} from './worker-preparation.js';
 
 const JOB_MARKER = '__LAGRANGE_FLEET_JOB_RESULT__=';
@@ -109,7 +110,7 @@ const WORKER_SHELL_HEAD = Object.freeze([
   'git -C "$wt" checkout --quiet --detach "$sha" && test "$(git -C "$wt" rev-parse HEAD)" = "$sha" && test "$(git -C "$wt" rev-parse HEAD^{tree})" = "$tree" || exit 97',
   'if [ -n "$base" ]; then git -C "$wt" cat-file -e "$base^{commit}" || exit 97; fi; unset GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS; injected=""',
   '[ -d /var/tmp/deps-ro/node_modules ] && ln -s /var/tmp/deps-ro/node_modules "$wt/node_modules" && injected="node_modules"',
-  'for dir in data tools; do for src_repo in "$repo" "$legacy_repo"; do [ -e "$src_repo/$dir" ] || continue; if [ ! -e "$wt/$dir" ] && git -C "$wt" check-ignore -q "$dir"; then ln -s "$src_repo/$dir" "$wt/$dir" && injected="${injected:+$injected,}$dir"; break; fi; mkdir -p "$wt/$dir"; for entry in "$src_repo/$dir"/* "$src_repo/$dir"/.[!.]*; do [ -e "$entry" ] || continue; name="$dir/${entry##*/}"; [ -e "$wt/$name" ] && continue; git -C "$wt" check-ignore -q "$name" || continue; ln -s "$entry" "$wt/$name" && injected="${injected:+$injected,}$name"; done; [ "$src_repo" = "$legacy_repo" ] && break; done; done',
+  'for dir in data tools; do for src_repo in "$repo" "$legacy_repo"; do [ -e "$src_repo/$dir" ] || continue; if [ ! -e "$wt/$dir" ] && git -C "$src_repo" check-ignore -q "$dir"; then ln -s "$src_repo/$dir" "$wt/$dir" && injected="${injected:+$injected,}$dir"; break; fi; mkdir -p "$wt/$dir"; for entry in "$src_repo/$dir"/* "$src_repo/$dir"/.[!.]*; do [ -e "$entry" ] || continue; name="$dir/${entry##*/}"; [ -e "$wt/$name" ] && continue; git -C "$src_repo" check-ignore -q "$name" || continue; ln -s "$entry" "$wt/$name" && injected="${injected:+$injected,}$name"; done; [ "$src_repo" = "$legacy_repo" ] && break; done; done',
   'export LAGRANGE_WORKSPACE_INJECTIONS="$injected"; NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
   '[ -s "$NVM_DIR/nvm.sh" ] && { . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 && nvm use "$node_major" >/dev/null 2>&1 || exit 97; }',
 ]);
@@ -749,6 +750,8 @@ async function runFleetJobWave({
   };
   const queue = tasks.map((task, idx) => ({...task, order: idx}));
   const orderedWorkers = [...workers].sort((a, b) => {
+    const hotDiff = (isWorkerThermallyHot(a) ? 1 : 0) - (isWorkerThermallyHot(b) ? 1 : 0);
+    if (hotDiff !== 0) return hotDiff;
     const aMs = a.capability?.cpuSampleMs || Number.MAX_SAFE_INTEGER;
     const bMs = b.capability?.cpuSampleMs || Number.MAX_SAFE_INTEGER;
     return aMs !== bMs ? aMs - bMs : compareHostPriority(a.host, b.host);

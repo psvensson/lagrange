@@ -172,8 +172,12 @@ async function reobserveFreeEligiblePeer({
     return null;
   }
   const liveByHost = new Map((live?.hosts || []).map((entry) => [entry.host, entry]));
-  const freeMeasured = untried.filter((worker) =>
-    isObservedFreeMeasuredPeer(worker, liveByHost.get(workerHostOf(worker))));
+  const freeMeasured = untried
+    .filter((worker) => isObservedFreeMeasuredPeer(worker, liveByHost.get(workerHostOf(worker))))
+    .map((worker) => {
+      const obs = liveByHost.get(workerHostOf(worker));
+      return obs?.thermal ? {...worker, thermal: obs.thermal} : worker;
+    });
   if (freeMeasured.length === 0) return null;
   return selectWorker(freeMeasured, {preferHighHeadroom, scarceHosts});
 }

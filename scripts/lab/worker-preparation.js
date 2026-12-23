@@ -423,7 +423,8 @@ function interpretPreparationResponse({
   return {
     ok: true, outcome: parsed.warmHit ? PREP_OUTCOME.WARM_HIT : coldOutcome,
     host: target.host, target, executionPolicy: target.executionPolicy || null,
-    occupancy: target.occupancy || null, baseKey: parsed.baseKey || baseKey,
+    occupancy: target.occupancy || null, thermal: target.thermal || null,
+    baseKey: parsed.baseKey || baseKey,
     baseSha, baseTree: resolvedTree, requestId: response.id ?? null,
     nativeResult: response.result ?? null, warmHit: parsed.warmHit === true,
     installCount: parsed.installCount ?? 0, bytesTransferred: parsed.bytesTransferred ?? 0,
@@ -660,6 +661,7 @@ function matchReusableWorker(reusableWorkersByHost, liveTarget) {
       generation: liveTarget.generation, endpoint: liveTarget.endpoint,
     },
     executionPolicy: liveTarget.executionPolicy, occupancy: liveTarget.occupancy,
+    thermal: liveTarget.thermal ?? prior.thermal ?? null,
     sessionCacheHit: true, capability: {...prior.capability, probedAt: Date.now()},
   };
 }

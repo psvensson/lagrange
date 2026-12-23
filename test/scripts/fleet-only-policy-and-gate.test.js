@@ -1330,6 +1330,55 @@ test('selectPreferredWorker picks tv-dator over adam-laptop and lenovo-laptop fo
   );
 });
 
+test('selectPreferredWorker respects live CPU thermal headroom and hot-zone deprioritization', () => {
+  const mk = (host, cores, cpuSampleMs, cpuC, cadence = 0) => ({
+    host, executionPolicy: {cadence_ms: cadence},
+    capability: {cores, memKiB: 16_000_000, cpuSampleMs},
+    thermal: cpuC === null ? null : {observations: {cpu: {millidegrees: cpuC * 1000}}},
+  });
+  // High-headroom jobs (model-contracts, golden-guards, movielens) prefer cool host (<=48C) over warm/moderate host
+  assert.equal(
+    selectPreferredWorker(
+      [mk('tv-dator', 12, 229, 61), mk('adams-gamla', 4, 401, 38)],
+      {preferHighHeadroom: true},
+    ).host,
+    'adams-gamla',
+  );
+  assert.equal(
+    selectPreferredWorker(
+      [mk('tv-dator', 12, 229, 54), mk('adams-gamla', 4, 401, 38)],
+      {preferHighHeadroom: true},
+    ).host,
+    'adams-gamla',
+  );
+  // Same cool/moderate tier keeps faster host
+  assert.equal(
+    selectPreferredWorker(
+      [mk('tv-dator', 12, 229, 54), mk('adams-gamla', 4, 401, 50)],
+      {preferHighHeadroom: true},
+    ).host,
+    'tv-dator',
+  );
+  // General commands keep fast host below 68C, but shift away when hot (>=68C)
+  assert.equal(
+    selectPreferredWorker([mk('tv-dator', 12, 229, 61), mk('adams-gamla', 4, 401, 38)]).host,
+    'tv-dator',
+  );
+  assert.equal(
+    selectPreferredWorker([mk('tv-dator', 12, 229, 69), mk('adams-gamla', 4, 401, 38)]).host,
+    'adams-gamla',
+  );
+  assert.equal(
+    selectPreferredWorker([mk('tv-dator', 12, 229, 71), mk('adam-laptop', 8, 1000, 55, 5000)]).host,
+    'adam-laptop',
+  );
+  // Cooler host wins when all candidates are hot
+  assert.equal(
+    selectPreferredWorker([mk('tv-dator', 12, 229, 73), mk('lenovo-laptop', 8, 430, 69)]).host,
+    'lenovo-laptop',
+  );
+});
+
 test('runStaticAuditsOnFleet forwards attemptId, planDigest, and ledger env across serial and wave dispatches', async (t) => {
   withMockLabInventory(t);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-static-ledger-'));

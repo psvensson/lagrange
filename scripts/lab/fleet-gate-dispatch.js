@@ -432,7 +432,8 @@ async function runManifestCommandOnFleet({
     };
   }
   const effectiveMs = timeoutMs || command.timeoutMs;
-  const preferHighHeadroom = command.id === MANIFEST_ID.MODEL_CONTRACTS;
+  const preferHighHeadroom = command.id === MANIFEST_ID.MODEL_CONTRACTS ||
+    command.id === MANIFEST_ID.GOLDEN_GUARDS;
   const chosen = selectPreferredWorker(eligible, {preferHighHeadroom});
   const relayArtifacts = command.id === MANIFEST_ID.OWNER_DEBT &&
     Array.isArray(command.argv) && command.argv.includes(REFRESH_IMPORT_GRAPH_ONLY_FLAG) ?

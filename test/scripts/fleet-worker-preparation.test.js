@@ -1307,3 +1307,102 @@ test('centralized PROVEN_BUSY reroute verifies strict non-start proof, never ret
   assert.deepEqual(prepTried, ['adam-laptop', 'lenovo-laptop']);
   assert.deepEqual(prepBusySession.workers.map((w) => w.host), ['lenovo-laptop']);
 });
+
+test('prepareFleetSessionCached, reobserveFreeEligiblePeer, and runFleetJobWave propagate live thermal headroom', async (t) => {
+  const contract = await loadTestContract();
+  const lockDigest = resolveFleetRequirement(ROOT, BASE_SHA).lockGraphSha256;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-thermal-prop-'));
+  t.after(() => fs.rmSync(tmpDir, {recursive: true, force: true}));
+  const cachePath = path.join(tmpDir, 'session-cache.json');
+  const state = {
+    nodes: {
+      'tv-dator': {ssh: 'peter@tv'},
+      'adams-gamla': {ssh: 'peter@ag'},
+    },
+  };
+  let obsCount = 0;
+  let prepCount = 0;
+  const call = async (req) => {
+    if (req.op === 'occupancy') {
+      obsCount += 1;
+      const tvMilli = obsCount === 1 ? 56_000 : 71_000;
+      const agMilli = obsCount === 1 ? 39_000 : 35_000;
+      return {
+        generation: CTRL_GEN, advisory: true,
+        hosts: [
+          makeObservedHost('tv-dator', {
+            endpoint: 'peter@tv', worker: WORKER_GEN, workerGeneration: WORKER_GEN,
+            thermal: {outcome: 'READY', observations: {cpu: {millidegrees: tvMilli}}},
+          }),
+          makeObservedHost('adams-gamla', {
+            endpoint: 'peter@ag', worker: WORKER_GEN_2, workerGeneration: WORKER_GEN_2,
+            thermal: {outcome: 'READY', observations: {cpu: {millidegrees: agMilli}}},
+          }),
+        ],
+      };
+    }
+    prepCount += 1;
+    const isTv = req.target.host === 'tv-dator';
+    return {
+      id: isTv ? REQ_UUID_1 : REQ_UUID_2, status: 0,
+      log: makePrepMarker({
+        warmHit: true, lockGraphSha256: lockDigest,
+        cores: isTv ? 12 : 4, cpuSampleMs: isTv ? 229 : 401,
+      }),
+    };
+  };
+  const env = {[PLACEMENT_ENV]: PLACEMENT_MODE.FLEET, [FLEET_ATTEMPT_ID_ENV]: REQ_UUID_1};
+  const cold = await prepareFleetSessionCached({
+    root: ROOT, sha: BASE_SHA, base: BASE_SHA, env, state, sessionCachePath: cachePath,
+    contract, call,
+  });
+  assert.equal(prepCount, 2);
+  assert.equal(
+    cold.workers.find((w) => w.host === 'tv-dator').thermal.observations.cpu.millidegrees, 56_000,
+  );
+  // Second call hits session cache (0 new prep runs) AND refreshes live thermal readings
+  const warm = await prepareFleetSessionCached({
+    root: ROOT, sha: BASE_SHA, base: BASE_SHA, env, state, sessionCachePath: cachePath,
+    contract, call,
+  });
+  assert.equal(prepCount, 2);
+  assert.equal(warm.sessionCacheHit, true);
+  assert.equal(
+    warm.workers.find((w) => w.host === 'tv-dator').thermal.observations.cpu.millidegrees, 71_000,
+  );
+  assert.equal(
+    warm.workers.find((w) => w.host === 'adams-gamla').thermal.observations.cpu.millidegrees, 35_000,
+  );
+  // reobserveFreeEligiblePeer refreshes thermal before selecting peer (cool adams-gamla beats hot tv-dator)
+  const rerouted = await reobserveFreeEligiblePeer({
+    candidates: cold.workers, tried: new Set(), preferHighHeadroom: true, contract, call, env,
+  });
+  assert.equal(rerouted.host, 'adams-gamla');
+  assert.equal(rerouted.thermal.observations.cpu.millidegrees, 35_000);
+  // runFleetJobWave dispatches single task to cool adams-gamla over hot tv-dator (71C >= 68C)
+  const dispatched = [];
+  const wave = await runFleetJobWave({
+    workers: warm.workers, root: ROOT, sha: BASE_SHA, tree: resolveTreeSha(ROOT, BASE_SHA),
+    base: BASE_SHA, env, contract,
+    tasks: [{
+      id: 'heavy-1', stage: 'static-audits',
+      commands: [{id: 'c1', executable: 'node', argv: ['-e', '0']}],
+    }],
+    call: async (req) => {
+      dispatched.push(req.target.host);
+      return {
+        id: REQ_UUID_3, status: 0,
+        log: JOB_MARKER + JSON.stringify({
+          ok: true, exitCode: 0, trackedMutationDetected: false,
+          results: [{id: 'c1', exitCode: 0, stdout: '', stderr: ''}], artifacts: [],
+        }),
+        result: {
+          state: 'COMPLETE', execution_scope_closed: true, lease_released: true,
+          intentDigest: INTENT_HEX,
+        },
+      };
+    },
+  });
+  assert.equal(wave.ok, true);
+  assert.deepEqual(dispatched, ['adams-gamla']);
+});

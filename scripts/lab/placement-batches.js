@@ -54,6 +54,17 @@ const MEM_BASELINE_GIB = 8;
 const MIN_MEM_FACTOR = 0.5;
 const MAX_MEM_FACTOR = 4;
 const DEFAULT_WORKER_CPU_MS = 500;
+const MILLIDEGREES_PER_C = 1000;
+const THERMAL_CPU_COOL_C = 48;
+const THERMAL_CPU_MODERATE_C = 60;
+const THERMAL_CPU_HOT_C = 68;
+const THERMAL_TIER = Object.freeze({
+  COOL: 0,
+  MODERATE: 1,
+  WARM: 2,
+  HOT: 3,
+  UNKNOWN: 1,
+});
 const DEFAULT_FALLBACK_JOBS = 2;
 const LANE_BOOTSTRAP = 'bootstrap';
 const BOOTSTRAP_LANE_JOBS = 2;
@@ -264,27 +275,77 @@ function workerThroughputScore(worker, preferHighHeadroom) {
     (cores * memFactor) / cpuMs;
 }
 
+function workerCpuCelsius(worker) {
+  const obsMilli = worker?.thermal?.observations?.cpu?.millidegrees ??
+    worker?.worker?.thermal?.observations?.cpu?.millidegrees;
+  if (Number.isFinite(obsMilli)) return obsMilli / MILLIDEGREES_PER_C;
+  const direct = worker?.thermal?.cpuCelsius ?? worker?.worker?.thermal?.cpuCelsius;
+  if (Number.isFinite(direct)) return direct;
+  const probed = worker?.capability?.thermalReading?.cpuCelsius ??
+    worker?.worker?.capability?.thermalReading?.cpuCelsius;
+  return Number.isFinite(probed) ? probed : null;
+}
+
+function isWorkerThermallyHot(worker) {
+  const cpuC = workerCpuCelsius(worker);
+  return cpuC !== null && cpuC >= THERMAL_CPU_HOT_C;
+}
+
+function workerThermalTier(cpuC) {
+  if (cpuC === null) return THERMAL_TIER.UNKNOWN;
+  if (cpuC <= THERMAL_CPU_COOL_C) return THERMAL_TIER.COOL;
+  if (cpuC <= THERMAL_CPU_MODERATE_C) return THERMAL_TIER.MODERATE;
+  if (cpuC < THERMAL_CPU_HOT_C) return THERMAL_TIER.WARM;
+  return THERMAL_TIER.HOT;
+}
+
+function compareHotZone(left, right) {
+  const leftC = workerCpuCelsius(left);
+  const rightC = workerCpuCelsius(right);
+  const leftHot = leftC !== null && leftC >= THERMAL_CPU_HOT_C ? 1 : 0;
+  const rightHot = rightC !== null && rightC >= THERMAL_CPU_HOT_C ? 1 : 0;
+  if (leftHot !== rightHot) return leftHot - rightHot;
+  return leftHot === 1 && leftC !== rightC ? leftC - rightC : 0;
+}
+
+function compareCadence(left, right) {
+  const leftCadence = workerCadenceMs(left);
+  const rightCadence = workerCadenceMs(right);
+  if ((leftCadence === 0) !== (rightCadence === 0)) return leftCadence === 0 ? -1 : 1;
+  return leftCadence - rightCadence;
+}
+
+function compareHeadroomThermal(left, right) {
+  const leftC = workerCpuCelsius(left);
+  const rightC = workerCpuCelsius(right);
+  if (leftC === null && rightC === null) return 0;
+  const leftTier = workerThermalTier(leftC);
+  const tierDiff = leftTier - workerThermalTier(rightC);
+  if (tierDiff !== 0) return tierDiff;
+  return leftC !== null && rightC !== null && leftTier >= THERMAL_TIER.WARM ? leftC - rightC : 0;
+}
+
+function compareWorkerCandidates(left, right, preferHighHeadroom, scarce) {
+  const leftHost = workerHostName(left);
+  const rightHost = workerHostName(right);
+  const scarceDiff = (scarce.has(leftHost) ? 1 : 0) - (scarce.has(rightHost) ? 1 : 0);
+  const thermalDiff = scarceDiff || compareHotZone(left, right) || compareCadence(left, right) ||
+    (preferHighHeadroom ? compareHeadroomThermal(left, right) : 0);
+  if (thermalDiff !== 0) return thermalDiff;
+  const scoreDiff = workerThroughputScore(right, preferHighHeadroom) -
+    workerThroughputScore(left, preferHighHeadroom);
+  if (scoreDiff !== 0) return scoreDiff;
+  return leftHost < rightHost ? -1 : (leftHost > rightHost ? 1 : 0);
+}
+
 function selectPreferredWorker(workers, {
   preferHighHeadroom = false,
   scarceHosts = new Set(),
 } = {}) {
   if (!Array.isArray(workers) || workers.length === 0) return null;
   const scarce = scarceHosts instanceof Set ? scarceHosts : new Set(scarceHosts || []);
-  const ranked = [...workers].sort((left, right) => {
-    const leftHost = workerHostName(left);
-    const rightHost = workerHostName(right);
-    const scarceDiff = (scarce.has(leftHost) ? 1 : 0) - (scarce.has(rightHost) ? 1 : 0);
-    if (scarceDiff !== 0) return scarceDiff;
-    const leftCadence = workerCadenceMs(left);
-    const rightCadence = workerCadenceMs(right);
-    if ((leftCadence === 0) !== (rightCadence === 0)) return leftCadence === 0 ? -1 : 1;
-    if (leftCadence !== rightCadence) return leftCadence - rightCadence;
-    const scoreDiff = workerThroughputScore(right, preferHighHeadroom) -
-      workerThroughputScore(left, preferHighHeadroom);
-    if (scoreDiff !== 0) return scoreDiff;
-    return leftHost < rightHost ? -1 : (leftHost > rightHost ? 1 : 0);
-  });
-  return ranked[0];
+  return [...workers].sort((left, right) =>
+    compareWorkerCandidates(left, right, preferHighHeadroom, scarce))[0];
 }
 
 function resultsRootsForCheckout(root) {
@@ -530,6 +591,7 @@ export {
   collectShardRequirements,
   describePlacementRefusals,
   finishLocally,
+  isWorkerThermallyHot,
   machineFitsCost,
   machineJobsOn,
   needsController,

@@ -2,7 +2,7 @@
   "schema": "test-receipt/1",
   "status": "pass",
   "baseCommit": "2d19c0f90c3729f7376bee5bc6f4a4542b206a3e",
-  "generatedAt": "2026-12-23T16:01:46.576Z",
+  "generatedAt": "2026-12-23T17:08:03.864Z",
   "productionFileDigests": {
     ".githooks/pre-commit": "59a9bcd7153fc3e4679b97f20dbd5c7c0ce56905895bcbb0b57090c56fa7b825",
     ".githooks/pre-push": "0efbd678ac412ff8421015a5fbccbf7f47a5e1d4e26bd8bc04d61cb2f1a7153b",
@@ -20,19 +20,19 @@
     "scripts/checks/run-static-audits.js": "d844e2af77924649335a238ea2ed5b19e7e419c6cb3a013b48f4333f4fbcb10b",
     "scripts/lab/fleet-accounting.js": "a246ad12f6af6c2d95f5ec32ff6c4da0ee020e4c410b524998a7fca9534e4e63",
     "scripts/lab/fleet-artifact-relay.js": "9cdba29b52963b05902168827be317c5b764788fc6e0b2ae76d2e2d018e2d332",
-    "scripts/lab/fleet-busy-reroute.js": "57277e5b5487c5b668ea6b0e8cd9ca19601ec5d93409aee78095866f18646f27",
-    "scripts/lab/fleet-gate-dispatch.js": "fb4875cf7b0d67edfb0bd17e4561969be739d1ec3809db311c9c10eccced4d37",
-    "scripts/lab/fleet-job-runner.js": "8e418d15b129e04a01a0138ff74e1027751daac188826f73afb166048853e81c",
+    "scripts/lab/fleet-busy-reroute.js": "452be5c76048c19db07c4e2d4412cd53c1197b0892c9b20440a9ac8a5d2006e0",
+    "scripts/lab/fleet-gate-dispatch.js": "f17028b89851f70db86ab913a595f35ace323c47fd79c6a401ec1b32e9142056",
+    "scripts/lab/fleet-job-runner.js": "8dfdc462fc930a74ede8484f21dfd1262b593b12e63a31734c7b3834f28c8b11",
     "scripts/lab/fleet-landing-checks.js": "47794c43d1a2280c17439ca40bc16cd0bad8956420d9bf364549fd5b4b79a941",
     "scripts/lab/fleet-native-contract.js": "b4dd2490ff42d89c783c2e0bf385cf3ca3424a146fcfc1e718319a6cf524e677",
     "scripts/lab/fleet-policy.js": "658ffbb6a0b0b9f8a81a04682fc83c31328472028cb9c1196580626ec80f2156",
     "scripts/lab/fleet-prepush-orchestrator.js": "91582ece13c0a08ff10ed402e223b30b414a50a94bceb3eedf1e8e2bb88d0dab",
     "scripts/lab/fleet-publication-admission.js": "14a384fed013d7ab78f5300c70d96de769c270ff3f004f29fbc13c17a517eb32",
-    "scripts/lab/harnessd.js": "d402a6516dfe95d271e25b6117faca862def9650c65df89b1d0a4dc1f3c68ef1",
-    "scripts/lab/placement-batches.js": "ac9b4a34e45b9aa1310fc1f446099ee4f3bd31547995b31dc8fe64743a18a5ff",
+    "scripts/lab/harnessd.js": "8b979e7c9bd1e009716d063e3e3a63b8a8d2e8554803bc880f3eae1451932b94",
+    "scripts/lab/placement-batches.js": "0b8468936af6f9a28f3e5edf3926cc3d5eb9500397f0aaff46b58a7557656c1e",
     "scripts/lab/placement-scheduler.js": "6cdb697565ebd994690478731bbfec361d0f8d9b9203748173c063054cb763d1",
     "scripts/lab/probe.js": "e8c5046c7943fc7cb10deb9ae0524b1aa88882239c85be690cdd0795a5686725",
-    "scripts/lab/worker-preparation.js": "6c40c39475003861293fde99ddf20c9485dfbfb013f0f24fbd88fbd297653447",
+    "scripts/lab/worker-preparation.js": "8c08c9839a74610aa92e11ab051fc049fe1bfd6279933a73400b3e4bffe4c92f",
     "scripts/model-tlc-constants.js": "709d15fec3c938e2937c736513228500150308a7b0fa4d13c6111698c8da334c",
     "scripts/model-tlc.js": "841f730b33ca89fd547ff1971d4aa880bad3611a26691a0bfb7d5e56abc89bb2",
     "scripts/publish-head.js": "192bd4d6d2b35c17b18c4743157217354882adcd4d0d629b4eba4ad94ce5c2e7",
@@ -48,9 +48,9 @@
     "scripts/solve/guards.js": "8db34c9e8a0c4b74313d2da47aee464ff8c2cb1643362fb119aefd7289a23d8d"
   },
   "testFileDigests": {
-    "test/scripts/fleet-only-policy-and-gate.test.js": "c81e5364b100e9f702ead0df745c917d622b436771d435e4869932e5c51889c5",
+    "test/scripts/fleet-only-policy-and-gate.test.js": "11026754151de1e76244a2ff15b4ae66cf98a323168fe440637485842e3ca631",
     "test/scripts/fleet-publication-admission.test.js": "c687c7d10262c0e72110aa6716e705bb622934c07e21da3f270c93fe026c7388",
-    "test/scripts/fleet-worker-preparation.test.js": "6f42aa63b2c651d12d71765ea6091b8985969b6486caafe19107981ac131ef3f",
+    "test/scripts/fleet-worker-preparation.test.js": "053549aab5212c212f9fb5e7c1bc774f236b1acb6fae78fbd21aa1cefe240666",
     "test/scripts/harnessd-placement.test.js": "905db43c624676187054c7426d9b5ba21d48190300edbb6c89a6fb4e3a6bedfb",
     "test/scripts/push-gate-change-proof.test.js": "ffd03332b375e81c2549605aad1c4accfb3bb5f9c351f382601bc9f5518580cd",
     "test/scripts/release-preflight.test.js": "cc90bb4361ad0738552afff1f71fb126f7e7d9474b98b65212fd1cf7b563dcf6",
@@ -59,7 +59,7 @@
     "test/scripts/release-publish-reconcile.test.js": "aa1e2a687b56c88e525a72238151e0b879c12635b09b2ccf50e1141db6b3d6fd",
     "test/scripts/release-safety-guards.test.js": "dc936a7dc145b34894ae800cdf0a234c9a44d4ba63a481087c95962229d9ffe5",
     "test/scripts/selection-golden-corpus.test.js": "58529a1a274bc1136a54fb3f8047a11b0bf07a5bac12a063feb912ec8f4b608d",
-    "test/shards/impact-graph-seal.json": "538d17139b51d472442a470195ae721d6b9e024ba335314daa56a9ec6c658003",
+    "test/shards/impact-graph-seal.json": "8f6acf543491f1a97df6cb6677e10bbdfdca412f8cd3b5990ab6e00d8ee82f27",
     "test/shards/primary-classes.json": "8cedcd72264cf279bddbed4f7f234e8ccdffc5c8b860ea519321a655b338b532",
     "test/shards/resource-classes.json": "cbf869210a623e782d4e09a507150c51261fbcf4e255af715673f52d42feb617",
     "test/shards/subsystem-classes.json": "88c355bf220daa100e5b70e1ae7108d152a380ebe46aa863fe16628897ad8ec7"
@@ -73,7 +73,7 @@
     {
       "id": "fleet-only-policy-and-scheduler-controls",
       "passed": true,
-      "evidence": "Explicit LAGRANGE_PLACEMENT=fleet enforced fail-closed with zero local fallback and zero silent catches across fleet-policy.js, probe.js, harnessd.js, fleet-native-contract.js (withPhysicalHostSlot + cadence_ms, LEASE_SETTLE_MS removed), placement-scheduler.js (scarce-first), placement-batches.js (strict privateTmpOwnership + unswallowed deriveTestRequirements), fleet-job-runner.js (runFleetJobWave forwarding attemptId/planDigest/ledgerEnv without leaking LAGRANGE_FLEET_* to worker), fleet-gate-dispatch.js (real cost/resource scheduler + remoteWorkerJobsCap + max-48 batching + compute-score selectPreferredWorker), push-gate-effective-plan.js (transport-independent planDigest excluding range.source + side-effect-free fleetPlan), changed-paths.js (committedChangedRecords fixing 3-path preview leak), fleet-landing-checks.js (selectPreferredWorker + untracked INDEX.md support) + solve/{commands,guards}.js + .githooks/pre-commit. Verified unmodified proof-authority.test.js (10/10), nightly-lab-admission (11/11), nightly-offline-proof-and-role-uids (7/7) on adam-laptop (Wave 1 COMPLETE req 5c6aa8cc); Wave 4C COMPLETE exit-0 on tv-dator: push-gate-change-proof (39/39 PASS) + audit:shards (req 2433bd70), fleet-only-policy-and-gate (15/15 PASS) + harnessd-placement (8/8 PASS) (req 7322fe6a); selected-obligation-prerequisites, pre-push-stage-manifest, publish-head, solve/{guards,commands,land-lifecycle} passed in Wave 4 partial req 4d68f959 (which exited 1 solely on pre-fix harnessd-placement 7/8, subsequently fixed and proved COMPLETE in 7322fe6a). Wave 4D COMPLETE exit-0 req c7995327 on adams-gamla re-verified resolveFleetBaseCommit stacked-branch base fix in fleet-landing-checks.js (eslint 0, push-gate-change-proof 39/39, audit:shards, solve/{guards,land-lifecycle}, circular-deps, audit:guidelines). Wave 4E COMPLETE exit-0 req e96c1248 on adams-gamla re-verified prepareImportGraph:true in runFleetCanonicalImportGraphCheck (eslint 0, push-gate-change-proof 39/39, audit:shards, --verify-import-graph exit 0). CP17F: Centralized PROVEN_BUSY non-start verification & fresh FREE peer reroute in scripts/lab/fleet-busy-reroute.js (registered in PROOF_MACHINERY_RULES & SELECTOR_SELF_PATHS), wired across all 7 dispatch sites (with host-independent predecessor batch invocationId and REROUTE_EXITS thermal fallback deleted), single cancellation owner (abort-only cancelLivePeers + ABORT_KILL_GRACE_MS=90000), and deterministic hard capability refusals (REQUIRES_DOCKER, controller-timing) before planDigest in push-gate-effective-plan.js; proved live BUSY reroute (tv-dator 8a6808d5 -> lenovo-laptop 929661ab) and COMPLETE exit-0 in fleet-only-policy-and-gate.test.js, push-gate-change-proof.test.js, and 8/8 test/solve/*.test.js (adams-gamla d9be61bd, tv-dator a7fab62a)."
+      "evidence": "Explicit LAGRANGE_PLACEMENT=fleet enforced fail-closed with zero local fallback and zero silent catches across fleet-policy.js, probe.js, harnessd.js, fleet-native-contract.js (withPhysicalHostSlot + cadence_ms, LEASE_SETTLE_MS removed), placement-scheduler.js (scarce-first), placement-batches.js (strict privateTmpOwnership + unswallowed deriveTestRequirements), fleet-job-runner.js (runFleetJobWave forwarding attemptId/planDigest/ledgerEnv without leaking LAGRANGE_FLEET_* to worker), fleet-gate-dispatch.js (real cost/resource scheduler + remoteWorkerJobsCap + max-48 batching + compute-score selectPreferredWorker), push-gate-effective-plan.js (transport-independent planDigest excluding range.source + side-effect-free fleetPlan), changed-paths.js (committedChangedRecords fixing 3-path preview leak), fleet-landing-checks.js (selectPreferredWorker + untracked INDEX.md support) + solve/{commands,guards}.js + .githooks/pre-commit. Verified unmodified proof-authority.test.js (10/10), nightly-lab-admission (11/11), nightly-offline-proof-and-role-uids (7/7) on adam-laptop (Wave 1 COMPLETE req 5c6aa8cc); Wave 4C COMPLETE exit-0 on tv-dator: push-gate-change-proof (39/39 PASS) + audit:shards (req 2433bd70), fleet-only-policy-and-gate (15/15 PASS) + harnessd-placement (8/8 PASS) (req 7322fe6a); selected-obligation-prerequisites, pre-push-stage-manifest, publish-head, solve/{guards,commands,land-lifecycle} passed in Wave 4 partial req 4d68f959 (which exited 1 solely on pre-fix harnessd-placement 7/8, subsequently fixed and proved COMPLETE in 7322fe6a). Wave 4D COMPLETE exit-0 req c7995327 on adams-gamla re-verified resolveFleetBaseCommit stacked-branch base fix in fleet-landing-checks.js (eslint 0, push-gate-change-proof 39/39, audit:shards, solve/{guards,land-lifecycle}, circular-deps, audit:guidelines). Wave 4E COMPLETE exit-0 req e96c1248 on adams-gamla re-verified prepareImportGraph:true in runFleetCanonicalImportGraphCheck (eslint 0, push-gate-change-proof 39/39, audit:shards, --verify-import-graph exit 0). CP17F: Centralized PROVEN_BUSY non-start verification & fresh FREE peer reroute in scripts/lab/fleet-busy-reroute.js (registered in PROOF_MACHINERY_RULES & SELECTOR_SELF_PATHS), wired across all 7 dispatch sites (with host-independent predecessor batch invocationId and REROUTE_EXITS thermal fallback deleted), single cancellation owner (abort-only cancelLivePeers + ABORT_KILL_GRACE_MS=90000), and deterministic hard capability refusals (REQUIRES_DOCKER, controller-timing) before planDigest in push-gate-effective-plan.js; proved live BUSY reroute (tv-dator 8a6808d5 -> lenovo-laptop 929661ab) and COMPLETE exit-0 in fleet-only-policy-and-gate.test.js, push-gate-change-proof.test.js, and 8/8 test/solve/*.test.js (adams-gamla d9be61bd, tv-dator a7fab62a). CP17F-thermal: Propagated live controller-observed thermal readings through worker-preparation.js (cold + sessionCacheHit) and fleet-busy-reroute.js (reobserveFreeEligiblePeer), added live CPU thermal-headroom tiering (<=48C cool / <=60C moderate / <68C warm / >=68C hot) and hot-zone deprioritization in placement-batches.js (selectPreferredWorker + isWorkerThermallyHot), enabled preferHighHeadroom on model-contracts and golden-capability-guard-scenarios in fleet-gate-dispatch.js, and deprioritized hot hosts in fleet-job-runner.js runFleetJobWave; fixed directory-sensitive git check-ignore ($wt -> $src_repo) in harnessd.js LINKS and fleet-job-runner.js WORKER_SHELL_HEAD so data/examples and tools/alloy-6.2.0 symlink accurately without re-introducing deleted tracked paths. Verified COMPLETE exit-0 on exact tree bf61a923bebfc8db across adams-gamla (ea4868b2: 5/5 fleet/placement/change-proof tests + audit:shards/file-size/guidelines/test:deps/lint:scripts/eslint), lenovo-laptop (38029a0a: test:unused:push/ratchet, test:complexity/cognitive, check-circular), and adam-laptop (a643cc9c: test-placement.test.js 26/26 PASS), plus empirical live model:contracts proof on adams-gamla (54b947c6 COMPLETE exit-0 in 90.6s at <=49C vs 426.6s THERMAL_ABORT:cpu on tv-dator f8281f91)."
     },
     {
       "id": "static-audits-and-prepush-fleet-execution",

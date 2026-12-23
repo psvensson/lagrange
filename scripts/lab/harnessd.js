@@ -765,7 +765,7 @@ const LINKS = [
   '  if [ "$dir" = node_modules ] && [ -e "$wt/node_modules" ]; then continue; fi',
   '  for src_repo in "$repo" "$assets_repo"; do',
   '    [ -e "$src_repo/$dir" ] || continue',
-  '    if [ ! -e "$wt/$dir" ] && git -C "$wt" check-ignore -q "$dir"; then',
+  '    if [ ! -e "$wt/$dir" ] && git -C "$src_repo" check-ignore -q "$dir"; then',
   '      ln -s "$src_repo/$dir" "$wt/$dir" && echo "placement-link=$dir" && ' +
     `injected="\${injected:+$injected${PLACEMENT_INJECTION_SEPARATOR}}$dir"`,
   '      break',
@@ -775,7 +775,7 @@ const LINKS = [
   '      [ -e "$entry" ] || continue',
   '      name="$dir/${entry##*/}"',
   '      [ -e "$wt/$name" ] && continue',
-  '      git -C "$wt" check-ignore -q "$name" || continue',
+  '      git -C "$src_repo" check-ignore -q "$name" || continue',
   '      ln -s "$entry" "$wt/$name" && echo "placement-link=$name" && ' +
     `injected="\${injected:+$injected${PLACEMENT_INJECTION_SEPARATOR}}$name"`,
   '    done',
