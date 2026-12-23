@@ -71,6 +71,7 @@ const CFG = Object.freeze({
   PROOF_PREP_INV: 'proof-checkout:import-graph', RES_MINUTES: 15, SHORT_SHA: 9,
   MAX_BUF: 64 * 1024 * 1024, NPM_RUN: 'npm run ', CORPUS_STAGE: 'corpus-ratchets',
   PFX_MANIFEST: 'manifest:', PFX_CHANGE: 'change-proof:', INV_DUP: 'change-proof:duplication',
+  LOCALE: 'C.UTF-8', TZ_UTC: 'UTC',
 });
 const HOOK_STDIO = Object.freeze(['pipe', 'inherit', 'inherit']);
 const MSG = Object.freeze({
@@ -637,6 +638,7 @@ function buildPlanAndGateEnvs(ctx) {
     LAGRANGE_CHECK_BASE: ctx.base, [FLEET_SESSION_CACHE_ENV]: ctx.attempt.sessionCachePath,
     [ENV_KEY.NO_SHARED_CACHE]: CFG.ON, [ENV_KEY.NO_REUSE]: CFG.ON,
     LAGRANGE_DISABLE_TELEMETRY: CFG.ON,
+    LC_ALL: CFG.LOCALE, LANG: CFG.LOCALE, TZ: CFG.TZ_UTC,
   };
   delete planEnv[PUSH_ON_RED_ENV];
   delete planEnv[GATE_RED_MAIN_CHECKED_ENV];

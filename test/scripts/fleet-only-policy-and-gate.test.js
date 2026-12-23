@@ -1371,4 +1371,44 @@ test('runStaticAuditsOnFleet forwards attemptId, planDigest, and ledger env acro
     allowedHosts: ['adam-laptop'], expectations,
   });
   assert.equal(check.ok, true, check.problems.join('; '));
+
+  // Verify owner-debt-report-inputs with --refresh-import-graph-only relays only import graph
+  let capturedArgv = [];
+  const ownerDebtRes = await runManifestCommandOnFleet({
+    root: ROOT,
+    env: {...FLEET_ENV, LAGRANGE_CHECK_BASE: headSha},
+    command: {
+      id: 'owner-debt-report-inputs', executable: 'node', timeoutMs: 60000,
+      argv: [
+        'scripts/generate-global-owner-debt-inventory.js', '--refresh',
+        '--refresh-import-graph-only', '--output',
+        'test-output/analysis/owner-debt-live-inventory.json',
+      ],
+    },
+    call: async (req) => {
+      if (req.op === 'occupancy') return makeObservedReply(hostSpecs);
+      if (req.argv.join(' ').includes(PREP_MARKER)) return staticPrep;
+      capturedArgv = req.argv;
+      return {
+        id: '56565656-5656-4656-8656-000000000001', status: 0,
+        log: JOB_MARKER + JSON.stringify({
+          ok: true, exitCode: 0, trackedMutationDetected: false,
+          results: [{id: 'owner-debt-report-inputs', exitCode: 0, stdout: '{}\n', stderr: ''}],
+          artifacts: [],
+        }),
+        result: {
+          state: 'COMPLETE', execution_scope_closed: true, lease_released: true,
+          intentDigest: INTENT_HEX,
+        },
+      };
+    },
+  });
+  const gzArg = capturedArgv.find((arg) => typeof arg === 'string' && arg.startsWith('H4sI'));
+  assert.ok(gzArg);
+  const specJson = JSON.parse(zlib.gunzipSync(Buffer.from(gzArg, 'base64')).toString('utf8'));
+  assert.deepEqual(
+    specJson.relayArtifacts,
+    ['test-output/analysis/global-owner-debt-import-graph.json'],
+  );
+  assert.equal(ownerDebtRes.status, 1);
 });

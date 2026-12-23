@@ -2,7 +2,7 @@
   "schema": "test-receipt/1",
   "status": "pass",
   "baseCommit": "2d19c0f90c3729f7376bee5bc6f4a4542b206a3e",
-  "generatedAt": "2026-12-23T12:06:27.875Z",
+  "generatedAt": "2026-12-23T12:47:20.175Z",
   "productionFileDigests": {
     ".githooks/pre-commit": "59a9bcd7153fc3e4679b97f20dbd5c7c0ce56905895bcbb0b57090c56fa7b825",
     ".githooks/pre-push": "0efbd678ac412ff8421015a5fbccbf7f47a5e1d4e26bd8bc04d61cb2f1a7153b",
@@ -19,13 +19,13 @@
     "scripts/checks/run-static-audits.js": "d844e2af77924649335a238ea2ed5b19e7e419c6cb3a013b48f4333f4fbcb10b",
     "scripts/lab/fleet-accounting.js": "096aa5eaace22e9d73ad5fb2c8302d5c52bb9daa218e0fd4e30d94717f09b8f3",
     "scripts/lab/fleet-artifact-relay.js": "9cdba29b52963b05902168827be317c5b764788fc6e0b2ae76d2e2d018e2d332",
-    "scripts/lab/fleet-gate-dispatch.js": "bc1d55302140cb449554a549f4e6611c6d07ba471718b1eedb9777a86c393d8c",
+    "scripts/lab/fleet-gate-dispatch.js": "5795d6959bb2c0bbdc6aee9560a5bb854d86b027bce2ebf89865dd714bc97d71",
     "scripts/lab/fleet-job-runner.js": "67a6ad3340b825281e0c9e8a392f95a55ba79c1e674e0102768aa1e014b0030c",
     "scripts/lab/fleet-landing-checks.js": "1fb9d10663b66bbd61b7fc5e5f5bace30e01e3e63c5a001ee67e8cf537144b24",
     "scripts/lab/fleet-native-contract.js": "31ced4b564098abc47128bb084f31d2ce41170934ba048ee15096c743eb90a21",
     "scripts/lab/fleet-policy.js": "658ffbb6a0b0b9f8a81a04682fc83c31328472028cb9c1196580626ec80f2156",
     "scripts/lab/fleet-prepush-orchestrator.js": "91582ece13c0a08ff10ed402e223b30b414a50a94bceb3eedf1e8e2bb88d0dab",
-    "scripts/lab/fleet-publication-admission.js": "713ed17e929e35c8e0dfee0ec8bd8ebf8f412f2c7cca07e4bbd50e81ac2f8610",
+    "scripts/lab/fleet-publication-admission.js": "2be8f8cd9d91fb6230f56df1d95ecf04895391342f28a268d2a607c19ca4e00d",
     "scripts/lab/harnessd.js": "d0edd54a5a4b62c129085a0d11fdd293d3cb3720836079ce7341a86d2ce8c952",
     "scripts/lab/placement-batches.js": "ac9b4a34e45b9aa1310fc1f446099ee4f3bd31547995b31dc8fe64743a18a5ff",
     "scripts/lab/placement-scheduler.js": "6cdb697565ebd994690478731bbfec361d0f8d9b9203748173c063054cb763d1",
@@ -39,13 +39,13 @@
     "scripts/solve/guards.js": "8db34c9e8a0c4b74313d2da47aee464ff8c2cb1643362fb119aefd7289a23d8d"
   },
   "testFileDigests": {
-    "test/scripts/fleet-only-policy-and-gate.test.js": "0b86b0625aa78fdae762d3a65d1f42ed7ee112febc8c69a52833c806a351cea2",
-    "test/scripts/fleet-publication-admission.test.js": "26810c402a375484266a55187cf4c6fc6965463823f99f7ad80d9f8ccf01d2ac",
+    "test/scripts/fleet-only-policy-and-gate.test.js": "162038e300fccfb6da94cf05f07885c7ceb14584c192deb35e0d93cd02e00657",
+    "test/scripts/fleet-publication-admission.test.js": "cefa071afc645be3782cf76ebca21b911b875b50e2be5825b629e1a971ab7b75",
     "test/scripts/fleet-worker-preparation.test.js": "6d2d3c3bee4f1231dbe3243187730240f3f45e70509a7aaf813c66c7fab5861f",
     "test/scripts/harnessd-placement.test.js": "a896e8aa5ce80039c28701c483638263cd2fa32547baa434b6a055d749e92fee",
     "test/scripts/push-gate-change-proof.test.js": "ffd03332b375e81c2549605aad1c4accfb3bb5f9c351f382601bc9f5518580cd",
     "test/scripts/selection-golden-corpus.test.js": "58529a1a274bc1136a54fb3f8047a11b0bf07a5bac12a063feb912ec8f4b608d",
-    "test/shards/impact-graph-seal.json": "9f6b6c8e870bc0e467813c82e17fa9fe1a07e9bbd1919a753e0ce4b729ad9d00",
+    "test/shards/impact-graph-seal.json": "b8eb9ac4261ccffeb90a4e7be415eed4f121d908cc284c19f8e6408b2026f848",
     "test/shards/primary-classes.json": "8cedcd72264cf279bddbed4f7f234e8ccdffc5c8b860ea519321a655b338b532",
     "test/shards/resource-classes.json": "cbf869210a623e782d4e09a507150c51261fbcf4e255af715673f52d42feb617",
     "test/shards/subsystem-classes.json": "a9bda91efac072793374e845da365e32cc005c944c7a5cbbfec72d640d2af37a"
@@ -69,7 +69,7 @@
     {
       "id": "manifest-five-commands-and-predecessor-bootstrap",
       "passed": true,
-      "evidence": "Retains all five ordinary manifest commands in canonical order with intact base-owned predecessor extraction, unweakened deriveTestRequirements, strict privateTmpOwnership===true preflight, and fail-closed planDigest parity between --base (FLAG) and LAGRANGE_CHECK_BASE (ENVIRONMENT); verifies live 3-node loopback MovieLens E2E (npm run test:e2e:movielens-3node) PASS on 12-core tv-dator (Wave 3C COMPLETE exit-0 req 32d27693, 151.5s wall, 343.8s worker user CPU, 0 tracked mutation), proves all gate-imported modules are covered in PROOF_MACHINERY_RULES/SELECTOR_SELF_PATHS (push-gate-change-proof.test.js 39/39 PASS in Wave 4C COMPLETE exit-0 req 2433bd70 with prepareImportGraph:true), and honestly surfaces unmet docker capability refusals for 5 static-reachability release-*.test.js files under native no-Docker sandboxes (Wave 3B req e82062e2 exited 1 with 571/572 subtests passing without Docker). Single-SHA post-landing execution of all five manifest commands in one hook rehearsal runs after solve land on the frozen SHA."
+      "evidence": "Retains all five ordinary manifest commands in canonical order with intact base-owned predecessor extraction, unweakened deriveTestRequirements, strict privateTmpOwnership===true preflight, and fail-closed planDigest parity between --base (FLAG) and LAGRANGE_CHECK_BASE (ENVIRONMENT); verifies live 3-node loopback MovieLens E2E (npm run test:e2e:movielens-3node) PASS on 12-core tv-dator (Wave 3C COMPLETE exit-0 req 32d27693, 151.5s wall, 343.8s worker user CPU, 0 tracked mutation), proves all gate-imported modules are covered in PROOF_MACHINERY_RULES/SELECTOR_SELF_PATHS (push-gate-change-proof.test.js 39/39 PASS in Wave 4C COMPLETE exit-0 req 2433bd70 with prepareImportGraph:true), and honestly surfaces unmet docker capability refusals for 5 static-reachability release-*.test.js files under native no-Docker sandboxes (Wave 3B req e82062e2 exited 1 with 571/572 subtests passing without Docker). Single-SHA post-landing execution of all five manifest commands in one hook rehearsal runs after solve land on the frozen SHA. Wave 5 COMPLETE exit-0 req 01fbac44 on adams-gamla verified live-rehearsal fixes: fleet-publication-admission.js normalizes LC_ALL/LANG/TZ to C.UTF-8/UTC matching workers (fixing file-size provenance relay from en_US.UTF-8 shells) and fleet-gate-dispatch.js relays only global-owner-debt-import-graph.json when owner-debt-report-inputs runs with --refresh-import-graph-only (eslint 0, file-size PASS, fleet-publication-admission 12/12, fleet-only-policy-and-gate 15/15, push-gate-change-proof 39/39, audit:shards, audit:guidelines)."
     },
     {
       "id": "accounting-reconciliation-and-adversarial-controls",
@@ -79,7 +79,7 @@
     {
       "id": "live-non-pushing-fleet-gate-rehearsal",
       "passed": true,
-      "evidence": "Pre-landing fleet qualification completed across adam-laptop (Wave 1 COMPLETE reqs 19952dbe, 5c6aa8cc), tv-dator (Wave 3C COMPLETE req 32d27693; Wave 4 COMPLETE req bc7f1400 + partial reqs 4d68f959, fe19f985 whose isolated pre-fix failures were fixed and re-proved COMPLETE; Wave 4C COMPLETE exit-0 reqs 2433bd70, 7322fe6a), and adams-gamla (Wave 3D COMPLETE reqs d923f14e, 8f894ff3, 835ad57f, 2b2c82e7, Wave 4D COMPLETE reqs 6d82e2ea, c7995327, Wave 4E COMPLETE reqs 72188d60, e96c1248, Wave 4F-2 COMPLETE reqs a63e5725, c3148200) with zero local controller heavy execution, plus publisher --rehearse recording-transport proof (fleet-publication-admission.test.js 12/12 PASS covering 16 scenarios, req 7322fe6a). Prior overstated CP17B receipt claims are retracted in log.ndjson. The final single-SHA non-pushing fleet hook rehearsal (LAGRANGE_PLACEMENT=fleet node scripts/publish-head.js --rehearse --head <landed-sha> --base 5bd4863579a795d331e3f0fb80a30c8df14ba832) executes strictly after solve land freezes the committed SHA, with unedited external evidence written to /tmp/lagrange-process-agent-20261221-cp17c/rehearsal-report.json."
+      "evidence": "Pre-landing fleet qualification completed across adam-laptop (Wave 1 COMPLETE reqs 19952dbe, 5c6aa8cc), tv-dator (Wave 3C COMPLETE req 32d27693; Wave 4 COMPLETE req bc7f1400 + partial reqs 4d68f959, fe19f985 whose isolated pre-fix failures were fixed and re-proved COMPLETE; Wave 4C COMPLETE exit-0 reqs 2433bd70, 7322fe6a), and adams-gamla (Wave 3D COMPLETE reqs d923f14e, 8f894ff3, 835ad57f, 2b2c82e7, Wave 4D COMPLETE reqs 6d82e2ea, c7995327, Wave 4E COMPLETE reqs 72188d60, e96c1248, Wave 4F-2 COMPLETE reqs a63e5725, c3148200, Wave 5 COMPLETE reqs 7486763a, 01fbac44) with zero local controller heavy execution, plus publisher --rehearse recording-transport proof (fleet-publication-admission.test.js 12/12 PASS covering 16 scenarios, req 7322fe6a). Prior overstated CP17B receipt claims are retracted in log.ndjson. The final single-SHA non-pushing fleet hook rehearsal (LAGRANGE_PLACEMENT=fleet node scripts/publish-head.js --rehearse --head <landed-sha> --base 5bd4863579a795d331e3f0fb80a30c8df14ba832) executes strictly after solve land freezes the committed SHA, with unedited external evidence written to /tmp/lagrange-process-agent-20261221-cp17c/rehearsal-report.json."
     }
   ]
 }

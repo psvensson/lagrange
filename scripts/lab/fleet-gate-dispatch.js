@@ -60,6 +60,7 @@ import {prepareFleetSessionCached} from './worker-preparation.js';
 const FILE_SIZE_REPORT_REL = METRIC_REPORTS.fileSize.reportPath;
 const OWNER_DEBT_OUTPUT_REL = 'test-output/analysis/owner-debt-live-inventory.json';
 const IMPORT_GRAPH_REL = IMPORT_GRAPH_PATH;
+const REFRESH_IMPORT_GRAPH_ONLY_FLAG = '--refresh-import-graph-only';
 const MOVIELENS_3NODE_SCRIPT = 'examples/service-data-affinity/run-movielens-3node-e2e.js';
 const DUPLICATION_SCRIPT = 'scripts/check-duplication.js';
 const AUDIT_IMPACT_CONTRACTS = 'audit:impact-contracts';
@@ -435,6 +436,9 @@ async function runManifestCommandOnFleet({
   const chosen = selectPreferredWorker(eligible, {
     preferHighHeadroom: command.id === MANIFEST_ID.MODEL_CONTRACTS,
   });
+  const relayArtifacts = command.id === MANIFEST_ID.OWNER_DEBT &&
+    Array.isArray(command.argv) && command.argv.includes(REFRESH_IMPORT_GRAPH_ONLY_FLAG) ?
+    [IMPORT_GRAPH_REL] : [...spec.relayArtifacts];
   const outcome = await runFleetJob({
     worker: chosen, root, sha: session.head, tree: session.tree, base: range.base,
     stage: STAGE.MANIFEST, invocationId: `manifest:${command.id}`,
@@ -448,7 +452,7 @@ async function runManifestCommandOnFleet({
         {LAGRANGE_RETRY_FAILED_ONCE: env.LAGRANGE_RETRY_FAILED_ONCE} : {}),
     },
     prepareImportGraph: spec.prepareImportGraph,
-    relayArtifacts: [...spec.relayArtifacts],
+    relayArtifacts,
     timeoutSeconds: Math.ceil(effectiveMs / MS_PER_SECOND),
     ...dispatchIdentityFromEnv(env), ledgerEnv: env, call,
   });

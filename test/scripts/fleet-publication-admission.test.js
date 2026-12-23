@@ -1267,6 +1267,9 @@ test('15 & 16. HIGH-5 COOLING allowedHosts & MEDIUM-1a proof-obligations fail-cl
   const coolHook = (_cmd, _args, opts) => {
     writtenExpectations = JSON.parse(fs.readFileSync(opts.env[FLEET_EXPECTATIONS_ENV], UTF8));
     const res = greenHook({ledgerOpts: {skipShard: true}})(_cmd, _args, opts);
+    assert.equal(opts.env.LC_ALL, 'C.UTF-8');
+    assert.equal(opts.env.LANG, 'C.UTF-8');
+    assert.equal(opts.env.TZ, 'UTC');
     recordToEnvLedger(makeInvocation({
       host: 'lenovo-laptop',
       stage: 'classified-test-shard',
