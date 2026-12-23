@@ -2,11 +2,11 @@
 // observation, native status normalization, 5-way failure classification,
 // and per-physical-host slot serialization with policy cadence enforcement.
 
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
-import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import process from 'node:process';
 
 import {
   nodeSatisfiesEngineRange,
@@ -40,107 +40,76 @@ const OP_STATUS = 'status';
 const UUID_PATTERN = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/u;
 
 const NATIVE_FAILURE_CLASS = Object.freeze({
-  CANCELLED: 'CANCELLED',
-  DEADLINE: 'DEADLINE',
-  PROVEN_BUSY: 'PROVEN_BUSY',
-  COOLING: 'COOLING',
-  UNCERTAIN: 'UNCERTAIN',
+  CANCELLED: 'CANCELLED', DEADLINE: 'DEADLINE', PROVEN_BUSY: 'PROVEN_BUSY',
+  COOLING: 'COOLING', UNCERTAIN: 'UNCERTAIN',
 });
-
 const NATIVE_CODE = Object.freeze({
-  CANCELLED: 'NATIVE_CANCELLED',
-  DEADLINE: 'NATIVE_DEADLINE',
-  HOST_BUSY: 'NATIVE_HOST_BUSY',
-  HOST_COOLING: 'NATIVE_HOST_COOLING',
-  UNCERTAIN: 'NATIVE_UNCERTAIN',
+  CANCELLED: 'NATIVE_CANCELLED', DEADLINE: 'NATIVE_DEADLINE', HOST_BUSY: 'NATIVE_HOST_BUSY',
+  HOST_COOLING: 'NATIVE_HOST_COOLING', UNCERTAIN: 'NATIVE_UNCERTAIN',
 });
-
-const NATIVE_STATE = Object.freeze({
-  COOLING: 'COOLING',
-});
-
+const NATIVE_STATE = Object.freeze({COOLING: 'COOLING'});
 const OBSERVE_SCOPE = Object.freeze({
-  MEASURED: 'measured',
-  EXCLUDED_CONTROLLER: 'excluded-controller',
-  EXCLUDED_UNMEASURABLE: 'excluded-unmeasurable',
-  EXCLUDED_UNSUPPORTED: 'excluded-unsupported',
-  EXCLUDED_QUARANTINED: 'excluded-quarantined',
-  EXCLUDED_UNRESOLVED: 'excluded-unresolved',
+  MEASURED: 'measured', EXCLUDED_CONTROLLER: 'excluded-controller',
+  EXCLUDED_UNMEASURABLE: 'excluded-unmeasurable', EXCLUDED_UNSUPPORTED: 'excluded-unsupported',
+  EXCLUDED_QUARANTINED: 'excluded-quarantined', EXCLUDED_UNRESOLVED: 'excluded-unresolved',
 });
-
-const OBSERVE_MODE = Object.freeze({
-  SENSOR_REQUIRED: 'sensor-required',
-});
-
+const OBSERVE_MODE = Object.freeze({SENSOR_REQUIRED: 'sensor-required'});
 const OBSERVE_STATE = Object.freeze({
-  READY: 'READY',
-  FREE: 'FREE',
-  BUSY: 'BUSY',
-  UNSUPPORTED: 'UNSUPPORTED',
+  READY: 'READY', FREE: 'FREE', BUSY: 'BUSY', UNSUPPORTED: 'UNSUPPORTED',
 });
-
 const UNSUPPORTED_OBSERVE_REASONS = Object.freeze(new Set([
-  'WORKER_OBSERVE_UNSUPPORTED',
-  'CONTROLLER_OCCUPANCY_UNSUPPORTED',
+  'WORKER_OBSERVE_UNSUPPORTED', 'CONTROLLER_OCCUPANCY_UNSUPPORTED',
 ]));
-
 const EXCLUSION_REASON = Object.freeze({
-  CONTROLLER: 'controller-host-excluded',
-  HOST_NOT_READY: 'host-not-ready',
-  OBSERVE_UNSUPPORTED: 'WORKER_OBSERVE_UNSUPPORTED',
-  UNMEASURABLE: 'operator-paced-unmeasurable',
-  MISSING_ENDPOINT: 'missing-endpoint',
-  WORKER_NOT_READY: 'worker-not-ready',
-  GENERATION_MISMATCH: 'generation-mismatch',
-  THERMAL_NOT_READY: 'thermal-not-ready',
+  CONTROLLER: 'controller-host-excluded', HOST_NOT_READY: 'host-not-ready',
+  OBSERVE_UNSUPPORTED: 'WORKER_OBSERVE_UNSUPPORTED', UNMEASURABLE: 'operator-paced-unmeasurable',
+  MISSING_ENDPOINT: 'missing-endpoint', WORKER_NOT_READY: 'worker-not-ready',
+  GENERATION_MISMATCH: 'generation-mismatch', THERMAL_NOT_READY: 'thermal-not-ready',
   INELIGIBLE: 'ineligible-observed-host',
 });
 const NO_EXCLUSION_REASON = null;
-
 const EXCLUDED_HOSTS_SET = new Set(EXCLUDED_FLEET_HOSTS);
-
-const REQUIRED_CONTRACT_FUNCTIONS = Object.freeze([
-  'parseNativeErrorEnvelope',
-  'verifyNativeBusyOutcome',
-  'isObservedHostEligible',
-]);
-
-const REQUIRED_CONTRACT_STRINGS = Object.freeze([
-  'NATIVE_ERROR_PREFIX',
-  'NATIVE_ERROR_SCHEMA',
-]);
 
 const CRITICAL_DISK_PACKAGES = Object.freeze([
   'better-sqlite3', 'eslint', 'tap', 'knip', 'ajv', 'fast-check',
 ]);
-
 const DEPS_TEXT = Object.freeze({
-  UTF8: 'utf8',
-  PKG_JSON: 'package.json',
-  NODE_MODULES_PREFIX: 'node_modules/',
-  INSTALLED_LOCK_NAME: '.package-lock.json',
-  SQLITE_PKG: 'better-sqlite3',
-  SQLITE_MEMORY: ':memory:',
-  SQLITE_PROBE: 'SELECT 1 AS ok',
-  SQLITE_BAD_ROW: 'bad-sqlite-row',
+  UTF8: 'utf8', PKG_JSON: 'package.json', NODE_MODULES_PREFIX: 'node_modules/',
+  INSTALLED_LOCK_NAME: '.package-lock.json', SQLITE_PKG: 'better-sqlite3',
+  SQLITE_MEMORY: ':memory:', SQLITE_PROBE: 'SELECT 1 AS ok', SQLITE_BAD_ROW: 'bad-sqlite-row',
 });
-
 const VERIFY_REASON = Object.freeze({
-  NODE_RANGE: 'node-version-incompatible',
-  NODE_ABI: 'node-abi-mismatch',
-  MISSING_LOCK: 'missing-installed-lock',
-  INVALID_LOCK: 'invalid-lockfile-json',
-  PACKAGES_DIFFER: 'packages-differ',
-  ADDON_INCOMPATIBLE: 'native-addon-incompatible',
-  MISSING_PREFIX: 'missing:',
-  VERSION_PREFIX: 'version:',
-  INTEGRITY_MISSING_PREFIX: 'integrity-missing:',
-  INTEGRITY_MISMATCH_PREFIX: 'integrity-mismatch:',
-  EXTRA_PREFIX: 'extra:',
-  DISK_MANIFEST_PREFIX: 'disk-manifest:',
+  NODE_RANGE: 'node-version-incompatible', NODE_ABI: 'node-abi-mismatch',
+  MISSING_LOCK: 'missing-installed-lock', INVALID_LOCK: 'invalid-lockfile-json',
+  PACKAGES_DIFFER: 'packages-differ', ADDON_INCOMPATIBLE: 'native-addon-incompatible',
+  MISSING_PREFIX: 'missing:', VERSION_PREFIX: 'version:',
+  INTEGRITY_MISSING_PREFIX: 'integrity-missing:', INTEGRITY_MISMATCH_PREFIX: 'integrity-mismatch:',
+  EXTRA_PREFIX: 'extra:', DISK_MANIFEST_PREFIX: 'disk-manifest:',
 });
-
 const MISMATCH_SAMPLE_LIMIT = 8;
+const CONTRACT_SUBPROCESS_TIMEOUT_MS = 10_000;
+const CONTRACT_EXEC = Object.freeze({
+  ESM_FLAG: '--input-type=module', EVAL_FLAG: '-e', PARSE_ENV: 'parseNativeErrorEnvelope',
+  VERIFY_BUSY: 'verifyNativeBusyOutcome', HOST_ELIGIBLE: 'isObservedHostEligible',
+});
+const CONTRACT_PROBE_SCRIPT =
+  'import {pathToFileURL} from "node:url";' +
+  'const m=await import(pathToFileURL(process.argv[1]).href);' +
+  'const miss=[...["NATIVE_ERROR_PREFIX","NATIVE_ERROR_SCHEMA"]' +
+  '.filter((k)=>typeof m?.[k]!=="string"||!m[k].length),' +
+  '...["parseNativeErrorEnvelope","verifyNativeBusyOutcome","isObservedHostEligible"]' +
+  '.filter((k)=>typeof m?.[k]!=="function")];' +
+  'process.stdout.write(JSON.stringify(miss.length?{ok:false,missing:miss}:' +
+  '{ok:true,NATIVE_ERROR_PREFIX:m.NATIVE_ERROR_PREFIX,NATIVE_ERROR_SCHEMA:m.NATIVE_ERROR_SCHEMA}));';
+const CONTRACT_CALL_SCRIPT =
+  'import fs from "node:fs";import {pathToFileURL} from "node:url";' +
+  'const m=await import(pathToFileURL(process.argv[1]).href);' +
+  'const r=m[process.argv[2]](...JSON.parse(fs.readFileSync(0,"utf8")));' +
+  'process.stdout.write(JSON.stringify({result:r===undefined?null:r}));';
+const SQLITE_PROBE_SCRIPT =
+  'const D=require(process.argv[1]);const db=new D(":memory:");' +
+  'const r=db.prepare("SELECT 1 AS ok").get();db.close();' +
+  'if(!r||r.ok!==1){process.stderr.write("bad-sqlite-row");process.exit(1);}';
 
 const contractCache = new Map();
 const hostSlotTails = new Map();
@@ -162,20 +131,21 @@ function defaultContractPath() {
   return path.join(os.homedir(), DEFAULT_CONTRACT_REL_PATH);
 }
 
-function validateLoadedContract(mod, targetPath) {
-  const missing = [];
-  for (const key of REQUIRED_CONTRACT_STRINGS) {
-    if (typeof mod?.[key] !== 'string' || mod[key].length === 0) missing.push(key);
-  }
-  for (const key of REQUIRED_CONTRACT_FUNCTIONS) {
-    if (typeof mod?.[key] !== 'function') missing.push(key);
-  }
-  if (missing.length > 0) {
-    throw new FleetOnlyRefusalError(
-      FLEET_REFUSAL_CODE.PREPARATION_FAILED,
-      `${INVALID_CONTRACT_PREFIX}${targetPath}: ${missing.join(LIST_SEP)}`,
-      {details: {modulePath: targetPath, missing}},
-    );
+function invokeContractMethod(targetPath, methodName, args) {
+  const res = spawnSync(
+    process.execPath,
+    [CONTRACT_EXEC.ESM_FLAG, CONTRACT_EXEC.EVAL_FLAG, CONTRACT_CALL_SCRIPT, targetPath, methodName],
+    {
+      input: JSON.stringify(args),
+      encoding: DEPS_TEXT.UTF8,
+      timeout: CONTRACT_SUBPROCESS_TIMEOUT_MS,
+    },
+  );
+  if (res.error || res.status !== 0) return null;
+  try {
+    return JSON.parse(String(res.stdout || '')).result;
+  } catch {
+    return null;
   }
 }
 
@@ -189,15 +159,49 @@ async function loadNativeWorkContract({modulePath = null} = {}) {
       {details: {modulePath: targetPath}},
     );
   }
-  const mod = await import(pathToFileURL(targetPath).href);
-  validateLoadedContract(mod, targetPath);
+  const probe = spawnSync(
+    process.execPath,
+    [CONTRACT_EXEC.ESM_FLAG, CONTRACT_EXEC.EVAL_FLAG, CONTRACT_PROBE_SCRIPT, targetPath],
+    {encoding: DEPS_TEXT.UTF8, timeout: CONTRACT_SUBPROCESS_TIMEOUT_MS},
+  );
+  let info = null;
+  try {
+    if (!probe.error && probe.status === 0) info = JSON.parse(String(probe.stdout || ''));
+  } catch {
+    info = null;
+  }
+  if (!info || info.ok !== true) {
+    const missing = Array.isArray(info?.missing) ? info.missing : [];
+    const detail = missing.length > 0 ?
+      `${INVALID_CONTRACT_PREFIX}${targetPath}: ${missing.join(LIST_SEP)}` :
+      `${INVALID_CONTRACT_PREFIX}${targetPath}`;
+    throw new FleetOnlyRefusalError(
+      FLEET_REFUSAL_CODE.PREPARATION_FAILED, detail, {details: {modulePath: targetPath, missing}},
+    );
+  }
+  const prefix = info.NATIVE_ERROR_PREFIX;
   const contract = Object.freeze({
     modulePath: targetPath,
-    NATIVE_ERROR_PREFIX: mod.NATIVE_ERROR_PREFIX,
-    NATIVE_ERROR_SCHEMA: mod.NATIVE_ERROR_SCHEMA,
-    parseNativeErrorEnvelope: mod.parseNativeErrorEnvelope,
-    verifyNativeBusyOutcome: mod.verifyNativeBusyOutcome,
-    isObservedHostEligible: mod.isObservedHostEligible,
+    NATIVE_ERROR_PREFIX: prefix,
+    NATIVE_ERROR_SCHEMA: info.NATIVE_ERROR_SCHEMA,
+    parseNativeErrorEnvelope: (stderrText) => {
+      if (typeof stderrText !== 'string' || !stderrText.includes(prefix)) return null;
+      return invokeContractMethod(targetPath, CONTRACT_EXEC.PARSE_ENV, [stderrText]);
+    },
+    verifyNativeBusyOutcome: (envelope, terminal) => {
+      if (!envelope || typeof envelope !== 'object' || !terminal || typeof terminal !== 'object') {
+        return false;
+      }
+      return invokeContractMethod(
+        targetPath, CONTRACT_EXEC.VERIFY_BUSY, [envelope, terminal],
+      ) === true;
+    },
+    isObservedHostEligible: (entry, endpoint, caps) => {
+      if (!entry || typeof entry !== 'object') return false;
+      return invokeContractMethod(
+        targetPath, CONTRACT_EXEC.HOST_ELIGIBLE, [entry, endpoint, caps],
+      ) === true;
+    },
   });
   contractCache.set(targetPath, contract);
   return contract;
@@ -671,20 +675,28 @@ function checkCriticalDiskPackages(want, depsDir) {
 }
 
 function probeNativeSqliteAddon(depsDir, loadAddon) {
-  try {
-    const loader = typeof loadAddon === 'function' ? loadAddon : (target) => {
-      const req = createRequire(import.meta.url);
-      return req(target);
-    };
-    const Database = loader(path.join(depsDir, DEPS_TEXT.SQLITE_PKG));
-    const db = new Database(DEPS_TEXT.SQLITE_MEMORY);
-    const row = db.prepare(DEPS_TEXT.SQLITE_PROBE).get();
-    db.close();
-    return row && row.ok === 1 ?
-      {ok: true, detail: null} : {ok: false, detail: DEPS_TEXT.SQLITE_BAD_ROW};
-  } catch (error) {
-    return {ok: false, detail: error?.message || String(error)};
+  const target = path.join(depsDir, DEPS_TEXT.SQLITE_PKG);
+  if (typeof loadAddon === 'function') {
+    try {
+      const Database = loadAddon(target);
+      const db = new Database(DEPS_TEXT.SQLITE_MEMORY);
+      const row = db.prepare(DEPS_TEXT.SQLITE_PROBE).get();
+      db.close();
+      return row && row.ok === 1 ?
+        {ok: true, detail: null} : {ok: false, detail: DEPS_TEXT.SQLITE_BAD_ROW};
+    } catch (error) {
+      return {ok: false, detail: error?.message || String(error)};
+    }
   }
+  const res = spawnSync(
+    process.execPath, [CONTRACT_EXEC.EVAL_FLAG, SQLITE_PROBE_SCRIPT, target],
+    {encoding: DEPS_TEXT.UTF8, timeout: CONTRACT_SUBPROCESS_TIMEOUT_MS},
+  );
+  if (!res.error && res.status === 0) return {ok: true, detail: null};
+  return {
+    ok: false,
+    detail: res.error?.message || String(res.stderr || '').trim() || `exit ${res.status}`,
+  };
 }
 
 function checkDepsRuntimeCompatibility({nodeVersion, nodeRange, expectedAbi, currentAbi}) {

@@ -690,7 +690,8 @@ describe('per-file result ledger', () => {
 
   it('a file that times out carries the budget and the host load', async () => {
     const {ledgerFile, resultsDirectory} = await scratch();
-    const budgetMs = 1500;
+    const hostFactor = Math.max(1, Number(process.env.LAGRANGE_TEST_MACHINE_FACTOR) || 1);
+    const budgetMs = Math.min(8000, Math.round(1500 * hostFactor));
     const summary = await runTestFiles([HANGS_FIXTURE, TAP_PASS_FIXTURE],
       {jobs: 2, ledgerFile, print: false, resultsDirectory, timeoutMs: budgetMs});
     assert.equal(summary.failed, 1);

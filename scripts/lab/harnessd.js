@@ -253,6 +253,7 @@ function selectObservedNativeTargets(observed, peers) {
   return targets;
 }
 async function resolveNativeTargets({peers, call, env, contract, prepareSession, signal}) {
+  if (peers.size === 0) return new Map();
   if (typeof prepareSession === 'function') {
     const session = await prepareSession({signal});
     const targets = new Map((session?.workers || []).map((worker) => [worker.host, {
@@ -266,7 +267,6 @@ async function resolveNativeTargets({peers, call, env, contract, prepareSession,
     }
     return targets;
   }
-  if (peers.size === 0) return new Map();
   return selectObservedNativeTargets(await observeNativeFleet({call, env, contract}), peers);
 }
 async function probeFromSession(entry, input, {liveTargets, prepareSession, signal, refresh}) {
@@ -402,8 +402,8 @@ const PREPARE = [
 ];
 
 const TMPFS_MOUNTS =
-  'mount -t tmpfs -o mode=700,size=1G tmpfs /tmp && ' +
-  'mount -t tmpfs -o mode=700,size=1G tmpfs /var/tmp';
+  'mount -t tmpfs -o mode=700,size=4G tmpfs /tmp && ' +
+  'mount -t tmpfs -o mode=700,size=2G tmpfs /var/tmp';
 const INNER_USERNS_EXEC =
   'TMPDIR=/tmp exec /usr/bin/unshare --user --map-user="$uid" --map-group="$gid" -- "$@"';
 

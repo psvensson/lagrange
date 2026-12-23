@@ -127,9 +127,16 @@ function makeStaticTask(id, executable, argv, {env, timeoutSeconds, relayArtifac
   };
 }
 
+const METRIC_ISOLATION_ENV = Object.freeze({
+  [METRIC_NO_SHARED_CACHE_ENV]: ENABLED,
+  [METRIC_NO_REUSE_ENV]: ENABLED,
+});
+
 function buildPrepushStaticTasks({base}) {
   const validBase = base && SHA40.test(base) ? base : EMPTY;
-  const env = validBase ? {LAGRANGE_CHECK_BASE: validBase} : {};
+  const env = validBase ?
+    {...METRIC_ISOLATION_ENV, LAGRANGE_CHECK_BASE: validBase} :
+    {...METRIC_ISOLATION_ENV};
   return [
     makeStaticTask(
       STAGE_ID.UNUSED_FILES, EXEC.NPM,

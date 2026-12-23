@@ -79,6 +79,7 @@ export const SELECTOR_SELF_PATHS = Object.freeze([
   'scripts/checks/impact-proof-cone-inputs.js',
   'scripts/checks/impact-contract-registry.js',
   'scripts/checks/impact-coverage-collect.js',
+  'scripts/checks/proof-obligations-registry.js',
   'test/shards/impact-contracts.json',
   'test/shards/impact-coverage.json',
   IMPORT_GRAPH_SEAL_PATH,

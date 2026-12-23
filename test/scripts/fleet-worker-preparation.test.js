@@ -286,7 +286,7 @@ test('worker-preparation handles coalescing, true HEAD-vs-base lock drift, offli
     readOnlyDepsPath: driftRes.depsPath,
     readOnlyPredecessorDepsPath: driftRes.predecessorDepsPath,
   }).join(' ');
-  assert.match(dualMount, /mount -t tmpfs -o mode=700,size=1G tmpfs \/tmp/u);
+  assert.match(dualMount, /mount -t tmpfs -o mode=700,size=4G tmpfs \/tmp/u);
   assert.match(dualMount, /TMPDIR=\/tmp/u);
   assert.match(dualMount, /\/var\/tmp\/deps-ro\/node_modules/u);
   assert.match(dualMount, /\/var\/tmp\/pred-deps-ro\/node_modules/u);

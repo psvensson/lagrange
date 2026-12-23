@@ -18,15 +18,22 @@
 
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import Ajv from 'ajv';
 import {
   changedRecords,
   resolvedCheckRange,
   semanticPaths,
 } from './changed-paths.js';
 import {RANGE_SOURCE} from './change-selection-constants.js';
+import {
+  PROOF_OBLIGATIONS_JSON_SCHEMA,
+  auditIsOwed,
+  inputMatches,
+  loadProofObligationsRegistry,
+  obligationInputs,
+  skippingIsAdmissible,
+  validateProofObligationsSchema,
+} from './proof-obligations-registry.js';
 import {
   CONTROLLER_RESERVATION_KIND,
   CONTROLLER_RESERVATION_OUTCOME,
@@ -56,23 +63,14 @@ const arrayFill = Function.call.bind(Array.prototype.fill);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 const arrayMap = Function.call.bind(Array.prototype.map);
-const arraySome = Function.call.bind(Array.prototype.some);
-const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arrayShift = Function.call.bind(Array.prototype.shift);
-const stringEndsWith = Function.call.bind(String.prototype.endsWith);
-const stringStartsWith = Function.call.bind(String.prototype.startsWith);
-const stringSlice = Function.call.bind(String.prototype.slice);
 const stringMatchAll = Function.call.bind(String.prototype.matchAll);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const mathMin = Math.min;
 const setAdd = Function.call.bind(Set.prototype.add);
 const setDelete = Function.call.bind(Set.prototype.delete);
 
-const REPOSITORY_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../..',
-);
 const NPM_BINARY = 'npm';
 const NPM_RUN_ARGUMENTS = Object.freeze(['run', '-s']);
 const FAST_FAIL_FLAG = '--fast-fail';
@@ -96,7 +94,6 @@ const STREAM_MODES = Object.freeze([
 const DATA_EVENT = 'data';
 const CLOSE_EVENT = 'close';
 const ERROR_EVENT = 'error';
-const UTF_EIGHT_ENCODING = 'utf8';
 const EMPTY_OUTPUT = '';
 const NEWLINE = '\n';
 const STATUS_LABEL = Object.freeze({FAIL: 'FAIL', PASS: 'PASS'});
@@ -111,136 +108,10 @@ const FAILURE_TAIL =
 // Canonical static audit ordering in proof-obligations.json preserves
 // 'audit:impact-contracts' before 'audit:shards' and runs serialFirst
 // obligations ('steering:check') before launching parallel workers.
-const PROOF_OBLIGATIONS_PATH = 'test/manifests/proof-obligations.json';
-const PROOF_OBLIGATIONS_SCHEMA_ID = 'lagrange.proof-obligations.v1';
-const PROOF_OBLIGATIONS_REGISTRY_ID = 'proof-obligations';
-const PROOF_OBLIGATIONS_SCHEMA_VERSION = 1;
-const JSON_SCHEMA_OBJECT_TYPE = 'object';
-const JSON_SCHEMA_ARRAY_TYPE = 'array';
-const JSON_SCHEMA_STRING_TYPE = 'string';
-const JSON_SCHEMA_BOOLEAN_TYPE = 'boolean';
-const JSON_SCHEMA_INTEGER_TYPE = 'integer';
-const INVALID_PROOF_OBLIGATIONS_ERROR =
-  'Invalid proof-obligations registry schema';
-const NON_EMPTY_STRING_SCHEMA = Object.freeze({
-  type: JSON_SCHEMA_STRING_TYPE,
-  minLength: 1,
-});
-const SUBTASK_RECORD_SCHEMA = Object.freeze({
-  type: JSON_SCHEMA_OBJECT_TYPE,
-  additionalProperties: false,
-  required: Object.freeze(['scriptName', 'extraArguments', 'priority']),
-  properties: Object.freeze({
-    scriptName: NON_EMPTY_STRING_SCHEMA,
-    extraArguments: Object.freeze({
-      type: JSON_SCHEMA_ARRAY_TYPE,
-      items: NON_EMPTY_STRING_SCHEMA,
-    }),
-    priority: Object.freeze({type: JSON_SCHEMA_BOOLEAN_TYPE}),
-  }),
-});
-const OBLIGATION_RECORD_SCHEMA = Object.freeze({
-  type: JSON_SCHEMA_OBJECT_TYPE,
-  additionalProperties: false,
-  required: Object.freeze(['id', 'command', 'inputs']),
-  properties: Object.freeze({
-    id: NON_EMPTY_STRING_SCHEMA,
-    command: NON_EMPTY_STRING_SCHEMA,
-    scriptName: NON_EMPTY_STRING_SCHEMA,
-    staticAudit: Object.freeze({type: JSON_SCHEMA_BOOLEAN_TYPE}),
-    priority: Object.freeze({type: JSON_SCHEMA_BOOLEAN_TYPE}),
-    serialFirst: Object.freeze({type: JSON_SCHEMA_BOOLEAN_TYPE}),
-    wholeTree: Object.freeze({type: JSON_SCHEMA_BOOLEAN_TYPE}),
-    inputs: Object.freeze({
-      type: JSON_SCHEMA_ARRAY_TYPE,
-      minItems: 1,
-      items: NON_EMPTY_STRING_SCHEMA,
-    }),
-    subtasks: Object.freeze({
-      type: JSON_SCHEMA_ARRAY_TYPE,
-      minItems: 1,
-      items: SUBTASK_RECORD_SCHEMA,
-    }),
-  }),
-});
-const PROOF_OBLIGATIONS_JSON_SCHEMA = Object.freeze({
-  $id: PROOF_OBLIGATIONS_SCHEMA_ID,
-  type: JSON_SCHEMA_OBJECT_TYPE,
-  additionalProperties: false,
-  required: Object.freeze(['schemaVersion', 'id', 'contract', 'obligations']),
-  properties: Object.freeze({
-    schemaVersion: Object.freeze({
-      type: JSON_SCHEMA_INTEGER_TYPE,
-      const: PROOF_OBLIGATIONS_SCHEMA_VERSION,
-    }),
-    id: Object.freeze({
-      type: JSON_SCHEMA_STRING_TYPE,
-      const: PROOF_OBLIGATIONS_REGISTRY_ID,
-    }),
-    contract: NON_EMPTY_STRING_SCHEMA,
-    obligations: Object.freeze({
-      type: JSON_SCHEMA_ARRAY_TYPE,
-      minItems: 1,
-      items: OBLIGATION_RECORD_SCHEMA,
-    }),
-  }),
-});
-const ajv = new Ajv({allErrors: true, strict: true});
-const validateProofObligationsSchema = ajv.compile(PROOF_OBLIGATIONS_JSON_SCHEMA);
 const NPM_RUN_PREFIX = 'npm run ';
-const PATTERN_SUFFIX = '/**';
 const SKIP_LABEL = 'SKIP';
 const SKIP_REASON = ' (no declared input changed in ';
 const SKIP_REASON_TAIL = ')\n';
-
-function freezeSubtaskRecord(subtask) {
-  return Object.freeze({
-    extraArguments: Object.freeze([...subtask.extraArguments]),
-    priority: subtask.priority === true,
-    scriptName: subtask.scriptName,
-  });
-}
-
-function deriveStaticAuditConfiguration(registry) {
-  const staticAuditScripts = [];
-  const priorityAuditScripts = [];
-  const serialFirstAuditScripts = [];
-  const compositeSubtasks = Object.create(null);
-  for (const obligation of registry.obligations) {
-    const scriptName = obligation.scriptName;
-    if (typeof scriptName !== 'string') continue;
-    if (obligation.staticAudit === true) {
-      arrayPush(staticAuditScripts, scriptName);
-    }
-    if (obligation.priority === true) {
-      arrayPush(priorityAuditScripts, scriptName);
-    }
-    if (obligation.serialFirst === true) {
-      arrayPush(serialFirstAuditScripts, scriptName);
-    }
-    if (Array.isArray(obligation.subtasks)) {
-      compositeSubtasks[scriptName] = Object.freeze(
-        arrayMap(obligation.subtasks, freezeSubtaskRecord),
-      );
-    }
-  }
-  return Object.freeze({
-    compositeSubtasks: Object.freeze(compositeSubtasks),
-    priorityAuditScripts: Object.freeze(priorityAuditScripts),
-    registry,
-    serialFirstAuditScripts: Object.freeze(serialFirstAuditScripts),
-    staticAuditScripts: Object.freeze(staticAuditScripts),
-  });
-}
-
-function loadProofObligationsRegistry(root = REPOSITORY_ROOT) {
-  const registryPath = path.join(root, PROOF_OBLIGATIONS_PATH);
-  const registry = JSON.parse(fs.readFileSync(registryPath, UTF_EIGHT_ENCODING));
-  if (!validateProofObligationsSchema(registry)) {
-    throw new Error(INVALID_PROOF_OBLIGATIONS_ERROR);
-  }
-  return deriveStaticAuditConfiguration(registry);
-}
 
 const DEFAULT_AUDIT_CONFIGURATION = loadProofObligationsRegistry();
 const COMPOSITE_SUBTASKS = DEFAULT_AUDIT_CONFIGURATION.compositeSubtasks;
@@ -248,80 +119,6 @@ const PRIORITY_AUDIT_SCRIPTS = DEFAULT_AUDIT_CONFIGURATION.priorityAuditScripts;
 const SERIAL_FIRST_AUDIT_SCRIPTS =
   DEFAULT_AUDIT_CONFIGURATION.serialFirstAuditScripts;
 const STATIC_AUDIT_SCRIPTS = DEFAULT_AUDIT_CONFIGURATION.staticAuditScripts;
-
-function isValidObligationRecord(obligation) {
-  if (typeof obligation.command !== 'string') return false;
-  return Array.isArray(obligation.inputs);
-}
-
-function obligationInputs(root) {
-  try {
-    const registry = JSON.parse(
-      fs.readFileSync(
-        path.join(root, PROOF_OBLIGATIONS_PATH),
-        UTF_EIGHT_ENCODING,
-      ),
-    );
-    const byCommand = new Map();
-    for (const obligation of registry.obligations || []) {
-      if (isValidObligationRecord(obligation)) {
-        byCommand.set(obligation.command, {
-          inputs: obligation.inputs,
-          wholeTree: obligation.wholeTree === true,
-        });
-      }
-    }
-    return byCommand;
-  } catch {
-    return new Map();
-  }
-}
-
-function inputMatches(pattern, changedPath) {
-  return stringEndsWith(pattern, PATTERN_SUFFIX) ?
-    stringStartsWith(changedPath,
-      stringSlice(pattern, 0, -PATTERN_SUFFIX.length + 1)) :
-    changedPath === pattern;
-}
-
-function hasMissingAuditContext(obligation, changedPaths) {
-  if (changedPaths === null) return true;
-  return !obligation;
-}
-
-// A check whose scope IS the tree - a grep over every tracked file - has no
-// input list that could be complete, so it declares itself whole-tree and is
-// always owed. Anything else is owed when one of its declared inputs changed.
-function auditIsOwed(obligation, changedPaths) {
-  if (hasMissingAuditContext(obligation, changedPaths)) return true;
-  if (obligation.wholeTree === true) return true;
-  return arraySome(obligation.inputs, (pattern) =>
-    arraySome(changedPaths, (changedPath) => inputMatches(pattern, changedPath)));
-}
-
-function hasNoChangedPaths(changedPaths) {
-  if (changedPaths === null) return true;
-  return changedPaths.length === 0;
-}
-
-// Skipping is admissible only when the registry can account for EVERY path
-// the range changed. An empty range is not evidence of an unchanged tree (a
-// stale base names one), and a path no obligation declares is territory the
-// registry cannot speak for, so both run everything. Under-running is the
-// failure this registry must never cause; over-running only costs minutes.
-function skippingIsAdmissible(changedPaths, inputsByCommand) {
-  if (hasNoChangedPaths(changedPaths)) return false;
-  const declared = [];
-  for (const obligation of inputsByCommand.values()) {
-    for (const pattern of obligation.inputs) appendPattern(declared, pattern);
-  }
-  return arrayEvery(changedPaths, (changedPath) =>
-    arraySome(declared, (pattern) => inputMatches(pattern, changedPath)));
-}
-
-function appendPattern(patterns, pattern) {
-  if (!arrayIncludes(patterns, pattern)) arrayPush(patterns, pattern);
-}
 
 function isUnboundedRange(range) {
   if (range.source === RANGE_SOURCE.WORKTREE) return true;

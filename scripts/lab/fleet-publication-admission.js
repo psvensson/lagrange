@@ -12,9 +12,8 @@ import {spawnGit} from '../checks/git-invocation.js';
 import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {prepareProofCheckout} from '../checks/proof-checkout-preparation.js';
 import {
-  COMPOSITE_SUBTASKS, STATIC_AUDIT_SCRIPTS, auditIsOwed,
-  loadProofObligationsRegistry, skippingIsAdmissible,
-} from '../checks/run-static-audits.js';
+  auditIsOwed, loadProofObligationsRegistry, skippingIsAdmissible,
+} from '../checks/proof-obligations-registry.js';
 import {METRIC_REPORTS} from '../metric-report-constants.js';
 import {
   EXECUTION_REPORT_PATH, RETRY_POLICY, executionReportProblems, readExecutionReport,
@@ -344,9 +343,9 @@ function resolveOwedStaticLeaves(worktree, changedPaths) {
     Array.isArray(changedPaths) ? changedPaths : null,
   ];
   const [maySkip, leaves] = [skippingIsAdmissible(paths, byCmd), []];
-  for (const name of cfg.staticAuditScripts || STATIC_AUDIT_SCRIPTS) {
+  for (const name of cfg.staticAuditScripts) {
     if (maySkip && !auditIsOwed(byCmd.get(`${CFG.NPM_RUN}${name}`), paths)) continue;
-    const subs = cfg.compositeSubtasks?.[name] || COMPOSITE_SUBTASKS[name];
+    const subs = cfg.compositeSubtasks?.[name];
     if (Array.isArray(subs) && subs.length > 0) leaves.push(...subs.map((s) => s.scriptName));
     else leaves.push(name);
   }

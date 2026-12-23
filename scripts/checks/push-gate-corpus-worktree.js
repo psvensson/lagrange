@@ -92,6 +92,7 @@ const GIT_WORKTREE_ADD_ARGUMENTS = Object.freeze(
   ['worktree', 'add', '--detach', '--quiet']);
 const GIT_WORKTREE_REMOVE_ARGUMENTS = Object.freeze(
   ['worktree', 'remove', '--force']);
+const GIT_WORKTREE_PRUNE_ARGUMENTS = Object.freeze(['worktree', 'prune']);
 const CLEANUP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
 const SIGNAL_EXIT_BASE = 128;
 // The gate checkout lives under the repository (gitignored), as the
@@ -394,7 +395,19 @@ function removeGateWorktreeStrict(root, worktreePath) {
     [GIT_WORKING_TREE_FLAG, root, ...GIT_WORKTREE_REMOVE_ARGUMENTS, worktreePath],
     {encoding: TEXT_ENCODING, env: gitProcessEnvironment()},
   );
-  const problem = worktreeRemovalProblem(result, worktreePath);
+  let problem = worktreeRemovalProblem(result, worktreePath);
+  if (problem !== null) {
+    try {
+      fs.rmSync(worktreePath, {recursive: true, force: true});
+    } catch {
+      // Handled by the post-prune existence check below.
+    }
+    const prune = spawnGit(
+      [GIT_WORKING_TREE_FLAG, root, ...GIT_WORKTREE_PRUNE_ARGUMENTS],
+      {encoding: TEXT_ENCODING, env: gitProcessEnvironment()},
+    );
+    problem = worktreeRemovalProblem(prune, worktreePath);
+  }
   if (problem !== null) return {ok: false, problem};
   const parentDir = path.dirname(worktreePath);
   if (stringStartsWith(path.basename(parentDir), GATE_WORKTREE_PREFIX)) {

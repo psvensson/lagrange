@@ -28,7 +28,7 @@
   "censusSize": 3158,
   "digest": "fnv1a32-d10e37fa",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-78b8003e",
+  "observationDigest": "fnv1a32-e90c888d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -35564,19 +35564,14 @@
       ],
       "env": [
         "APPDATA",
-        "CFG",
-        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_LANE_JOBS_CAP",
         "LAGRANGE_TEST_MACHINE_FACTOR",
         "LAGRANGE_WORKER_THERMAL_MODE",
         "LANG",
         "LC_ALL",
-        "MAX_HOLD_ENV",
         "NODE_OPTIONS",
         "NODE_PATH",
-        "SYS_ROOT_ENV",
-        "TERMINATE_GRACE_ENV",
         "TZ",
         "XDG_CONFIG_HOME"
       ]
@@ -35640,6 +35635,7 @@
         "scripts/lab/placement-worker.js",
         "scripts/lab/probe.js",
         "scripts/lab/process.js",
+        "scripts/metric-report-provenance.js",
         "scripts/predecessor-progress-binding.js",
         "scripts/predecessor-progress-constants.js",
         "scripts/predecessor-progress-retention.js",

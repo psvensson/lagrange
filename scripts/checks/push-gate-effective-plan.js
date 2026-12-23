@@ -58,6 +58,7 @@ import {
   planTestPaths,
   releaseProofSatisfiesRefusal,
 } from '../select-change-tests.js';
+import {describeCheckout} from '../test-execution-report.js';
 import {
   EFFECTIVE_PLAN_SCHEMA,
   EXECUTION_ROUTE as BASE_EXECUTION_ROUTE,
@@ -144,7 +145,7 @@ const NO_PLACEMENT_REASON = null;
 const NO_BLOCKER = null;
 
 const DUPLICATION_CONTRACT_PATTERN =
-  /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/run-static-audits)\.js$/u;
+  /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/(?:run-static-audits|proof-obligations-registry))\.js$/u;
 
 function sha256(content) {
   return createHash(DIGEST_ALGORITHM).update(content).digest(DIGEST_ENCODING);
@@ -699,9 +700,13 @@ export function buildEffectivePushProofPlan({
   estimateLanes = defaultEstimateLanes, labState = null,
 }) {
   const resolvedHead = head ?? range?.head ?? null;
+  const fleetOnly = isFleetOnlyMode(env);
+  const strictCheckout = committed === true || head !== null || fleetOnly;
   const checkout = typeof describeCheckoutFn === 'function' ?
     describeCheckoutFn(root) :
-    describeStrictCheckout(root, {head: resolvedHead, env, git});
+    (strictCheckout ?
+      describeStrictCheckout(root, {head: resolvedHead, env, git}) :
+      describeCheckout(root));
   const baseTree = range?.base ? gitTreeOf(root, range.base, git) : null;
   const changedPaths = arraySort([...(plan?.changedPaths ?? [])]);
   const machineryChanges = proofMachineryChanges(changedPaths);
@@ -710,7 +715,6 @@ export function buildEffectivePushProofPlan({
   const release = resolveReleaseProofRefusals({plan, headSha: checkout.head, releaseProofCheck});
   const {refusals, releaseSatisfied} = release;
   let {refusalCode} = release;
-  const fleetOnly = isFleetOnlyMode(env);
   const predecessorState = evaluatePredecessorState({
     root, checkout, machineryChanges, predecessor, predecessorProblem,
     candidateTests, git, closureCheck,

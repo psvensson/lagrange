@@ -7,7 +7,7 @@
 // and `pushCalls.length === 1` on a complete green non-rehearse publish.
 
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +21,6 @@ import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH} from '../../scripts/checks/im
 import {runDecision} from '../../scripts/checks/push-gate-change-proof.js';
 import {buildEffectivePushProofPlan} from '../../scripts/checks/push-gate-effective-plan.js';
 import {METRIC_REPORTS} from '../../scripts/metric-report-constants.js';
-import {beginMetricMeasurement, finishMetricMeasurement} from '../../scripts/metric-report-provenance.js';
 import {
   EXECUTION_REPORT_PATH, buildExecutionReport, fileResultRecord, writeExecutionReport,
 } from '../../scripts/test-execution-report.js';
@@ -526,8 +525,18 @@ test('6. private staged artifact relay rejects failed jobs, escapes, symlinks, b
   });
   assert.equal(staleRes.ok, false);
 
-  const measurement = beginMetricMeasurement('fileSize', {root: fx.root});
-  const producedPath = finishMetricMeasurement(measurement, {entries: []}, {version: 1});
+  const helper = path.join(os.tmpdir(), `lagrange-fsize-${process.pid}-${Date.now()}.mjs`);
+  const provUrl = JSON.stringify(
+    pathToFileURL(path.resolve('scripts/metric-report-provenance.js')).href,
+  );
+  fs.writeFileSync(helper,
+    `import {beginMetricMeasurement, finishMetricMeasurement} from ${provUrl};\n` +
+    'const m = beginMetricMeasurement("fileSize", {root: process.argv[2]});\n' +
+    'process.stdout.write(finishMetricMeasurement(m, {entries: []}, {version: 1}));\n');
+  const prodRun = spawnSync(process.execPath, [helper, fx.root], {encoding: UTF8});
+  fs.rmSync(helper, {force: true});
+  assert.equal(prodRun.status, 0, prodRun.stderr);
+  const producedPath = prodRun.stdout.trim();
   const freshBytes = fs.readFileSync(producedPath);
   fs.rmSync(producedPath);
   const freshStage = stageAndVerifyRelayedArtifacts({

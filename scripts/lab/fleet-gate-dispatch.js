@@ -89,6 +89,11 @@ const EXEC = Object.freeze({
   RETRY_ON: '1',
   EMPTY_JSON: '{}',
 });
+const NO_CACHE_METRIC_ENV = Object.freeze({
+  LAGRANGE_METRIC_NO_SHARED_CACHE: '1',
+  LAGRANGE_METRIC_NO_REUSE: '1',
+});
+const TLA_NO_DOWNLOAD_ENV = Object.freeze({LAGRANGE_TLA_NO_DOWNLOAD: '1'});
 const STAGE = Object.freeze({
   STATIC: 'static-audits',
   STATIC_SERIAL: 'static-audits-serial',
@@ -347,7 +352,10 @@ async function runStaticAuditsOnFleet({
   log(`[static-audits:fleet] prepared ${session.workers.length} worker(s): ${hostSummary}`);
 
   const subResultsByParent = taskCounts.map((count) => new Array(count));
-  const checkBaseEnv = range.base ? {LAGRANGE_CHECK_BASE: range.base} : {};
+  const checkBaseEnv = {
+    ...NO_CACHE_METRIC_ENV,
+    ...(range.base ? {LAGRANGE_CHECK_BASE: range.base} : {}),
+  };
   const identity = dispatchIdentityFromEnv(env);
   const serialWorker = selectPreferredWorker(session.workers);
 
@@ -447,6 +455,7 @@ async function runManifestCommandOnFleet({
     [IMPORT_GRAPH_REL] : [...spec.relayArtifacts];
   const jobEnv = {
     FORCE_COLOR: EXEC.FORCE_COLOR_OFF,
+    ...(command.id === MANIFEST_ID.MODEL_CONTRACTS ? TLA_NO_DOWNLOAD_ENV : {}),
     ...(range.base ? {LAGRANGE_CHECK_BASE: range.base} : {}),
     ...(env.LAGRANGE_RETRY_FAILED_ONCE ?
       {LAGRANGE_RETRY_FAILED_ONCE: env.LAGRANGE_RETRY_FAILED_ONCE} : {}),
@@ -480,7 +489,7 @@ async function runManifestCommandOnFleet({
 async function runSingleCommandOnFleet({
   root, env = process.env, stage, invocationId, executable, argv,
   requirements = {}, timeoutSeconds = DEFAULT_SINGLE_TIMEOUT_SECONDS,
-  prepareImportGraph = false, call = undefined, contract = null,
+  prepareImportGraph = false, extraEnv = {}, call = undefined, contract = null,
 }) {
   const range = resolvedCheckRange(null, env, root);
   const session = await prepareFleetSessionCached({
@@ -508,7 +517,7 @@ async function runSingleCommandOnFleet({
     buildJobOptions: (worker, attemptNumber) => ({
       worker, root, sha: session.head, tree: session.tree, base: range.base,
       stage, invocationId, commands: [{id: invocationId, executable, argv}],
-      env: range.base ? {LAGRANGE_CHECK_BASE: range.base} : {},
+      env: {...extraEnv, ...(range.base ? {LAGRANGE_CHECK_BASE: range.base} : {})},
       prepareImportGraph, timeoutSeconds, attemptNumber, ...identity, ledgerEnv: env,
       call, contract,
     }),
@@ -596,7 +605,6 @@ function buildPredecessorBatchSpec(ctx, machine, files, invId, attemptNumber, lo
       ],
     }],
     env: {
-      LAGRANGE_CHECK_BASE: ctx.predecessorBase,
       LAGRANGE_RETRY_FAILED_ONCE: ctx.env.LAGRANGE_RETRY_FAILED_ONCE || EXEC.RETRY_ON,
       LAGRANGE_LANE_JOBS_CAP: String(jobsCap),
       LAGRANGE_TEST_MACHINE_FACTOR: String(machineFactor),
@@ -738,6 +746,7 @@ if (isDirectExecution(import.meta.url, process.argv[1])) {
       executable: EXEC.NODE,
       argv: [DUPLICATION_SCRIPT],
       requirements: {},
+      extraEnv: NO_CACHE_METRIC_ENV,
     });
   } else if (mode === BRIDGE_MODE.MOVIELENS) {
     process.exitCode = await runSingleCommandOnFleet({
