@@ -31,7 +31,9 @@ import {
   FLEET_ATTEMPT_ENV, FLEET_INVOCATION_STATE, FLEET_PLAN_DIGEST_ENV,
   appendReconciliationToEnvLedger, recordToEnvLedger,
 } from './fleet-accounting.js';
-import {isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer} from './fleet-busy-reroute.js';
+import {
+  isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer, shouldRestWaveWorkerAfterTask,
+} from './fleet-busy-reroute.js';
 import {callHarnessdNative, isolatedCommand} from './harnessd.js';
 import {compareWaveWorkers, isWorkerThermallyHot} from './placement-batches.js';
 import {prepareFleetSessionCached, resolveTreeSha} from './worker-preparation.js';
@@ -47,13 +49,11 @@ const LIMITS = Object.freeze({
 });
 const NS_PER_MS = 1000000n;
 const CFG = Object.freeze({
-  UTF8: 'utf8', BASE64: 'base64', HASH_ALG: 'sha256', HEX: 'hex',
-  SHELL: '/bin/sh', SHELL_C: '-c', HEAD_REV: 'HEAD', OP_RUN: 'run',
-  EVENT_ABORT: 'abort', DEFAULT_STAGE: 'fleet-job', DEFAULT_MAJOR: '22',
-  DEFAULT_LEGACY_REPO: '~/projects/lagrange', STATE_COMPLETE: 'COMPLETE',
-  STATE_FAILED: 'FAILED',
-  BUNDLE_DIR_PREFIX: 'lagrange-fleet-bundle-', BUNDLE_FILENAME: 'inc.bundle',
-  FLEET_ENV_PREFIX: 'LAGRANGE_FLEET_',
+  UTF8: 'utf8', BASE64: 'base64', HASH_ALG: 'sha256', HEX: 'hex', SHELL: '/bin/sh',
+  SHELL_C: '-c', HEAD_REV: 'HEAD', OP_RUN: 'run', EVENT_ABORT: 'abort', DEFAULT_STAGE: 'fleet-job',
+  DEFAULT_MAJOR: '22', DEFAULT_LEGACY_REPO: '~/projects/lagrange', STATE_COMPLETE: 'COMPLETE',
+  STATE_FAILED: 'FAILED', BUNDLE_DIR_PREFIX: 'lagrange-fleet-bundle-',
+  BUNDLE_FILENAME: 'inc.bundle', FLEET_ENV_PREFIX: 'LAGRANGE_FLEET_',
 });
 const GIT_CMD = Object.freeze({
   REV_PARSE: Object.freeze(['rev-parse', '--verify']),
@@ -62,17 +62,14 @@ const GIT_CMD = Object.freeze({
   BUNDLE_CREATE: Object.freeze(['bundle', 'create']), NOT_FLAG: '--not',
 });
 const TEXT = Object.freeze({
-  JOIN_SEMI: '; ', DOT: '.', SPACE: ' ', ABSENT: 'absent',
-  MISSING_CAP: 'missing capability',
+  JOIN_SEMI: '; ', DOT: '.', SPACE: ' ', ABSENT: 'absent', MISSING_CAP: 'missing capability',
   NO_DOCKER: 'native sandbox refuses host Docker socket exposure',
   MOVIELENS_MISMATCH: 'movielens dataset digest mismatch',
   PRIVATE_TMP_UNAVAILABLE: 'worker lacks private /tmp ownership capability',
-  THERMAL_EXCEEDED: 'worker thermal headroom exceeded',
-  JOB_FAILED: 'Harnessd native job failed',
+  THERMAL_EXCEEDED: 'worker thermal headroom exceeded', JOB_FAILED: 'Harnessd native job failed',
   UNCLOSED_SCOPE: 'native execution scope not confirmed closed or lease unreleased',
   ARTIFACT_RELAY_FAILED: 'relayed artifact verification failed',
-  NO_ELIGIBLE_WORKER: 'no eligible worker available',
-  NO_ELIGIBLE_SHORT: 'no eligible worker',
+  NO_ELIGIBLE_WORKER: 'no eligible worker available', NO_ELIGIBLE_SHORT: 'no eligible worker',
 });
 const SHA40 = /^[0-9a-f]{40}$/u;
 const PREDECESSOR_ARCHIVE_PATHS = Object.freeze(['package.json', 'scripts', 'src']);
@@ -740,11 +737,10 @@ async function runFleetJobWave({
   signal?.addEventListener(CFG.EVENT_ABORT, forwardAbort, {once: true});
   const resolvedAttemptId = attemptId || env?.[FLEET_ATTEMPT_ENV] ||
     env?.[FLEET_ATTEMPT_ID_ENV] || null;
-  const resolvedPlanDigest = planDigest || env?.[FLEET_PLAN_DIGEST_ENV] || null;
   const ctx = {
-    workers, controllerToolDigests, root, sha, tree, base, failFast,
-    preserveCanonicalOrder, failedOrderLimit: Number.POSITIVE_INFINITY,
-    attemptId: resolvedAttemptId, planDigest: resolvedPlanDigest,
+    workers, controllerToolDigests, root, sha, tree, base, failFast, preserveCanonicalOrder,
+    failedOrderLimit: Number.POSITIVE_INFINITY, attemptId: resolvedAttemptId,
+    planDigest: planDigest || env?.[FLEET_PLAN_DIGEST_ENV] || null,
     ledger, call, env, contract, abortController, activeRequests: new Map(),
     resultsByTaskId: new Map(), outstanding: [], firstFailure: null,
   };
@@ -755,23 +751,35 @@ async function runFleetJobWave({
       .eligible.length === 0);
   const orderedWorkers = [...(needHot ? workers : coolWorkers)].sort((a, b) =>
     compareWaveWorkers(a, b) || compareHostPriority(a.host, b.host));
+  const activeWorkers = new Set(orderedWorkers);
+  const matchesTask = (w, t) =>
+    workerMatchesRequirements(w, t.requirements || {}, controllerToolDigests).ok;
   await Promise.all(orderedWorkers.map(async (worker) => {
-    while (queue.length > 0 && !abortController.signal.aborted) {
-      const idx = queue.findIndex((t) =>
-        (!preserveCanonicalOrder || t.order < ctx.failedOrderLimit) &&
-        workerMatchesRequirements(worker, t.requirements || {}, controllerToolDigests).ok);
-      if (idx < 0) break;
-      const state = {tried: new Set(), dispatchNum: 1, busyRetries: 0, startedAtMs: Date.now()};
-      await dispatchTaskOnWorker(queue.splice(idx, 1)[0], worker, state, ctx);
+    let ranCount = 0;
+    try {
+      while (queue.length > 0 && !abortController.signal.aborted) {
+        const rest = ranCount > 0 && await shouldRestWaveWorkerAfterTask({
+          worker, activeWorkers, remainingTasks: queue, workerMatches: matchesTask,
+          call, env, contract,
+        });
+        const idx = rest ? -1 : queue.findIndex((t) =>
+          (!preserveCanonicalOrder || t.order < ctx.failedOrderLimit) && matchesTask(worker, t));
+        if (idx < 0) break;
+        const state = {tried: new Set(), dispatchNum: 1, busyRetries: 0, startedAtMs: Date.now()};
+        await dispatchTaskOnWorker(queue.splice(idx, 1)[0], worker, state, ctx);
+        ranCount += 1;
+      }
+    } finally {
+      activeWorkers.delete(worker);
     }
   }));
   signal?.removeEventListener(CFG.EVENT_ABORT, forwardAbort);
   for (const leftover of queue) {
     if (ctx.failFast && ctx.firstFailure) continue;
-    const check = selectEligibleWorkers(
+    const {rejected} = selectEligibleWorkers(
       workers, leftover.requirements || {}, controllerToolDigests,
     );
-    const reason = check.rejected.map((r) => `${r.host}: ${r.reason}`).join(TEXT.JOIN_SEMI);
+    const reason = rejected.map((r) => `${r.host}: ${r.reason}`).join(TEXT.JOIN_SEMI);
     ctx.outstanding.push({id: leftover.id, reason: reason || TEXT.NO_ELIGIBLE_SHORT});
   }
   return {

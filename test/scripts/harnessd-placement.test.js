@@ -11,6 +11,9 @@ import {
 import {
   discoverNative, nativeShard, observeNativeFleet, refreshNativeHostThermal,
 } from '../../scripts/lab/harnessd.js';
+import {
+  shouldRestWaveWorkerAfterTask,
+} from '../../scripts/lab/fleet-busy-reroute.js';
 import {runBatches} from '../../scripts/lab/placement-batches.js';
 import {
   DEFAULT_MAX_TELEMETRY_AGE_MS,
@@ -700,3 +703,51 @@ test('observeNativeFleet invokes op: refresh-thermal ONLY when thermalRefreshNee
     assert.equal(directUnavail.refreshed, false);
     assert.equal(directUnavail.unavailable, true);
   });
+
+test('post-task wave rest yields hot workers safely without stranding tasks', async () => {
+  const tv = {host: 'tv-dator', tools: {java: false}};
+  const gamla = {host: 'adams-gamla', tools: {java: false}};
+  const adam = {host: 'adam-laptop', tools: {java: true}};
+  const task = {id: 'unused-exports', needsJava: false};
+  const matches = (w, t) => !t.needsJava || w.tools.java;
+  const hotEntry = (host, mC) => ({
+    host, state: 'READY', thermal: {outcome: 'READY', observations: {cpu: {millidegrees: mC}}},
+  });
+  const observeHotTv = async () => ({
+    hosts: [hotEntry('tv-dator', 71000), hotEntry('adams-gamla', 38000)],
+  });
+  const active = new Set([tv, gamla]);
+  assert.equal(await shouldRestWaveWorkerAfterTask({
+    worker: tv, activeWorkers: active, remainingTasks: [task],
+    workerMatches: matches, observe: observeHotTv,
+  }), true);
+  assert.equal(active.has(tv), false);
+  assert.equal(await shouldRestWaveWorkerAfterTask({
+    worker: gamla, activeWorkers: new Set([tv, gamla]), remainingTasks: [task],
+    workerMatches: matches, observe: observeHotTv,
+  }), false);
+  // Two simultaneously hot workers must never both step aside and orphan the queue.
+  const bothActive = new Set([tv, gamla]);
+  const observeBothHot = async () => ({
+    hosts: [hotEntry('tv-dator', 71000), hotEntry('adams-gamla', 66000)],
+  });
+  const [r1, r2] = await Promise.all([
+    shouldRestWaveWorkerAfterTask({
+      worker: tv, activeWorkers: bothActive, remainingTasks: [task],
+      workerMatches: matches, observe: observeBothHot,
+    }),
+    shouldRestWaveWorkerAfterTask({
+      worker: gamla, activeWorkers: bothActive, remainingTasks: [task],
+      workerMatches: matches, observe: observeBothHot,
+    }),
+  ]);
+  assert.equal([r1, r2].filter(Boolean).length, 1);
+  assert.equal(bothActive.size, 1);
+  // Scarce capability owner must never step aside when no active peer matches.
+  assert.equal(await shouldRestWaveWorkerAfterTask({
+    worker: adam, activeWorkers: new Set([adam, gamla]),
+    remainingTasks: [{id: 'model-contracts', needsJava: true}],
+    workerMatches: matches,
+    observe: async () => ({hosts: [hotEntry('adam-laptop', 72000)]}),
+  }), false);
+});

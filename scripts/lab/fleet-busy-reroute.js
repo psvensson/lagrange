@@ -25,6 +25,7 @@ import {selectPreferredWorker} from './placement-batches.js';
 
 const CFG = Object.freeze({
   BUSY_STATE: 'BUSY',
+  READY_STATE: 'READY',
   OCC_FREE: 'FREE',
   UTF8: 'utf8',
   NL: '\n',
@@ -37,6 +38,8 @@ const CFG = Object.freeze({
   TMP_SFX: '.tmp',
   RETAINED_SCHEMA: 'lagrange-fleet-retained-accounting/v1',
   JSON_INDENT: 2,
+  MILLIDEGREES_PER_C: 1000,
+  WAVE_POST_TASK_REST_CPU_C: 60,
 });
 
 const ROUTING_KEY = Object.freeze({
@@ -374,10 +377,60 @@ function persistRetainedFleetAccounting({
   };
 }
 
+function observedCpuCelsius(thermal) {
+  const milli = thermal?.observations?.cpu?.millidegrees;
+  if (Number.isFinite(milli)) return milli / CFG.MILLIDEGREES_PER_C;
+  return Number.isFinite(thermal?.cpuCelsius) ? thermal.cpuCelsius : null;
+}
+
+function peersCoverRemainingTasks(worker, activeWorkers, remainingTasks, workerMatches) {
+  const peers = [...activeWorkers].filter((other) => other !== worker);
+  if (peers.length === 0) return false;
+  return remainingTasks.every((task) =>
+    !workerMatches(worker, task) || peers.some((peer) => workerMatches(peer, task)));
+}
+
+async function shouldRestWaveWorkerAfterTask({
+  worker,
+  activeWorkers,
+  remainingTasks,
+  workerMatches,
+  observe = observeNativeFleet,
+  call = undefined,
+  env = process.env,
+  contract = null,
+}) {
+  if (!remainingTasks || remainingTasks.length === 0) return false;
+  if (!peersCoverRemainingTasks(worker, activeWorkers, remainingTasks, workerMatches)) {
+    return false;
+  }
+  const host = workerHostOf(worker);
+  if (!isText(host)) return false;
+  let live;
+  try {
+    live = await observe({call, env, contract, refreshThermal: false});
+  } catch {
+    return false;
+  }
+  const entry = (live?.hosts || []).find((item) => item?.host === host);
+  if (!entry) return false;
+  if (entry.thermal) worker.thermal = entry.thermal;
+  const liveHot = entry.state !== CFG.READY_STATE ||
+    entry.thermal?.outcome !== CFG.READY_STATE ||
+    (observedCpuCelsius(entry.thermal) ?? -1) >= CFG.WAVE_POST_TASK_REST_CPU_C;
+  if (!liveHot) return false;
+  if (!peersCoverRemainingTasks(worker, activeWorkers, remainingTasks, workerMatches)) {
+    return false;
+  }
+  if (activeWorkers instanceof Set) activeWorkers.delete(worker);
+  return true;
+}
+
 export {
   isVerifiedProvenBusyNonStart,
   persistRetainedFleetAccounting,
   reobserveFreeEligiblePeer,
   runFleetJobWithBusyReroute,
+  shouldRestWaveWorkerAfterTask,
   validateFleetPublicationPlanForDispatch,
 };
