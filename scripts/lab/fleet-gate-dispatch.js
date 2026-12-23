@@ -59,6 +59,12 @@ const MOVIELENS_3NODE_SCRIPT = 'examples/service-data-affinity/run-movielens-3no
 const DUPLICATION_SCRIPT = 'scripts/check-duplication.js';
 const AUDIT_IMPACT_CONTRACTS = 'audit:impact-contracts';
 const AUDIT_SHARDS = 'audit:shards';
+const AUDIT_SOURCE_OWNER_INDEX = 'audit:source-owner-index';
+const IMPORT_GRAPH_AUDITS = Object.freeze(new Set([
+  AUDIT_IMPACT_CONTRACTS,
+  AUDIT_SHARDS,
+  AUDIT_SOURCE_OWNER_INDEX,
+]));
 const AUDIT_FILE_SIZE_FROM_REPORT = 'audit:file-size:from-report';
 const AUDIT_FILE_SIZE = 'audit:file-size';
 const BRIDGE_SCRIPT = fileURLToPath(import.meta.url);
@@ -207,31 +213,31 @@ function buildStaticAuditCommand(task) {
 }
 
 // Partition regular static audits across N workers while preserving:
-// 1. audit:impact-contracts before audit:shards on the same worker
+// 1. import-graph consumers (impact-contracts -> shards, source-owner-index) on one worker
 // 2. verified file-size report availability for audit:file-size:from-report
 function partitionRegularAudits(regularTasks, workerCount, hasLocalFileSizeReport) {
   const ordered = [...regularTasks];
-  const impactIdx = ordered.findIndex((t) => t.scriptName === AUDIT_IMPACT_CONTRACTS);
-  const shardsIdx = ordered.findIndex((t) => t.scriptName === AUDIT_SHARDS);
-  const pairedGroup = (impactIdx >= 0 && shardsIdx >= 0) ?
-    [ordered[impactIdx], ordered[shardsIdx]] : null;
+  const graphGroup = [
+    ...ordered.filter((t) => t.scriptName === AUDIT_IMPACT_CONTRACTS),
+    ...ordered.filter((t) => t.scriptName === AUDIT_SHARDS),
+    ...ordered.filter((t) => t.scriptName === AUDIT_SOURCE_OWNER_INDEX),
+  ];
+  const graphSet = new Set(graphGroup);
   const bucketCount = Math.max(1, Math.min(workerCount, ordered.length));
   const buckets = Array.from({length: bucketCount}, () => []);
   let cursor = 0;
-  if (pairedGroup) {
-    buckets[0].push(...pairedGroup);
+  if (graphGroup.length > 0) {
+    buckets[0].push(...graphGroup);
     cursor = bucketCount > 1 ? 1 : 0;
   }
   for (const task of ordered) {
-    if (pairedGroup && (task === pairedGroup[0] || task === pairedGroup[1])) continue;
+    if (graphSet.has(task)) continue;
     buckets[cursor % bucketCount].push(task);
     cursor += 1;
   }
   return buckets.filter((b) => b.length > 0).map((tasks, index) => {
     const needsFileSizeReport = tasks.some((t) => t.scriptName === AUDIT_FILE_SIZE_FROM_REPORT);
-    const needsImportGraph = tasks.some(
-      (t) => t.scriptName === AUDIT_IMPACT_CONTRACTS || t.scriptName === AUDIT_SHARDS,
-    );
+    const needsImportGraph = tasks.some((t) => IMPORT_GRAPH_AUDITS.has(t.scriptName));
     const commands = [];
     if (needsFileSizeReport && !hasLocalFileSizeReport) {
       commands.push({

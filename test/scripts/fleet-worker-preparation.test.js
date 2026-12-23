@@ -27,7 +27,7 @@ import {
   isVerifiedProvenBusyNonStart, reobserveFreeEligiblePeer, runFleetJobWithBusyReroute,
 } from '../../scripts/lab/fleet-busy-reroute.js';
 import {
-  runManifestCommandOnFleet, runStaticAuditsOnFleet,
+  partitionRegularAudits, runManifestCommandOnFleet, runStaticAuditsOnFleet,
 } from '../../scripts/lab/fleet-gate-dispatch.js';
 import {
   DOCKER_UNAVAILABLE_REASON, EXCLUDED_FLEET_HOSTS, FLEET_ATTEMPT_ID_ENV,
@@ -1471,4 +1471,23 @@ test('fleetMachineFitsCost and planFleetShards place slow-governor scarce files 
   assert.deepEqual(planned.shards.map((s) => [s.machine.name, s.files]), [
     ['adam-laptop', ['test/scripts/test-placement.test.js']],
   ]);
+  // partitionRegularAudits co-locates all import-graph consumers (including audit:source-owner-index)
+  const batches3 = partitionRegularAudits([
+    {parentIndex: 0, subIndex: 0, scriptName: 'audit:docs'},
+    {parentIndex: 1, subIndex: 0, scriptName: 'audit:shards'},
+    {parentIndex: 2, subIndex: 0, scriptName: 'audit:impact-contracts'},
+    {parentIndex: 3, subIndex: 0, scriptName: 'audit:source-owner-index'},
+    {parentIndex: 4, subIndex: 0, scriptName: 'audit:no-kiro'},
+  ], 3, true);
+  const graphBatches = batches3.filter((b) => b.prepareImportGraph);
+  assert.equal(graphBatches.length, 1);
+  assert.deepEqual(
+    graphBatches[0].tasks.map((t) => t.scriptName),
+    ['audit:impact-contracts', 'audit:shards', 'audit:source-owner-index'],
+  );
+  // Standalone audit:source-owner-index also enables prepareImportGraph
+  const solo = partitionRegularAudits(
+    [{parentIndex: 0, subIndex: 0, scriptName: 'audit:source-owner-index'}], 2, true,
+  );
+  assert.equal(solo[0].prepareImportGraph, true);
 });
