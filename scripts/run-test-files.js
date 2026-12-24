@@ -165,6 +165,7 @@ const TEST_NODE_ARGS = Object.freeze([
 // write into the heap, which takes a 512 MB test process over its limit.
 const TEST_HEAP_ENV = 'LAGRANGE_TEST_MAX_OLD_SPACE_MB';
 const HEAP_FLAG_PREFIX = '--max-old-space-size=';
+const FLEET_CONTROL_ENV_PREFIX = 'LAGRANGE_FLEET_';
 
 /**
  * The node arguments of a test process: TEST_NODE_ARGS, with the heap limit
@@ -318,16 +319,15 @@ function prepareTestRun(file, options) {
     _TAPJS_PROCESSINFO_COVERAGE_: '0',
   };
   applyInvocationSeedEnv(env, options.invocationContext);
-  // Strip NODE_TEST_CONTEXT so separately spawned files emit TAP rather than
-  // inheriting a parent node:test runner's binary event stream.
+  // Nested fixtures own their own reports and have no worker or fleet control channel.
   delete env.NODE_TEST_CONTEXT;
-  // Nested fixtures own their own reports and have no worker control channel.
-  delete env[EXECUTION_SECTIONS_ENV];
-  delete env[RETRY_LEDGER_ENV];
-  delete env[DISPATCH_GATE_INTERVAL_MS_ENV];
-  delete env[DISPATCH_GATE_REFUSAL_FILE_ENV];
-  delete env[DISPATCH_GATE_THERMAL_ENV];
-  delete env[WORKER_STOP_PIPE_ENV];
+  for (const key of [EXECUTION_SECTIONS_ENV, RETRY_LEDGER_ENV, DISPATCH_GATE_INTERVAL_MS_ENV,
+    DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV, WORKER_STOP_PIPE_ENV]) {
+    delete env[key];
+  }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith(FLEET_CONTROL_ENV_PREFIX)) delete env[key];
+  }
   // Honor per-test {timeout: N} options written in the file: this tap
   // version silently CAPS every test at the 30s default - neither the
   // test option nor t.setTimeout() can extend past it (verified

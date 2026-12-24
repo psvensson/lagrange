@@ -49,7 +49,7 @@ import {
 import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
 import {CORPUS_FULL_PROOF, validatedExecution} from '../proof-authority.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
-import {FLEET_PLAN_DIGEST_ENV} from '../lab/fleet-accounting.js';
+import {FLEET_ACCOUNTING_ENV, FLEET_PLAN_DIGEST_ENV} from '../lab/fleet-accounting.js';
 import {
   FLEET_REFUSAL_CODE, FleetOnlyRefusalError, formatOutstandingObligations, isFleetOnlyMode,
 } from '../lab/fleet-policy.js';
@@ -515,7 +515,11 @@ function resolveDispatchPlanEnv(baseEnv, effective) {
       `${PLAN_DIGEST_MISMATCH_PREFIX}${injected} !== ${computed}`,
     );
   }
-  return !injected && computed ? {...baseEnv, [FLEET_PLAN_DIGEST_ENV]: computed} : baseEnv;
+  const fleetContext = isFleetOnlyMode(baseEnv) ||
+    (typeof baseEnv[FLEET_ACCOUNTING_ENV] === 'string' &&
+      stringTrim(baseEnv[FLEET_ACCOUNTING_ENV]).length > 0);
+  return !injected && computed && fleetContext ?
+    {...baseEnv, [FLEET_PLAN_DIGEST_ENV]: computed} : baseEnv;
 }
 
 export function runDecision(plan, decision, runners = {}) {

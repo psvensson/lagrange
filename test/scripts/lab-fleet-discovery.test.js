@@ -1007,3 +1007,20 @@ test('a formation holds a node under the lab convention and releases it', async 
   assert.equal(fs.existsSync(lab.holder), false, 'released: the record is gone');
   assert.equal(lockFree(lab.lock), true, 'and the machine is free');
 });
+
+test('placement discovery with empty native inventory ignores foreign ambient LAGRANGE_CHECK_BASE', async (t) => {
+  const {repo, sha: placed} = committedRepo(t,
+    {'package.json': GRAPH_MANIFEST, 'package-lock.json': lockVariant()});
+  scratchLabHome(t);
+  const foreignBase = 'deadbeef'.repeat(5);
+  const deps = labProbe.placementDeps({
+    root: repo,
+    env: {...process.env, LAGRANGE_CHECK_BASE: foreignBase},
+    planCosts: HOUR_COSTS,
+    runLocal: () => 0,
+    lastGreen: () => false,
+  });
+  const {fleet} = await deps.discover(placed);
+  const controller = fleet.find((machine) => machine.controller);
+  assert.ok(controller, 'controller discovery succeeds despite foreign LAGRANGE_CHECK_BASE');
+});

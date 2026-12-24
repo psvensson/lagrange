@@ -92,10 +92,11 @@ const WORKFLOW_MODULE_FILES = Object.freeze([
 
 function cleanFixtureEnv(extra = {}) {
   const env = gitProcessEnvironment();
-  delete env[CHECK_BASE_ENV];
-  delete env[WORKSPACE_INJECTION_ENV];
-  delete env[PUSH_FULL_CORPUS_ENV];
-  delete env.LAGRANGE_PLACEMENT;
+  for (const key of [CHECK_BASE_ENV, WORKSPACE_INJECTION_ENV, PUSH_FULL_CORPUS_ENV,
+    'LAGRANGE_PLACEMENT']) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('LAGRANGE_FLEET_')) delete env[key];
+  }
   return {...env, ...extra};
 }
 

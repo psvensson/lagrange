@@ -2330,10 +2330,10 @@ async function discoverPlacement(root, env, sha, native = false) {
   const factor = Number(env[PLACEMENT_MACHINE_FACTOR_ENV]);
   const controllerFactor = factor >= 1 ? factor : 1;
   if (native) {
-    const baseSha = resolvedCheckBaseCommit(null, env, root) || sha;
     const prepareSession = ({signal, refresh = false, excludeHosts = []}) =>
       prepareFleetSessionCached({
-        root, sha, base: baseSha, env, requirement, state, excludeHosts,
+        root, sha, base: resolvedCheckBaseCommit(null, env, root) || sha,
+        env, requirement, state, excludeHosts,
         sessionCachePath: refresh ? null : (env?.[FLEET_SESSION_CACHE_ENV] || undefined),
         signal,
       });

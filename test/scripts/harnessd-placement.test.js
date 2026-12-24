@@ -24,6 +24,8 @@ import {
   PLACEMENT_EXIT, placementMachines, placementScript, runPlacedTestFiles,
 } from '../../scripts/lab/probe.js';
 import {remoteWorkerJobsCap} from '../../scripts/lab/process.js';
+import {runDecision} from '../../scripts/checks/push-gate-change-proof.js';
+import {runTestFiles} from '../../scripts/run-test-files.js';
 import {fakeInventory} from './test-placement-fixtures.js';
 
 const sha = 'a'.repeat(40);
@@ -790,4 +792,72 @@ test('runBatches yields hot workers via shouldRest so cooler peers steal remaini
   assert.deepEqual(pending, []);
   assert.equal(seen.filter((s) => s.host === 'tv-dator').length, 1);
   assert.equal(seen.filter((s) => s.host === 'adams-gamla').length, 2);
+});
+
+test('runDecision only injects LAGRANGE_FLEET_PLAN_DIGEST in fleet or accounting mode while keeping mismatch refusal', () => {
+  const digest = 'a'.repeat(64);
+  const plan = {
+    kind: 'PRECISE', changedPaths: ['package.json'], tests: [],
+    refusals: [], refusalCode: null, runLiveE2e: false, inert: true,
+  };
+  const decision = {mode: 'change-proof', reasons: []};
+  const runWith = (env) => {
+    let seen = null;
+    const status = runDecision(plan, decision, {
+      env, effective: {ok: true, planDigest: digest}, head: () => sha,
+      checkoutRoot: process.cwd(), reportRoot: process.cwd(),
+      clearScope: () => {}, writeScope: () => {}, write: () => {},
+      runCone: () => 0, runLiveE2e: () => 0,
+      runDuplication: ({env: childEnv}) => {
+        seen = childEnv[FLEET_PLAN_DIGEST_ENV];
+        return 0;
+      },
+    });
+    return {status, seen};
+  };
+  // Local/auto CI without fleet accounting must not leak LAGRANGE_FLEET_PLAN_DIGEST.
+  assert.deepEqual(runWith({}), {status: 0, seen: undefined});
+  assert.deepEqual(runWith({LAGRANGE_PLACEMENT: 'local'}), {status: 0, seen: undefined});
+  // Fleet-only mode and explicit fleet accounting receive the authoritative digest.
+  assert.deepEqual(runWith({LAGRANGE_PLACEMENT: 'fleet'}), {status: 0, seen: digest});
+  assert.deepEqual(
+    runWith({[FLEET_ACCOUNTING_ENV]: '/tmp/ledger.ndjson'}),
+    {status: 0, seen: digest},
+  );
+  // Pre-injected mismatched digest still fails closed even in local mode.
+  assert.throws(
+    () => runWith({LAGRANGE_PLACEMENT: 'local', [FLEET_PLAN_DIGEST_ENV]: 'b'.repeat(64)}),
+    /authoritative planDigest mismatch/u,
+  );
+});
+
+test('runTestFiles strips inherited LAGRANGE_FLEET_* control-plane env vars from child test processes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'lagrange-strip-fleet-env-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const testFile = join(dir, 'check-fleet-env.test.js');
+  writeFileSync(
+    testFile,
+    'import assert from \'node:assert/strict\';\n' +
+    'import {test} from \'node:test\';\n' +
+    'test(\'no leaked fleet env\', () => {\n' +
+    '  const leaked = Object.keys(process.env).filter((k) => k.startsWith(\'LAGRANGE_FLEET_\'));\n' +
+    '  assert.deepEqual(leaked, []);\n' +
+    '});\n',
+    'utf8',
+  );
+  const summary = await runTestFiles([testFile], {
+    cwd: dir,
+    resultsDirectory: join(dir, 'results'),
+    jobs: 1,
+    print: false,
+    env: {
+      [FLEET_PLAN_DIGEST_ENV]: 'c'.repeat(64),
+      [FLEET_ACCOUNTING_ENV]: '/tmp/outer-ledger.ndjson',
+      [FLEET_ATTEMPT_ENV]: '11111111-1111-4111-8111-111111111111',
+      LAGRANGE_FLEET_SESSION_CACHE_PATH: '/tmp/outer-session.json',
+    },
+  });
+  assert.equal(summary.ok, true);
+  assert.equal(summary.passed, 1);
+  assert.equal(summary.failed, 0);
 });
