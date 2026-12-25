@@ -1,0 +1,116 @@
+{
+  "schema": "test-receipt/1",
+  "status": "fail",
+  "baseCommit": "6c624cd8add4989ed30e6e669001e9f7e6599a27",
+  "pristineRedBaselineReceipt": "solve/quests/node-cleanup-early-stop-partition-evaluation/evidence/red-baseline-pristine-f3357df385.json",
+  "pristineRedBaselineReceiptSha256": "bf9561f4fbc022b6898226b1ea1d95133865bc7640506a41144ff6ef80babf34",
+  "generatedAt": "2026-12-25T19:47:00Z",
+  "command": "LAGRANGE_PLACEMENT=local node --test --test-reporter=spec test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+  "summary": {
+    "total": 14,
+    "passed": 3,
+    "failed": 11,
+    "exitCode": 1
+  },
+  "productionFileDigests": {
+    "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js": "150c27a69c89a3721e8ea52449bad27d851c1c9bf040b24eabb8d5920924bf6a",
+    "src/bootstrap/phases/seed-cleanup-handler.js": "d1304c091cbab90e5145ef25e87a16544896d58a45702b0d38e74b85ce5c3661",
+    "src/bootstrap/join-cleanup-handler.js": "3bf00c40faf05b82c7c525b564bb9a8564ffc03e614d22fb13ffaab00ea7d9ed",
+    "src/partition/partition-split-merge-manager-evaluation-methods.js": "f31b72ce8ab36b4049b6cc4c81ec2240b79bc5dad750fa3f230b70a89f57bb38"
+  },
+  "testFileDigests": {
+    "test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js": "30280e372c5b4a67bd04136342831e66d21ec66a0fd164734b944d8738f227de"
+  },
+  "observedTimelines": {
+    "seedQueuedAndPeriodicDuringWait": {
+      "passed": false,
+      "isShutdownDuringWait": false,
+      "timersDuringWait": 2,
+      "actual": ["signal", "timer", "executorEntry", "enteredResult", "timer", "executorEntry", "enteredResult", "finalSqlShutdown", "lateCompletion"],
+      "expected": ["signal", "finalSqlShutdown", "lateCompletion"]
+    },
+    "seedHeldInventoryDuringWait": {
+      "passed": false,
+      "actual": ["signal", "executorEntry", "enteredResult", "finalSqlShutdown", "lateCompletion"],
+      "expected": ["signal", "finalSqlShutdown", "lateCompletion"]
+    },
+    "joinQueuedAndPeriodicDuringWait": {
+      "passed": false,
+      "isShutdownDuringWait": false,
+      "timersDuringWait": 2,
+      "actual": ["signal", "timer", "executorEntry", "enteredResult", "timer", "executorEntry", "enteredResult", "finalSqlShutdown", "lateCompletion"],
+      "expected": ["signal", "finalSqlShutdown", "lateCompletion"]
+    },
+    "joinHeldInventoryDuringWait": {
+      "passed": false,
+      "actual": ["signal", "executorEntry", "enteredResult", "finalSqlShutdown", "lateCompletion"],
+      "expected": ["signal", "finalSqlShutdown", "lateCompletion"]
+    },
+    "seedPreSignalInfraSettleSeparation": {
+      "passed": true,
+      "preSignalTimeline": ["timer", "executorEntry", "enteredResult"]
+    },
+    "seedEnteredWorkAndUnenteredSecond": {
+      "passed": false,
+      "actual": ["executorEntry", "signal", "enteredResult", "executorEntry", "enteredResult", "finalSqlShutdown", "lateCompletion"],
+      "expected": ["executorEntry", "signal", "enteredResult", "finalSqlShutdown", "lateCompletion"]
+    },
+    "joinEnteredWorkAndUnenteredSecond": {
+      "passed": false,
+      "actual": ["executorEntry", "signal", "enteredResult", "executorEntry", "enteredResult", "finalSqlShutdown", "lateCompletion"],
+      "expected": ["executorEntry", "signal", "enteredResult", "finalSqlShutdown", "lateCompletion"]
+    },
+    "cdcOrderingAndPartialInit": {
+      "passed": true
+    },
+    "seedFailedInterveningWait": {
+      "passed": false,
+      "postSignalExecutorEntries": 2,
+      "actual": ["signal", "timer", "executorEntry", "enteredResult", "timer", "executorEntry", "enteredResult", "finalSqlShutdown"]
+    },
+    "joinFailedInterveningWait": {
+      "passed": false,
+      "postSignalExecutorEntries": 2,
+      "actual": ["signal", "timer", "executorEntry", "enteredResult", "timer", "executorEntry", "enteredResult", "finalSqlShutdown"]
+    },
+    "seedRepeatedCleanupAndReclamation": {
+      "passed": false,
+      "failure": "deferredEvaluationObligations.size was 1 !== 0 (private armDeferredEvaluation added an obligation after first cleanup released sqlQueryEngine)"
+    },
+    "joinRepeatedCleanupAndReclamation": {
+      "passed": true
+    },
+    "seedDurableProposalContinuation": {
+      "passed": false,
+      "actual": ["signal", "executorEntry", "enteredResult", "finalSqlShutdown"],
+      "expected": ["signal", "finalSqlShutdown"]
+    },
+    "joinDurableProposalContinuation": {
+      "passed": false,
+      "actual": ["signal", "executorEntry", "enteredResult", "finalSqlShutdown"],
+      "expected": ["signal", "finalSqlShutdown"]
+    }
+  },
+  "receipts": [
+    {
+      "id": "seed-cleanup-early-stop-and-held-scan",
+      "passed": false,
+      "evidence": "Track 2 port 6c624cd8 RED: SeedCleanupHandler.cleanup() still fails both queued/periodic (observed [signal,timer,executorEntry,enteredResult,timer,executorEntry,enteredResult,finalSqlShutdown,lateCompletion], isShutdownDuringWait=false, timersDuringWait=2) and held inventory scan (observed [signal,executorEntry,enteredResult,finalSqlShutdown,lateCompletion]). Pre-signal settleInfrastructureAcquisitions control passed."
+    },
+    {
+      "id": "join-cleanup-early-stop-and-held-scan",
+      "passed": false,
+      "evidence": "Track 2 port 6c624cd8 RED: JoinCleanupHandler.cleanup() still fails both queued/periodic (observed [signal,timer,executorEntry,enteredResult,timer,executorEntry,enteredResult,finalSqlShutdown,lateCompletion], isShutdownDuringWait=false, timersDuringWait=2) and held inventory scan (observed [signal,executorEntry,enteredResult,finalSqlShutdown,lateCompletion])."
+    },
+    {
+      "id": "paired-lifecycle-invariants-and-backstop",
+      "passed": false,
+      "evidence": "Track 2 port 6c624cd8 RED: entered-work+unentered-2nd-candidate (seed & join), failed intervening wait (seed & join: 2 post-signal entries), and durable DEFERRED proposal continuation (seed & join) all fail identically to pristine f3357df385 because stopAutomaticEvaluation() runs only in late sqlQueryEngine.shutdown()."
+    },
+    {
+      "id": "existing-controls-and-static-audits",
+      "passed": false,
+      "evidence": "Pending Option B implementation and sequential local verification."
+    }
+  ]
+}

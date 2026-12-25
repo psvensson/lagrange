@@ -1,0 +1,29 @@
+{
+  "schema": "solve-quest/2",
+  "id": "node-cleanup-early-stop-partition-evaluation",
+  "class": "fix",
+  "statement": "Expose one idempotent SQL-owned early-shutdown signal SQLQueryEngine.markShuttingDown() that synchronously signals queryExecutor.markShuttingDown() and partitionSplitMergeManager.stopAutomaticEvaluation(), invoke it from both SeedCleanupHandler.signalShutdownToQueryAndCdc() and JoinCleanupHandler.signalShutdownToQueryAndCdc(), and keep SQLQueryEngine.stopBackgroundWorkflowOwners() as the idempotent backstop inside sqlQueryEngine.shutdown() without moving full SQL disposal, listener removal, workflow teardown, or transaction drain earlier.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/node-cleanup-early-stop-partition-evaluation/evidence/receipt.json",
+      "requiredReceipts": [
+        "seed-cleanup-early-stop-and-held-scan",
+        "join-cleanup-early-stop-and-held-scan",
+        "paired-lifecycle-invariants-and-backstop",
+        "existing-controls-and-static-audits"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "option-b-single-sql-signal-no-shims",
+      "statement": "Use SQLQueryEngine.markShuttingDown() as the sole canonical early-shutdown boundary called by SeedCleanupHandler.signalShutdownToQueryAndCdc(), JoinCleanupHandler.signalShutdownToQueryAndCdc(), and SQLQueryEngine.stopBackgroundWorkflowOwners(). Zero compatibility fallbacks or shims; do not move full SQL disposal, routing overlay teardown, workflow shutdown, transaction drain, or manager listener disposal earlier; do not absorb out-of-scope R17 findings (_buildJoinCleanupDelegates getSqlQueryEngine omission or _cleanupRegistration signal omission)."
+    },
+    {
+      "id": "local-only-sequential-verification",
+      "statement": "Run local offline checks sequentially (LAGRANGE_PLACEMENT=local). No cloud, GCP, shared Lab, heavy tests, full-corpus runs, push, merge, or publish."
+    }
+  ],
+  "sealedAt": "6c624cd8add4989ed30e6e669001e9f7e6599a27"
+}

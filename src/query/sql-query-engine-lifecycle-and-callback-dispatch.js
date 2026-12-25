@@ -251,10 +251,19 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
     }
   }
 
-  stopBackgroundWorkflowOwners() {
+  /**
+   * Signal early shutdown to non-disposing SQL background owners before full
+   * engine shutdown (workflow teardown, transaction drain, overlay disposal).
+   * Idempotent: stopBackgroundWorkflowOwners() reuses it as a backstop.
+   */
+  markShuttingDown() {
     this.queryExecutor?.markShuttingDown?.();
-    this.servicePartitionAccessPublisher?.stop?.();
     this.partitionSplitMergeManager?.stopAutomaticEvaluation?.();
+  }
+
+  stopBackgroundWorkflowOwners() {
+    this.markShuttingDown();
+    this.servicePartitionAccessPublisher?.stop?.();
     this.managedSplitWorkflow?.shutdown?.();
     this.managedMergeWorkflow?.shutdown?.();
     this.transactionCoordinator?.stopRecoverySweep?.();

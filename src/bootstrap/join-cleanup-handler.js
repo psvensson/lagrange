@@ -597,7 +597,7 @@ class JoinCleanupHandler {
     const cdc = this.delegates.getCdcIntegrationService?.() || null;
     cdc?.markShuttingDown?.();
     const engine = this.delegates.getSqlQueryEngine?.() || cdc?.sqlQueryEngine || null;
-    engine?.queryExecutor?.markShuttingDown?.();
+    engine?.markShuttingDown?.();
   }
 
   async cleanup() {

@@ -591,7 +591,7 @@ class SeedCleanupHandler {
       d.getSqlQueryEngine?.() ||
       cdcIntegrationService?.sqlQueryEngine ||
       null;
-    sqlQueryEngine?.queryExecutor?.markShuttingDown?.();
+    sqlQueryEngine?.markShuttingDown?.();
   }
 
   async shutdownSqlQueryEngine(d) {

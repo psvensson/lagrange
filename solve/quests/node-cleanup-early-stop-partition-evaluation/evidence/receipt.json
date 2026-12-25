@@ -1,0 +1,76 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "6c624cd8add4989ed30e6e669001e9f7e6599a27",
+  "pristineBaseCommit": "f3357df385eadb912277f972c6f7bf76c113e755",
+  "generatedAt": "2026-12-25T19:49:00Z",
+  "pristineRedBaselineReceipt": "solve/quests/node-cleanup-early-stop-partition-evaluation/evidence/red-baseline-pristine-f3357df385.json",
+  "pristineRedBaselineReceiptSha256": "bf9561f4fbc022b6898226b1ea1d95133865bc7640506a41144ff6ef80babf34",
+  "track2PortRedBaselineReceipt": "solve/quests/node-cleanup-early-stop-partition-evaluation/evidence/red-baseline-track2-port-receipt.json",
+  "track2PortRedBaselineReceiptSha256": "689cf513d23e74ecb0ce10c93b713bfb9bec5c8b995f9ce7021280a65fa840d7",
+  "productionFileDigests": {
+    "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js": "8b104af93018bdf74a694812654f0e185d643a3bc6e195419db8e9e5d6f627cb",
+    "src/bootstrap/phases/seed-cleanup-handler.js": "37e8ffec412811a6a944c645b059da8c05c89b1789ef69d65420f159e8114076",
+    "src/bootstrap/join-cleanup-handler.js": "53c9f6575f4334a7f6024832e857b3946937a45eaeb3fd6a9d889e355fbfdba9"
+  },
+  "testFileDigests": {
+    "test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js": "f0c42d0429bb0f45f459e9291d60cc35d2604312988a33272f73f0ec8e86944e",
+    "test/entrypoint/concurrent-shutdown-bounded-teardown.test.js": "2e783a0c6263ab3a328108ece26f52ac7c629bec0e15cfca8916707a922f762a"
+  },
+  "mutantProofs": [
+    {
+      "id": "M1",
+      "mutation": "Omit partitionSplitMergeManager?.stopAutomaticEvaluation?.() inside SQLQueryEngine.markShuttingDown()",
+      "killed": true,
+      "result": "13/15 failed (exit 1)"
+    },
+    {
+      "id": "M2",
+      "mutation": "Drop sqlQueryEngine?.markShuttingDown?.() in SeedCleanupHandler.signalShutdownToQueryAndCdc()",
+      "killed": true,
+      "result": "7/15 failed (exit 1)"
+    },
+    {
+      "id": "M3",
+      "mutation": "Drop engine?.markShuttingDown?.() in JoinCleanupHandler.signalShutdownToQueryAndCdc()",
+      "killed": true,
+      "result": "6/15 failed (exit 1)"
+    },
+    {
+      "id": "M4",
+      "mutation": "Drop this.markShuttingDown() backstop in SQLQueryEngine.stopBackgroundWorkflowOwners()",
+      "killed": true,
+      "result": "1/15 failed (exit 1, direct SQLQueryEngine.shutdown() backstop test)"
+    }
+  ],
+  "receipts": [
+    {
+      "id": "seed-cleanup-early-stop-and-held-scan",
+      "passed": true,
+      "testFile": "test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+      "command": "LAGRANGE_PLACEMENT=local node --test --test-reporter=spec test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+      "evidence": "PASS: real SeedCleanupHandler.cleanup() stops queued reactive and periodic partition evaluation immediately at early signal (timeline [signal,finalSqlShutdown,lateCompletion], isShutdownDuringWait=true, timersDuringWait=0) before held quiesceRebalancers/rebalanceCoordinator.shutdown(); suppresses held inventory scan resolving during held serviceRuntimeLifecycle.shutdown(); preserves full SQL disposal ordering (engine.isShutDown=false, workflowShutdownCalls=0, txDrainCalls=0, cdc.sqlQueryEngine intact during wait); keeps pre-signal settleInfrastructureAcquisitions() strictly separate before signal."
+    },
+    {
+      "id": "join-cleanup-early-stop-and-held-scan",
+      "passed": true,
+      "testFile": "test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+      "command": "LAGRANGE_PLACEMENT=local node --test --test-reporter=spec test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+      "evidence": "PASS: real JoinCleanupHandler.cleanup() stops queued reactive and periodic partition evaluation immediately at early signal (timeline [signal,finalSqlShutdown,lateCompletion], isShutdownDuringWait=true, timersDuringWait=0) before held shutdownReadinessAndPublicationServices(); suppresses held inventory scan resolving during held releaseReplicaLifecycleOwner/replicaHandler.shutdown(); preserves full SQL disposal ordering and intact sqlQueryEngine reference during replicaHandler.shutdown()."
+    },
+    {
+      "id": "paired-lifecycle-invariants-and-backstop",
+      "passed": true,
+      "testFile": "test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+      "command": "LAGRANGE_PLACEMENT=local node --test --test-reporter=spec test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js",
+      "evidence": "15/15 PASS: entered work completes with actual result while unentered 2nd candidate is blocked at early signal (seed & join, timeline [executorEntry,signal,enteredResult,finalSqlShutdown,lateCompletion]); listeners survive early stop and final SQL shutdown and clear only on explicit manager.shutdown(); CDC markShuttingDown ordering and partial initialization (null engine/CDC, engine without manager) pass; swallowed and propagating intervening wait failures preserve error propagation and retry while keeping automatic evaluation stopped; repeated cleanup is idempotent, prevents scheduler re-arming, and reclaims references; durable DEFERRED proposal continuation stops cleanly during intervening wait while restart replay on fresh manager runs with workClass=readiness; direct SQLQueryEngine.shutdown() without prior handler signal stops QueryExecutor and PartitionSplitMergeManager via stopBackgroundWorkflowOwners() backstop. 4/4 mutants (M1-M4) killed and cleanly restored (verified by sha256sum)."
+    },
+    {
+      "id": "existing-controls-and-static-audits",
+      "passed": true,
+      "testFile": "test/entrypoint/concurrent-shutdown-bounded-teardown.test.js",
+      "command": "LAGRANGE_PLACEMENT=local sequential suites + eslint + check-file-size-thresholds + test:metrics:scoped + test:metadata:refresh + audit:{shards,impact-contracts,guidelines,source-owner-index,quest-log-append-only,closed-quest-shape,no-ordinal-files,no-legacy-naming}",
+      "evidence": "PASS: concurrent-shutdown-bounded-teardown (36/36), Track 2 sql-query-engine-partition-shutdown (103/103) and partition-split-merge-shutdown-batch-and-terminal (319/319), plus 10/10 unmodified seed/join cleanup suites (bootstrap-shutdown-quiesce 28/28, cleanup-ownership-order-characterization 104/104, bootstrap-failure-cleanup 57/57, bootstrap-cleanup.property 8/8, join-cleanup.property 11/11, seed-delegate-bundles 76/76, join-delegate-bundles 60/60, seed-teardown-pending-cdc-delivery 1/1, node-joining-service-final-sql-runtime-handoff 16/16, node-shutdown-cell-worker-teardown 18/18). ESLint 0 errors/warnings; file-size ratchet PASS (sql lifecycle 406/800, seed cleanup 691/800, join cleanup 782/800, new test 1399/1500, concurrent-shutdown 775/1500); scoped complexity metrics 0 new cyclomatic > 12 and 0 cognitive > 20 violations; test:metadata:refresh + all 8 repository static audits PASS."
+    }
+  ]
+}

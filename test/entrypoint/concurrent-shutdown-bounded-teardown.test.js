@@ -451,7 +451,7 @@ test('JoinCleanupHandler and SeedCleanupHandler signal CDC and QueryExecutor shu
     const nullFn = () => null;
     const joinEvents = [];
     const joinSqlEngine = {
-      queryExecutor: {markShuttingDown: () => joinEvents.push('queryExecutor.markShuttingDown')},
+      markShuttingDown: () => joinEvents.push('sqlQueryEngine.markShuttingDown'),
       shutdown: async () => joinEvents.push('sqlQueryEngine.shutdown'),
     };
     const joinCdc = {
@@ -510,9 +510,10 @@ test('JoinCleanupHandler and SeedCleanupHandler signal CDC and QueryExecutor shu
       'JoinCleanupHandler marks CDC shutting down before waiting on RebalanceCoordinator',
     );
     t.ok(
-      joinEvents.indexOf('queryExecutor.markShuttingDown') >= 0 &&
-        joinEvents.indexOf('queryExecutor.markShuttingDown') < joinEvents.indexOf('rebalanceCoordinator.shutdown'),
-      'JoinCleanupHandler marks QueryExecutor shutting down before waiting on RebalanceCoordinator',
+      joinEvents.indexOf('sqlQueryEngine.markShuttingDown') >= 0 &&
+        joinEvents.indexOf('sqlQueryEngine.markShuttingDown') <
+          joinEvents.indexOf('rebalanceCoordinator.shutdown'),
+      'JoinCleanupHandler marks SQLQueryEngine shutting down before waiting on RebalanceCoordinator',
     );
     t.ok(
       joinEvents.indexOf('heartbeatService.stop') >= 0 &&
@@ -526,7 +527,7 @@ test('JoinCleanupHandler and SeedCleanupHandler signal CDC and QueryExecutor shu
 
     const seedEvents = [];
     const seedSqlEngine = {
-      queryExecutor: {markShuttingDown: () => seedEvents.push('queryExecutor.markShuttingDown')},
+      markShuttingDown: () => seedEvents.push('sqlQueryEngine.markShuttingDown'),
       shutdown: async () => seedEvents.push('sqlQueryEngine.shutdown'),
     };
     const seedCdc = {
@@ -577,9 +578,10 @@ test('JoinCleanupHandler and SeedCleanupHandler signal CDC and QueryExecutor shu
       'SeedCleanupHandler marks CDC shutting down before quiescing rebalancers',
     );
     t.ok(
-      seedEvents.indexOf('queryExecutor.markShuttingDown') >= 0 &&
-        seedEvents.indexOf('queryExecutor.markShuttingDown') < seedEvents.indexOf('rebalanceCoordinator.shutdown'),
-      'SeedCleanupHandler marks QueryExecutor shutting down before quiescing rebalancers',
+      seedEvents.indexOf('sqlQueryEngine.markShuttingDown') >= 0 &&
+        seedEvents.indexOf('sqlQueryEngine.markShuttingDown') <
+          seedEvents.indexOf('rebalanceCoordinator.shutdown'),
+      'SeedCleanupHandler marks SQLQueryEngine shutting down before quiescing rebalancers',
     );
   });
 

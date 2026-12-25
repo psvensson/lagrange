@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 22,
-    "bootstrap-membership": 386,
+    "bootstrap-membership": 387,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 253,
@@ -25,8 +25,8 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3160,
-  "digest": "fnv1a32-012e3878",
+  "censusSize": 3161,
+  "digest": "fnv1a32-ca8f426f",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-a29f95cb",
   "classes": {
@@ -231,6 +231,7 @@
     "test/bootstrap/move-replica-assignment-token.test.js": "bootstrap-membership",
     "test/bootstrap/no-eslint-disable.test.js": "bootstrap-membership",
     "test/bootstrap/node-bootstrap-consistency.property.test.js": "bootstrap-membership",
+    "test/bootstrap/node-cleanup-before-sql-shutdown-partition-eval.test.js": "bootstrap-membership",
     "test/bootstrap/node-host-identity-registration.integration.test.js": "bootstrap-membership",
     "test/bootstrap/node-incarnation.test.js": "bootstrap-membership",
     "test/bootstrap/node-joining-cdc-catchup-wiring.test.js": "bootstrap-membership",
