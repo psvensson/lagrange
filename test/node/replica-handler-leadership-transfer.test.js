@@ -46,7 +46,7 @@ import {
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 
 const TEMP_PREFIX = 'replica-handler-leadership-transfer-';
-const TEST_TIMEOUT_MS = scaleByMachineFactor(60000);
+const TEST_TIMEOUT_MS = 60000;
 const GROUP_BUDGET_MS = scaleByMachineFactor(10000);
 const POLL_MS = 5;
 // The group's timing (the configuration's own raft section), scaled by the
@@ -147,7 +147,7 @@ async function withGroup(partitionId, body) {
 
 test('W4 target: STEP_DOWN_REPLICA asking a follower replacement to lead ' +
   'moves leadership to it within one election timeout',
-{timeout: TEST_TIMEOUT_MS}, async () => {
+{timeout: scaleByMachineFactor(TEST_TIMEOUT_MS)}, async () => {
   const partitionId = 'w4-target';
   await withGroup(partitionId, async ({services, handler}) => {
     const oldLeader = leaderOf(services);
@@ -181,7 +181,7 @@ test('W4 target: STEP_DOWN_REPLICA asking a follower replacement to lead ' +
 
 test('W4 source: STEP_DOWN_REPLICA asking the leader to hand off moves ' +
   'leadership to another voter within one election timeout',
-{timeout: TEST_TIMEOUT_MS}, async () => {
+{timeout: scaleByMachineFactor(TEST_TIMEOUT_MS)}, async () => {
   const partitionId = 'w4-source';
   await withGroup(partitionId, async ({services, handler}) => {
     const source = leaderOf(services);
@@ -211,7 +211,8 @@ test('W4 source: STEP_DOWN_REPLICA asking the leader to hand off moves ' +
 });
 
 test('W4 already-leader: a replacement that already leads is a named ' +
-  'no-op that moves no term', {timeout: TEST_TIMEOUT_MS}, async () => {
+  'no-op that moves no term',
+{timeout: scaleByMachineFactor(TEST_TIMEOUT_MS)}, async () => {
   const partitionId = 'w4-already-leader';
   await withGroup(partitionId, async ({services, handler}) => {
     const leader = leaderOf(services);
