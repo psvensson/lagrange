@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3133,
+    "ordinary": 3134,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 4
   },
-  "censusSize": 3161,
-  "digest": "fnv1a32-fc03cb96",
+  "censusSize": 3162,
+  "digest": "fnv1a32-1b356421",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2283,6 +2283,7 @@
     "test/rebalancer/operation-record-completeness.property.test.js": "ordinary",
     "test/rebalancer/operation-record-step-shape.test.js": "ordinary",
     "test/rebalancer/operation-step-staleness-anchor.test.js": "ordinary",
+    "test/rebalancer/operation-workflow-active-cache-handoff-duplicate-active.test.js": "ordinary",
     "test/rebalancer/operation-workflow-active-cache-handoff.test.js": "ordinary",
     "test/rebalancer/operation-workflow-deferred-retry-uninitialized-rearm.test.js": "ordinary",
     "test/rebalancer/operation-workflow-delivered-create-progress-retention.test.js": "ordinary",

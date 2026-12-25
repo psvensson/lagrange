@@ -12,7 +12,7 @@
     "distributed-harness": 258,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 338,
+    "placement-rebalance": 339,
     "query-sql": 265,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 128,
     "wasm-toolchain": 75
   },
-  "censusSize": 3161,
-  "digest": "fnv1a32-ca8f426f",
+  "censusSize": 3162,
+  "digest": "fnv1a32-a4727d4b",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-a29f95cb",
+  "observationDigest": "fnv1a32-64967f7e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2303,6 +2303,7 @@
     "test/rebalancer/operation-record-completeness.property.test.js": "placement-rebalance",
     "test/rebalancer/operation-record-step-shape.test.js": "placement-rebalance",
     "test/rebalancer/operation-step-staleness-anchor.test.js": "placement-rebalance",
+    "test/rebalancer/operation-workflow-active-cache-handoff-duplicate-active.test.js": "placement-rebalance",
     "test/rebalancer/operation-workflow-active-cache-handoff.test.js": "placement-rebalance",
     "test/rebalancer/operation-workflow-deferred-retry-uninitialized-rearm.test.js": "placement-rebalance",
     "test/rebalancer/operation-workflow-delivered-create-progress-retention.test.js": "placement-rebalance",
@@ -28331,6 +28332,27 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
+    "test/rebalancer/operation-workflow-active-cache-handoff-duplicate-active.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-placement-retained-repair.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/executor-outcome-emitter.js",
+        "src/rebalancer/operation-workflow-transition-outcome.js",
+        "src/rebalancer/rebalancer-constants.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/rebalancer/replica-operation-update-disposition.js",
+        "src/rebalancer/replica-operation-update-outcome.js",
+        "src/rebalancer/replica-placement-owner-admission-statement.js",
+        "test/rebalancer/operation-outcome-fixture.js"
       ]
     },
     "test/rebalancer/operation-workflow-active-cache-handoff.test.js": {
