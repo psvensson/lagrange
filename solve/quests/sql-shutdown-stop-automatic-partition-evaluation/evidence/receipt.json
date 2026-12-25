@@ -1,0 +1,50 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "f3357df385eadb912277f972c6f7bf76c113e755",
+  "generatedAt": "2026-12-25T19:11:00Z",
+  "redBaselineReceipt": "solve/quests/sql-shutdown-stop-automatic-partition-evaluation/evidence/red-baseline-receipt.json",
+  "redBaselineReceiptSha256": "d94e05aa3f84a7c65e3eb14db222175b5e186b1d98a710261770a35556a15fcf",
+  "sourcePatchSha256": "2d28b9ecd0251092cd73550a8fe43e84d1127df735ab180205debca17d3f02ce",
+  "productionFileDigests": {
+    "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js": "150c27a69c89a3721e8ea52449bad27d851c1c9bf040b24eabb8d5920924bf6a",
+    "src/partition/partition-split-merge-manager-evaluation-methods.js": "f31b72ce8ab36b4049b6cc4c81ec2240b79bc5dad750fa3f230b70a89f57bb38"
+  },
+  "testFileDigests": {
+    "test/query/sql-query-engine-partition-shutdown.test.js": "c6d6ee19b9f8d83a8e7dc1445b638ef964d95f81f1a8be4aa0d822be29543153",
+    "test/partition/partition-split-merge-shutdown-batch-and-terminal.test.js": "24039a5018933af8605959c41442c63887ad454a998f5797639c5c966e9d12e3",
+    "test/partition/partition-deferred-evaluation-obligation-scheduler.test.js": "0b9eb6a2f1e3557135f9bc39d5475a888aaa3b67a6da351c363234e373b18378",
+    "test/partition/partition-service-shutdown-timers.test.js": "7fd9f59f70bfcc32b6a60853b52681cca78813990887615297e6a435b6cd2e07",
+    "test/partition/split-merge-ownership-deferral-and-budget.test.js": "548a3f264efb38799662a99d1a4a1f42afb47fc11148cf97996b2f68e7784b48"
+  },
+  "receipts": [
+    {
+      "id": "sql-shutdown-cancels-queued-and-held",
+      "passed": true,
+      "testFile": "test/query/sql-query-engine-partition-shutdown.test.js",
+      "command": "LAGRANGE_PLACEMENT=local node test/query/sql-query-engine-partition-shutdown.test.js",
+      "evidence": "9/9 subtests (103/103 TAP assertions) passed: live queued split dispatches at 61s; SQL shutdown cancels queued evaluation, suppresses held inventory scan, stops coalesced/deferred/periodic work before 305s delayed transaction drain, refuses post-close rearm after both 1st and 2nd SQL shutdown, drives periodic firings through 900s (>700s) with live pause/resume, preserves durable proposal recovery (READINESS continuation, not-yet-due, refused, spent, overflow redrive), covers empty inventory, real and enriched keyRangeManager paths, BUSY/busy-flush across shutdown, late CREATE TABLE direct-scan cost & diagnostics limitation, seed/join cleanup tail helpers, and failed createSqlRuntimeComposition catch cleanup."
+    },
+    {
+      "id": "batch-budget-no-spurious-deferral",
+      "passed": true,
+      "testFile": "test/partition/partition-split-merge-shutdown-batch-and-terminal.test.js",
+      "command": "LAGRANGE_PLACEMENT=local node test/partition/partition-split-merge-shutdown-batch-and-terminal.test.js",
+      "evidence": "30/30 subtests (319/319 TAP assertions) passed: split & merge budget=1 batches (live/held/entered), non-consuming ownership deferral under budget=1 and budget=2 controls (split & merge, paired live vs stopped-during-first), entered deferral/ownership/failure/thrown separation vs unentered candidates, per-candidate pressure deferral and capacity preflight refusal (paired live vs held/stopped) with SPLIT_DEFERRED events and warn/error log checks; 12/12 in-memory mutants (including all S05 blind-spot mutants) killed."
+    },
+    {
+      "id": "terminal-split-completion-preserved",
+      "passed": true,
+      "testFile": "test/partition/partition-split-merge-shutdown-batch-and-terminal.test.js",
+      "command": "LAGRANGE_PLACEMENT=local node test/partition/partition-split-merge-shutdown-batch-and-terminal.test.js",
+      "evidence": "SQLite-backed recovered split terminal notification passed in both live engine (18/18) and SQL shutdown during terminal clear (19/19): one SPLIT_COMPLETED notification carrying both child IDs reaches active child UnifiedRebalancer (stabilizationTimer armed) without waking stopped child (isShuttingDown=true, stabilizationTimer=null); all 8 SPLIT_MERGE_EVENT listeners survive 1st and 2nd SQL shutdown, release cleanly via detach/WeakRef GC without manager.shutdown(), and clear completely on explicit manager.shutdown()."
+    },
+    {
+      "id": "existing-controls-and-static-audits",
+      "passed": true,
+      "testFile": "test/partition/partition-deferred-evaluation-obligation-scheduler.test.js",
+      "command": "LAGRANGE_PLACEMENT=local npm run audit:shards && npm run audit:impact-contracts && npm run audit:source-owner-index && npm run audit:quest-log-append-only && npm run audit:closed-quest-shape && node scripts/check-file-size-thresholds.js <touched> && eslint <touched>",
+      "evidence": "11/11 existing unmodified control suites passed (including partition-deferred-evaluation-obligation-scheduler 21/21, partition-service-shutdown-timers 16/16, split-merge-ownership-deferral-and-budget 4/4, partition-split-merge-manager 132/132, split-merge-capacity-preflight 29/29, split-merge-hysteresis 129/129, split-rebalance-trigger 8/8, merge-auto-execution 28/28, split-parallel-child-provisioning-and-proposal-redrive 17/17, table-creation-service 248/248, entrypoint-startup-shutdown-parity-characterization 27/27). AST equivalence with literal stop-automatic.patch verified (acorn, stripped positions; SQL file byte-identical; manager 798 <= 800 lines). All static checks (ESLint, file-size ratchet, literals, decision-boundaries, ambient-intrinsics, silent-catch, navigability, terminal-vocabulary, deferred-outcomes, hot-path-diagnostics, boundary-mode-contracts, no-ordinal-files, no-legacy-naming, shards, impact-contracts, source-owner-index, import-graph verify, quest-log-append-only, closed-quest-shape) passed cleanly."
+    }
+  ]
+}

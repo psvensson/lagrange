@@ -1,0 +1,33 @@
+{
+  "schema": "test-receipt/1",
+  "status": "fail",
+  "baseCommit": "f3357df385eadb912277f972c6f7bf76c113e755",
+  "generatedAt": "2026-12-25T16:54:25Z",
+  "productionFileDigests": {
+    "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js": "11aa5878da280843c45d6428115dee1066071b881a3fe2f09fbeaa0143cd47d8",
+    "src/partition/partition-split-merge-manager-evaluation-methods.js": "76bfd84a3ceeca50a0a7f04d6781fdef15b4bd2e05bed0eafa1f3872ee739a7f"
+  },
+  "testFileDigests": {},
+  "receipts": [
+    {
+      "id": "sql-shutdown-cancels-queued-and-held",
+      "passed": false,
+      "evidence": "Baseline red reproduction on unmodified f3357df385eadb912277f972c6f7bf76c113e755: study sql-query-engine-partition-shutdown.test.js scored 6/9 (exit 1). Queued split fired after engine.shutdown() (scans 2 vs 1, split dispatched at 61000ms) and held inventory resumed after engine.shutdown() and dispatched split at 61000ms."
+    },
+    {
+      "id": "batch-budget-no-spurious-deferral",
+      "passed": false,
+      "evidence": "Baseline red reproduction on unmodified f3357df385eadb912277f972c6f7bf76c113e755: study batch.mjs exited 1 across all 6 modes (isShutdown remained false after engine.shutdown(); held split & merge still entered 1 and deferred 1 with control_plane_backpressure; entered split & merge still deferred 2nd candidate)."
+    },
+    {
+      "id": "terminal-split-completion-preserved",
+      "passed": true,
+      "evidence": "Baseline control on unmodified f3357df385eadb912277f972c6f7bf76c113e755: study terminal.test.js passed 24/24 (12/12 live engine + 12/12 SQL shutdown during clear), establishing the terminal SPLIT_COMPLETED delivery invariant that must not regress."
+    },
+    {
+      "id": "existing-controls-and-static-audits",
+      "passed": false,
+      "evidence": "Pending fix implementation and local focused verification."
+    }
+  ]
+}

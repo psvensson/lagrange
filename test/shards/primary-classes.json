@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2770,
+    "unit": 2772,
     "integration": 143,
     "bootstrap": 238,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3158,
-  "digest": "fnv1a32-a8985bf7",
+  "censusSize": 3160,
+  "digest": "fnv1a32-a33546b6",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1657,6 +1657,7 @@
     "test/partition/partition-size-write-retry-spent-owner.test.js": "unit",
     "test/partition/partition-snapshot-cadence.test.js": "unit",
     "test/partition/partition-split-merge-manager.test.js": "unit",
+    "test/partition/partition-split-merge-shutdown-batch-and-terminal.test.js": "unit",
     "test/partition/partition-split-policy-precedence.test.js": "unit",
     "test/partition/partition-split-routing.test.js": "unit",
     "test/partition/partition-splitting-trigger.property.test.js": "unit",
@@ -1946,6 +1947,7 @@
     "test/query/sql-query-engine-managed-split.test.js": "unit",
     "test/query/sql-query-engine-metrics.test.js": "unit",
     "test/query/sql-query-engine-partition-readiness-waits.test.js": "unit",
+    "test/query/sql-query-engine-partition-shutdown.test.js": "unit",
     "test/query/sql-query-engine-provision-ledger-hold-transient-wait.test.js": "unit",
     "test/query/sql-query-engine-provision-partition-quorum.test.js": "unit",
     "test/query/sql-query-engine-provision-partition-waits.test.js": "unit",

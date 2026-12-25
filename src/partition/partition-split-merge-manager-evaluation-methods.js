@@ -98,7 +98,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
      * Start periodic evaluation of split and merge criteria.
      */
     startPeriodicEvaluation() {
-      if (this.evaluationTimer) {
+      if (this.isShutdown || this.evaluationTimer) {
         return;
       }
 
@@ -601,6 +601,11 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
     async executeSplitCandidatesWithinBudget(results, redriveSet = new Set()) {
       let splitExecutionAttempts = 0;
       for (const partitionId of results.splitCandidates) {
+        // Shutdown can land across an await. Stop before the budget check
+        // so unentered candidates are not reported as backpressure.
+        if (this.isShutdown) {
+          break;
+        }
         if (splitExecutionAttempts >= this.maxAutoExecuteSplitsPerEvaluation) {
           this.logger.warn(
             SPLIT_MERGE_LOG_MSG.SPLIT_DEFERRED_BACKPRESSURE,
@@ -629,11 +634,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
           if (!execution?.ownership) {
             splitExecutionAttempts += 1;
           }
-          this.recordManagedSplitExecutionOutcome(
-            results,
-            partitionId,
-            execution,
-          );
+          this.recordManagedSplitExecutionOutcome(results, partitionId, execution);
         } catch (error) {
           splitExecutionAttempts += 1;
           this.logger.error(SPLIT_MERGE_LOG_MSG.SPLIT_EXECUTION_FAILED, {
@@ -641,10 +642,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
             error: error.message,
             phase: LOCAL_STR_WORKFLOW_EXECUTION,
           });
-          results.splitErrors.push({
-            partitionId,
-            error: error.message,
-          });
+          results.splitErrors.push({partitionId, error: error.message});
         }
       }
     },
@@ -661,10 +659,10 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
     async executeMergeCandidatesWithinBudget(results) {
       let mergeExecutionAttempts = 0;
       for (const candidate of results.mergeCandidates) {
-        if (
-          mergeExecutionAttempts >=
-            this.maxAutoExecuteMergesPerEvaluation
-        ) {
+        if (this.isShutdown) {
+          break;
+        }
+        if (mergeExecutionAttempts >= this.maxAutoExecuteMergesPerEvaluation) {
           this.logger.warn(
             SPLIT_MERGE_LOG_MSG.MERGE_EXECUTION_DEFERRED,
             {
@@ -687,11 +685,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
           if (!execution?.ownership) {
             mergeExecutionAttempts += 1;
           }
-          this.recordManagedMergeExecutionOutcome(
-            results,
-            candidate,
-            execution,
-          );
+          this.recordManagedMergeExecutionOutcome(results, candidate, execution);
         } catch (error) {
           mergeExecutionAttempts += 1;
           this.logger.error(SPLIT_MERGE_LOG_MSG.MERGE_EXECUTION_FAILED, {
@@ -767,9 +761,10 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
     },
 
     /**
-     * Shutdown the manager.
+     * Permanently stop automatic evaluation scheduling and pending work.
+     * Listeners stay attached to relay terminal workflow completion.
      */
-    shutdown() {
+    stopAutomaticEvaluation() {
       this.isShutdown = true;
       this.stopPeriodicEvaluation();
       if (this.requestedEvaluationTimer) {
@@ -786,6 +781,13 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
       this.deferredEvaluationObligations.clear();
       this.requestedEvaluation = null;
       this.clearRequestedEvaluationDiagnostics();
+    },
+
+    /**
+     * Shutdown the manager.
+     */
+    shutdown() {
+      this.stopAutomaticEvaluation();
       this.removeAllListeners();
       this.logger.info(SPLIT_MERGE_LOG_MSG.MANAGER_SHUTDOWN);
     },

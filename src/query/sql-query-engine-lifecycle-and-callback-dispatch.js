@@ -254,6 +254,7 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
   stopBackgroundWorkflowOwners() {
     this.queryExecutor?.markShuttingDown?.();
     this.servicePartitionAccessPublisher?.stop?.();
+    this.partitionSplitMergeManager?.stopAutomaticEvaluation?.();
     this.managedSplitWorkflow?.shutdown?.();
     this.managedMergeWorkflow?.shutdown?.();
     this.transactionCoordinator?.stopRecoverySweep?.();
