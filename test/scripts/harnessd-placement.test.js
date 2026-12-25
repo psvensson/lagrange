@@ -30,7 +30,31 @@ import {fakeInventory} from './test-placement-fixtures.js';
 
 const sha = 'a'.repeat(40);
 const FIXED_NOW_MS = 1_760_000_000_000;
-const target = {host: 'alpha', endpoint: 'peer@alpha', worker: 'generation', generation: 'controller'};
+const UUID_PATTERN = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+const REQUIRED_NATIVE_CAPS = Object.freeze(['command', 'process-cluster']);
+const target = {
+  host: 'alpha', endpoint: 'peer@alpha',
+  worker: '22222222-2222-4222-8222-222222222222',
+  generation: '11111111-1111-4111-8111-111111111111',
+};
+const hasRequiredNativeCaps = (caps) =>
+  Array.isArray(caps) && REQUIRED_NATIVE_CAPS.every((cap) => caps.includes(cap));
+const isReadyNativeHost = (h, ep) =>
+  h?.state === 'READY' && h.target == null && h.worker_state === 'READY' &&
+  h.generation_match === true && h.eligible === true &&
+  typeof h.generation === 'string' && UUID_PATTERN.test(h.generation) &&
+  typeof ep === 'string' && ep.length > 0;
+const isReadyNativePolicy = (h) =>
+  (h?.occupancy?.state === 'FREE' || h?.occupancy?.state === 'BUSY') &&
+  h?.execution_policy?.mode === 'sensor-required' && h?.thermal?.outcome === 'READY';
+const discoveryContract = Object.freeze({
+  NATIVE_ERROR_PREFIX: 'HARNESSD_ERROR_JSON ',
+  NATIVE_ERROR_SCHEMA: 'harnessd-native-error/v1',
+  parseNativeErrorEnvelope: () => null,
+  verifyNativeBusyOutcome: () => false,
+  isObservedHostEligible: (h, ep, caps) =>
+    isReadyNativeHost(h, ep) && hasRequiredNativeCaps(caps) && isReadyNativePolicy(h),
+});
 const file = 'test/example.test.js';
 function validMachine(overrides = {}) {
   return {
@@ -83,7 +107,7 @@ test('Harnessd discovery only uses registered workers under the Lab lock', async
         workerGeneration: target.worker,
         generationMatch: true,
         eligible: true,
-        capabilities: ['native-work-v1'],
+        capabilities: [...REQUIRED_NATIVE_CAPS],
         executionPolicy: {mode: 'sensor-required', cadence_ms: 0, max_concurrency: 1},
         thermal: {outcome: 'READY'},
         occupancy: {state: 'FREE'},
@@ -92,14 +116,14 @@ test('Harnessd discovery only uses registered workers under the Lab lock', async
       {
         host: 'beta',
         endpoint: 'old',
-        worker: 'generation',
+        worker: target.worker,
         generation: target.generation,
         state: 'READY',
         workerState: 'READY',
-        workerGeneration: 'generation',
+        workerGeneration: target.worker,
         generationMatch: true,
         eligible: true,
-        capabilities: ['native-work-v1'],
+        capabilities: [...REQUIRED_NATIVE_CAPS],
         executionPolicy: {mode: 'sensor-required', cadence_ms: 0, max_concurrency: 1},
         thermal: {outcome: 'READY'},
         occupancy: {state: 'FREE'},
@@ -107,7 +131,8 @@ test('Harnessd discovery only uses registered workers under the Lab lock', async
     ],
   };
   const input = {
-    state, placementMachines, script: 'probe', parse: () => fleet[1].capability,
+    state, placementMachines, contract: discoveryContract,
+    script: 'probe', parse: () => fleet[1].capability,
     call: async (request) => {
       calls.push(request);
       if (request.op === 'occupancy') return occupancyReply;
@@ -135,7 +160,8 @@ test('empty placement still measures the controller without contacting an unconf
     controller.capability.bootId = 'local';
     const calls = [];
     const input = {
-      placementMachines, requirement: {nodeMinimum: '22.20.0', nodeRange: '>=22.20.0 <23.0.0'},
+      placementMachines, contract: discoveryContract,
+      requirement: {nodeMinimum: '22.20.0', nodeRange: '>=22.20.0 <23.0.0'},
       call: async (request) => {
         calls.push(request.op);
         return {generation: target.generation, hosts: []};

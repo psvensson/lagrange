@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {scaleByMachineFactor} from '../../../../scripts/test-machine-factor.js';
 
 import {
   COMPARATIVE_PROFILES_BY_ID,
@@ -83,7 +84,7 @@ function runCli(args) {
   return spawnSync(process.execPath, [CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: scaleByMachineFactor(15_000),
   });
 }
 

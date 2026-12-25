@@ -52,6 +52,10 @@ import {
   buildUserActivityTableSql,
   createTableTopologyHelpers,
 } from '../../scenarios/user-table-topology-helpers.js';
+import {scaleByMachineFactor} from '../../../../scripts/test-machine-factor.js';
+
+const CERTIFICATION_BUDGET_MS = scaleByMachineFactor(40);
+const SPLIT_CLAIM_BUDGET_MS = scaleByMachineFactor(50);
 
 // Module-load captures — the harness tree's ambient-intrinsics rule.
 const arrayMap = Function.call.bind(Array.prototype.map);
@@ -203,7 +207,7 @@ async function defaultScenario(cluster, nodes, plan) {
   for (const options of plan.scenarioConvergenceWaits || []) {
     await cluster.waitForConvergence(options);
   }
-  await helpers.waitForSplitClaim(cluster, nodes, {budgetMs: 50,
+  await helpers.waitForSplitClaim(cluster, nodes, {budgetMs: SPLIT_CLAIM_BUDGET_MS,
     claim: {...HOST_CLAIM, spreadUnit: plan.gateUnit || SPREAD_UNIT.HOST},
     knownParentIds: new Set(['t-p1']), name: plan.gateName || GATE,
     now: Date.now, pollMs: 1, sleep: async () => {}, stableReadbacks: 2});
@@ -346,8 +350,8 @@ function certificationRequest(overrides = {}) {
         fileCount: 3}, dockerfile: 'Dockerfile', labels: CERTIFIED_LABELS,
       refusal: null, srcFingerprint: SRC_FINGERPRINT,
       ...(overrides.build || {})},
-    clock: {budgetMs: 40, convergenceBudgetMs: 40, convergencePollMs: 1,
-      pollMs: 1, stableWindowFloorMs: 0, stableWindowMs: 0,
+    clock: {budgetMs: CERTIFICATION_BUDGET_MS, convergenceBudgetMs: CERTIFICATION_BUDGET_MS,
+      convergencePollMs: 1, pollMs: 1, stableWindowFloorMs: 0, stableWindowMs: 0,
       ...(overrides.clock || {})},
     commitIdentity: cleanIdentity(overrides.commitIdentity),
     image: {imageReadback: arrayMap([0, 1, 2, 3, 4], (index) => ({
@@ -445,7 +449,7 @@ describe('certification-grade verdict (owner rulings 5 and 6)', () => {
     const voterEvidence = conditionOf(certification, 'voters_at_target')
       .evidence;
     assert.equal(voterEvidence.stageConvergence.observed, true);
-    assert.equal(voterEvidence.stageConvergence.budgetMs, 40);
+    assert.equal(voterEvidence.stageConvergence.budgetMs, CERTIFICATION_BUDGET_MS);
     assert.equal(voterEvidence.partitionCrossCheck.reads.length, 5);
     assert.deepEqual(voterEvidence.partitionCrossCheck.problems, []);
     assert.ok(certification.notCertified.length >= 2);
@@ -465,7 +469,7 @@ describe('certification-grade verdict (owner rulings 5 and 6)', () => {
     assert.equal(evidence.observed, false);
     assert.equal(evidence.spentWait.wait,
       'CERTIFICATION_PUBLICATION_WAIT.BUDGET_MS');
-    assert.equal(evidence.spentWait.boundMs, 40);
+    assert.equal(evidence.spentWait.boundMs, CERTIFICATION_BUDGET_MS);
     assert.match(evidence.spentWait.awaited, /ready === true/u);
     assert.deepEqual(evidence.spentWait.lastObserved.pendingAckNodeIds,
       ['n3']);
@@ -833,8 +837,8 @@ describe('certification-grade verdict (owner rulings 5 and 6)', () => {
       .evidence;
     assert.equal(spent.stageConvergence.spentWait.wait,
       'CERTIFICATION_CONVERGENCE_WAIT.BUDGET_MS');
-    assert.equal(spent.stageConvergence.spentWait.boundMs, 40);
-    assert.ok(spent.stageConvergence.elapsedMs >= 40);
+    assert.equal(spent.stageConvergence.spentWait.boundMs, CERTIFICATION_BUDGET_MS);
+    assert.ok(spent.stageConvergence.elapsedMs >= CERTIFICATION_BUDGET_MS);
     assert.match(spent.problems.join('\n'), /left partitions unclaimed: \["t-p1"\]/u);
   });
 
