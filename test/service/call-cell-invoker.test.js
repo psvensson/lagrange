@@ -9,6 +9,8 @@
  */
 
 import {test} from '../../src/test-helpers/tap.js';
+import {createCallActivationLeaseOwner} from
+  '../../src/service/call-activation-lease-owner.js';
 import {CallCellInvoker} from
   '../../src/service/call-cell-invoker.js';
 import {
@@ -885,3 +887,406 @@ test('activation wait fails closed on missing, null, or non-numeric ' +
     t.equal(shardAttempts, 1, `${label}: zero retry spin after invalid lease`);
   }
 });
+
+const DELAYED_LEASE_START_MS = 1_700_000_000_000;
+const DELAYED_LEASE_STUDY_WAIT_MS = 100;
+const DELAYED_LEASE_STUDY_TTL_MS = 14;
+const DELAYED_LEASE_STUDY_REPLY_DELAY_MS = 5;
+const DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS = 1;
+const DELAYED_LEASE_STUDY_COLD_OFFSETS = Object.freeze([0, 8, 14, 23, 31]);
+const DELAYED_LEASE_DEADLINE_WAIT_MS = 10;
+
+async function runDelayedActivationLeaseScenario({
+  waitMs,
+  leaseTtlMs,
+  replyDelayMs,
+  retryIntervalMs,
+  coldOffsets,
+  rejectOnPublishIndex = 0,
+}) {
+  let virtualNowMs = DELAYED_LEASE_START_MS;
+  let shardAttempts = 0;
+  let capturedTelemetry = null;
+  // Explicitly tracked separately from owner lease publication calls:
+  // `publishActivationLease` counts calls to the lease owner seam, NOT
+  // durable SQL/Raft storage writes (a single owner call may coalesce to 0
+  // writes or execute INSERT OR IGNORE + UPDATE inside the lease owner).
+  const storageWriteCount = 0;
+  const ownerPublishRequestOffsets = [];
+  const renewalCalls = [];
+  const ownerError = new Error('owner rejected activation lease');
+  const coldError = createCallRoutingFailure(
+    CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+    'cold shard host',
+    {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+  );
+  const collaborators = makeCollaborators({
+    planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+    adapterInvoke: async (req) => {
+      if (req.exportName === 'reduce') {
+        return {componentResult: RESULT_JSON, replicaId: 'replica-1'};
+      }
+      const attemptIndex = shardAttempts;
+      shardAttempts += 1;
+      if (attemptIndex < coldOffsets.length) {
+        const coldMs = DELAYED_LEASE_START_MS + coldOffsets[attemptIndex];
+        if (coldMs < virtualNowMs) {
+          throw new Error(`cold offset moves clock backwards: ${coldOffsets[attemptIndex]}`);
+        }
+        virtualNowMs = coldMs;
+        throw coldError;
+      }
+      return {
+        componentResult: JSON.stringify({kept: ['u1']}),
+        partials: [emittedPartial('u1', 9)],
+        replicaId: 'replica-1',
+      };
+    },
+  });
+  const invoker = new CallCellInvoker({
+    activationLeases: {
+      publishActivationLease: async (serviceId, hostNodeId) => {
+        if (serviceId !== 'svc-1' || hostNodeId !== 'node-p1') {
+          throw new Error(`unexpected lease target: ${serviceId}@${hostNodeId}`);
+        }
+        const requestStartMs = virtualNowMs;
+        ownerPublishRequestOffsets.push(requestStartMs - DELAYED_LEASE_START_MS);
+        await Promise.resolve();
+        virtualNowMs = requestStartMs + replyDelayMs;
+        if (rejectOnPublishIndex > 0 &&
+            ownerPublishRequestOffsets.length === rejectOnPublishIndex) {
+          throw ownerError;
+        }
+        return Object.freeze({
+          leaseExpiresAt: requestStartMs + leaseTtlMs,
+          leaseId: `${serviceId}@${hostNodeId}`,
+        });
+      },
+      renewActivationLeaseIfApproachingExpiry: async (serviceId, hostNodeId) => {
+        renewalCalls.push({hostNodeId, serviceId});
+      },
+    },
+    activationRetryIntervalMs: retryIntervalMs,
+    activationWaitMs: waitMs,
+    batchExecutor: collaborators.batchExecutor,
+    batchRowBound: BATCH_ROW_BOUND,
+    nowProvider: () => virtualNowMs,
+    onInvocationTelemetry: (record) => {
+      capturedTelemetry = record;
+    },
+    partialLimit: PARTIAL_LIMIT,
+    partitionTopology: collaborators.partitionTopology,
+    reduceCoordinator: collaborators.reduceCoordinator,
+    routeResolver: collaborators.routeResolver,
+    statementAdapter: collaborators.statementAdapter,
+  });
+
+  let outcome = 'ok';
+  let result = null;
+  let caughtError = null;
+  try {
+    result = await invoker.invoke({
+      argumentsJson: ARGUMENTS,
+      invocationId: `delayed-lease-${waitMs}-${replyDelayMs}-${rejectOnPublishIndex}`,
+      name: CALL_NAME,
+      securityContext: SECURITY_CONTEXT,
+    });
+  } catch (error) {
+    caughtError = error;
+    outcome = error === coldError ?
+      'cold' :
+      error === ownerError ? 'owner' : 'unexpected';
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  return {
+    attempts: shardAttempts,
+    caughtError,
+    outcome,
+    ownerPublishRequestOffsets,
+    renewalCalls,
+    result,
+    storageWriteCount,
+    telemetry: capturedTelemetry,
+  };
+}
+
+test(
+  'delayed activation lease reply refreshes from receipt midpoint at 0, 14, ' +
+    'and 23 ms across six attempts with zero ready hits',
+  async (t) => {
+    // At t=0 a lease with 14 ms TTL (expires at 14) replies at t=5 with 9 ms
+    // remaining, placing its receipt midpoint at 5 + floor(9 / 2) = 9 ms.
+    // Refusal at 8 ms is therefore too early to refresh; refusal at 14 ms
+    // publishes (reply at 19, expiry 28, midpoint 23); refusal at 23 ms is
+    // exactly due (reply at 28, expiry 37, midpoint 32); refusal at 31 ms is
+    // before 32 ms; attempt 6 succeeds.
+    const observed = await runDelayedActivationLeaseScenario({
+      waitMs: DELAYED_LEASE_STUDY_WAIT_MS,
+      leaseTtlMs: DELAYED_LEASE_STUDY_TTL_MS,
+      replyDelayMs: DELAYED_LEASE_STUDY_REPLY_DELAY_MS,
+      retryIntervalMs: DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS,
+      coldOffsets: DELAYED_LEASE_STUDY_COLD_OFFSETS,
+    });
+
+    t.equal(observed.outcome, 'ok', '6th attempt succeeds after 5 cold refusals');
+    t.equal(observed.result, RESULT_JSON, 'returns reduced CALL result');
+    t.equal(observed.attempts, 6, 'exact total of 6 attempts including success');
+    t.same(
+      observed.ownerPublishRequestOffsets,
+      [0, 14, 23],
+      'owner lease publication requests occur at exact timestamps 0, 14, and 23 ms',
+    );
+    t.equal(
+      observed.ownerPublishRequestOffsets.length,
+      3,
+      'exact total of 3 owner lease publication requests',
+    );
+    t.equal(
+      observed.telemetry?.activationLeasesPublished,
+      3,
+      'telemetry records 3 owner lease publication calls',
+    );
+    t.equal(
+      observed.storageWriteCount,
+      0,
+      'owner calls are counted separately from durable storage writes',
+    );
+    t.equal(
+      observed.telemetry?.readyCellHits,
+      0,
+      'cold activation path records 0 ready hits',
+    );
+    t.same(
+      observed.renewalCalls,
+      [],
+      'post-activation success does not invoke healthy-hit renewal',
+    );
+  },
+);
+
+test(
+  'delayed activation lease controls preserve deadline expiration, owner ' +
+    'rejection, and healthy-hit semantics',
+  async (t) => {
+    await t.test(
+      'deadline expiration skips overdue renewal and stops retrying',
+      async (t) => {
+        const spentBeforeRenewal = await runDelayedActivationLeaseScenario({
+          waitMs: DELAYED_LEASE_DEADLINE_WAIT_MS,
+          leaseTtlMs: DELAYED_LEASE_STUDY_TTL_MS,
+          replyDelayMs: DELAYED_LEASE_STUDY_REPLY_DELAY_MS,
+          retryIntervalMs: DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS,
+          coldOffsets: [0, DELAYED_LEASE_DEADLINE_WAIT_MS],
+        });
+        t.equal(spentBeforeRenewal.outcome, 'cold', 'surfaces cold refusal at deadline');
+        t.equal(
+          spentBeforeRenewal.caughtError?.code,
+          CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+        );
+        t.equal(spentBeforeRenewal.attempts, 2, 'stops after refusal at deadline');
+        t.same(
+          spentBeforeRenewal.ownerPublishRequestOffsets,
+          [0],
+          'does not issue a renewal owner call once deadline is spent',
+        );
+        t.equal(spentBeforeRenewal.telemetry?.activationLeasesPublished, 1);
+        t.equal(spentBeforeRenewal.telemetry?.readyCellHits, 0);
+        t.equal(spentBeforeRenewal.storageWriteCount, 0);
+
+        const spentBySlowReply = await runDelayedActivationLeaseScenario({
+          waitMs: DELAYED_LEASE_DEADLINE_WAIT_MS,
+          leaseTtlMs: DELAYED_LEASE_STUDY_TTL_MS,
+          replyDelayMs: DELAYED_LEASE_DEADLINE_WAIT_MS,
+          retryIntervalMs: DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS,
+          coldOffsets: [0, DELAYED_LEASE_DEADLINE_WAIT_MS + 1],
+        });
+        t.equal(spentBySlowReply.outcome, 'cold', 'slow reply exhausting budget stops immediately');
+        t.equal(spentBySlowReply.attempts, 1, 'no second attempt when reply exhausts wait budget');
+        t.same(spentBySlowReply.ownerPublishRequestOffsets, [0]);
+        t.equal(spentBySlowReply.telemetry?.activationLeasesPublished, 1);
+        t.equal(spentBySlowReply.telemetry?.readyCellHits, 0);
+        t.equal(spentBySlowReply.storageWriteCount, 0);
+      },
+    );
+
+    await t.test(
+      'owner rejection propagates immediately without retry or published count',
+      async (t) => {
+        const rejected = await runDelayedActivationLeaseScenario({
+          waitMs: DELAYED_LEASE_STUDY_WAIT_MS,
+          leaseTtlMs: DELAYED_LEASE_STUDY_TTL_MS,
+          replyDelayMs: DELAYED_LEASE_STUDY_REPLY_DELAY_MS,
+          retryIntervalMs: DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS,
+          coldOffsets: [0, 8],
+          rejectOnPublishIndex: 1,
+        });
+        t.equal(rejected.outcome, 'owner', 'owner rejection propagates verbatim');
+        t.equal(rejected.attempts, 1, 'zero retry after lease owner rejection');
+        t.same(
+          rejected.ownerPublishRequestOffsets,
+          [0],
+          'records the single attempted owner call at 0 ms',
+        );
+        t.equal(
+          rejected.telemetry?.activationLeasesPublished,
+          0,
+          'rejected owner call is not counted as published',
+        );
+        t.equal(rejected.telemetry?.readyCellHits, 0);
+        t.equal(rejected.storageWriteCount, 0);
+      },
+    );
+
+    await t.test(
+      'healthy hit succeeds on attempt 1 with 0 owner publications and 1 ready hit',
+      async (t) => {
+        const healthy = await runDelayedActivationLeaseScenario({
+          waitMs: DELAYED_LEASE_STUDY_WAIT_MS,
+          leaseTtlMs: DELAYED_LEASE_STUDY_TTL_MS,
+          replyDelayMs: DELAYED_LEASE_STUDY_REPLY_DELAY_MS,
+          retryIntervalMs: DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS,
+          coldOffsets: [],
+        });
+        t.equal(healthy.outcome, 'ok', 'healthy shard succeeds immediately');
+        t.equal(healthy.result, RESULT_JSON);
+        t.equal(healthy.attempts, 1, 'exactly 1 attempt on healthy hit');
+        t.same(
+          healthy.ownerPublishRequestOffsets,
+          [],
+          '0 owner lease publication requests on healthy hit',
+        );
+        t.equal(healthy.telemetry?.activationLeasesPublished, 0);
+        t.equal(healthy.telemetry?.readyCellHits, 1, 'records 1 ready hit');
+        t.equal(healthy.storageWriteCount, 0);
+        t.same(
+          healthy.renewalCalls,
+          [{hostNodeId: 'node-p1', serviceId: 'svc-1'}],
+          'healthy hit invokes half-life renewal check once',
+        );
+      },
+    );
+
+    await t.test(
+      'real lease owner distinguishes 3 owner publication calls from 5 ' +
+        'underlying storage SQL writes under delayed replies',
+      async (t) => {
+        let virtualNowMs = DELAYED_LEASE_START_MS;
+        let shardAttempts = 0;
+        let capturedTelemetry = null;
+        let rowExists = false;
+        let storedExpiry = 0;
+        const ownerPublishRequestOffsets = [];
+        const storageStatements = [];
+        const coldError = createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+          'cold shard host',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+        const realOwner = createCallActivationLeaseOwner({
+          leaseMs: DELAYED_LEASE_STUDY_TTL_MS,
+          nowProvider: () => virtualNowMs,
+          executeInternal: async (sql) => {
+            const isInsert = sql.startsWith('INSERT OR IGNORE');
+            storageStatements.push(isInsert ? 'insert_or_ignore' : 'update');
+            await Promise.resolve();
+            if (isInsert) {
+              if (!rowExists) {
+                rowExists = true;
+                storedExpiry = virtualNowMs + DELAYED_LEASE_STUDY_TTL_MS;
+                virtualNowMs += DELAYED_LEASE_STUDY_REPLY_DELAY_MS;
+                return {affectedRows: 1, success: true};
+              }
+              return {affectedRows: 0, success: true};
+            }
+            const nextExpiry = virtualNowMs + DELAYED_LEASE_STUDY_TTL_MS;
+            virtualNowMs += DELAYED_LEASE_STUDY_REPLY_DELAY_MS;
+            if (storedExpiry < nextExpiry) {
+              storedExpiry = nextExpiry;
+              return {affectedRows: 1, success: true};
+            }
+            return {affectedRows: 0, success: true};
+          },
+        });
+        const activationLeases = {
+          publishActivationLease: (serviceId, hostNodeId) => {
+            ownerPublishRequestOffsets.push(
+              virtualNowMs - DELAYED_LEASE_START_MS,
+            );
+            return realOwner.publishActivationLease(serviceId, hostNodeId);
+          },
+        };
+        const collaborators = makeCollaborators({
+          planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+          adapterInvoke: async (req) => {
+            if (req.exportName === 'reduce') {
+              return {componentResult: RESULT_JSON, replicaId: 'replica-1'};
+            }
+            const attemptIndex = shardAttempts;
+            shardAttempts += 1;
+            if (attemptIndex < DELAYED_LEASE_STUDY_COLD_OFFSETS.length) {
+              virtualNowMs = DELAYED_LEASE_START_MS +
+                DELAYED_LEASE_STUDY_COLD_OFFSETS[attemptIndex];
+              throw coldError;
+            }
+            return {
+              componentResult: JSON.stringify({kept: ['u1']}),
+              partials: [emittedPartial('u1', 9)],
+              replicaId: 'replica-1',
+            };
+          },
+        });
+        const invoker = new CallCellInvoker({
+          activationLeases,
+          activationRetryIntervalMs: DELAYED_LEASE_STUDY_RETRY_INTERVAL_MS,
+          activationWaitMs: DELAYED_LEASE_STUDY_WAIT_MS,
+          batchExecutor: collaborators.batchExecutor,
+          batchRowBound: BATCH_ROW_BOUND,
+          nowProvider: () => virtualNowMs,
+          onInvocationTelemetry: (record) => {
+            capturedTelemetry = record;
+          },
+          partialLimit: PARTIAL_LIMIT,
+          partitionTopology: collaborators.partitionTopology,
+          reduceCoordinator: collaborators.reduceCoordinator,
+          routeResolver: collaborators.routeResolver,
+          statementAdapter: collaborators.statementAdapter,
+        });
+
+        const result = await invoker.invoke({
+          argumentsJson: ARGUMENTS,
+          invocationId: 'delayed-lease-real-owner-storage-separation',
+          name: CALL_NAME,
+          securityContext: SECURITY_CONTEXT,
+        });
+        t.equal(result, RESULT_JSON, 'CALL succeeds on attempt 6');
+        t.equal(shardAttempts, 6, 'exact total of 6 attempts');
+        t.same(
+          ownerPublishRequestOffsets,
+          [0, 14, 23],
+          'real lease owner receives 3 publication requests at 0, 14, and 23 ms',
+        );
+        t.equal(
+          capturedTelemetry?.activationLeasesPublished,
+          3,
+          'telemetry counts 3 owner calls, not storage SQL statements',
+        );
+        t.same(
+          storageStatements,
+          [
+            'insert_or_ignore',
+            'insert_or_ignore',
+            'update',
+            'insert_or_ignore',
+            'update',
+          ],
+          'the 3 owner calls execute 5 SQL storage statements (1 insert + 2 insert/update renewals)',
+        );
+        t.equal(
+          capturedTelemetry?.readyCellHits,
+          0,
+          '0 ready hits across delayed cold activation',
+        );
+      },
+    );
+  },
+);

@@ -28,7 +28,7 @@
   "censusSize": 3162,
   "digest": "fnv1a32-a4727d4b",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-64967f7e",
+  "observationDigest": "fnv1a32-040746c3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -41346,6 +41346,7 @@
     },
     "test/service/call-cell-invoker.test.js": {
       "files": [
+        "src/service/call-activation-lease-owner.js",
         "src/service/call-cell-invoker.js"
       ]
     },
