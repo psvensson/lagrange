@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 import {formAdmittedGroup} from '../partition/partition-admitted-group-fixture.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {ConfigurationManager} from
@@ -45,14 +46,16 @@ import {
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 
 const TEMP_PREFIX = 'replica-handler-leadership-transfer-';
-const TEST_TIMEOUT_MS = 60000;
-const GROUP_BUDGET_MS = 10000;
+const TEST_TIMEOUT_MS = scaleByMachineFactor(60000);
+const GROUP_BUDGET_MS = scaleByMachineFactor(10000);
 const POLL_MS = 5;
-// The group's timing (the configuration's own raft section).
+// The group's timing (the configuration's own raft section), scaled by the
+// machine factor (doctrine: hardware-relative-convergence-budget) so slower
+// fleet hosts preserve the same one-election-timeout transfer invariant.
 const GROUP_TIMING = Object.freeze({
-  heartbeatIntervalMs: 20,
-  electionTimeoutMinMs: 150,
-  electionTimeoutMaxMs: 300,
+  heartbeatIntervalMs: scaleByMachineFactor(20),
+  electionTimeoutMinMs: scaleByMachineFactor(150),
+  electionTimeoutMaxMs: scaleByMachineFactor(300),
 });
 const BRANCH = handoffMethods.REPLICA_HANDLER_LEADER_HANDOFF_BRANCH;
 
