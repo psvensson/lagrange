@@ -307,6 +307,9 @@ test('A3 case 4: withQuestLogLock rejects unsafe quest ids and surfaces timeout 
   const root = repo(t);
   assert.throws(() => withQuestLogLock(root, '../escape', () => null), /invalid quest id/u);
   assert.throws(() => withQuestLogLock(root, 'UPPER', () => null), /invalid quest id/u);
+  assert.throws(() => withQuestLogLock(root, 'a'.repeat(122), () => null), /invalid quest id/u);
+  assert.equal(withQuestLogLock(root, 'ab-', () => 'ok'), 'ok');
+  assert.equal(withQuestLogLock(root, 'a'.repeat(121), () => 'ok'), 'ok');
   withQuestLogLock(root, QUEST_ID, () => {
     assert.throws(
       () => withQuestLogLock(root, QUEST_ID, () => null, {lockTimeoutMs: 30, lockPollMs: 10}),

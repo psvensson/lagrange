@@ -6,9 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {spawnGit} from '../checks/git-invocation.js';
-import {ID_PATTERN} from './schema.js';
 
 const TEXT_ENCODING = 'utf8';
+const QUEST_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,120}$/u;
 const LINE_SEPARATOR = '\n';
 const GIT_WORKTREE_DIR_ARGS = Object.freeze(['rev-parse', '--git-dir']);
 const GIT_FALLBACK_DIR = '.git';
@@ -263,7 +263,7 @@ function tryAcquireLandingLock(root, options) {
  * @return {*}
  */
 function withQuestLogLock(root, questId, work, options = {}) {
-  if (typeof questId !== 'string' || !ID_PATTERN.test(questId)) {
+  if (typeof questId !== 'string' || !QUEST_ID_PATTERN.test(questId)) {
     throw new Error(`invalid quest id ${JSON.stringify(questId)} for log lock`);
   }
   const lockFilename = `${QUEST_LOG_LOCK_PREFIX}${questId}${QUEST_LOG_LOCK_SUFFIX}`;

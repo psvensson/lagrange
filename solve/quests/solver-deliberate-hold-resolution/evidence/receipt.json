@@ -2,22 +2,22 @@
   "schema": "test-receipt/1",
   "status": "pass",
   "baseCommit": "f8cd5fb29cfdcfba89ed35eafbe9664ad45c71a4",
-  "generatedAt": "2026-12-29T13:13:30.678Z",
+  "generatedAt": "2026-12-29T16:10:00.000Z",
   "productionFileDigests": {
-    "scripts/solve.js": "050b64484d55a41f508686e8998941df935e75b922a263a7904aa04938b831f7",
+    "scripts/solve.js": "bf03dbb4003e3085cb43a31e2c410d6b17e53707ac3b6a7103d89300b3e9bb1b",
     "scripts/solve/schema.js": "acf90191a3b8366c19ca9a989420357ff5f271b862f1ec133d3bc993721addea",
     "scripts/solve/hold-resolution.js": "60170b3d542a982414f5e23e8e538a3a29e4e70fc98254cba847fadef8276a8a",
     "scripts/solve/store.js": "f8573ef57814d591b38641efe8e4eaf68fdf5b91399c17370637f07ff5574379",
-    "scripts/solve/landing-lock.js": "ea8332d5b79b7a28d310b7d08bd3f19bf4a4b959ba6f7d6d4c219143eff233fb",
+    "scripts/solve/landing-lock.js": "2ba13ed5650d9c30a004dcd2993504fe65df489a10bc321763cf0ae82a6ece1f",
     "scripts/solve/land-recovery.js": "78f3fdb17ef70553ccadbe0872748e041c4c68ee99b3e1b5a8d0e02cea485f8a",
-    "scripts/solve/commands.js": "7da0befcba81de4ba836b8ffb08d3b067d107a9f3e0fe7de184b3cc9d62d9a4a",
+    "scripts/solve/commands.js": "488bd35bb454929a3f5aa088da17b5919caac88167feb07797ebcd4c6865f1c0",
     "scripts/solve/board-detail.js": "9f992f11d8a8b3acfa241db64d1d208ef8eff773f18c98f680f09d9f12008421"
   },
   "testFileDigests": {
     "test/solve/store.test.js": "395775316f84a9b335f7d11c8e392dfeffc04b38d632487ba26fc04be84eaa23",
     "test/solve/schema.test.js": "e63ba48e6fbb7e240aba9a8cfe667aec16c8823a689a4b13c5300e85ef873866",
     "test/solve/hold-resolution.test.js": "f04cba3694541b87fd9960238c810a14c19b19384d8ebd49940d8028c4adab8a",
-    "test/solve/land-recovery.test.js": "d20d3589074a49a6c09cec34741b74f650c7920d46306665992efa5e515d1437",
+    "test/solve/land-recovery.test.js": "011a66e064e8ac1b7cb69dc729ff45f5b527bb51fe1ee0de178e3b1a84aef850",
     "test/solve/commands.test.js": "39864754787994e12292db1c2c5c201346b337fc9ffd7de2a3b7ebaf5f8e675f",
     "test/solve/land-lifecycle.test.js": "d5b1d2581f0d1be9aa9c5959c85252aeee3f5b48f158d138cec0799b23908a93",
     "test/solve/evidence-store.test.js": "db3fec6515a607286c79cc6f88f349e7928b131c8f25557896866504dcee7172",
@@ -43,7 +43,7 @@
       "id": "landing-recovery-and-concurrency",
       "passed": true,
       "testFile": "test/solve/land-recovery.test.js",
-      "detail": "land-recovery.test.js (5/5) + land-lifecycle.test.js (12/12): concurrent blocked hold/finding/terminal/attempt during commit refusal preserved without erasing, reordering or renumbering; post-commit persistent/transient headSha read failure never truncates log or reverts index; retry reconciles stranded uncommitted prepared against HEAD:log.ndjson without double preparation or lock nesting, and refuses without mutating or truncating uncertain logs; stageError wrapped as SolveError."
+      "detail": "land-recovery.test.js (5/5) + land-lifecycle.test.js (12/12) + push-gate-change-proof.test.js (39/39): concurrent blocked hold/finding/terminal/attempt during commit refusal preserved without erasing, reordering or renumbering; post-commit persistent/transient headSha read failure never truncates log or reverts index; retry reconciles stranded uncommitted prepared against HEAD:log.ndjson without double preparation or lock nesting, and refuses without mutating or truncating uncertain logs; stageError wrapped as SolveError; landing-lock.js uses a local QUEST_ID_PATTERN without importing ./schema.js so push-gate import closure stays strictly within proof machinery."
     },
     {
       "id": "cli-docs-and-audits",

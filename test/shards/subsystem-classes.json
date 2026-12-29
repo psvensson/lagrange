@@ -28,7 +28,7 @@
   "censusSize": 3165,
   "digest": "fnv1a32-169df149",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-78c0220b",
+  "observationDigest": "fnv1a32-e32ffeeb",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -9894,9 +9894,6 @@
         "data/tidb-comparison/forensic",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test/distributed/reference-client"
@@ -10085,9 +10082,6 @@
         "data/tidb-comparison/forensic",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test/distributed/reference-client"
@@ -10388,9 +10382,6 @@
         "data/tidb-comparison/forensic",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -11537,9 +11528,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -12566,9 +12554,6 @@
         "data/tidb-comparison/forensic",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test/distributed/reference-client"
@@ -13027,9 +13012,7 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/epics/raft-rs-full-cutover",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test",
@@ -13165,10 +13148,7 @@
         "examples/call-binding-account-summary",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/epics/raft-rs-full-cutover",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test/distributed/config",
@@ -28010,9 +27990,7 @@
         "test/wasm-service/time-binding-compilation.test.js"
       ],
       "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests"
+        "scripts/checks"
       ],
       "env": [
         "LAGRANGE_TEST_MACHINE_FACTOR",
@@ -31179,9 +31157,7 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ],
       "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests"
+        "scripts/checks"
       ],
       "env": [
         "LAGRANGE_TEST_MACHINE_FACTOR",
@@ -32375,9 +32351,7 @@
         "test/shards/safety-spine.json"
       ],
       "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests"
+        "scripts/checks"
       ],
       "env": [
         "LAGRANGE_TEST_MACHINE_FACTOR",
@@ -32975,9 +32949,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -33737,8 +33708,6 @@
         "data",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -33798,8 +33767,6 @@
         "data",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -33872,8 +33839,6 @@
         "data",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -34479,9 +34444,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -34661,8 +34623,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -34743,7 +34703,6 @@
         "examples/service-data-affinity",
         "scripts",
         "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/partition",
@@ -34874,7 +34833,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/cli",
@@ -34998,7 +34956,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -35115,7 +35072,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -35233,9 +35189,6 @@
         "test/shards/safety-spine.json"
       ],
       "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src"
       ],
       "env": [
@@ -35488,7 +35441,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -35558,9 +35510,6 @@
         "test/shards/safety-spine.json"
       ],
       "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -35664,7 +35613,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -35799,7 +35747,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -35864,9 +35811,6 @@
         "architecture/models/alloy",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -36056,7 +36000,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -36171,11 +36114,8 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/epics/raft-rs-full-cutover",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test/distributed/scenarios"
@@ -36470,7 +36410,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -36601,7 +36540,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -36667,9 +36605,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test"
@@ -36774,8 +36709,6 @@
         "data",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/epics/raft-rs-full-cutover",
         "solve/quests",
         "src",
@@ -36835,9 +36768,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -36894,8 +36824,6 @@
         "data",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -36950,9 +36878,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -37082,7 +37007,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -37602,7 +37526,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/epics/raft-rs-full-cutover",
         "solve/quests",
         "src",
@@ -37959,9 +37882,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -38184,8 +38104,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test",
@@ -38237,9 +38155,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -38381,8 +38296,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -38505,7 +38418,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/raft",
@@ -38690,7 +38602,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -38807,7 +38718,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -39281,9 +39191,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test"
@@ -39361,9 +39268,6 @@
         "test/shards/safety-spine.json"
       ],
       "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "test/scripts/__fixtures__/run-test-files"
       ],
       "env": [
@@ -39574,8 +39478,6 @@
         "data",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -39716,7 +39618,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -39781,7 +39682,6 @@
         "examples/service-data-affinity",
         "scripts",
         "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -39928,8 +39828,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/bootstrap",
@@ -40006,8 +39904,6 @@
       "directories": [
         "data",
         "data/releases",
-        "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src/test-helpers",
         "test"
@@ -40118,7 +40014,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -40241,7 +40136,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -40341,7 +40235,6 @@
         "scripts",
         "scripts/checks",
         "scripts/lab",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
@@ -40746,9 +40639,6 @@
         "docs/benchmarks",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test",
@@ -40809,9 +40699,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -40882,7 +40769,6 @@
         "examples/service-data-affinity",
         "scripts",
         "scripts/checks",
-        "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers"
@@ -40968,9 +40854,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -41033,9 +40916,6 @@
         "data/storage-load",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test"
@@ -41286,11 +41166,6 @@
       "files": [
         "scripts/solve/landing-lock.js"
       ],
-      "directories": [
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests"
-      ],
       "env": [
         "LAGRANGE_TEST_MACHINE_FACTOR",
         "LAGRANGE_WORKER_THERMAL_MODE"
@@ -41331,9 +41206,6 @@
       "directories": [
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
-        "solve/quests",
         "src",
         "src/test-helpers"
       ],
@@ -42896,10 +42768,7 @@
         "examples",
         "examples/service-data-affinity",
         "scripts",
-        "scripts/checks",
-        "solve/epics",
         "solve/epics/raft-rs-full-cutover",
-        "solve/quests",
         "src",
         "src/test-helpers",
         "test",
