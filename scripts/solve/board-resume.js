@@ -238,31 +238,33 @@ function inspectDeclaredReceipt(root, quest) {
       outstandingCount: ABSENT};
 }
 
+function nextFenceState(fenceState, line) {
+  const fence = FENCE_PATTERN.exec(line);
+  if (!fence) {
+    return {isFenceLine: false, state: fenceState};
+  }
+  const marker = fence[1];
+  const trailing = fence[2] || '';
+  const opensFence = !fenceState.inFence &&
+    (marker[0] !== BACKTICK_CHAR || !trailing.includes(BACKTICK_CHAR));
+  const closesFence = fenceState.inFence && marker[0] === fenceState.char &&
+    marker.length >= fenceState.len && !trailing.trim();
+  const state = opensFence ?
+    {inFence: true, char: marker[0], len: marker.length} :
+    closesFence ? {inFence: false, char: '', len: 0} : fenceState;
+  return {isFenceLine: true, state};
+}
+
 function extractHeadingFromLines(lines, matcher) {
-  let inFence = false;
-  let fenceChar = '';
-  let fenceLen = 0;
+  let fenceState = {inFence: false, char: '', len: 0};
   let matchedIndex = -1;
   let matchedLevel = 0;
   let matchedTitle = '';
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const fence = FENCE_PATTERN.exec(line);
-    if (fence) {
-      const marker = fence[1];
-      const trailing = fence[2] || '';
-      if (!inFence) {
-        if (marker[0] !== BACKTICK_CHAR || !trailing.includes(BACKTICK_CHAR)) {
-          inFence = true;
-          fenceChar = marker[0];
-          fenceLen = marker.length;
-        }
-      } else if (marker[0] === fenceChar && marker.length >= fenceLen && !trailing.trim()) {
-        inFence = false;
-      }
-      continue;
-    }
-    if (inFence) continue;
+    const step = nextFenceState(fenceState, line);
+    fenceState = step.state;
+    if (step.isFenceLine || fenceState.inFence) continue;
     const heading = HEADING_PATTERN.exec(line);
     if (!heading) continue;
     const level = heading[1].length;
@@ -390,69 +392,77 @@ function classifyFindingApplicability(
   return APPLICABILITY.UNCHANGED_INPUTS;
 }
 
+function recordFindingIntoBuckets(entry, meta, buckets) {
+  const {line, recordedAt, applicability, snippet} = meta;
+  if (entry.kind === FINDING_KIND.EVIDENCE) {
+    buckets.uploads.push({
+      line,
+      recordedAt,
+      source: entry.asset ? SOURCE_KIND.UPLOAD : SOURCE_KIND.FINDING,
+      evidence: text(entry.evidence) || ABSENT,
+      asset: text(entry.asset) || ABSENT,
+      bytes: typeof entry.bytes === 'number' ? entry.bytes : ABSENT,
+      applicability,
+      text: snippet,
+    });
+  } else if (entry.kind === FINDING_KIND.THEORY) {
+    const record = {
+      line,
+      recordedAt,
+      source: SOURCE_KIND.CLAIM,
+      status: entry.status,
+      evidence: text(entry.evidence) || ABSENT,
+      applicability,
+      text: snippet,
+    };
+    const isNegative = entry.status === THEORY_STATUS.FALSIFIED ||
+      entry.status === THEORY_STATUS.SUPERSEDED;
+    if (isNegative) buckets.falsified.push({...record, reconsiderWhen: RECONSIDER_NOTE});
+    else buckets.active.push(record);
+  } else if (entry.kind === FINDING_KIND.RULED_OUT) {
+    buckets.ruledOut.push({
+      line,
+      recordedAt,
+      source: SOURCE_KIND.CLAIM,
+      evidence: text(entry.evidence) || ABSENT,
+      applicability,
+      reconsiderWhen: RECONSIDER_NOTE,
+      text: snippet,
+    });
+  }
+}
+
+function extractNextExperiment(entry, meta) {
+  const eligible = entry.kind === FINDING_KIND.DECISION ||
+    entry.kind === FINDING_KIND.ALTITUDE_CHECK ||
+    (entry.kind === FINDING_KIND.THEORY && entry.status === THEORY_STATUS.ACTIVE);
+  if (!eligible) return ABSENT;
+  const match = NEXT_EXPERIMENT_PATTERN.exec(String(entry.text || ''));
+  if (!match) return ABSENT;
+  return {
+    line: meta.line,
+    recordedAt: meta.recordedAt,
+    source: SOURCE_KIND.CLAIM,
+    applicability: meta.applicability,
+    text: truncateText(match[1], MAX_TEXT_CHARS).text,
+  };
+}
+
 function collectFindingsBreakdown(entries, context, logFilePath) {
-  const uploads = [];
-  const active = [];
-  const falsified = [];
-  const ruledOut = [];
+  const buckets = {uploads: [], active: [], falsified: [], ruledOut: []};
   let nextExperiment = ABSENT;
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index];
     if (!isPlainObject(entry) || entry.type !== ENTRY_TYPE.FINDING) continue;
-    const line = index + 1;
-    const recordedAt = typeof entry.ts === 'string' ? entry.ts : ABSENT;
-    const applicability = classifyFindingApplicability(index, context);
-    const snippet = truncateText(entry.text, MAX_TEXT_CHARS).text;
-    if (entry.kind === FINDING_KIND.EVIDENCE) {
-      uploads.push({
-        line,
-        recordedAt,
-        source: entry.asset ? SOURCE_KIND.UPLOAD : SOURCE_KIND.FINDING,
-        evidence: text(entry.evidence) || ABSENT,
-        asset: text(entry.asset) || ABSENT,
-        bytes: typeof entry.bytes === 'number' ? entry.bytes : ABSENT,
-        applicability,
-        text: snippet,
-      });
-    } else if (entry.kind === FINDING_KIND.THEORY) {
-      const record = {
-        line,
-        recordedAt,
-        source: SOURCE_KIND.CLAIM,
-        status: entry.status,
-        evidence: text(entry.evidence) || ABSENT,
-        applicability,
-        text: snippet,
-      };
-      if (entry.status === THEORY_STATUS.FALSIFIED || entry.status === THEORY_STATUS.SUPERSEDED) {
-        falsified.push({...record, reconsiderWhen: RECONSIDER_NOTE});
-      } else {
-        active.push(record);
-      }
-    } else if (entry.kind === FINDING_KIND.RULED_OUT) {
-      ruledOut.push({
-        line,
-        recordedAt,
-        source: SOURCE_KIND.CLAIM,
-        evidence: text(entry.evidence) || ABSENT,
-        applicability,
-        reconsiderWhen: RECONSIDER_NOTE,
-        text: snippet,
-      });
-    }
-    if (entry.kind === FINDING_KIND.DECISION || entry.kind === FINDING_KIND.ALTITUDE_CHECK ||
-        (entry.kind === FINDING_KIND.THEORY && entry.status === THEORY_STATUS.ACTIVE)) {
-      const match = NEXT_EXPERIMENT_PATTERN.exec(String(entry.text || ''));
-      if (match) {
-        nextExperiment = {
-          line,
-          recordedAt,
-          source: SOURCE_KIND.CLAIM,
-          applicability,
-          text: truncateText(match[1], MAX_TEXT_CHARS).text,
-        };
-      }
-    }
+    const meta = {
+      line: index + 1,
+      recordedAt: typeof entry.ts === 'string' ? entry.ts : ABSENT,
+      applicability: classifyFindingApplicability(index, context),
+      snippet: truncateText(entry.text, MAX_TEXT_CHARS).text,
+    };
+    recordFindingIntoBuckets(entry, meta, buckets);
+    const candidateNext = extractNextExperiment(entry, meta);
+    if (candidateNext) nextExperiment = candidateNext;
   }
   const boundTail = (items, limit) => {
     const shown = items.slice(-limit);
@@ -460,10 +470,10 @@ function collectFindingsBreakdown(entries, context, logFilePath) {
       pointer: logFilePath};
   };
   return {
-    uploads: boundTail(uploads, MAX_EVIDENCE_ITEMS),
-    activeHypotheses: boundTail(active, MAX_ACTIVE_HYPOTHESES),
-    falsifiedHypotheses: boundTail(falsified, MAX_FALSIFIED_HYPOTHESES),
-    ruledOut: boundTail(ruledOut, MAX_RULED_OUT),
+    uploads: boundTail(buckets.uploads, MAX_EVIDENCE_ITEMS),
+    activeHypotheses: boundTail(buckets.active, MAX_ACTIVE_HYPOTHESES),
+    falsifiedHypotheses: boundTail(buckets.falsified, MAX_FALSIFIED_HYPOTHESES),
+    ruledOut: boundTail(buckets.ruledOut, MAX_RULED_OUT),
     nextExperiment,
   };
 }

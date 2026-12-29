@@ -2,11 +2,11 @@
   "schema": "test-receipt/1",
   "status": "pass",
   "baseCommit": "28fb58c48a0a21270c8a758846f6fe3cc78f5ac3",
-  "generatedAt": "2026-12-29T13:43:30.000Z",
+  "generatedAt": "2026-12-29T15:41:30.000Z",
   "productionFileDigests": {
     "scripts/solve.js": "bf03dbb4003e3085cb43a31e2c410d6b17e53707ac3b6a7103d89300b3e9bb1b",
     "scripts/solve/commands.js": "488bd35bb454929a3f5aa088da17b5919caac88167feb07797ebcd4c6865f1c0",
-    "scripts/solve/board-resume.js": "bb6227e2401756bf0d256c4af2bdb3aad974912110dd967abade5d22345f0612",
+    "scripts/solve/board-resume.js": "e940c4a4251439e208f6ffaab28eaaecc7f31917055950df4687e9ce382e4978",
     "scripts/solve/board-resume-budget.js": "5fa21e934cf004081ad267cae541468d34f800bdc76dd100184ef98a3d339b6c",
     "scripts/solve/board-handoff.js": "25bc74ccfb57d9828cef3fb71f58b9824ffedbeabf28fd39cf5c926807bcfa0b"
   },
@@ -66,7 +66,7 @@
       "id": "restart-and-audits",
       "passed": true,
       "testFile": "test/solve/board-resume-handoff.test.js",
-      "detail": "Fresh-process restart witness avoids disproved experiment on unchanged inputs yet flips to recheck-inputs-changed upon dirty edit, committed ownerDrift, later verification at newer commit, or uncertain/corrupt log; all 10 serial Solver/script suites (136/136 pass) + unaffected guards/probes/migrate-v1, eslint, all 5 guideline audits, file-size ratchet, complexity ratchet, test:deps, test:unused:ratchet, audit:steering-diet, audit:rule-set (rev 6, 0 offences), audit:quest-log-append-only (clean), and check-steering-freshness.js PASS."
+      "detail": "Fresh-process restart witness avoids disproved experiment on unchanged inputs yet flips to recheck-inputs-changed upon dirty edit, committed ownerDrift, later verification at newer commit, or uncertain/corrupt log; all 10 serial Solver/script suites (136/136 pass) + unaffected guards/probes/migrate-v1, eslint, all 5 guideline audits, file-size ratchet, complexity ratchet, cognitive-complexity ratchet (135/135), test:deps, test:unused:ratchet, audit:steering-diet, audit:rule-set (rev 6, 0 offences), audit:quest-log-append-only (clean), and check-steering-freshness.js PASS."
     }
   ]
 }
