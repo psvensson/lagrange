@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2775,
+    "unit": 2776,
     "integration": 143,
     "bootstrap": 239,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3164,
-  "digest": "fnv1a32-5dfe3944",
+  "censusSize": 3165,
+  "digest": "fnv1a32-7a7a90db",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2952,6 +2952,7 @@
     "test/simulation/formation-sim-production-time-authority.test.js": "unit",
     "test/simulation/formation-sim-production-transcript-determinism.test.js": "unit",
     "test/simulation/formation-sim-runner.test.js": "unit",
+    "test/solve/board-resume-handoff.test.js": "unit",
     "test/solve/commands.test.js": "unit",
     "test/solve/evidence-store.test.js": "unit",
     "test/solve/guards.test.js": "unit",

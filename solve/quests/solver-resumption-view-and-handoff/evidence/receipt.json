@@ -1,0 +1,72 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "28fb58c48a0a21270c8a758846f6fe3cc78f5ac3",
+  "generatedAt": "2026-12-29T13:43:30.000Z",
+  "productionFileDigests": {
+    "scripts/solve.js": "bf03dbb4003e3085cb43a31e2c410d6b17e53707ac3b6a7103d89300b3e9bb1b",
+    "scripts/solve/commands.js": "488bd35bb454929a3f5aa088da17b5919caac88167feb07797ebcd4c6865f1c0",
+    "scripts/solve/board-resume.js": "bb6227e2401756bf0d256c4af2bdb3aad974912110dd967abade5d22345f0612",
+    "scripts/solve/board-resume-budget.js": "5fa21e934cf004081ad267cae541468d34f800bdc76dd100184ef98a3d339b6c",
+    "scripts/solve/board-handoff.js": "25bc74ccfb57d9828cef3fb71f58b9824ffedbeabf28fd39cf5c926807bcfa0b"
+  },
+  "steeringAndEpicDigests": {
+    "docs/development/solver-runbook.md": "6c76e9bd061bc259350bc0d0f55967216b1e9c08087d808d5bb1a3cc30364082",
+    "docs/steering/solve-commands.json": "6fc5ccea9bc54c8eae76819ce8bfa4743103a8d8badcf0a85d4a5ddbd2e567cd",
+    "docs/steering/generated/solve-commands.md": "260ce5e025fdf887ade72a746b76c743123c6c387fd7b3e88c9eb4ddbde989c3",
+    ".agents/skills/quest-investigate/SKILL.md": "297615cd91a7e94a0921b7b80761b500a12bf3a1f206819369747b8fdf15d0af",
+    ".agents/skills/quest-learn/SKILL.md": "cb3d97ad23c5a5ef22b53287006b4a7a72d7a677cdcaead1a85eae24138cd766",
+    "solve/epics/scenario-b-nested-query-scaleout.md": "25901a0c0cd5ff73ccf4f059e605c88cb31fed09936e80c018479510c7611fcd",
+    "solve/epics/apparatus-release-consolidation.md": "5ac2a86a334a936603874fcbd9e176453e75b5c6211b2521aa05f09a31e2a8d0"
+  },
+  "testFileDigests": {
+    "test/solve/board-resume-handoff.test.js": "47e043517ae09590e07af99281e3f4dc209cbb9b56650b861b6e06b45d5828cf"
+  },
+  "measurements": {
+    "syntheticLongHistoryResume": {
+      "rawLogBytes": 57235,
+      "totalLogEntries": 138,
+      "maxBytes": 16384,
+      "budgetEnforced": true,
+      "exactActualBytesConverged": true,
+      "missingConstraints": 0,
+      "unrelatedQuestScans": 0
+    },
+    "realQuestHandoff": {
+      "questId": "solver-deliberate-hold-resolution",
+      "revision": "28fb58c48a0a21270c8a758846f6fe3cc78f5ac3",
+      "utf8Bytes": 524,
+      "exportSha256": "79314ca18e0e56f084e2a306d505bb59df3562bc67e5e8789ff54750bdada239",
+      "questShaMatch": true,
+      "logShaMatch": true,
+      "deliberateMismatchRejected": true,
+      "peerHarnessdWitness": "unavailable-local-only"
+    }
+  },
+  "receipts": [
+    {
+      "id": "resumption-view-bounded-and-honest",
+      "passed": true,
+      "testFile": "test/solve/board-resume-handoff.test.js",
+      "detail": "board-resume-handoff.test.js (7/7) + commands.test.js (54/54): opt-in board --id --resume enforces <= 16,384 B even on 400-path/8KB-attempt stress candidates, converges omissions.actualBytes to exact UTF-8 byte length, never marks untouched short epic excerpts truncated, keeps 0 missing constraints, active hold+ref, scope, review, prepared, claimSeparation (service/repair/publication/release), separates original evidence from claims, skips corrupt unrelated quests with 0 readdirSync calls on solve/quests, and handles standalone fixes, dated/absent epic anchors, missing receipts and unknown bases."
+    },
+    {
+      "id": "steering-and-epic-anchors",
+      "passed": true,
+      "testFile": "test/solve/board-resume-handoff.test.js",
+      "detail": "quest-investigate/SKILL.md, quest-learn/SKILL.md and docs/development/solver-runbook.md updated in place for falsified-hypothesis/ruled-out evidence/applicability/reconsideration and early reassessment without mandatory per-command notes or landing-budget changes; scenario-b-nested-query-scaleout.md and apparatus-release-consolidation.md restore exact ## Current work anchors while preserving dated ### subheadings and dates; docs/steering/solve-commands.json and generated/solve-commands.md regenerated cleanly."
+    },
+    {
+      "id": "committed-handoff-export-and-validator",
+      "passed": true,
+      "testFile": "test/solve/board-resume-handoff.test.js",
+      "detail": "board --id --handoff --json exports exact 10-key lagrange-quest-handoff/v1 snapshot from regular Git blobs at one 40-char commit (524 B <= 4096 B, publication unassessed), uses Object.defineProperty (rejecting __proto__ and unicode-escaped __proto__ bypasses in validator and committed blobs), strict fatal UTF-8 decoding, sticky regex numeric scanning, rejects empty/whitespace --revision without HEAD fallback, excludes dirty edits, and matches real committed blobs on 28fb58c48 with deliberate 1-byte mismatch verified."
+    },
+    {
+      "id": "restart-and-audits",
+      "passed": true,
+      "testFile": "test/solve/board-resume-handoff.test.js",
+      "detail": "Fresh-process restart witness avoids disproved experiment on unchanged inputs yet flips to recheck-inputs-changed upon dirty edit, committed ownerDrift, later verification at newer commit, or uncertain/corrupt log; all 10 serial Solver/script suites (136/136 pass) + unaffected guards/probes/migrate-v1, eslint, all 5 guideline audits, file-size ratchet, complexity ratchet, test:deps, test:unused:ratchet, audit:steering-diet, audit:rule-set (rev 6, 0 offences), audit:quest-log-append-only (clean), and check-steering-freshness.js PASS."
+    }
+  ]
+}

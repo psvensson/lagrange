@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "solver-resumption-view-and-handoff",
+  "class": "fix",
+  "statement": "Provide a fresh agent with an opt-in bounded single-quest resumption view (board --id <id> --resume) derived from existing owners without scanning unrelated quests, improve investigation/learning steering in place while restoring stable ## Current work anchors on Scenario B and apparatus-release-consolidation without mass retitling or timestamp refresh, and offer a separate opt-in committed-only JSON handoff export (board --id <id> --handoff --json) implementing the exact 10-key lagrange-quest-handoff/v1 exchange contract (<=4096 UTF-8 bytes, strict duplicate-key/blob/consistency validation, local dirty work excluded, publication unassessed).",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/solver-resumption-view-and-handoff/evidence/receipt.json",
+      "requiredReceipts": [
+        "resumption-view-bounded-and-honest",
+        "steering-and-epic-anchors",
+        "committed-handoff-export-and-validator",
+        "restart-and-audits"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "board-compatibility-and-zero-scan",
+      "statement": "Keep aggregate board cheap and board --id <id> (text and JSON) backward compatible with zero unrelated Quest enumeration (readdirSync count 0 on solve/quests) and full resilience to a deliberately corrupt unrelated Quest."
+    },
+    {
+      "id": "strict-handoff-contract",
+      "statement": "Committed-only --handoff --json reads exclusively regular Git blobs at one captured 40-char commit revision, emits the exact 10 lagrange-quest-handoff/v1 keys within 4096 UTF-8 bytes including trailing newline, rejects missing/malformed/duplicate-key/symlink/inconsistent sources, and never infers publication."
+    },
+    {
+      "id": "local-only-no-harnessd",
+      "statement": "Complete independently of Harnessd without editing Harnessd, changing docs/steering/rules.md, implementing an automatic restart service, pushing, publishing or invoking shared Lab/GCP."
+    }
+  ],
+  "sealedAt": "28fb58c48a0a21270c8a758846f6fe3cc78f5ac3"
+}

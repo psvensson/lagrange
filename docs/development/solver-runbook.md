@@ -43,12 +43,26 @@ for the same bounded scope and base. The board helps locate records.
 
 To inspect one named Quest directly without scanning unrelated Quests (latest
 assignment scope, recorded base, status, last recorded date, recorded attempt
-and review applicability, and any hold):
+and review applicability, and any hold), or obtain a bounded fresh-agent
+resumption view or committed-only handoff JSON snapshot:
 
 ```sh
 node scripts/solve.js board --id <quest>
 node scripts/solve.js board --id <quest> --json
+node scripts/solve.js board --id <quest> --resume
+node scripts/solve.js board --id <quest> --resume --json
+node scripts/solve.js board --id <quest> --handoff --json
 ```
+
+`board --id <quest> --resume` stays read-only and bounded, separates original
+evidence from recorded prose claims, extracts only the owning epic's current
+section (reporting dated or absent anchors honestly), and labels negative
+findings conservatively so a fresh agent avoids repeating a disproved experiment
+on unchanged inputs while revisiting it after relevant inputs change.
+`board --id <quest> --handoff --json` reads only committed Git blobs at one
+captured commit revision (excluding dirty working-tree state), emits the exact
+10-key `lagrange-quest-handoff/v1` snapshot (maximum 4,096 UTF-8 bytes), and
+always reports `publication: "unassessed"`.
 
 ## Test a change and publish safely
 
@@ -234,11 +248,16 @@ Routine diagnosis, audit repair and authorized landing remain agent decisions.
 Resolve existing authority before asking for a missing product/scope decision;
 a new session, review rejection or repeated symptom is not itself a user stop.
 
-When evidence refutes a hypothesis, reconsider its owner, witness and scope.
-Record an `altitude-check` finding when the landing guard requires it (more than
-three attempts since the last such finding), or earlier when useful. Amend a
-necessary scope under existing authority; explicitly supersede a changed sealed
-premise. Route a separate owner defect to its own unit.
+When an experiment materially falsifies an explanation, record it using existing
+finding kinds (`note --id <quest> --finding "<hypothesis, observation,
+applicability and conditions for reconsideration>" --kind theory --status
+falsified` or `--kind ruled-out`, citing evidence where applicable). Do not
+write ceremonial notes for every routine command. When a failure repeats with
+unchanged evidence, reassess early rather than waiting for the fourth attempt;
+the landing guard's 3-attempt `altitude-check` budget and agent discretion stay
+unchanged. Amend a necessary scope under existing authority; explicitly
+supersede a changed sealed premise. Route a separate owner defect to its own
+unit.
 
 ## Repair Acceptance And Current State
 

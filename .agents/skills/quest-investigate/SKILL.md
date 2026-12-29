@@ -29,10 +29,15 @@ observation. Exercise actual producers and consumers before dependent edits.
 Handwritten collaborator stubs cannot prove a production boundary. Use primary
 sources for related-system inspiration; identify assumptions that differ here.
 
-When evidence repeatedly refutes an assumption, reassess architecture and witness
-scope with the existing roles. Do not keep adding local guards, increase deadlines,
-add retries, introduce field aliases or select a legacy path to hide the failure.
-No fixed attempt count requires a new user approval.
+When an experiment materially falsifies an explanation, record the hypothesis,
+observation, evidence, applicability and conditions for reconsideration using
+existing finding kinds (`--kind theory --status falsified` or `--kind ruled-out`).
+Do not record ceremonial notes for every command; preserve agent discretion and
+the existing landing budget. When a failure repeats with unchanged evidence,
+reassess early (`--kind altitude-check`, owner and witness scope) with existing
+roles rather than repeating the same experiment. Do not keep adding local guards,
+increase deadlines, add retries, introduce field aliases or select a legacy path
+to hide the failure. No fixed attempt count requires a new user approval.
 
 Record observations, ruled-out causes and the next owned action in the existing
 Quest's append-only findings or the direct change's review record. Keep source

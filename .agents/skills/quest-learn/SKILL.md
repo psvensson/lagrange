@@ -17,9 +17,14 @@ finding in the open owning Quest, or in the existing review record for an eligib
 direct change. Do not create a Quest solely to store the lesson. Capture before
 `land` when a Quest applies: terminal logs are closed.
 
-Keep unverified hypotheses explicitly theoretical. They may guide an observation;
-they cannot become current steering. Never increase a ratchet baseline, invent an
-exemption or edit steering automatically to accommodate the discovered problem.
+Keep unverified hypotheses explicitly theoretical. When a hypothesis or approach
+is materially falsified during investigation, preserve its observation, evidence,
+applicability and conditions for reconsideration with existing `--kind theory
+--status falsified` or `--kind ruled-out` findings so a fresh agent avoids
+repeating a disproved experiment on unchanged inputs yet revisits it once
+relevant inputs, base commit or owner contracts change. Never promote prose to a
+permanent fact, increase a ratchet baseline, invent an exemption or edit steering
+automatically to accommodate the discovered problem.
 
 For reuse, search the existing Quest logs and Git history. Read the current owner
 and producer/consumer paths before applying a historical lesson. Explain whether

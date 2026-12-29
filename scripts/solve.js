@@ -15,7 +15,7 @@
 //   node scripts/solve.js evidence add <file> --id <quest> [--text "<why>"] [--replace]
 //   node scripts/solve.js evidence delete <asset> --authorize-asset <asset>
 //   node scripts/solve.js evidence relocate --id <quest> --paths-file <list> --source-commit <sha> [--record-to <quest>] [--label <name>] [--dry-run]
-//   node scripts/solve.js board [--id <quest>]
+//   node scripts/solve.js board [--id <quest> [--resume | --handoff --json [--revision <rev>]]]
 // Every command accepts --json.
 
 import fs from 'node:fs';
@@ -32,6 +32,7 @@ import {
 import {
   formatRecordedDate, isQuestDetailResult, renderQuestDetail,
 } from './solve/board-detail.js';
+import {isQuestResumeResult, renderQuestResume} from './solve/board-resume.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JSON_FLAG = '--json';
@@ -75,6 +76,17 @@ const FIX_EPIC = '(fix)';
 const UNSEALED_TAG = ' (unsealed)';
 const PREPARED_BOARD_HINT = ' (publication proof or closure pending)';
 const ID_FLAG = 'id';
+const RESUME_FLAG = 'resume';
+const HANDOFF_FLAG = 'handoff';
+const REVISION_FLAG = 'revision';
+const BOARD_ALLOWED_FLAGS = Object.freeze([
+  ID_FLAG, JSON_FLAG_NAME, RESUME_FLAG, HANDOFF_FLAG, REVISION_FLAG,
+]);
+const BOARD_USAGE = 'usage: solve board [--id <quest> [--resume | --handoff --json [--revision <rev>]]] [--json]';
+const BOARD_HANDOFF_JSON_REQUIRED = 'board: --handoff requires --json';
+const BOARD_CONFLICT_FLAGS = 'board: --resume and --handoff cannot be combined';
+const BOARD_REQUIRES_ID = 'board: --resume, --handoff and --revision require --id <quest>';
+const BOARD_REVISION_REQUIRES_HANDOFF = 'board: --revision requires --handoff --json';
 const COMMON_NOTE_FLAGS = Object.freeze([ID_FLAG, JSON_FLAG_NAME]);
 const NOTE_ACTIONS = Object.freeze([
   {
@@ -243,9 +255,47 @@ function cmdEvidence(root, {flags, positional}) {
     tmpdir: os.tmpdir()});
 }
 
-function cmdBoard(root, {flags} = {}) {
-  if (flags && Object.hasOwn(flags, ID_FLAG)) {
-    return board(root, {id: flags[ID_FLAG]});
+function validateBoardFlags(flags, positional) {
+  if (Array.isArray(positional) && positional.length > 0) {
+    throw new SolveError(`board accepts no positional arguments: ${positional.join(LIST_SEPARATOR)}; ${BOARD_USAGE}`);
+  }
+  const unknown = Object.keys(flags).filter((key) => !BOARD_ALLOWED_FLAGS.includes(key));
+  if (unknown.length > 0) {
+    const formatted = unknown.map((key) => `${FLAG_PREFIX}${key}`).join(LIST_SEPARATOR);
+    throw new SolveError(`board: unknown flag(s): ${formatted}; ${BOARD_USAGE}`);
+  }
+  for (const boolFlag of [JSON_FLAG_NAME, RESUME_FLAG, HANDOFF_FLAG]) {
+    if (Object.hasOwn(flags, boolFlag) && flags[boolFlag] !== true) {
+      throw new SolveError(`board: ${FLAG_PREFIX}${boolFlag} takes no value`);
+    }
+  }
+  if (Object.hasOwn(flags, REVISION_FLAG) &&
+      (typeof flags[REVISION_FLAG] !== 'string' || !flags[REVISION_FLAG].trim())) {
+    throw new SolveError(`board: ${FLAG_PREFIX}${REVISION_FLAG} requires a commit revision`);
+  }
+}
+
+function cmdBoard(root, {flags = {}, positional = []} = {}) {
+  validateBoardFlags(flags, positional);
+  const hasId = Object.hasOwn(flags, ID_FLAG);
+  const wantResume = flags[RESUME_FLAG] === true;
+  const wantHandoff = flags[HANDOFF_FLAG] === true;
+  const hasRevision = Object.hasOwn(flags, REVISION_FLAG);
+  if (wantResume && wantHandoff) throw new SolveError(BOARD_CONFLICT_FLAGS);
+  if ((wantResume || wantHandoff || hasRevision) && !hasId) {
+    throw new SolveError(BOARD_REQUIRES_ID);
+  }
+  if (hasRevision && !wantHandoff) throw new SolveError(BOARD_REVISION_REQUIRES_HANDOFF);
+  if (wantHandoff && flags[JSON_FLAG_NAME] !== true) {
+    throw new SolveError(BOARD_HANDOFF_JSON_REQUIRED);
+  }
+  if (hasId) {
+    return board(root, {
+      id: flags[ID_FLAG],
+      resume: wantResume,
+      handoff: wantHandoff,
+      revision: flags[REVISION_FLAG],
+    });
   }
   return board(root);
 }
@@ -285,6 +335,7 @@ function renderProbe(result) {
 }
 
 function renderBoard(result) {
+  if (isQuestResumeResult(result)) return renderQuestResume(result);
   if (isQuestDetailResult(result)) return renderQuestDetail(result);
   const lines = [`epics open: ${result.epics.length} of ${result.counts.epics}`];
   for (const epic of result.epics) {

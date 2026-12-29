@@ -21,7 +21,7 @@
     "usage": "node scripts/solve.js evidence (add <file> --id <quest> [--text \"<why>\"] [--replace] | delete <asset> --authorize-asset <asset> | relocate --id <quest> --paths-file <list> --source-commit <sha> [--record-to <quest>] [--label <name>] [--dry-run]) [--json]"
   },
   "board": {
-    "summary": "Read the open epics and quests with recorded dates, blocked next owners and prepared status, or pass --id <quest> for a targeted read-only single-quest status view (latest assignment scope and recorded base, status, last recorded date, attempt and review applicability without inferring approval, active hold/next owner and resume pointers). Unknown or unsafe --id values are rejected without falling back to the whole board.",
-    "usage": "node scripts/solve.js board [--id <quest>] [--json]"
+    "summary": "Read the open epics and quests with recorded dates, blocked next owners and prepared status, or pass --id <quest> for a targeted read-only single-quest view. Add --resume for a bounded fresh-agent resumption view (claim, scope, candidate/drift advice, evidence vs claims, hypotheses, ruled-out causes, epic Current work excerpt, active hold/ref and omissions without scanning unrelated quests), or --handoff --json [--revision <rev>] for the committed-only lagrange-quest-handoff/v1 snapshot (<=4096 UTF-8 bytes, exact ten keys, publication unassessed). Unknown, unsafe or conflicting flags/IDs are refused without falling back to the whole board.",
+    "usage": "node scripts/solve.js board [--id <quest> [--resume | --handoff --json [--revision <rev>]]] [--json]"
   }
 }

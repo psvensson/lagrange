@@ -61,10 +61,14 @@ import {
   stageGeneratedArtifacts, stageLanding, unstageLanding,
 } from './land-recovery.js';
 import {boardQuestDetail, latestRecordedAt} from './board-detail.js';
+import {boardQuestResume} from './board-resume.js';
+import {exportCommittedQuestHandoff} from './board-handoff.js';
 
 const TEXT_ENCODING = 'utf8';
 const LINE_SEPARATOR = '\n';
 const ID_OPTION = 'id';
+const BOARD_CONFLICT_REFUSAL = 'board: --resume and --handoff cannot be combined';
+const BOARD_ID_REQUIRED_REFUSAL = 'board: --resume and --handoff require --id <quest>';
 const ALTITUDE_BUDGET = 3;
 const RECENT_ENTRIES = 3;
 const LANDING_MARKER_ENV = 'LAGRANGE_SOLVER_LANDING';
@@ -713,7 +717,20 @@ function evidenceRelocate(root, options) {
 // --- board ------------------------------------------------------------------------
 
 function board(root, options) {
-  if (options && Object.hasOwn(options, ID_OPTION)) {
+  const hasId = Boolean(options && Object.hasOwn(options, ID_OPTION));
+  const wantResume = options?.resume === true;
+  const wantHandoff = options?.handoff === true;
+  if (wantResume && wantHandoff) refuse(BOARD_CONFLICT_REFUSAL);
+  if ((wantResume || wantHandoff) && !hasId) refuse(BOARD_ID_REQUIRED_REFUSAL);
+  if (wantHandoff) {
+    return exportCommittedQuestHandoff(root, options[ID_OPTION],
+      {refuse, revision: options.revision});
+  }
+  if (wantResume) {
+    return boardQuestResume(root, options[ID_OPTION],
+      {refuse, altitudeBudget: ALTITUDE_BUDGET});
+  }
+  if (hasId) {
     return boardQuestDetail(root, options[ID_OPTION],
       {refuse, altitudeBudget: ALTITUDE_BUDGET});
   }

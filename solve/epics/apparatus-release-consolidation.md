@@ -76,7 +76,9 @@ authorizes:
 
 # Apparatus and release consolidation
 
-## Current work — integration and nightly qualification (2026-12-03)
+## Current work
+
+### Current work — integration and nightly qualification (2026-12-03)
 
 Agent B owns the branch `work/nightly-lab-and-fast-integration`, based on
 `8e39d517f00542ba314ea9f60f24eb6d1f0bc475`. The open Quests cover
