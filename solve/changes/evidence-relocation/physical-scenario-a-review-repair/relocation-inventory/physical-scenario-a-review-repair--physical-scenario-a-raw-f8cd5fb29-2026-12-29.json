@@ -1,0 +1,13 @@
+{
+  "schema": "solve-relocation-shard/1",
+  "bundle": "physical-scenario-a-review-repair--physical-scenario-a-raw-f8cd5fb29-2026-12-29.tar.gz",
+  "bundleSha256": "494d5660712bca849e75ccf06b260b528d1414d46762d219db2525cfa1fac848",
+  "url": "https://github.com/psvensson/lagrange/releases/download/solve-evidence/physical-scenario-a-review-repair--physical-scenario-a-raw-f8cd5fb29-2026-12-29.tar.gz",
+  "sourceCommit": "f8cd5fb29cfdcfba89ed35eafbe9664ad45c71a4",
+  "root": "solve/quests/physical-scenario-a-review-repair/evidence/",
+  "files": [
+    ["bench-oltp-1b0-three-2354/raw-observations.ndjson","8c9dd656fc4665f37c466e32a3a4c7a5fda012d437211880a6ef901d08bf999c",889395],
+    ["bench-oltp-49e-three-2116/raw-observations.ndjson","3b3f5cd6dc7eb2ae7971640f2dbb4b7da2e0db682cff123a798403da13177908",578619],
+    ["bench-review-4bc-three-1009/raw-observations.ndjson","a7692844815f1ed092df6f432033f6421f9737129cb3cc8b7d1f68366e3e1a05",738269]
+  ]
+}

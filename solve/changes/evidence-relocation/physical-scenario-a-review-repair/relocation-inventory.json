@@ -9,6 +9,15 @@
       "root": "solve/quests/physical-scenario-a-review-repair/evidence/",
       "files": 4,
       "shard": "relocation-inventory/physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.json"
+    },
+    {
+      "bundle": "physical-scenario-a-review-repair--physical-scenario-a-raw-f8cd5fb29-2026-12-29.tar.gz",
+      "bundleSha256": "494d5660712bca849e75ccf06b260b528d1414d46762d219db2525cfa1fac848",
+      "url": "https://github.com/psvensson/lagrange/releases/download/solve-evidence/physical-scenario-a-review-repair--physical-scenario-a-raw-f8cd5fb29-2026-12-29.tar.gz",
+      "sourceCommit": "f8cd5fb29cfdcfba89ed35eafbe9664ad45c71a4",
+      "root": "solve/quests/physical-scenario-a-review-repair/evidence/",
+      "files": 3,
+      "shard": "relocation-inventory/physical-scenario-a-review-repair--physical-scenario-a-raw-f8cd5fb29-2026-12-29.json"
     }
   ]
 }
