@@ -1,6 +1,6 @@
 ---
 audience: development
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-29
 ---
 
 > **Canonical source.** Quest validation and honesty policy. Reached from the
@@ -14,12 +14,13 @@ The current Solver implementation owns executable validation:
 
 | Owner | Validates |
 | --- | --- |
-| `scripts/solve/schema.js` | Quest and epic shapes, assignment paths and authority references, allowed probes, log entry types, verifier identity/verdict, and status vocabulary. |
+| `scripts/solve/schema.js` | Quest and epic shapes, assignment paths and authority references, allowed probes, log entry types, `recordVersion` support, hold-resolution and `preparedVoided` shapes, verifier identity/verdict, and status vocabulary. |
 | `scripts/solve/probes.js` | Measurements for `test-receipt`, `scenario-harness`, `oracle` and `script`, including an explicit non-measuring result. |
-| `scripts/solve/commands.js` | Red sealing measurement, immutable sealed `doneWhen`, current verification, holds, altitude budget, and the landing sequence. |
+| `scripts/solve/commands.js` | Red sealing measurement, immutable sealed `doneWhen`, current verification, explicit hold acquisition/resolution, altitude budget, and landing orchestration. |
+| `scripts/solve/land-recovery.js` | Serialized pre-commit preparation, post-commit `HEAD` reconciliation, append-only preservation of concurrent log entries on commit refusal, and stranded provisional-preparation reconciliation on retry. |
 | `scripts/solve/guards.js` | Changed paths, package assignments and epic scope, review eligibility, interaction guards, static checks, and canonical import-graph checks. |
 | `scripts/solve/candidate-review.js` | The candidate digest, acceptance and declared proof-input binding, and applicability of recorded review. |
-| `scripts/solve/store.js` | Append-only log reads/writes and derived quest state. |
+| `scripts/solve/store.js` | Append-only log reads/writes (`recordVersion: 3`), prospective deliberate-hold replay, hold-reference validation, and derived quest state with explicit uncertainty reporting. |
 
 Consult the generated [`command reference`](../steering/generated/solve-commands.md)
 for supported operations. Solver v1 frontier metrics, strategy rungs, diff
@@ -116,11 +117,16 @@ exception. The staged tree must agree with the measured files and remain unchang
 across the commit-time checks. `land` executes no test. It refuses a candidate that
 changes nothing but the Quest log, and one that changes nothing outside the Quest
 directory unless the package assignment names only paths inside that directory.
-The landing commit stages only the `prepared` log entry, which records the
-committed content's identity (each changed path with its mode and blob, the Quest
-log excluded, and one digest); the closure commit stages only the terminal entry,
-passes the same staged commit-time checks, and is made only when the quest
-directory holds nothing its sealed claim does not require. The owning log
+The landing commit stages only the `prepared` log entry under a short per-quest
+log lock, which records the committed content's identity (each changed path with
+its mode and blob, the Quest log excluded, and one digest); if commit fails
+after another entry was appended, `land` preserves later entries without
+erasing, reordering or renumbering them and voids only its uncommitted
+provisional preparation via `preparedVoided`, and if `HEAD` cannot be verified
+after commit, `land` preserves the working log and index and reconciles on
+retry without double preparation. The closure commit stages only the terminal
+entry, passes the same staged commit-time checks, and is made only when the
+quest directory holds nothing its sealed claim does not require. The owning log
 must remain a regular file with its exact original bytes as a prefix; appended
 observations are allowed, rewriting history is not. Unintended paths refuse
 landing rather than being silently selected or included. The owning Quest
@@ -152,9 +158,11 @@ proves the prepared content (the
 [runbook](solver-runbook.md#publish-and-git-exceptions) states the closure
 conditions). Closure is not yet activated: after publication the Quest remains
 `prepared`, with its publication receipt as the evidence of integration; closure
-follows in a separate reviewed change. `prepared` is an untyped open record: it clears no hold and a later
-attempt voids it; `note` never writes it. `note` can record the other supported dispositions; see
+follows in a separate reviewed change. `prepared` is an untyped open record: it clears no hold and a later attempt voids
+it; `note` never writes `prepared` or `preparedVoided`. `note` records explicit
+hold resolution (`--resolve-hold <ref> --explanation "<why>" --basis "<ref>"`)
+and the other supported dispositions; see
 [Quest Closure](quest-closure.md#blocked-exhausted-and-superseded) for their use
-and [Current Vocabulary](quest-lifecycle.md#current-vocabulary) for the current
-hold-clearing side effect, including evidence uploads. Reports link actual
+and [Current Vocabulary](quest-lifecycle.md#current-vocabulary) for the
+prospective `recordVersion: 3` hold-preservation boundary. Reports link actual
 records; they cannot revise history, grant wider acceptance or start work.

@@ -1,6 +1,6 @@
 ---
 audience: development
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-29
 ---
 
 > **Canonical source.** Quest closure and failure migration policy. Reached
@@ -55,13 +55,16 @@ the repair. Record what is pending and the next action. For a requested run,
 link the request or run id, revision, workload and status, plus the owner or
 mechanism that will observe it and resume. If no run is submitted or no
 continuation exists, say so; do not describe work as queued, running or
-automatically resuming. A later attempt or typed finding clears the current
-projection's hold, including the finding written by evidence upload. If custody
-must be recorded before the missing input is available, re-record the unresolved
-hold before handing off or claiming continuation; see the
-[lifecycle side effects](quest-lifecycle.md#current-vocabulary). Untyped
-observations and assignment findings preserve the hold. An `open` projection
-alone does not establish that the missing input was resolved.
+automatically resuming. From the prospective `recordVersion: 3` boundary onward,
+evidence uploads, findings, seal decisions, attempts, assignments and reviews
+preserve an active `blocked` hold while applying their own independent effects.
+Do not replace a live hold silently; resolve the exact active occurrence with
+`note --resolve-hold <ref> --explanation "<why>" --basis "<input-or-decision>"`
+once the missing input or superseding decision is recorded (exact retries are
+idempotent; stale or wrong-quest references are refused). A resolution records
+disposition and basis only and never grants authorization or approval. See the
+[lifecycle boundary](quest-lifecycle.md#current-vocabulary) for legacy history
+projection and uncertainty handling.
 
 Use `note --exhausted` when evidence establishes no honest remaining move in
 this unit; record the ruled-out approaches and why. Use `note --superseded`

@@ -8,7 +8,8 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {
-  ENTRY_TYPE, FINDING_KIND, NEXT_OWNER, QUEST_STATUS, VERDICT,
+  CURRENT_RECORD_VERSION, ENTRY_TYPE, FINDING_KIND, NEXT_OWNER, QUEST_STATUS,
+  VERDICT,
 } from '../../scripts/solve/schema.js';
 import {
   appendEntry, classifyEntry, isQuestLogPath, listEpics, listQuestIds,
@@ -46,6 +47,35 @@ test('state: open, then blocked until the next attempt, then solved', () => {
     status: QUEST_STATUS.SOLVED}]);
   assert.equal(solved.status, QUEST_STATUS.SOLVED);
   assert.equal(solved.terminal, true);
+});
+
+test('state (prospective recordVersion 3): attempts and typed findings preserve holds until explicit holdResolution', () => {
+  const heldEntry = {
+    ts: '2026-12-29T12:00:00.000Z',
+    type: ENTRY_TYPE.TERMINAL,
+    text: 'awaiting owner decision',
+    status: QUEST_STATUS.BLOCKED,
+    nextOwner: NEXT_OWNER.JUDGMENT,
+  };
+  const preBoundary = questState([heldEntry], {questId: 'demo-quest'});
+  assert.equal(preBoundary.status, QUEST_STATUS.BLOCKED);
+  const afterAttemptAndFinding = questState([
+    heldEntry,
+    {recordVersion: CURRENT_RECORD_VERSION, type: ENTRY_TYPE.ATTEMPT, text: TEXT},
+    {recordVersion: CURRENT_RECORD_VERSION, type: ENTRY_TYPE.FINDING,
+      kind: FINDING_KIND.EVIDENCE, text: TEXT},
+  ], {questId: 'demo-quest'});
+  assert.equal(afterAttemptAndFinding.status, QUEST_STATUS.BLOCKED);
+  assert.equal(afterAttemptAndFinding.attempts.length, 1);
+  const resolved = questState([
+    heldEntry,
+    {recordVersion: CURRENT_RECORD_VERSION, type: ENTRY_TYPE.ATTEMPT, text: TEXT},
+    {recordVersion: CURRENT_RECORD_VERSION, type: ENTRY_TYPE.FINDING,
+      text: 'decision supplied',
+      holdResolution: {holdRef: preBoundary.holdRef, basis: 'decision-doc-1'}},
+  ], {questId: 'demo-quest'});
+  assert.equal(resolved.status, QUEST_STATUS.OPEN);
+  assert.equal(resolved.blocked, null);
 });
 
 test('state: verification currency and the altitude counter', () => {

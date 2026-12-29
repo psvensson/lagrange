@@ -15,6 +15,12 @@ const EPICS_DIR = 'solve/epics';
 const CHECKS_DIR = 'scripts/checks';
 const CLASS_FIX = 'fix';
 
+const RECORD_VERSION = Object.freeze({
+  DELIBERATE_HOLDS: 3,
+});
+const CURRENT_RECORD_VERSION = RECORD_VERSION.DELIBERATE_HOLDS;
+const SUPPORTED_RECORD_VERSIONS = Object.freeze([RECORD_VERSION.DELIBERATE_HOLDS]);
+
 const ENTRY_TYPE = Object.freeze({
   FINDING: 'finding',
   ATTEMPT: 'attempt',
@@ -86,6 +92,13 @@ const CERTIFICATION_ONLY_PROBES = Object.freeze([PROBE.SCENARIO_HARNESS]);
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,120}$/u;
 const SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
+const HOLD_REF_PATTERN = /^(?:([a-z0-9][a-z0-9-]{1,120}):)?hold:([1-9]\d*):([0-9a-f]{8})$/u;
+const QUALIFIED_HOLD_REF_PATTERN = /^([a-z0-9][a-z0-9-]{1,120}):hold:([1-9]\d*):([0-9a-f]{8})$/u;
+const HOLD_RESOLUTION_KEYS = Object.freeze(['holdRef', 'basis']);
+const PREPARED_VOIDED_KEYS = Object.freeze([
+  'parent', 'contentDigest', 'contentIdentity', 'preparedTs',
+]);
 const LIST_SEPARATOR = ', ';
 const ALTERNATIVE_SEPARATOR = '|';
 const OR_SEPARATOR = ' or ';
@@ -99,6 +112,7 @@ const PROBLEM = Object.freeze({
   FRONTIERS: 'frontiers are not a v2 concept: one surface per quest',
   ENTRY_NOT_OBJECT: 'entry is not an object',
   TEXT: 'text is required',
+  RECORD_VERSION_PREFIX: 'recordVersion must be one of ',
   FRONT_MISSING: 'epic front-matter missing',
   EPIC_DONE_WHEN: 'an open epic needs doneWhen {probe, args}',
   QUESTS_LIST: 'quests must be a list',
@@ -113,6 +127,7 @@ const PROBLEM = Object.freeze({
   VERDICT_PREFIX: 'verdict must be ',
   TERMINAL_PREFIX: 'terminal status must be one of ',
   NEXT_OWNER_PREFIX: 'blocked needs nextOwner ',
+  HOLD_REF_INVALID: 'holdRef must be <quest-id>:hold:<occurrence>:<8-hex>',
   TYPE_PREFIX: 'type must be one of ',
   STATUS_PREFIX: 'status must be one of ',
   PROOF_PREFIX: 'proof must be one of ',
@@ -120,7 +135,17 @@ const PROBLEM = Object.freeze({
   ASSIGNMENT_PATHS: 'assignment paths must be nonempty, unique, normalized repository-relative paths; use a trailing slash for a directory',
   ASSIGNMENT_AUTHORITY: 'assignment authority must name the existing task or scope authorization',
   ASSIGNMENT_OBSERVATION: 'assignment must be an untyped finding; recording scope does not resolve a hold',
+  HOLD_RESOLUTION: 'holdResolution must be {holdRef: <quest-id>:hold:<occurrence>:<8-hex>, basis: <input or decision reference>}',
+  HOLD_RESOLUTION_KEYS: 'holdResolution allows only holdRef and basis',
+  HOLD_RESOLUTION_REF: 'holdResolution.holdRef must be a valid hold reference',
+  HOLD_RESOLUTION_BASIS: 'holdResolution.basis must name the supplied input or superseding decision',
+  HOLD_RESOLUTION_UNTYPED: 'holdResolution must be an untyped finding and cannot mix with kind, assignment, prepared or preparedVoided',
+  PREPARED_VOIDED: 'preparedVoided must be {parent, contentDigest, contentIdentity, preparedTs}',
+  PREPARED_VOIDED_UNTYPED: 'preparedVoided must be an untyped finding and cannot mix with kind, assignment, prepared or holdResolution',
 });
+const HOLD_REF_QUEST_GROUP = 1;
+const HOLD_REF_OCCURRENCE_GROUP = 2;
+const HOLD_REF_DIGEST_GROUP = 3;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 const UNSAFE_ASSIGNMENT_PATH = /[\\*?[\]]|^[a-z]:/iu;
 const PATH_SEPARATOR = '/';
@@ -132,6 +157,21 @@ function text(value) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseHoldRef(value) {
+  if (typeof value !== 'string') return null;
+  const match = HOLD_REF_PATTERN.exec(value);
+  if (!match) return null;
+  const occurrence = Number(match[HOLD_REF_OCCURRENCE_GROUP]);
+  if (!Number.isSafeInteger(occurrence) || occurrence < 1) return null;
+  const digest = match[HOLD_REF_DIGEST_GROUP];
+  return {
+    questId: match[HOLD_REF_QUEST_GROUP] || null,
+    occurrence,
+    digest,
+    suffix: `hold:${occurrence}:${digest}`,
+  };
 }
 
 function validProbe(spec) {
@@ -199,11 +239,56 @@ function assignmentProblems(assignment) {
   return problems;
 }
 
+function holdResolutionProblems(entry) {
+  const resolution = entry.holdResolution;
+  if (!isPlainObject(resolution)) return [PROBLEM.HOLD_RESOLUTION];
+  const problems = [];
+  if (entry.kind !== undefined || entry.assignment !== undefined ||
+      entry.prepared !== undefined || entry.preparedVoided !== undefined) {
+    problems.push(PROBLEM.HOLD_RESOLUTION_UNTYPED);
+  }
+  const extraKeys = Object.keys(resolution).filter((key) => !HOLD_RESOLUTION_KEYS.includes(key));
+  if (extraKeys.length > 0) problems.push(PROBLEM.HOLD_RESOLUTION_KEYS);
+  if (typeof resolution.holdRef !== 'string' ||
+      !QUALIFIED_HOLD_REF_PATTERN.test(resolution.holdRef) ||
+      !parseHoldRef(resolution.holdRef)) {
+    problems.push(PROBLEM.HOLD_RESOLUTION_REF);
+  }
+  if (!text(resolution.basis)) problems.push(PROBLEM.HOLD_RESOLUTION_BASIS);
+  if (!text(entry.text)) problems.push(PROBLEM.TEXT);
+  return problems;
+}
+
+function preparedVoidedProblems(entry) {
+  const voided = entry.preparedVoided;
+  if (!isPlainObject(voided)) return [PROBLEM.PREPARED_VOIDED];
+  const problems = [];
+  if (entry.kind !== undefined || entry.assignment !== undefined ||
+      entry.prepared !== undefined || entry.holdResolution !== undefined) {
+    problems.push(PROBLEM.PREPARED_VOIDED_UNTYPED);
+  }
+  const extraKeys = Object.keys(voided).filter((key) => !PREPARED_VOIDED_KEYS.includes(key));
+  if (extraKeys.length > 0 || !SHA_PATTERN.test(text(voided.parent)) ||
+      !DIGEST_PATTERN.test(text(voided.contentIdentity)) ||
+      (voided.contentDigest !== null && voided.contentDigest !== undefined &&
+        !DIGEST_PATTERN.test(text(voided.contentDigest))) ||
+      (voided.preparedTs !== undefined && voided.preparedTs !== null && !text(voided.preparedTs))) {
+    problems.push(PROBLEM.PREPARED_VOIDED);
+  }
+  return problems;
+}
+
 function problemsForFinding(entry) {
   const problems = [];
   if (entry.assignment !== undefined) {
     problems.push(...assignmentProblems(entry.assignment));
     if (entry.kind !== undefined) problems.push(PROBLEM.ASSIGNMENT_OBSERVATION);
+  }
+  if (entry.holdResolution !== undefined) {
+    problems.push(...holdResolutionProblems(entry));
+  }
+  if (entry.preparedVoided !== undefined) {
+    problems.push(...preparedVoidedProblems(entry));
   }
   if (entry.kind !== undefined && !FINDING_KINDS.includes(entry.kind)) {
     problems.push(`${PROBLEM.KIND_PREFIX}${FINDING_KINDS.join(LIST_SEPARATOR)}`);
@@ -236,6 +321,11 @@ function problemsForTerminal(entry) {
     !NEXT_OWNERS.includes(entry.nextOwner)) {
     problems.push(`${PROBLEM.NEXT_OWNER_PREFIX}${NEXT_OWNERS.join(ALTERNATIVE_SEPARATOR)}`);
   }
+  if (entry.holdRef !== undefined &&
+      (entry.status !== QUEST_STATUS.BLOCKED ||
+        !QUALIFIED_HOLD_REF_PATTERN.test(String(entry.holdRef)))) {
+    problems.push(PROBLEM.HOLD_REF_INVALID);
+  }
   return problems;
 }
 
@@ -247,7 +337,7 @@ const ENTRY_RULES = Object.freeze({
 });
 
 /**
- * Problems with one log entry a v2 command is about to append. Legacy
+ * Problems with one log entry a v2/v3 command is about to append. Legacy
  * entries copied verbatim by the migration are never validated here.
  * @param {Object} entry
  * @return {string[]}
@@ -258,9 +348,13 @@ function entryProblems(entry) {
     return [`${PROBLEM.TYPE_PREFIX}${ENTRY_TYPES.join(LIST_SEPARATOR)}`];
   }
   const problems = [];
+  if (entry.recordVersion !== undefined &&
+      !SUPPORTED_RECORD_VERSIONS.includes(entry.recordVersion)) {
+    problems.push(`${PROBLEM.RECORD_VERSION_PREFIX}${SUPPORTED_RECORD_VERSIONS.join(LIST_SEPARATOR)}`);
+  }
   if (!text(entry.text)) problems.push(PROBLEM.TEXT);
   problems.push(...ENTRY_RULES[entry.type](entry));
-  return problems;
+  return [...new Set(problems)];
 }
 
 /**
@@ -288,11 +382,14 @@ function epicProblems(front) {
 }
 
 export {
-  ALTERNATIVE_SEPARATOR, CERTIFICATION_ONLY_PROBES, CHECKS_DIR, CLASS_FIX, ENTRY_TYPE, ENTRY_TYPES,
+  ALTERNATIVE_SEPARATOR, CERTIFICATION_ONLY_PROBES, CHECKS_DIR, CLASS_FIX,
+  CURRENT_RECORD_VERSION, DIGEST_PATTERN, ENTRY_TYPE, ENTRY_TYPES,
   EPICS_DIR, EPIC_PROOF, EPIC_PROOFS, EPIC_STATUS, EPIC_STATUSES,
   EVIDENCE_DIR, FINDING_KIND, FINDING_KINDS, ID_PATTERN, LOG_FILE,
-  NEXT_OWNER, NEXT_OWNERS, PROBE, PROBES, QUESTS_DIR, QUEST_FILE,
-  QUEST_SCHEMA, QUEST_STATUS, SHA_PATTERN, TERMINAL_STATUSES, THEORY_STATUS,
-  THEORY_STATUSES, VERDICT, VERDICTS, VERIFIER_PREFIX, assignmentProblems, entryProblems,
-  epicProblems, isPlainObject, questProblems, text, validAssignmentPath,
+  NEXT_OWNER, NEXT_OWNERS, PROBE, PROBES, QUALIFIED_HOLD_REF_PATTERN, QUESTS_DIR,
+  QUEST_FILE, QUEST_SCHEMA, QUEST_STATUS, RECORD_VERSION, SHA_PATTERN,
+  SUPPORTED_RECORD_VERSIONS, TERMINAL_STATUSES, THEORY_STATUS, THEORY_STATUSES,
+  VERDICT, VERDICTS, VERIFIER_PREFIX, assignmentProblems, entryProblems, epicProblems,
+  holdResolutionProblems, isPlainObject, parseHoldRef, preparedVoidedProblems,
+  questProblems, text, validAssignmentPath,
 };

@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "solver-deliberate-hold-resolution",
+  "class": "fix",
+  "statement": "Make Solver blocked-hold resolution deliberate from an explicit prospective record-version boundary (recordVersion 3) without rewriting historical logs: every supported writer stamps the prospective boundary so attempts, typed findings, evidence uploads, seal decisions, assignments and verifications preserve active holds while applying their own effects; each hold occurrence receives an unambiguous merge-safe reference resolved only by an explicit note --resolve-hold action with required explanation and basis (validating active ownership at write boundary and replay, idempotent on exact retry, rejecting mixed note flags and silent hold replacement); surface log integrity/version uncertainty without inferring hold release; resolve the demonstrated landing recovery loss on concurrent appends and post-commit result-read failure without erasing, reordering or renumbering accepted events; and align Solver CLI diagnostics, documentation and generated command reference.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/solver-deliberate-hold-resolution/evidence/receipt.json",
+      "requiredReceipts": [
+        "prospective-hold-boundary-and-fixtures",
+        "production-hold-resolution-sequences",
+        "landing-recovery-and-concurrency",
+        "cli-docs-and-audits"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "no-historical-log-migration",
+      "statement": "Preserve legacy v1 and unmarked v2 quest projections identically without rewriting or migrating historical logs, and base replay strictly on durable record data with zero clock cutoffs or executable-version inference."
+    },
+    {
+      "id": "merge-safe-append-only-recovery",
+      "statement": "Preserve append-only quest history (including legal append-only Git merges) and never erase, reorder or silently renumber accepted log events during landing refusal or post-commit recovery."
+    },
+    {
+      "id": "local-preparation-only",
+      "statement": "Keep all work isolated in this worktree without editing Harnessd, changing docs/steering/rules.md, pushing, publishing or invoking shared Lab/GCP."
+    }
+  ],
+  "sealedAt": "f8cd5fb29cfdcfba89ed35eafbe9664ad45c71a4"
+}

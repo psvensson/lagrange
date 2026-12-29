@@ -1,14 +1,22 @@
-// v2 records on disk: quest directories, epics with front-matter, the
-// append-only log, and the derived quest state. Legacy (v1) log entries are
-// classified into the four v2 types for state; their bytes are never touched.
+// v2/v3 records on disk: quest directories, epics with front-matter, the
+// append-only log, and the derived quest state. Legacy (v1 and unmarked v2)
+// log entries preserve their original projection; from the first recordVersion
+// 3 entry onward, blocked holds resolve only by explicit holdResolution (or a
+// valid terminal transition).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ENTRY_TYPE, EPICS_DIR, EPIC_STATUS, EVIDENCE_DIR, FINDING_KIND, ID_PATTERN,
-  LOG_FILE, QUESTS_DIR, QUEST_FILE, QUEST_STATUS, TERMINAL_STATUSES, VERDICT,
-  isPlainObject,
+  CURRENT_RECORD_VERSION, ENTRY_TYPE, EPICS_DIR, EPIC_STATUS, EVIDENCE_DIR,
+  FINDING_KIND, ID_PATTERN, LOG_FILE, QUESTS_DIR, QUEST_FILE, QUEST_STATUS,
+  RECORD_VERSION, SUPPORTED_RECORD_VERSIONS, TERMINAL_STATUSES, VERDICT,
+  holdResolutionProblems, isPlainObject, parseHoldRef, preparedVoidedProblems,
+  text,
 } from './schema.js';
+import {
+  holdRefsMatch, isExactResolutionDuplicate, preparedMatchesVoided,
+  validateBlockedHoldRef,
+} from './hold-resolution.js';
 
 const TEXT_ENCODING = 'utf8';
 const LINE_SEPARATOR = '\n';
@@ -51,7 +59,10 @@ const LEGACY_TERMINAL_STATUS = Object.freeze({
   [LEGACY_TYPE.SOLVED]: () => null,
 });
 const NO_HOLD = null;
+const NO_HOLD_REF = null;
 const NO_PREPARED = null;
+const UNQUALIFIED_QUEST = 'unqualified';
+const PROBLEM_SEPARATOR = '; ';
 
 function questDir(root, id) {
   return path.join(root, QUESTS_DIR, id);
@@ -93,16 +104,21 @@ function parseLine(line) {
   }
 }
 
+function parseLogText(rawText) {
+  return String(rawText).split(LINE_SEPARATOR)
+    .filter((line) => line.trim()).map(parseLine);
+}
+
 function readLog(root, id) {
   const file = logFile(root, id);
   if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, TEXT_ENCODING).split(LINE_SEPARATOR)
-    .filter((line) => line.trim()).map(parseLine);
+  return parseLogText(fs.readFileSync(file, TEXT_ENCODING));
 }
 
 function appendEntry(root, id, entry) {
   fs.mkdirSync(questDir(root, id), {recursive: true});
-  const stamped = {ts: new Date().toISOString(), ...entry};
+  const ts = typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString();
+  const stamped = {ts, recordVersion: CURRENT_RECORD_VERSION, ...entry};
   fs.appendFileSync(logFile(root, id),
     `${JSON.stringify(stamped)}${LINE_SEPARATOR}`, TEXT_ENCODING);
   return stamped;
@@ -123,7 +139,7 @@ function isLegacyVerification(entry) {
     Boolean(LEGACY_VERIFICATION_KINDS[entry.kind]);
 }
 
-// Classify any entry (v2 or verbatim v1) into a v2 type, or null when it
+// Classify any entry (v2/v3 or verbatim v1) into a v2 type, or null when it
 // carries no v2 meaning (v1 gate decisions, overrides, violations, ...).
 function classifyEntry(entry) {
   if (!isPlainObject(entry)) return null;
@@ -146,13 +162,113 @@ function terminalStatusOf(entry) {
   return legacy ? legacy(entry) : null;
 }
 
-function applyTerminal(state, entry) {
+function clearActiveHold(state) {
+  state.hold = NO_HOLD;
+  state.activeHoldRef = NO_HOLD_REF;
+}
+
+function recordActiveHold(state, entry, index, questId) {
+  if (state.deliberateHolds && state.hold !== NO_HOLD) {
+    state.integrityProblems.push(
+      `conflicting active hold at entry ${index + 1} while ${state.activeHoldRef} is active`,
+    );
+    return;
+  }
+  const validated = validateBlockedHoldRef(entry, index, questId, state.seenHoldRefs);
+  if (validated.problem) state.integrityProblems.push(validated.problem);
+  state.seenHoldRefs.add(validated.ref);
+  if (validated.parsed) state.seenHoldRefs.add(validated.parsed.suffix);
+  state.hold = entry;
+  state.activeHoldRef = validated.ref;
+}
+
+function applyHoldResolution(state, entry, line, questId) {
+  if (entry.type !== ENTRY_TYPE.FINDING ||
+      entry.recordVersion !== RECORD_VERSION.DELIBERATE_HOLDS) {
+    state.integrityProblems.push(
+      `holdResolution at entry ${line} requires finding with recordVersion ` +
+      `${RECORD_VERSION.DELIBERATE_HOLDS}`,
+    );
+    return;
+  }
+  const problems = holdResolutionProblems(entry);
+  if (problems.length > 0) {
+    state.integrityProblems.push(
+      `malformed holdResolution at entry ${line}: ${problems.join(PROBLEM_SEPARATOR)}`,
+    );
+    return;
+  }
+  const resolution = entry.holdResolution;
+  const parsed = parseHoldRef(resolution.holdRef);
+  if (questId && parsed.questId !== questId) {
+    state.integrityProblems.push(
+      `holdResolution at entry ${line} names quest ${parsed.questId || UNQUALIFIED_QUEST}, ` +
+      `expected ${questId}`,
+    );
+    return;
+  }
+  if (state.hold !== NO_HOLD && holdRefsMatch(resolution.holdRef, state.activeHoldRef, questId)) {
+    if (state.integrityProblems.length > 0) {
+      state.integrityProblems.push(
+        `holdResolution at entry ${line} did not release hold while log integrity is uncertain`,
+      );
+      return;
+    }
+    clearActiveHold(state);
+    state.resolvedHolds.set(parsed.suffix, {
+      holdRef: resolution.holdRef,
+      basis: text(resolution.basis),
+      text: text(entry.text),
+      recordedAt: typeof entry.ts === 'string' ? entry.ts : null,
+      entry,
+      line,
+    });
+    return;
+  }
+  const existing = state.resolvedHolds.get(parsed.suffix);
+  if (existing) {
+    if (!isExactResolutionDuplicate(existing, entry)) {
+      state.integrityProblems.push(
+        `conflicting holdResolution at entry ${line} for already-resolved ${resolution.holdRef}`,
+      );
+    }
+    return;
+  }
+  state.integrityProblems.push(
+    `holdResolution at entry ${line} does not match an active hold (${resolution.holdRef})`,
+  );
+}
+
+function applyPreparedVoided(state, entry, line) {
+  if (entry.type !== ENTRY_TYPE.FINDING ||
+      entry.recordVersion !== RECORD_VERSION.DELIBERATE_HOLDS) {
+    state.integrityProblems.push(
+      `preparedVoided at entry ${line} requires finding with recordVersion ` +
+      `${RECORD_VERSION.DELIBERATE_HOLDS}`,
+    );
+    return;
+  }
+  const problems = preparedVoidedProblems(entry);
+  if (problems.length > 0) {
+    state.integrityProblems.push(
+      `malformed preparedVoided at entry ${line}: ${problems.join(PROBLEM_SEPARATOR)}`,
+    );
+    return;
+  }
+  if (state.prepared !== NO_PREPARED &&
+      preparedMatchesVoided(state.prepared, entry.preparedVoided)) {
+    state.voidedPrepared.add(state.prepared);
+    state.prepared = NO_PREPARED;
+  }
+}
+
+function applyTerminal(state, entry, index, questId) {
   const terminal = terminalStatusOf(entry);
   if (TERMINAL_STATUSES.includes(terminal)) {
     state.status = terminal;
-    state.hold = NO_HOLD;
+    clearActiveHold(state);
   } else if (terminal === QUEST_STATUS.BLOCKED) {
-    state.hold = entry;
+    recordActiveHold(state, entry, index, questId);
   }
 }
 
@@ -163,14 +279,14 @@ function applyFinding(state, entry) {
   if (entry.kind === FINDING_KIND.ALTITUDE_CHECK) state.attemptsSinceAltitudeCheck.length = 0;
   if (entry.seal && !state.seal) state.seal = entry;
   if (isPlainObject(entry.prepared)) state.prepared = entry;
-  if (entry.kind !== undefined) state.hold = NO_HOLD;
+  if (!state.deliberateHolds && entry.kind !== undefined) clearActiveHold(state);
 }
 
 function applyAttempt(state, entry, index) {
   state.attempts.push(entry);
   state.attemptsSinceAltitudeCheck.push(entry);
   state.lastAttemptIndex = index;
-  state.hold = NO_HOLD;
+  if (!state.deliberateHolds) clearActiveHold(state);
   state.prepared = NO_PREPARED;
 }
 
@@ -186,24 +302,64 @@ const ENTRY_EFFECTS = Object.freeze({
   [ENTRY_TYPE.VERIFICATION]: applyVerification,
 });
 
+function replayEntry(state, entry, index, questId) {
+  const line = index + 1;
+  if (!isPlainObject(entry) || entry.type === UNPARSEABLE_TYPE) {
+    state.integrityProblems.push(`unparseable or non-object log entry at entry ${line}`);
+    return;
+  }
+  if (entry.recordVersion !== undefined) {
+    if (!SUPPORTED_RECORD_VERSIONS.includes(entry.recordVersion)) {
+      state.unsupportedRecordVersions.push({line, recordVersion: entry.recordVersion});
+      state.integrityProblems.push(
+        `unsupported recordVersion ${JSON.stringify(entry.recordVersion)} at entry ${line}`,
+      );
+      return;
+    }
+    if (entry.recordVersion >= RECORD_VERSION.DELIBERATE_HOLDS) {
+      state.deliberateHolds = true;
+    }
+  }
+  if (state.deliberateHolds && TERMINAL_STATUSES.includes(state.status)) {
+    state.integrityProblems.push(
+      `post-terminal entry at entry ${line} after terminal status ${state.status}`,
+    );
+    return;
+  }
+  if (entry.holdResolution !== undefined) {
+    applyHoldResolution(state, entry, line, questId);
+    return;
+  }
+  if (entry.preparedVoided !== undefined) {
+    applyPreparedVoided(state, entry, line);
+    return;
+  }
+  const effect = ENTRY_EFFECTS[classifyEntry(entry)];
+  if (effect) effect(state, entry, index, questId);
+}
+
 /**
  * Derived state of a quest from its log: status, the newest entry of each
- * type, the seal, and the attempts since the last altitude check. A
- * `blocked` terminal entry holds the quest until the next attempt or typed
- * finding.
+ * type, the seal, active hold + reference, and attempts since the last
+ * altitude check. Legacy logs preserve historical attempt/typed-finding hold
+ * clearing; from the first recordVersion 3 entry onward, holds clear only via
+ * explicit matching holdResolution or terminal transition.
  * @param {Object[]} entries
+ * @param {{questId?: string}} [options]
  * @return {Object}
  */
-function questState(entries) {
+function questState(entries, options = {}) {
+  const questId = typeof options?.questId === 'string' && options.questId ?
+    options.questId : null;
   const state = {
-    status: QUEST_STATUS.OPEN, hold: NO_HOLD, prepared: NO_PREPARED, seal: null, attempts: [],
+    status: QUEST_STATUS.OPEN, hold: NO_HOLD, activeHoldRef: NO_HOLD_REF,
+    prepared: NO_PREPARED, seal: null, attempts: [],
     attemptsSinceAltitudeCheck: [], lastVerification: null,
     lastVerificationIndex: -1, lastAttemptIndex: -1,
+    deliberateHolds: false, seenHoldRefs: new Set(), resolvedHolds: new Map(),
+    voidedPrepared: new Set(), unsupportedRecordVersions: [], integrityProblems: [],
   };
-  entries.forEach((entry, index) => {
-    const effect = ENTRY_EFFECTS[classifyEntry(entry)];
-    if (effect) effect(state, entry, index);
-  });
+  entries.forEach((entry, index) => replayEntry(state, entry, index, questId));
   const open = state.status === QUEST_STATUS.OPEN;
   const held = state.hold !== NO_HOLD && open;
   const prepared = open && state.prepared !== NO_PREPARED ? state.prepared : null;
@@ -212,6 +368,13 @@ function questState(entries) {
     prepared,
     terminal: TERMINAL_STATUSES.includes(state.status),
     blocked: held ? state.hold : null,
+    holdRef: held ? state.activeHoldRef : null,
+    deliberateHolds: state.deliberateHolds,
+    resolvedHolds: [...state.resolvedHolds.values()],
+    voidedPrepared: state.voidedPrepared,
+    unsupportedRecordVersions: state.unsupportedRecordVersions,
+    integrityProblems: state.integrityProblems,
+    uncertain: state.integrityProblems.length > 0,
     seal: state.seal,
     attempts: state.attempts,
     attemptsSinceAltitudeCheck: state.attemptsSinceAltitudeCheck,
@@ -263,10 +426,10 @@ function parseFrontLine(front, holders, line) {
 
 // Minimal YAML front-matter: scalars, `- item` lists, `[]`, and nested keys.
 // Enough for epic probes and their receipt lists; nothing else uses it.
-function parseFrontMatter(text) {
-  const lines = text.split(LINE_SEPARATOR);
+function parseFrontMatter(textInput) {
+  const lines = textInput.split(LINE_SEPARATOR);
   const end = lines[0] === FRONT_MATTER_FENCE ? lines.indexOf(FRONT_MATTER_FENCE, 1) : -1;
-  if (end === -1) return {front: null, body: text};
+  if (end === -1) return {front: null, body: textInput};
   const front = {};
   const holders = [];
   for (const line of lines.slice(1, end)) parseFrontLine(front, holders, line);
@@ -296,11 +459,7 @@ function listEpics(root) {
 
 /**
  * True when a repository path is a quest's append-only log: exactly
- * `solve/quests/<quest-id>/log.ndjson`, with a canonical quest id. It is the
- * one file under a quest that is written only by appending, so a guard over
- * the live operating surface may treat it as historical record. Nothing else
- * qualifies: the authored `quest.json` is live surface, evidence belongs to
- * the evidence owner, and a lookalike path is not history.
+ * `solve/quests/<quest-id>/log.ndjson`, with a canonical quest id.
  * @param {string} relativePath repository-relative path, `/`-separated
  * @return {boolean}
  */
@@ -320,7 +479,7 @@ function isOpenEpic(epic) {
 export {
   appendEntry, classifyEntry, epicFile, evidenceDir, isOpenEpic,
   isQuestLogPath, listEpics,
-  listQuestIds, logFile, parseFrontMatter, questDir, questExists, questFile,
-  questState, readEpic, readLog, readQuest, terminalStatusOf, verdictOf,
-  writeQuest,
+  listQuestIds, logFile, parseFrontMatter, parseLogText, questDir, questExists,
+  questFile, questState, readEpic, readLog, readQuest, terminalStatusOf,
+  verdictOf, writeQuest,
 };

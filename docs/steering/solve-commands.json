@@ -5,8 +5,8 @@
     "usage": "node scripts/solve.js start --id <quest> [--json]"
   },
   "note": {
-    "summary": "Append a finding, one hypothesis/change/measurement attempt, a content-bound independent verification, a package assignment/amendment with an existing authority reference, a resumable blocked hold, or terminal exhausted/superseded outcome. Assignment and untyped observations preserve holds; attempts and typed findings clear the current projection hold.",
-    "usage": "node scripts/solve.js note --id <quest> (--finding \"<text>\" [--kind <kind>] [--status <status>] [--evidence <ref>] | --attempt \"<what changed>\" | --assignment \"<reason>\" --paths-file <list> --authority \"<existing authorization>\" | --verification \"<summary>\" --verifier subagent:<id> --verdict approve|reject | --blocked \"<why>\" --next-owner judgment|verification|authorization | --exhausted \"<why>\" | --superseded \"<why>\" [--by <quest>]) [--json]"
+    "summary": "Append a finding, one hypothesis/change/measurement attempt, a content-bound independent verification, a package assignment/amendment with an existing authority reference, a resumable blocked hold, an explicit hold resolution (--resolve-hold <ref> --explanation <why> --basis <ref>), or terminal exhausted/superseded outcome. From recordVersion 3 onward, attempts, typed findings, evidence uploads, assignments and verifications preserve active holds; only a matching --resolve-hold (or terminal outcome) clears the hold. Conflicting or mixed note flags are refused.",
+    "usage": "node scripts/solve.js note --id <quest> (--finding \"<text>\" [--kind <kind>] [--status <status>] [--evidence <ref>] | --attempt \"<what changed>\" | --assignment \"<reason>\" --paths-file <list> --authority \"<existing authorization>\" | --verification \"<summary>\" --verifier subagent:<id> --verdict approve|reject | --blocked \"<why>\" --next-owner judgment|verification|authorization | --resolve-hold <ref> --explanation \"<why>\" --basis \"<input-or-decision>\" | --exhausted \"<why>\" | --superseded \"<why>\" [--by <quest>]) [--json]"
   },
   "probe": {
     "summary": "Measure a quest's doneWhen (or an epic's with --epic): metric, target, done, whether it measured, the delta from the seal-time value, and the last three log entries.",
@@ -17,7 +17,7 @@
     "usage": "node scripts/solve.js land --id <quest> [--json]"
   },
   "evidence": {
-    "summary": "Add uploads and verifies by re-download/hash before recording evidence; --replace requires deliberate replacement authority. Delete requires the exact --authorize-asset value. Relocate preserves source provenance, verifies custody and records into an open Quest; --dry-run previews. Evidence upload writes a typed finding that clears a current blocked hold; retain unresolved holds explicitly.",
+    "summary": "Add uploads and verifies by re-download/hash before recording evidence; --replace requires deliberate replacement authority. Delete requires the exact --authorize-asset value. Relocate preserves source provenance, verifies custody and records into an open Quest; --dry-run previews. Evidence upload writes a recordVersion 3 typed finding that preserves any active blocked hold.",
     "usage": "node scripts/solve.js evidence (add <file> --id <quest> [--text \"<why>\"] [--replace] | delete <asset> --authorize-asset <asset> | relocate --id <quest> --paths-file <list> --source-commit <sha> [--record-to <quest>] [--label <name>] [--dry-run]) [--json]"
   },
   "board": {

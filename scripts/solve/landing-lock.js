@@ -6,14 +6,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {spawnGit} from '../checks/git-invocation.js';
+import {ID_PATTERN} from './schema.js';
 
 const TEXT_ENCODING = 'utf8';
 const LINE_SEPARATOR = '\n';
 const GIT_WORKTREE_DIR_ARGS = Object.freeze(['rev-parse', '--git-dir']);
 const GIT_FALLBACK_DIR = '.git';
 const LAND_LOCK_FILENAME = 'lagrange-solve-land.lock';
+const QUEST_LOG_LOCK_PREFIX = 'lagrange-solve-log-';
+const QUEST_LOG_LOCK_SUFFIX = '.lock';
 const LAND_LOCK_STALE_MS = 2 * 60 * 60 * 1000;
 const LAND_LOCK_POLL_MS = 200;
+const QUEST_LOG_LOCK_TIMEOUT_MS = 5 * 1000;
+const QUEST_LOG_LOCK_POLL_MS = 15;
 const INT32_BYTES = 4;
 const LOCK_OPEN_MODE = 'wx';
 const LOCK_ERROR_EXIST = 'EEXIST';
@@ -204,21 +209,12 @@ function clearStaleLock(lockPath, now, inspectFn = inspectPidIdentity) {
   return false;
 }
 
-/**
- * The landing lock of THIS worktree: one landing's index, hook and commit
- * work, never held across a long verification, never shared between
- * worktrees. Answers the held lock, or null when `lockTimeoutMs` elapsed.
- * @param {string} root
- * @param {{id?: string, lockTimeoutMs: number, lockPollMs?: number,
- *   now?: Function, sleep?: Function, inspectPid?: Function}} options
- * @return {{lockPath: string, release: Function}|null}
- */
-function tryAcquireLandingLock(root, options) {
+function tryAcquireNamedLock(root, lockFilename, options) {
   const worktreeDir = gitWorktreeDir(root);
   if (!fs.existsSync(worktreeDir)) {
     fs.mkdirSync(worktreeDir, {recursive: true});
   }
-  const lockPath = path.join(worktreeDir, LAND_LOCK_FILENAME);
+  const lockPath = path.join(worktreeDir, lockFilename);
   const pollMs = options.lockPollMs ?? LAND_LOCK_POLL_MS;
   const nowFn = options.now ?? Date.now;
   const sleepFn = options.sleep ?? sleepSync;
@@ -242,8 +238,55 @@ function tryAcquireLandingLock(root, options) {
   }
 }
 
+/**
+ * The landing lock of THIS worktree: one landing's index, hook and commit
+ * work, never held across a long verification, never shared between
+ * worktrees. Answers the held lock, or null when `lockTimeoutMs` elapsed.
+ * @param {string} root
+ * @param {{id?: string, lockTimeoutMs: number, lockPollMs?: number,
+ *   now?: Function, sleep?: Function, inspectPid?: Function}} options
+ * @return {{lockPath: string, release: Function}|null}
+ */
+function tryAcquireLandingLock(root, options) {
+  return tryAcquireNamedLock(root, LAND_LOCK_FILENAME, options);
+}
+
+/**
+ * Short per-quest log lock in THIS worktree's git directory to serialize
+ * read-check-append critical sections for one quest's log without holding
+ * locks across hooks, probes or remote uploads.
+ * @param {string} root
+ * @param {string} questId
+ * @param {Function} work
+ * @param {{lockTimeoutMs?: number, lockPollMs?: number, now?: Function,
+ *   sleep?: Function, inspectPid?: Function, onTimeout?: Function}} [options]
+ * @return {*}
+ */
+function withQuestLogLock(root, questId, work, options = {}) {
+  if (typeof questId !== 'string' || !ID_PATTERN.test(questId)) {
+    throw new Error(`invalid quest id ${JSON.stringify(questId)} for log lock`);
+  }
+  const lockFilename = `${QUEST_LOG_LOCK_PREFIX}${questId}${QUEST_LOG_LOCK_SUFFIX}`;
+  const lock = tryAcquireNamedLock(root, lockFilename, {
+    ...options,
+    id: questId,
+    lockTimeoutMs: options.lockTimeoutMs ?? QUEST_LOG_LOCK_TIMEOUT_MS,
+    lockPollMs: options.lockPollMs ?? QUEST_LOG_LOCK_POLL_MS,
+  });
+  if (!lock) {
+    const message = `quest log lock for ${questId} is busy; another Solver write is in progress`;
+    if (options.onTimeout) return options.onTimeout(message);
+    throw new Error(message);
+  }
+  try {
+    return work();
+  } finally {
+    lock.release();
+  }
+}
+
 export {
   LAND_LOCK_FILENAME, LAND_LOCK_STALE_MS, gitWorktreeDir, inspectPidIdentity, isKernelThreadPid,
   isLockStale, isPidAlive, readPidNamespace, readPidStartTime, tryAcquireLandingLock,
-  tryCreateLandingLock,
+  tryCreateLandingLock, withQuestLogLock,
 };

@@ -503,10 +503,13 @@ test('land refuses a blocked quest and a probe changed after the seal', (t) => {
   const root = repo(t);
   start(root, {id: QUEST_ID});
   goGreen(root);
-  note(root, {id: QUEST_ID, type: ENTRY_TYPE.TERMINAL, text: TEXT, status: QUEST_STATUS.BLOCKED,
-    nextOwner: NEXT_OWNER.AUTHORIZATION});
+  const held = note(root, {id: QUEST_ID, type: ENTRY_TYPE.TERMINAL, text: TEXT,
+    status: QUEST_STATUS.BLOCKED, nextOwner: NEXT_OWNER.AUTHORIZATION});
   refuses(() => land(root, {id: QUEST_ID}), /blocked/u);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  refuses(() => land(root, {id: QUEST_ID}), /blocked/u);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.FINDING, text: 'authorization recorded',
+    holdResolution: {holdRef: held.holdRef, basis: 'owner authorization'}});
   const drifted = {...readQuest(root, QUEST_ID),
     doneWhen: {probe: PROBE.ORACLE, args: {file: `${ORACLE}.other`}}};
   write(root, `solve/quests/${QUEST_ID}/quest.json`, JSON.stringify(drifted));

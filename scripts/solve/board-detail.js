@@ -3,8 +3,8 @@
 // (never inferring approval), active hold/next owner, and resume pointers.
 
 import {
-  ENTRY_TYPE, EPICS_DIR, ID_PATTERN, LOG_FILE, QUEST_FILE, QUEST_STATUS,
-  QUESTS_DIR, TERMINAL_STATUSES, VERDICT, assignmentProblems, text,
+  DIGEST_PATTERN, ENTRY_TYPE, EPICS_DIR, ID_PATTERN, LOG_FILE, QUEST_FILE,
+  QUEST_STATUS, QUESTS_DIR, TERMINAL_STATUSES, VERDICT, assignmentProblems, text,
 } from './schema.js';
 import {
   classifyEntry, questDir, questExists, questState, readEpic, readLog,
@@ -15,7 +15,6 @@ import {computeCandidateDigest} from './candidate-review.js';
 
 const QUEST_DETAIL_VIEW = 'quest';
 const RECORDED_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}(?:T|$)/u;
-const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const ISO_DATE_TIME_SEPARATOR = 'T';
 const LINE_SEPARATOR = '\n';
 const LIST_SEPARATOR = ', ';
@@ -111,8 +110,12 @@ const RESUME_HINT = Object.freeze({
   MATCHES_CANDIDATE:
     'Recorded approval matches current candidate digest: verify probe is green and guards pass ' +
     'before land.',
-  HOLD_SUFFIX: 'resolve the recorded blocker and clear the hold with a new attempt or typed ' +
-    'finding.',
+  HOLD_PREFIX: 'resolve the recorded blocker explicitly with ',
+  HOLD_SUFFIX: ' --explanation "<why>" --basis "<input-or-decision>"',
+  HOLD_PERIOD: '.',
+  HOLD_REF_PLACEHOLDER: '<ref>',
+  HOLD_PREPARED_RETAINED: ' Prepared candidate remains retained underneath.',
+  UNCERTAIN_PREFIX: 'Log uncertainty detected: inspect and repair forward before mutating (',
   MISSING_ASSIGNMENT_PREFIX: 'Missing or invalid assignment: record scope with ' +
     '`node scripts/solve.js note ',
   UNSEALED_SUFFIX: 'on a measuring red probe.',
@@ -203,9 +206,11 @@ function projectAttempts(state, altitudeBudget) {
   };
 }
 
-function entryRecordedBase(entry) {
-  const preparedParent = optionalText(entry?.prepared?.parent);
-  if (preparedParent) return {commit: preparedParent, source: BASE_SOURCE.PREPARED};
+function entryRecordedBase(entry, voidedPrepared) {
+  if (!voidedPrepared?.has(entry)) {
+    const preparedParent = optionalText(entry?.prepared?.parent);
+    if (preparedParent) return {commit: preparedParent, source: BASE_SOURCE.PREPARED};
+  }
   const entryAt = optionalText(entry?.at);
   if (entryAt) {
     if (entry.type === ENTRY_TYPE.FINDING && entry.assignment !== undefined) {
@@ -222,9 +227,9 @@ function entryRecordedBase(entry) {
   return ABSENT;
 }
 
-function resolveRecordedBase(entries, sealedAt) {
+function resolveRecordedBase(entries, sealedAt, voidedPrepared) {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const base = entryRecordedBase(entries[index]);
+    const base = entryRecordedBase(entries[index], voidedPrepared);
     if (base) return base;
   }
   if (sealedAt) return {commit: sealedAt, source: BASE_SOURCE.SEAL};
@@ -263,7 +268,7 @@ function classifyApprovedReview(
     return {applicability: REVIEW_APPLICABILITY.HISTORICAL_TERMINAL, currentDigest: ABSENT};
   } else if (!recordedDigest || !DIGEST_PATTERN.test(recordedDigest)) {
     return {applicability: REVIEW_APPLICABILITY.MISSING_CANDIDATE_DIGEST, currentDigest: ABSENT};
-  } else if (state.status === QUEST_STATUS.PREPARED) {
+  } else if (state.prepared) {
     const preparedDigest = optionalText(state.prepared?.prepared?.contentDigest);
     const matchesPrepared = preparedIndex > verificationIndex &&
       preparedDigest && preparedDigest === recordedDigest;
@@ -348,6 +353,7 @@ function projectPrepared(state) {
 function projectHold(state) {
   if (!state.blocked) return ABSENT;
   return {
+    ref: optionalText(state.holdRef),
     nextOwner: optionalText(state.blocked.nextOwner),
     text: optionalText(state.blocked.text),
     recordedAt: recordedTimestampOf(state.blocked),
@@ -387,9 +393,17 @@ function openResumeHint({id, state, assignment, attempts, review}) {
 }
 
 function buildResumeHint({id, state, assignment, attempts, review, terminalRecord}) {
+  if (state.uncertain) {
+    return `${RESUME_HINT.UNCERTAIN_PREFIX}${state.integrityProblems.join(LIST_SEPARATOR)}).`;
+  }
   if (state.terminal) return terminalResumeHint(state.status, terminalRecord);
   else if (state.status === QUEST_STATUS.BLOCKED) {
-    return `Hold active (next owner: ${state.blocked.nextOwner}): ${RESUME_HINT.HOLD_SUFFIX}`;
+    const preparedNote = state.prepared ? RESUME_HINT.HOLD_PREPARED_RETAINED : '';
+    return `Hold active (${state.holdRef || UNRECORDED_LABEL}, next owner: ` +
+      `${state.blocked.nextOwner}): ${RESUME_HINT.HOLD_PREFIX}` +
+      `\`node scripts/solve.js note --id ${id} --resolve-hold ` +
+      `${state.holdRef || RESUME_HINT.HOLD_REF_PLACEHOLDER}` +
+      `${RESUME_HINT.HOLD_SUFFIX}\`${RESUME_HINT.HOLD_PERIOD}${preparedNote}`;
   } else if (state.status === QUEST_STATUS.PREPARED) return RESUME_HINT.PREPARED;
   return openResumeHint({id, state, assignment, attempts, review});
 }
@@ -418,12 +432,12 @@ function boardQuestDetail(root, rawId, options = {}) {
   }
   const quest = readQuest(root, id);
   const entries = readLog(root, id);
-  const state = questState(entries);
+  const state = questState(entries, {questId: id});
   const assignmentEntry = latestAssignment(entries);
   const assignment = projectAssignment(assignmentEntry);
   const attempts = projectAttempts(state, altitudeBudget);
   const sealedAt = optionalText(quest.sealedAt) || optionalText(state.seal?.seal?.sealedAt);
-  const recordedBase = resolveRecordedBase(entries, sealedAt);
+  const recordedBase = resolveRecordedBase(entries, sealedAt, state.voidedPrepared);
   const review = evaluateReview(root, quest, entries, state, assignmentEntry);
   const lastRecordedAt = latestRecordedAt(entries);
   const hold = projectHold(state);
@@ -444,6 +458,8 @@ function boardQuestDetail(root, rawId, options = {}) {
     status: state.status,
     sealed: Boolean(state.seal),
     terminal: state.terminal,
+    uncertain: state.uncertain,
+    integrityProblems: state.integrityProblems,
     statement: optionalText(quest.statement),
     lastRecordedAt,
     lastRecordedDate: lastRecordedAt ? formatRecordedDate(lastRecordedAt) : ABSENT,
@@ -531,8 +547,17 @@ function renderAttemptsLine(attempts) {
 function renderHoldLine(detail) {
   if (!detail.hold) return `  hold: ${NONE_LABEL}`;
   const recorded = formatRecordedDate(detail.hold.recordedAt);
+  const ref = detail.hold.ref ? ` ref=${detail.hold.ref}` : '';
   const message = detail.hold.text ? `: ${detail.hold.text}` : '';
-  return `  hold: next-owner=${detail.hold.nextOwner || UNRECORDED_LABEL} (${recorded})${message}`;
+  return `  hold: next-owner=${detail.hold.nextOwner || UNRECORDED_LABEL}${ref} (${recorded})${message}`;
+}
+
+function renderUncertaintyLines(detail) {
+  if (!detail.uncertain || !Array.isArray(detail.integrityProblems) ||
+      detail.integrityProblems.length === 0) {
+    return [];
+  }
+  return [`  uncertainty: ${detail.integrityProblems.join(LIST_SEPARATOR)}`];
 }
 
 function renderPreparedLine(prepared) {
@@ -569,6 +594,7 @@ function renderQuestDetail(detail) {
     renderAttemptsLine(detail.attempts),
     ...renderReviewLines(detail.review),
     renderHoldLine(detail),
+    ...renderUncertaintyLines(detail),
     ...renderPreparedLine(detail.prepared),
     ...renderTerminalLine(detail.terminalRecord),
     `  resume: ${resumeTargets.join(LIST_SEPARATOR)}`,

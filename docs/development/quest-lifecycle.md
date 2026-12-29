@@ -1,7 +1,7 @@
 ---
 audience: development
 status: reference-only
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-29
 ---
 
 > **Reference-only summary.** The entry point is [`AGENTS.md`](../../AGENTS.md)
@@ -31,13 +31,23 @@ Use the current Solver records and statuses in handoffs. The generated
 | `superseded` | A terminal note records why the sealed premise no longer applies and identifies its replacement where known. |
 
 `probe` measures and projects state; `board` lists open work. Neither starts a
-test job or schedules continuation. A later attempt or typed finding clears a
-`blocked` hold in the current projection. This includes the typed finding written
-by `evidence add`; evidence upload is therefore not a hold-neutral observation.
-An untyped finding or assignment preserves the hold. If evidence custody must be
-recorded while the missing input remains unresolved, record that input again with
-`note --blocked` before handing off or claiming continuation. Do not describe the
-temporary `open` projection as evidence that the missing input was supplied.
+test job or schedules continuation. From the prospective `recordVersion: 3`
+boundary onward (stamped by every supported Solver writer on new entries,
+including `start`, `note`, `evidence add` and `land`), attempts, typed findings,
+evidence uploads, seal decisions, assignments and verifications preserve any
+active `blocked` hold while still applying their own independent effects (for
+example, an attempt still voids `prepared` and invalidates earlier approval).
+Each hold occurrence carries an unambiguous reference (`<quest-id>:hold:<n>:<hex8>`)
+and resolves only via an explicit `note --resolve-hold <ref> --explanation "<why>"
+--basis "<input-or-decision>"` (or a valid terminal transition). A resolution
+records a disposition and its basis; it does not grant authorization, produce
+evidence, approve a candidate or satisfy publication. Legacy-only histories
+without `recordVersion: 3` entries retain their historical projection without
+rewriting logs; once a `recordVersion: 3` entry is appended to a Quest, the new
+rule applies prospectively from that event onward, including to a legacy hold
+still active immediately before it. Malformed resolutions, unsupported record
+versions, conflicting active holds or unparseable log entries never release a
+hold and surface explicit log uncertainty.
 
 `blocked` is a resumable hold; `solved`, `exhausted` and `superseded` are terminal
 states. Terminal Quests accept no new entries. Correct a terminal record in the

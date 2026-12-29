@@ -100,4 +100,9 @@ test('assignment findings have bounded paths and an existing authority reference
   }
   assert.ok(entryProblems({...finding, kind: FINDING_KIND.DECISION}).length > 0,
     'an assignment is an observation, not implicit hold resolution');
+  assert.ok(entryProblems({type: ENTRY_TYPE.FINDING, text: STATEMENT,
+    holdResolution: {holdRef: 'hold:1:abcdef01', basis: 'b1'}}).length > 0,
+  'holdResolution requires a quest-qualified holdRef');
+  assert.deepEqual(entryProblems({type: ENTRY_TYPE.FINDING, text: STATEMENT,
+    holdResolution: {holdRef: `${QUEST_ID}:hold:1:abcdef01`, basis: 'b1'}}), []);
 });

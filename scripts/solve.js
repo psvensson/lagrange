@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The v2 Solver CLI: start, note, probe, land, evidence add, board.
+// The v2/v3 Solver CLI: start, note, probe, land, evidence add, board.
 //
 //   node scripts/solve.js start --id <quest>
 //   node scripts/solve.js note --id <quest> --finding "<text>" [--kind theory|altitude-check|decision|ruled-out|evidence] [--status active|supported|falsified|superseded] [--evidence <ref>]
@@ -7,6 +7,7 @@
 //   node scripts/solve.js note --id <quest> --assignment "<reason>" --paths-file <list> --authority "<existing authorization reference>"
 //   node scripts/solve.js note --id <quest> --verification "<summary>" --verifier subagent:<id> --verdict approve|reject
 //   node scripts/solve.js note --id <quest> --blocked "<why>" --next-owner judgment|verification|authorization
+//   node scripts/solve.js note --id <quest> --resolve-hold <ref> --explanation "<why>" --basis "<input-or-decision-ref>"
 //   node scripts/solve.js note --id <quest> --exhausted "<why>" | --superseded "<why>" [--by <quest>]
 //   node scripts/solve.js probe --id <quest> | --epic <epic>
 //   node scripts/solve.js land --id <quest>   (prepares the approved candidate; closure is not
@@ -34,6 +35,7 @@ import {
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JSON_FLAG = '--json';
+const JSON_FLAG_NAME = 'json';
 const FLAG_PREFIX = '--';
 const EXIT_OK = 0;
 const EXIT_REFUSED = 1;
@@ -47,12 +49,19 @@ const AUTHORIZE_ASSET_FLAG = 'authorize-asset';
 const RELOCATE_FLAG = Object.freeze({PATHS_FILE: 'paths-file',
   SOURCE_COMMIT: 'source-commit', RECORD_TO: 'record-to', DRY_RUN: 'dry-run'});
 const USAGE = 'usage: solve <start|note|probe|land|evidence|board> [--id <quest>] [--json]';
-const NOTE_USAGE = 'note needs one of --finding, --attempt, --verification, --blocked, ' +
-  '--exhausted, --superseded, --assignment';
+const NOTE_USAGE = 'note needs exactly one of --finding, --attempt, --verification, --blocked, ' +
+  '--resolve-hold, --exhausted, --superseded, --assignment';
 const ASSIGNMENT_USAGE = 'note --assignment "<reason>" --paths-file <list> ' +
   '--authority "<existing authorization reference>" records scope, not a grant of authority';
+const RESOLVE_HOLD_USAGE = 'note --resolve-hold <ref> --explanation "<why>" ' +
+  '--basis "<supplied input or superseding decision reference>" resolves only the matching active hold';
 const TEXT_ENCODING = 'utf8';
 const PATHS_FILE_FLAG = 'paths-file';
+const RESOLVE_HOLD_FLAG = 'resolve-hold';
+const ASSIGNMENT_FLAG = 'assignment';
+const EXPLANATION_FLAG = 'explanation';
+const BASIS_FLAG = 'basis';
+const UNRECORDED_LABEL = 'unrecorded';
 const EVIDENCE_USAGE = 'usage: solve evidence add <file> --id <quest> ' +
   '[--text "<why>"] [--replace] | ' +
   'solve evidence delete <asset> --authorize-asset <asset> | ' +
@@ -66,19 +75,75 @@ const FIX_EPIC = '(fix)';
 const UNSEALED_TAG = ' (unsealed)';
 const PREPARED_BOARD_HINT = ' (publication proof or closure pending)';
 const ID_FLAG = 'id';
-// One note flag per entry shape; the first flag present wins.
-const NOTE_SHAPES = Object.freeze([
-  {flag: 'finding', build: (flags) => ({type: ENTRY_TYPE.FINDING, text: flags.finding,
-    kind: flags.kind, status: flags.status, evidence: flags.evidence})},
-  {flag: 'attempt', build: (flags) => ({type: ENTRY_TYPE.ATTEMPT, text: flags.attempt})},
-  {flag: 'verification', build: (flags) => ({type: ENTRY_TYPE.VERIFICATION,
-    text: flags.verification, verifier: flags.verifier, verdict: flags.verdict})},
-  {flag: 'blocked', build: (flags) => ({type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.BLOCKED,
-    text: flags.blocked, nextOwner: flags[NEXT_OWNER_FLAG]})},
-  {flag: 'exhausted', build: (flags) => ({type: ENTRY_TYPE.TERMINAL,
-    status: QUEST_STATUS.EXHAUSTED, text: flags.exhausted})},
-  {flag: 'superseded', build: (flags) => ({type: ENTRY_TYPE.TERMINAL,
-    status: QUEST_STATUS.SUPERSEDED, text: flags.superseded, supersededBy: flags.by})},
+const COMMON_NOTE_FLAGS = Object.freeze([ID_FLAG, JSON_FLAG_NAME]);
+const NOTE_ACTIONS = Object.freeze([
+  {
+    flag: 'finding',
+    modifiers: Object.freeze(['kind', 'status', 'evidence']),
+    build: (flags) => ({type: ENTRY_TYPE.FINDING, text: flags.finding,
+      kind: flags.kind, status: flags.status, evidence: flags.evidence}),
+  },
+  {
+    flag: 'attempt',
+    modifiers: Object.freeze([]),
+    build: (flags) => ({type: ENTRY_TYPE.ATTEMPT, text: flags.attempt}),
+  },
+  {
+    flag: 'verification',
+    modifiers: Object.freeze(['verifier', 'verdict']),
+    build: (flags) => ({type: ENTRY_TYPE.VERIFICATION,
+      text: flags.verification, verifier: flags.verifier, verdict: flags.verdict}),
+  },
+  {
+    flag: 'blocked',
+    modifiers: Object.freeze([NEXT_OWNER_FLAG]),
+    build: (flags) => ({type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.BLOCKED,
+      text: flags.blocked, nextOwner: flags[NEXT_OWNER_FLAG]}),
+  },
+  {
+    flag: RESOLVE_HOLD_FLAG,
+    modifiers: Object.freeze([EXPLANATION_FLAG, BASIS_FLAG]),
+    build: (flags) => {
+      if (typeof flags[EXPLANATION_FLAG] !== 'string' || typeof flags[BASIS_FLAG] !== 'string') {
+        throw new SolveError(RESOLVE_HOLD_USAGE);
+      }
+      return {
+        type: ENTRY_TYPE.FINDING,
+        text: flags[EXPLANATION_FLAG],
+        holdResolution: {holdRef: flags[RESOLVE_HOLD_FLAG], basis: flags[BASIS_FLAG]},
+      };
+    },
+  },
+  {
+    flag: 'exhausted',
+    modifiers: Object.freeze([]),
+    build: (flags) => ({type: ENTRY_TYPE.TERMINAL,
+      status: QUEST_STATUS.EXHAUSTED, text: flags.exhausted}),
+  },
+  {
+    flag: 'superseded',
+    modifiers: Object.freeze(['by']),
+    build: (flags) => ({type: ENTRY_TYPE.TERMINAL,
+      status: QUEST_STATUS.SUPERSEDED, text: flags.superseded, supersededBy: flags.by}),
+  },
+  {
+    flag: 'assignment',
+    modifiers: Object.freeze([PATHS_FILE_FLAG, 'authority']),
+    build: (flags) => {
+      if (typeof flags[PATHS_FILE_FLAG] !== 'string' || typeof flags.authority !== 'string') {
+        throw new SolveError(ASSIGNMENT_USAGE);
+      }
+      let paths;
+      try {
+        paths = fs.readFileSync(flags[PATHS_FILE_FLAG], TEXT_ENCODING).split(/\r?\n/u)
+          .filter(Boolean);
+      } catch (error) {
+        throw new SolveError(`assignment paths could not be read: ${error.message}`);
+      }
+      return {type: ENTRY_TYPE.FINDING, text: flags.assignment,
+        assignment: {paths, authority: flags.authority}};
+    },
+  },
 ]);
 
 function parseArgs(argv) {
@@ -91,6 +156,10 @@ function parseArgs(argv) {
       continue;
     }
     const name = arg.slice(FLAG_PREFIX.length);
+    if (!name) throw new SolveError(`invalid flag ${JSON.stringify(arg)}`);
+    if (Object.hasOwn(flags, name)) {
+      throw new SolveError(`duplicate flag ${FLAG_PREFIX}${name}`);
+    }
     const next = argv[index + 1];
     if (next === undefined || next.startsWith(FLAG_PREFIX)) {
       flags[name] = true;
@@ -102,43 +171,59 @@ function parseArgs(argv) {
   return {flags, positional};
 }
 
-function noteOptions(flags) {
-  if (typeof flags.assignment === 'string') {
-    if (typeof flags[PATHS_FILE_FLAG] !== 'string' || typeof flags.authority !== 'string' ||
-        flags.kind !== undefined) throw new SolveError(ASSIGNMENT_USAGE);
-    let paths;
-    try {
-      paths = fs.readFileSync(flags[PATHS_FILE_FLAG], TEXT_ENCODING).split(/\r?\n/u)
-        .filter(Boolean);
-    } catch (error) {
-      throw new SolveError(`assignment paths could not be read: ${error.message}`);
-    }
-    return {id: flags.id, type: ENTRY_TYPE.FINDING, text: flags.assignment,
-      assignment: {paths, authority: flags.authority}};
+function noteOptions(flags = {}, positional = []) {
+  if (Array.isArray(positional) && positional.length > 0) {
+    throw new SolveError(`note accepts no positional arguments: ${positional.join(LIST_SEPARATOR)}`);
   }
-  const shape = NOTE_SHAPES.find((candidate) => typeof flags[candidate.flag] === 'string');
-  if (!shape) throw new SolveError(NOTE_USAGE);
-  return {id: flags.id, ...shape.build(flags)};
+  if (Object.hasOwn(flags, JSON_FLAG_NAME) && flags[JSON_FLAG_NAME] !== true) {
+    throw new SolveError(`${JSON_FLAG} takes no value`);
+  }
+  const matched = NOTE_ACTIONS.filter((candidate) => Object.hasOwn(flags, candidate.flag));
+  if (matched.length === 0) throw new SolveError(NOTE_USAGE);
+  if (matched.length > 1) {
+    const names = matched.map((item) => `${FLAG_PREFIX}${item.flag}`).join(LIST_SEPARATOR);
+    throw new SolveError(`conflicting note flags (${names}); ${NOTE_USAGE}`);
+  }
+  const action = matched[0];
+  const allowed = new Set([...COMMON_NOTE_FLAGS, action.flag, ...action.modifiers]);
+  const unexpected = Object.keys(flags).filter((key) => !allowed.has(key));
+  if (unexpected.length > 0) {
+    const formatted = unexpected.map((key) => `${FLAG_PREFIX}${key}`).join(LIST_SEPARATOR);
+    throw new SolveError(
+      `unexpected or conflicting flag(s) for ${FLAG_PREFIX}${action.flag}: ${formatted}`,
+    );
+  }
+  if (typeof flags[action.flag] !== 'string') {
+    if (action.flag === RESOLVE_HOLD_FLAG) throw new SolveError(RESOLVE_HOLD_USAGE);
+    if (action.flag === ASSIGNMENT_FLAG) throw new SolveError(ASSIGNMENT_USAGE);
+    throw new SolveError(`${FLAG_PREFIX}${action.flag} requires a value`);
+  }
+  for (const modifier of action.modifiers) {
+    if (Object.hasOwn(flags, modifier) && typeof flags[modifier] !== 'string') {
+      throw new SolveError(`${FLAG_PREFIX}${modifier} requires a value`);
+    }
+  }
+  return {id: flags[ID_FLAG], ...action.build(flags)};
 }
 
 function cmdStart(root, {flags}) {
-  return start(root, {id: flags.id});
+  return start(root, {id: flags[ID_FLAG]});
 }
 
-function cmdNote(root, {flags}) {
-  return note(root, noteOptions(flags));
+function cmdNote(root, {flags, positional}) {
+  return note(root, noteOptions(flags, positional));
 }
 
 function cmdProbe(root, {flags}) {
-  return probe(root, {id: flags.id, epic: typeof flags.epic === 'string' ? flags.epic : null});
+  return probe(root, {id: flags[ID_FLAG], epic: typeof flags.epic === 'string' ? flags.epic : null});
 }
 
 function cmdLand(root, {flags}) {
-  return land(root, {id: flags.id});
+  return land(root, {id: flags[ID_FLAG]});
 }
 
 function cmdEvidenceRelocate(root, flags) {
-  return evidenceRelocate(root, {id: flags.id,
+  return evidenceRelocate(root, {id: flags[ID_FLAG],
     pathsFile: flags[RELOCATE_FLAG.PATHS_FILE],
     sourceCommit: flags[RELOCATE_FLAG.SOURCE_COMMIT],
     recordTo: flags[RELOCATE_FLAG.RECORD_TO], label: flags.label,
@@ -153,7 +238,7 @@ function cmdEvidence(root, {flags, positional}) {
       authorizedAsset: flags[AUTHORIZE_ASSET_FLAG]});
   }
   if (positional[0] !== EVIDENCE_ADD) throw new SolveError(EVIDENCE_USAGE);
-  return evidenceAdd(root, {id: flags.id, file: positional[1], text: flags.text,
+  return evidenceAdd(root, {id: flags[ID_FLAG], file: positional[1], text: flags.text,
     replace: flags.replace === true,
     tmpdir: os.tmpdir()});
 }
@@ -184,8 +269,13 @@ function renderProbe(result) {
     }
     return lines.join(LINE_SEPARATOR);
   }
-  lines.push(`quest ${result.id}: ${result.status}` +
-    (result.blocked ? ` (next owner ${result.blocked.nextOwner}: ${result.blocked.text})` : ''));
+  const blockedSuffix = result.blocked ?
+    ` (ref=${result.blocked.ref || UNRECORDED_LABEL}, next owner ${result.blocked.nextOwner}: ${result.blocked.text})` : '';
+  lines.push(`quest ${result.id}: ${result.status}${blockedSuffix}`);
+  if (result.uncertain && Array.isArray(result.integrityProblems) &&
+      result.integrityProblems.length > 0) {
+    lines.push(`  uncertainty: ${result.integrityProblems.join(LIST_SEPARATOR)}`);
+  }
   lines.push(`  probe: metric ${result.probe.metric} target ${result.probe.target} ` +
     `done=${result.probe.done} measuring=${result.probe.measuring} (${result.probe.reason})`);
   lines.push(`  seal-time metric ${result.sealMetric}; delta ${result.delta}; attempts ` +
@@ -227,10 +317,10 @@ function main(argv, root = REPO_ROOT) {
     process.stderr.write(`${USAGE}${LINE_SEPARATOR}`);
     return EXIT_USAGE;
   }
-  const parsed = parseArgs(rest);
   try {
+    const parsed = parseArgs(rest);
     const result = handler(root, parsed);
-    const output = parsed.flags[JSON_FLAG.slice(FLAG_PREFIX.length)] ?
+    const output = parsed.flags[JSON_FLAG_NAME] === true ?
       JSON.stringify(result, null, JSON_INDENT) : render(command, result);
     process.stdout.write(`${output}${LINE_SEPARATOR}`);
     return EXIT_OK;

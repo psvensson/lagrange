@@ -1,6 +1,6 @@
 ---
 audience: agent
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-29
 ---
 
 # Quest workflow
@@ -175,8 +175,12 @@ A standalone `class: fix` uses its existing Quest record and log.
 
 ## Recording and review
 
-Append findings, attempts, verifications and terminal entries. An attempt
-records its head and changed paths. Correct history in the current open owning
+Append findings, attempts, verifications, hold resolutions and terminal entries.
+An attempt records its head and changed paths. From `recordVersion: 3` onward,
+active `blocked` holds stay active across evidence uploads, findings, attempts,
+assignments and reviews until resolved explicitly with `note --resolve-hold` (or
+a terminal transition); a resolution records basis only and never grants missing
+authority or approval. Correct history in the current open owning
 or successor record, linking the original; terminal records remain closed (R21).
 Use [bounded independent review](../../development/quest-subagents.md#bounded-independent-review)
 for scope, consolidated findings and applicability on re-review. When a recorded

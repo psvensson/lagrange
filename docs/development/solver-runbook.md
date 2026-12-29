@@ -193,10 +193,12 @@ route and its documentation-only proof scope.
 
 Use the generated [command reference](../steering/generated/solve-commands.md)
 for every supported `note` disposition and flag. `board` projects open work;
-`evidence add` verifies custody before recording an upload. Its current
-[hold-clearing side effect](quest-lifecycle.md#current-vocabulary) still requires
-re-recording an unresolved hold. Older frontier, rung, `run`/`step` and generic
-executor instructions are retired.
+`evidence add` verifies custody before recording an upload and preserves any
+active `blocked` hold from the prospective `recordVersion: 3` boundary onward.
+Resolve an active hold explicitly with `note --id <quest> --resolve-hold <ref>
+--explanation "<why>" --basis "<input-or-decision>"` (see
+[lifecycle vocabulary](quest-lifecycle.md#current-vocabulary)). Older frontier,
+rung, `run`/`step` and generic executor instructions are retired.
 
 ## After A Rejection
 
